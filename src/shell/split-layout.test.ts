@@ -157,7 +157,7 @@ describe("side by side", () => {
     expect(layout).toMatchObject({ roomy: "side", on: true, arrangement: "side", single: null });
     expect(layout.primary).toEqual({ left: 0, top: 0, width: 475.5, height: 579 });
     expect(layout.preview).toEqual({ left: 475.5, top: 0, width: 391.5, height: 579 });
-    expect(layout.divider).toEqual({ position: 475.5, min: 320, max: 547, centre: 475.5, onFold: false });
+    expect(layout.divider).toEqual({ position: 475.5, min: 320, max: 547, centre: 475.5, held: false });
   });
 
   test("the measured Duo: the same halves in the pixels of a page resting at 0.75", () => {
@@ -235,7 +235,7 @@ describe("stacked", () => {
     expect(layout.preview).toEqual({ left: 0, top: 73, width: 669, height: 487 });
     // The surface under it has no height, and the divider is not there to move.
     expect(layout.primary).toEqual({ left: 0, top: 560, width: 669, height: 0 });
-    expect(layout.divider).toMatchObject({ position: 560, min: 560, max: 560, onFold: true });
+    expect(layout.divider).toMatchObject({ position: 560, min: 560, max: 560, held: true });
     // With room for both, the field's pane changes nothing.
     const tall = page({ width: 834, height: 1194 }, { insets: { top: 24, right: 0, bottom: 20, left: 0 }, choice: { side: true, stacked: true }, keyboardTop: 850 });
     expect(splitLayout({ ...tall, typingIn: "preview" })).toEqual(splitLayout({ ...tall, typingIn: "primary" }));
@@ -260,7 +260,7 @@ describe("a reported fold", () => {
     expect(layout.arrangement).toBe("side");
     expect(layout.primary).toMatchObject({ left: 0, width: 470 });
     expect(layout.preview).toMatchObject({ left: 481, width: 386 });
-    expect(layout.divider).toMatchObject({ position: 470, onFold: true });
+    expect(layout.divider).toMatchObject({ position: 470, held: true });
   });
 
   test("half-open like a laptop: Preview in the top segment, the surface in the bottom one", () => {
@@ -279,7 +279,7 @@ describe("a reported fold", () => {
     expect(roomy.arrangement).toBe("stacked");
     expect(roomy.preview).toMatchObject({ top: 24, height: 551 });
     expect(roomy.primary).toMatchObject({ top: 625, height: 365 });
-    expect(roomy.divider).toMatchObject({ position: 575, onFold: true });
+    expect(roomy.divider).toMatchObject({ position: 575, held: true });
     // 250 px left under the hinge: the surface takes the visible area, and no pane is drawn across the hinge.
     expect(hinged(875)).toMatchObject({ arrangement: "off", single: "keyboard", preview: null });
     expect(hinged(875, "preview")).toMatchObject({ arrangement: "stacked", primaryHidden: true });
@@ -303,8 +303,8 @@ describe("a reported fold", () => {
   });
 
   test("opened flat again, the stored ratio applies", () => {
-    expect(splitLayout(landscape({ ratios: { side: 0.4, stacked: 0.5 } })).divider).toMatchObject({ position: 0.4 * 951, onFold: false });
-    expect(splitLayout(landscape({ ratios: { side: 0.4, stacked: 0.5 }, segments: [{ left: 0, top: 0, width: 951, height: 669 }] })).divider).toMatchObject({ position: 0.4 * 951, onFold: false });
+    expect(splitLayout(landscape({ ratios: { side: 0.4, stacked: 0.5 } })).divider).toMatchObject({ position: 0.4 * 951, held: false });
+    expect(splitLayout(landscape({ ratios: { side: 0.4, stacked: 0.5 }, segments: [{ left: 0, top: 0, width: 951, height: 669 }] })).divider).toMatchObject({ position: 0.4 * 951, held: false });
   });
 
   test("a single surface still fills the usable area across a fold", () => {
@@ -327,7 +327,7 @@ describe("a docked media player", () => {
     const layout = splitLayout(portrait({ dock: 100 }));
     expect(layout.arrangement).toBe("stacked");
     // The centre line (475.5) would leave Files 285.5 px above the dock.
-    expect(layout.divider).toMatchObject({ position: 441, min: 393, max: 441, onFold: false });
+    expect(layout.divider).toMatchObject({ position: 441, min: 393, max: 441, held: false });
     expect(layout.preview).toEqual({ left: 0, top: 73, width: 669, height: 368 });
     expect(layout.primary).toEqual({ left: 0, top: 441, width: 669, height: 320 });
     expect(layout.usable).toMatchObject({ top: 73, height: 688 });
@@ -339,9 +339,12 @@ describe("a docked media player", () => {
     expect(layout).toMatchObject({ roomy: "stacked", on: true, arrangement: "stacked", single: null });
     expect(layout.preview).toEqual({ left: 0, top: 73, width: 669, height: 194 });
     expect(layout.primary).toEqual({ left: 0, top: 267, width: 669, height: 194 });
-    expect(layout.divider!.position).toBe(267);
+    // Nowhere to move it to: it is held there, as a fold holds one.
+    expect(layout.divider).toMatchObject({ position: 267, min: 267, max: 267, held: true });
     // No stored ratio moves it out of that.
     expect(splitLayout(portrait({ dock: 400, ratios: { side: 0.5, stacked: 0.9 } })).divider!.position).toBe(267);
+    // With room for both floors it moves again.
+    expect(splitLayout(portrait({ dock: 100 })).divider!.held).toBe(false);
   });
 
   test("the dock does not change what the viewport has room for", () => {
@@ -374,7 +377,7 @@ describe("a docked media player", () => {
       splitLayout(page({ width: 834, height: 1194 }, { insets: { top: 24, right: 0, bottom: 20, left: 0 }, choice: { side: true, stacked: true }, segments, dock }));
     // The bar reserves 76 px: a 100 px dock starts at 1018, 393 px under the hinge.
     const compact = hinged(100);
-    expect(compact.divider).toMatchObject({ position: 575, onFold: true });
+    expect(compact.divider).toMatchObject({ position: 575, held: true });
     expect(compact.primary).toMatchObject({ top: 625, height: 393 });
     // A 250 px dock starts at 868 and leaves 243 px under the hinge. No pane
     // crosses a hinge, so there is one surface, from 24 to the dock.

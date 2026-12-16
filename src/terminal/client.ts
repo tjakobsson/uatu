@@ -580,6 +580,9 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
     transcriptParkedElements = [
       document.querySelector<HTMLElement>(".app-shell"),
       document.querySelector<HTMLElement>(".touch-tab-bar"),
+      // The split's divider is a sibling of both and a Tab stop: under the
+      // transcript it would still take the arrow keys and resize the panes.
+      document.querySelector<HTMLElement>("#split-divider"),
     ].filter((element): element is HTMLElement => element !== null);
     for (const element of transcriptParkedElements) {
       element.inert = true;

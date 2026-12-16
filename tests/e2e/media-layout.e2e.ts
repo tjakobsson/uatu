@@ -400,7 +400,14 @@ for (const engine of ["chromium", "webkit"] as const) {
       expect(lower.bottom).toBeCloseTo(tall.top, 0);
       expect((line.top + line.bottom) / 2).toBeCloseTo(lower.top, 0);
       expect(line.bottom).toBeLessThan(tall.top);
+      // There is nowhere to move it to, and it says so. A key pressed on it
+      // changes nothing, here or in the place it goes back to.
       await expect(handle).toBeVisible();
+      await expect(handle).toHaveAttribute("aria-disabled", "true");
+      await handle.focus();
+      await page.keyboard.press("ArrowUp");
+      await page.keyboard.press("Home");
+      expect((await rect(".sidebar")).top).toBeCloseTo(lower.top, 0);
       await captureScreenshot(page, testInfo, `${engine}-split-video-stacked-expanded`);
       // Compact again, the divider is where it was left.
       await dock.getByRole("button", { name: "Compact video", exact: true }).click();

@@ -89,6 +89,10 @@ A keyboard shortcut that acts on a specific surface SHALL make that surface visi
 - **THEN** the find bar opens on the Preview pane and Chat stays the active tab
 - **AND** after an interaction in Chat instead, `⌘F` opens Chat's find as it does when Chat is alone
 
+#### Scenario: Find after work in the outline
+- **WHEN** Chat is active with Preview beside it, the user taps in Chat, then in the outline's filter field, and presses `⌘F`
+- **THEN** the find bar opens on the Preview pane and Chat stays the active tab
+
 #### Scenario: Find with Preview hidden under the keyboard
 - **WHEN** project search has focus in a stacked split, the keyboard has left room for Files only, and the user presses `⌘F`
 - **THEN** Preview takes the visible area with the find bar's input focused, and Files stays the active tab

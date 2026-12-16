@@ -75,8 +75,11 @@ export type SplitDivider = {
   max: number;
   /** The viewport's centre line, where it snaps. */
   centre: number;
-  /** A fold holds it: the stored ratio does not apply and it cannot be moved. */
-  onFold: boolean;
+  /**
+   * It cannot be moved, and the stored ratio is left as it is: a fold holds
+   * it, or the room left is under two minimum panes and it sits in the middle.
+   */
+  held: boolean;
 };
 
 export type SplitLayout = {
@@ -188,7 +191,7 @@ export function splitLayout(input: SplitInput): SplitLayout {
       roomy, on, arrangement: "side", single: null, usable: visible,
       primary: { left: visible.left, top: visible.top, width: Math.max(0, primaryEnd - visible.left), height: visible.height },
       preview: { left: previewStart, top: visible.top, width: Math.max(0, right(visible) - previewStart), height: visible.height },
-      divider: { position: primaryEnd, min, max, centre, onFold: fold?.arrangement === "side" },
+      divider: { position: primaryEnd, min, max, centre, held: fold?.arrangement === "side" },
     };
   }
 
@@ -212,20 +215,22 @@ export function splitLayout(input: SplitInput): SplitLayout {
       roomy, on, arrangement: "stacked", single: null, usable: visible, primaryHidden: true,
       primary: { left: visible.left, top: edge, width: visible.width, height: 0 },
       preview: visible,
-      divider: { position: edge, min: edge, max: edge, centre, onFold: true },
+      divider: { position: edge, min: edge, max: edge, centre, held: true },
     };
   }
   if (cramped) return single(roomy, true, "keyboard");
   const min = visible.top + floor;
   const max = bottom(visible) - floor;
-  const onFold = hinge !== null;
+  // Under two floors, as under an expanded player, the middle is the only
+  // place for it: there is nowhere to move it to.
+  const held = hinge !== null || max < min;
   const previewEnd = hinge ? hinge.start : clampDivider(input.ratios.stacked * input.viewport.height, min, max);
   const primaryStart = hinge ? hinge.end : previewEnd;
   return {
     roomy, on, arrangement: "stacked", single: null, usable: visible,
     primary: { left: visible.left, top: primaryStart, width: visible.width, height: Math.max(0, bottom(visible) - primaryStart) },
     preview: { left: visible.left, top: visible.top, width: visible.width, height: Math.max(0, previewEnd - visible.top) },
-    divider: { position: previewEnd, min, max, centre, onFold },
+    divider: { position: previewEnd, min: max < min ? previewEnd : min, max: max < min ? previewEnd : max, centre, held },
   };
 }
 

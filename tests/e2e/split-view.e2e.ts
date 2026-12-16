@@ -381,6 +381,68 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     expect((await box(page, ".sidebar")).right).toBeCloseTo(centre, 0);
   });
 
+  test("a fold in the middle of a scroll keeps the section the reader had reached", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-chat").click();
+    expect(await scrollsPreview(page)).toBe("pane");
+    await page.locator(".preview-shell").evaluate(shell => { shell.scrollTop = 1200; });
+    const before = await reading(page);
+    // At rest there: the position is noted.
+    await page.waitForTimeout(300);
+    // A scroll that goes on, as one with momentum does: it reports every
+    // 40 ms and never rests. It has reached another section.
+    await page.locator(".preview-shell").evaluate(shell => {
+      let step = 0;
+      (window as unknown as { __scrolling: number }).__scrolling = window.setInterval(() => { shell.scrollTop = 3600 + (step++ % 2); }, 40);
+    });
+    await expect.poll(() => reading(page)).not.toBe(before);
+    const section = await reading(page);
+    await page.waitForTimeout(300);
+    // Folded while it runs: Preview is gone, and comes back on its own tab.
+    await page.setViewportSize(DUO.folded.viewport);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "off");
+    await page.evaluate(() => window.clearInterval((window as unknown as { __scrolling: number }).__scrolling));
+    await page.locator("#touch-tab-preview").click();
+    await expect(page.locator(".preview-shell")).toBeVisible();
+    await expect.poll(() => reading(page)).toBe(section);
+  });
+
+  test("Find after a tap in the outline's filter searches the document, not Chat", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    await page.locator("#outline-toggle").click();
+    await expect(page.locator(".uatu-outline")).toBeVisible();
+    // Work in Chat, then in the outline, which hangs beside Preview's pane in the document.
+    await page.locator("#chat-timeline").click();
+    await page.getByRole("textbox", { name: "Filter headings" }).click();
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(page.locator("#preview-find-slot #find-query")).toBeFocused();
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "chat");
+  });
+
+  test("the terminal transcript takes the divider out of reach until it closes", async ({ page, request }) => {
+    await boot(page, request, display);
+    await page.locator("#touch-tab-terminal").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    await waitForShell(page);
+    const handle = page.locator("#split-divider");
+    await expect(handle).toBeVisible();
+    await page.getByRole("button", { name: "Select terminal text" }).click();
+    await expect(page.locator("body > .terminal-transcript")).toBeVisible();
+    // Under the transcript it is no Tab stop and takes no keys.
+    await expect(handle).toHaveAttribute("inert", "");
+    await expect(handle).toHaveAttribute("aria-hidden", "true");
+    const preview = await box(page, ".preview-shell");
+    await page.locator(".terminal-transcript-return").click();
+    await expect(page.locator("body > .terminal-transcript")).toHaveCount(0);
+    await expect(handle).not.toHaveAttribute("inert");
+    await expect(handle).not.toHaveAttribute("aria-hidden");
+    expect(await box(page, ".preview-shell")).toEqual(preview);
+  });
+
   test("the find bar keeps its field, its count and its buttons inside a Preview pane 320 px wide", async ({ page, request }, testInfo) => {
     await boot(page, request, display);
     await openLong(page);

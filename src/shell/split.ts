@@ -187,6 +187,10 @@ function measure(): SplitInput & { windowHeight: number; visualTop: number } {
 type ReadingPosition = { block: Element; offset: number };
 let reading: ReadingPosition | null = null;
 let readingTimer: ReturnType<typeof setTimeout> | null = null;
+/** When the position was last noted during a scroll that has not come to rest. */
+let readingNotedAt = 0;
+/** A scroll that goes on is noted this often, so a fold in the middle of one finds a position this fresh. */
+const READING_NOTE_INTERVAL_MS = 100;
 /** The scroller changed while Preview was hidden: the position is put back when Preview next shows. */
 let readingOwed = false;
 
@@ -245,6 +249,15 @@ function onPreviewScroll(event: Event): void {
   const root = previewScrollRoot();
   const target = event.target;
   if (target !== root && !(target === document && root === (document.scrollingElement ?? document.documentElement))) return;
+  // A scroll with momentum reports for a second or more and never rests in
+  // that time. Noted only at rest, a fold in the middle of one put the
+  // reader back where the scroll began. Not while the window has a size the
+  // layout has not been written for: the pane's box is not the document's then.
+  const now = performance.now();
+  if (now - readingNotedAt >= READING_NOTE_INTERVAL_MS && viewportAsWritten()) {
+    readingNotedAt = now;
+    captureReading();
+  }
   if (readingTimer !== null) clearTimeout(readingTimer);
   readingTimer = setTimeout(() => {
     readingTimer = null;
@@ -304,10 +317,10 @@ function syncControls(layout: SplitLayout, viewport: { width: number; height: nu
       divider.setAttribute("aria-valuemin", percent(layout.divider.min));
       divider.setAttribute("aria-valuemax", percent(layout.divider.max));
       divider.setAttribute("aria-valuenow", percent(layout.divider.position));
-      // A fold holds it: said in words a screen reader reads, not as an empty attribute.
-      if (layout.divider.onFold) divider.setAttribute("aria-disabled", "true");
+      // A fold holds it, or there is no room to move it in: said in words a screen reader reads, not as an empty attribute.
+      if (layout.divider.held) divider.setAttribute("aria-disabled", "true");
       else divider.removeAttribute("aria-disabled");
-      divider.tabIndex = layout.divider.onFold ? -1 : 0;
+      divider.tabIndex = layout.divider.held ? -1 : 0;
     }
   }
 }
@@ -316,6 +329,11 @@ function syncControls(layout: SplitLayout, viewport: { width: number; height: nu
 let writtenVisualTop = 0;
 let lastViewport: { width: number; height: number } | null = null;
 const sameViewport = (viewport: { width: number; height: number }) => lastViewport !== null && lastViewport.width === viewport.width && lastViewport.height === viewport.height;
+/** Whether the window still has the size the layout was last written for. */
+function viewportAsWritten(): boolean {
+  const screen = screenViewport();
+  return sameViewport({ width: screen.layoutWidth, height: screen.restLayoutHeight });
+}
 
 /** Measure, lay out and write. Cheap when nothing changed: one string compare. */
 export function updateSplit(): void {
@@ -337,8 +355,9 @@ export function updateSplit(): void {
   // Preview scrolls the page alone and its own pane in a split: when the
   // arrangement changes, the reader stays on the same block.
   const moves = root.getAttribute("data-split") !== layout.arrangement;
-  // A scroll the reader has only just made is not noted yet. It can still be
-  // read unless the window itself changed size under the pane.
+  // A scroll the reader has only just made may not be noted yet. It can
+  // still be read unless the window itself changed size under the pane, and
+  // then the note made during the scroll stands.
   // A change that leaves the arrangement alone leaves the pending note alone.
   if (moves && readingTimer !== null) {
     clearTimeout(readingTimer);
@@ -395,7 +414,7 @@ function wireDivider(element: HTMLElement): () => void {
   let pointer: number | null = null;
   const onDown = (event: PointerEvent) => {
     const layout = current;
-    if (!layout || layout.arrangement === "off" || !layout.divider || layout.divider.onFold) return;
+    if (!layout || layout.arrangement === "off" || !layout.divider || layout.divider.held) return;
     pointer = event.pointerId;
     element.setPointerCapture(event.pointerId);
     element.toggleAttribute("data-dragging", true);
@@ -417,7 +436,7 @@ function wireDivider(element: HTMLElement): () => void {
   };
   const onKeydown = (event: KeyboardEvent) => {
     const layout = current;
-    if (!layout || layout.arrangement === "off" || !layout.divider || layout.divider.onFold) return;
+    if (!layout || layout.arrangement === "off" || !layout.divider || layout.divider.held) return;
     const step = event.shiftKey ? 64 : 16;
     const back = layout.arrangement === "side" ? "ArrowLeft" : "ArrowUp";
     const forward = layout.arrangement === "side" ? "ArrowRight" : "ArrowDown";
@@ -433,12 +452,15 @@ function wireDivider(element: HTMLElement): () => void {
     const screen = screenViewport();
     const extent = layout.arrangement === "side" ? screen.layoutWidth : screen.restLayoutHeight;
     const position = Math.min(layout.divider.max, Math.max(layout.divider.min, target));
+    // Already at the end of its range, as under a docked player or a
+    // keyboard: nothing moves, so the ratio the reader chose stays.
+    if (position === layout.divider.position) return;
     appState.touchSplitRatios = { ...appState.touchSplitRatios, [layout.arrangement]: position / extent };
     store(TOUCH_SPLIT_RATIOS_KEY, appState.touchSplitRatios);
     updateSplit();
   };
   const onDoubleClick = () => {
-    if (current?.divider && !current.divider.onFold) commitDivider(current.divider.centre);
+    if (current?.divider && !current.divider.held) commitDivider(current.divider.centre);
   };
   element.addEventListener("pointerdown", onDown);
   element.addEventListener("pointermove", onMove);

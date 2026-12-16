@@ -100,6 +100,15 @@ The two panes SHALL be separated by a divider the user can drag with a finger an
 - **THEN** the lower pane keeps 320 CSS px above the player
 - **AND** with the player expanded so that less than two such panes are left and no fold reported, the panes share what is left, with the divider between them and above the player
 
+#### Scenario: A divider with nowhere to go
+- **WHEN** an expanded player leaves less than two panes of 320 CSS px in a stacked split with no fold reported
+- **THEN** the divider sits between the two panes and reads as disabled
+- **AND** a drag or a key on it changes nothing, so the divider returns to where the user left it when the player is made smaller
+
+#### Scenario: The terminal transcript over a split
+- **WHEN** the terminal's transcript is open over a split
+- **THEN** the divider is not a Tab stop and takes no keys until the transcript closes
+
 #### Scenario: Snapping back to centre
 - **WHEN** the user releases the divider within 16 px of the centre
 - **THEN** the divider sits on the viewport's centre line
@@ -209,6 +218,10 @@ Showing a surface in a pane, showing it alone, and hiding it SHALL use the same 
 #### Scenario: A terminal hidden for Preview's find
 - **WHEN** a program runs in Terminal in a stacked split and Preview takes the visible area for its find field
 - **THEN** the program's terminal keeps its columns and rows until Terminal shows again
+
+#### Scenario: A fold in the middle of a scroll
+- **WHEN** Preview is still scrolling in its pane and the device is folded
+- **THEN** Preview next shows the part of the document the scroll had reached, not where it began
 
 #### Scenario: A playing video across a fold
 - **WHEN** a video plays in the Preview pane, the device is folded, and it is unfolded again
