@@ -352,12 +352,13 @@ reading-position carry, and announces changes through
 `onSplitLayoutChange`. A viewport is roomy enough for a split by its size in
 points, with the tab bar counted whether or not Chat has hidden it for a
 focused input. Preview-bound navigation leaves the active tab alone while
-Preview is showing in a pane (`previewShowsBesideActiveTab()`). Find needs
-Preview on screen at once (`showPreviewSurface()`), as Project Search needs
-Files (`revealFilesSurface()`): where the keyboard, open for the other pane,
-has hidden the one asked for, that field gives up focus so the pane is there
-for the new one, and a change to another tab in that state shows it the same
-way. The media dock
+Preview is showing in a pane (`previewShowsBesideActiveTab()`). A navigation
+and Find both need Preview on screen at once (`revealPreviewSurface()`), as
+Project Search needs Files (`revealFilesSurface()`): where the keyboard, open
+for the other pane, has hidden the one asked for, that field gives up focus so
+the pane is there for the new one, and a change to another tab in that state
+shows it the same way. A drag of the divider ends, storing nothing, when the
+layout takes the divider away or holds it on a fold. The media dock
 stays one bar under both panes, its height an input to the layout so the panes
 keep their floors above it, and a video's picture stays in Preview while a
 pane shows it: the dock holds it while the pane is gone, and

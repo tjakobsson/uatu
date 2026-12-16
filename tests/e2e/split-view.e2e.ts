@@ -720,6 +720,41 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     expect(narrow.send.bottom).toBeLessThanOrEqual(380.5);
   });
 
+  test("the prompt rail's label starts inside a Chat pane 320 px wide", async ({ page, request }, testInfo) => {
+    await boot(page, request, display);
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("#chat-conversation-select")).not.toHaveValue("");
+    const conversationId = await page.locator("#chat-conversation-select").inputValue();
+    const prompt = "Compare the two layouts and say which one keeps the reading line";
+    const asked = await request.post("/__e2e/chat", { data: { action: "item", conversationId, item: { id: "message:second", type: "user_message", createdAt: Date.now(), text: prompt } } });
+    expect(asked.ok()).toBe(true);
+    const rail = page.locator("#chat-prompt-rail");
+    await expect(rail.locator(".chat-prompt-dot")).toHaveCount(2);
+    await page.locator("#split-divider").focus();
+    await page.keyboard.press("Home");
+    await expect.poll(async () => (await box(page, "#chat-surface")).width).toBeCloseTo(320, 0);
+
+    // A finger held on the newest prompt's dot shows its label.
+    const dot = await box(page, "#chat-prompt-rail .chat-prompt-dot >> nth=-1");
+    // The divider's strip reaches 14 px into the pane; the dot is clear of it, so the touch is the rail's.
+    const strip = await box(page, "#split-divider");
+    expect(dot.right).toBeLessThanOrEqual(strip.left + 0.5);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: (dot.left + dot.right) / 2, y: (dot.top + dot.bottom) / 2 }] });
+    const label = page.locator("#chat-prompt-rail-label");
+    await expect(label).toBeVisible();
+    await expect(page.locator("#split-divider")).not.toHaveAttribute("data-dragging", "");
+    const [pane, shown, dots] = [await box(page, "#chat-surface"), await box(page, "#chat-prompt-rail-label"), await box(page, "#chat-prompt-rail")];
+    // The start of the prompt is in the pane; the end is what the ellipsis takes.
+    expect(shown.left).toBeGreaterThanOrEqual(pane.left + 4);
+    expect(shown.right).toBeLessThanOrEqual(dots.left + 0.5);
+    expect(await label.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true);
+    expect(await label.evaluate(element => getComputedStyle(element).textOverflow)).toBe("ellipsis");
+    await captureScreenshot(page, testInfo, "split-landscape-chat-narrow-prompt-label");
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect(label).toBeHidden();
+  });
+
   test("a keyboard that outlasts the find field's focus keeps Preview above it", async ({ page, request }) => {
     await boot(page, request, display);
     await openLong(page);
@@ -794,6 +829,36 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await expect.poll(async () => (await box(page, ".preview-shell")).bottom).toBeGreaterThan(700);
     await expect(page.locator("html")).toHaveAttribute("data-split", "side");
     expect(await edges()).toEqual(resting);
+  });
+
+  test("a keyboard that shortens the window and outlasts the find field's focus keeps the split", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    await page.locator("#preview-title").click();
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(page.locator("#find-query")).toBeFocused();
+    await page.keyboard.type("Paragraph");
+    await expect(page.locator("#find-next")).toBeEnabled();
+    // The installed app's keyboard: the window is as tall as what stays visible.
+    const visible = Math.round(333 / display.rest);
+    await page.setViewportSize({ width: display.viewport.width, height: visible });
+    await expect.poll(async () => (await box(page, ".preview-shell")).bottom).toBeCloseTo(visible, 0);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    // Next takes focus from the field and the keyboard has not gone yet.
+    // Judged by the short window alone there would be no room for a split.
+    await page.locator("#find-next").focus();
+    await expect(page.locator("#find-query")).not.toBeFocused();
+    await page.locator("#find-next").click();
+    await afterAnimationFrames(page);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    await expect(page.locator("#find-next")).toBeVisible();
+    expect((await box(page, ".preview-shell")).bottom).toBeLessThanOrEqual(visible + 0.5);
+    // The keyboard goes: the panes run to the bottom of the usable area again.
+    await page.setViewportSize(display.viewport);
+    await expect.poll(async () => (await box(page, ".preview-shell")).bottom).toBeGreaterThan(700);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
   });
 
   test("folding and unfolding keep the draft, the conversation and the document", async ({ page, request }) => {
@@ -988,6 +1053,69 @@ test.describe("unfolded iPhone Duo in portrait", () => {
     await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
     await expect(page.locator(".sidebar")).toBeVisible();
     await expect(page.locator(".preview-shell")).toBeVisible();
+  });
+
+  test("Find opened beside the outline's rail keeps its buttons in reach", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-chat").click();
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    // Preview as tall as the divider lets it be: wide and tall, the outline is a rail in its corner.
+    await page.locator("#split-divider").focus();
+    await page.keyboard.press("End");
+    await page.locator("#outline-toggle").click();
+    await expect(page.locator(".uatu-outline")).toBeVisible();
+    await expect(page.locator(".uatu-outline")).toHaveAttribute("data-presentation", "rail");
+    await page.locator("#preview-title").click();
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(page.locator("#preview-find-slot #find-query")).toBeFocused();
+    // No control of the bar has the rail, or anything else, over its centre.
+    const covered = await page.locator(".find-bar-inner").evaluate(inner => Array.from(inner.querySelectorAll<HTMLElement>("#find-query, button"))
+      .filter(control => control.getClientRects().length > 0 && getComputedStyle(control).visibility === "visible")
+      .filter(control => {
+        const rect = control.getBoundingClientRect();
+        const top = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return !top || !inner.contains(top);
+      })
+      .map(control => control.id || control.getAttribute("aria-label") || control.className));
+    expect(covered).toEqual([]);
+    expect((await box(page, ".uatu-outline")).top).toBeGreaterThanOrEqual((await box(page, ".find-bar-inner")).bottom - 0.5);
+    // Find closes: the rail is back under the header.
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#find-bar")).toBeHidden();
+    await expect.poll(async () => (await box(page, ".uatu-outline")).top - (await box(page, ".preview-header")).bottom).toBeCloseTo(8, 0);
+  });
+
+  test("a search result picked while the keyboard has hidden Preview shows Preview at the match", async ({ page, request }) => {
+    await boot(page, request, display);
+    await page.locator("#touch-tab-files").click();
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    await page.keyboard.press("ControlOrMeta+Shift+f");
+    await expect(page.locator("#search-query")).toBeFocused();
+    await page.locator("#search-query").fill("Paragraph 41 of a document");
+    await expect(page.locator(".search-hit").first()).toBeVisible();
+    await keyboard(page, 560, 300);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "off");
+    await expect(page.locator(".preview-shell")).toBeHidden();
+    // The reader asks to read the match: Preview takes the visible area.
+    await page.locator(".search-hit").first().click();
+    await expect(page.locator("#preview-path")).toHaveText("long.md");
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "files");
+    await expect(page.locator(".preview-shell")).toBeVisible();
+    await expect.poll(async () => {
+      const hit = await box(page, "#preview h2:text-is('Section 41')");
+      return hit.bottom > 300 && hit.top < 860;
+    }).toBe(true);
+    // The keyboard goes: Files is beside Preview again, at the same match.
+    await keyboard(page, null);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    await expect(page.locator(".sidebar")).toBeVisible();
+    await expect.poll(async () => {
+      const [pane, hit] = [await box(page, ".preview-shell"), await box(page, "#preview h2:text-is('Section 41')")];
+      return hit.bottom > pane.top && hit.top < pane.bottom;
+    }).toBe(true);
   });
 
   test("Project Search invoked while Preview's find has the screen shows Files and takes the typing", async ({ page, request }) => {
@@ -1333,6 +1461,30 @@ test.describe("a fold the platform reports", () => {
     await report(page, null);
     await expect.poll(async () => (await box(page, ".sidebar")).right).toBeCloseTo(stored, 0);
     await expect(page.locator("#split-divider")).not.toHaveAttribute("aria-disabled", /.*/);
+  });
+
+  test("a fold reported in the middle of a drag ends the drag and keeps the ratio the reader had", async ({ page, request }) => {
+    const display = DUO.unfoldedLandscape;
+    const { width, height } = display.viewport;
+    await withSegments(page);
+    await boot(page, request, display);
+    await page.locator("#touch-tab-files").click();
+    const centre = width / 2;
+    await expect.poll(async () => (await box(page, ".sidebar")).right).toBeCloseTo(centre, 0);
+    // A drag under way, 80 px right of the centre line.
+    await page.mouse.move(centre, height / 2);
+    await page.mouse.down();
+    await page.mouse.move(centre + 80, height / 2, { steps: 4 });
+    await expect.poll(async () => (await box(page, ".sidebar")).right).toBeCloseTo(centre + 80, 0);
+    // The device is half closed with the divider still held.
+    await report(page, [{ left: 0, top: 0, width: 560, height }, { left: 584, top: 0, width: width - 584, height }]);
+    await expect.poll(async () => (await box(page, ".sidebar")).right).toBeCloseTo(560, 0);
+    await expect(page.locator("#split-divider")).not.toHaveAttribute("data-dragging", /.*/);
+    // Let go on the hinge: that is not a ratio anyone chose.
+    await page.mouse.up();
+    // Opened flat: the divider is back where it was before the drag.
+    await report(page, null);
+    await expect.poll(async () => (await box(page, ".sidebar")).right).toBeCloseTo(centre, 0);
   });
 
   test("stacked: Preview fills the top segment and Chat the bottom one", async ({ page, request }) => {

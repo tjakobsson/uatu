@@ -130,6 +130,11 @@ export type LayoutSize = {
   /** Whether something that takes text has focus now. */
   focused?: boolean;
   /**
+   * A field that had a keyboard lost focus within `KEYBOARD_LEAVES_MS`: a
+   * height still under `restHeight` is that keyboard, not gone yet.
+   */
+  leaving?: boolean;
+  /**
    * The visible height last seen at this layout width with nothing that
    * takes text focused: the height this viewport has with no keyboard. Unset
    * until one has been seen, and forgotten when the width changes.
@@ -267,6 +272,8 @@ type FocusWatch = {
   rest: number | null;
   /** A keyboard was read while a field last had focus: for a moment after, a short reading is that keyboard leaving. */
   typed: boolean;
+  /** A keyboard was reported on its way out: when its time is up the surfaces are told to read again. */
+  left: boolean;
   /** This platform's keyboard has been seen to shorten the window, see `windowShortened`. */
   shortens: boolean;
   seenAt: number;
@@ -308,7 +315,7 @@ export function mayBeTyping(win: ViewportWindow = window): boolean | undefined {
   if (!doc || !("activeElement" in doc)) return undefined;
   let watch = focusWatches.get(doc);
   if (!watch) {
-    watch = { width: null, doubted: false, awaiting: false, telling: false, rest: null, typed: false, shortens: false, seenAt: -Infinity, timer: null };
+    watch = { width: null, doubted: false, awaiting: false, telling: false, rest: null, typed: false, left: false, shortens: false, seenAt: -Infinity, timer: null };
     focusWatches.set(doc, watch);
     watchTextFocus(win, watch);
   }
@@ -362,10 +369,19 @@ function watchTextFocus(win: ViewportWindow, watch: FocusWatch): void {
     watch.timer = null;
     // The keyboard has had its time to leave: what is visible now, with
     // nothing focused, is the screen (`withRestHeight`).
+    const reported = watch.left;
+    watch.left = false;
     layoutViewportSize(win);
-    if (mayBeTyping(win) !== false) return;
     const viewport = win.visualViewport as (ViewportReading & Partial<Pick<EventTarget, "dispatchEvent">>) | null | undefined;
     if (typeof viewport?.dispatchEvent !== "function") return;
+    // A keyboard was still being reported after its field lost focus, and
+    // the viewport never said it had gone: from now it is not one.
+    if (reported && !takesText(win.document?.activeElement)) {
+      watch.telling = true;
+      try { viewport.dispatchEvent(new Event("resize")); } finally { watch.telling = false; }
+      return;
+    }
+    if (mayBeTyping(win) !== false) return;
     // Only where the answer changes now that the reading is no longer used.
     const layout = layoutViewportSize(win);
     const used = screenViewportFrom(viewport, { ...layout, typing: true });
@@ -432,12 +448,13 @@ export function screenViewportFrom(reading: ViewportReading | null | undefined, 
  * platform shrinks both, as the iPhone Duo's installed app does, there is no
  * difference left to read, so the visible height is compared with the height
  * this viewport had with nothing focused. That second comparison needs a
- * focused text control on a device with a touch screen: a window that only
+ * text control that has focus, or lost it a moment ago with its keyboard
+ * still on the way out, on a device with a touch screen: a window that only
  * got shorter is not a keyboard, and neither is one a computer's user
  * resized while typing (`mayRaiseKeyboard`).
  */
 function keyboardHeight(layout: LayoutSize, visibleHeight: number): number {
-  const drop = layout.focused && layout.restHeight !== undefined ? layout.restHeight - visibleHeight : 0;
+  const drop = (layout.focused || layout.leaving) && layout.restHeight !== undefined ? layout.restHeight - visibleHeight : 0;
   return Math.max(0, layout.height - visibleHeight, drop);
 }
 
@@ -511,20 +528,25 @@ function withRestHeight(win: ViewportWindow, layout: LayoutSize): LayoutSize {
   // focused, which after a fold or a rotation with a field in focus is not
   // until the keyboard has closed once. Everywhere else it is no taller than
   // the window and changes nothing.
-  const block = focused ? doc.documentElement?.clientHeight || 0 : 0;
+  // A keyboard does not go the moment its field loses focus: a press on a
+  // button can take focus first. For `KEYBOARD_LEAVES_MS` it is judged as
+  // while the field had focus, so a height still short is still a keyboard.
+  const leaving = !focused && watch.typed && clock() - watch.seenAt < KEYBOARD_LEAVES_MS;
+  const block = focused || leaving ? doc.documentElement?.clientHeight || 0 : 0;
   const rest = Math.max(watch.rest ?? 0, block);
   if (Number.isFinite(visible) && visible > 0) {
     if (focused) {
       if (Math.max(layout.height, rest) > visible) watch.typed = true;
-    } else if (watch.typed && clock() - watch.seenAt < KEYBOARD_LEAVES_MS) {
+    } else if (leaving) {
       watch.rest = Math.max(watch.rest ?? 0, visible);
+      if (rest > visible) watch.left = true;
     } else {
       watch.rest = visible;
       watch.typed = false;
     }
   }
-  const restHeight = focused ? rest : watch.rest ?? 0;
-  return { ...layout, focused, ...(restHeight > 0 ? { restHeight } : {}) };
+  const restHeight = focused || leaving ? Math.max(rest, watch.rest ?? 0) : watch.rest ?? 0;
+  return { ...layout, focused, ...(leaving ? { leaving } : {}), ...(restHeight > 0 ? { restHeight } : {}) };
 }
 
 /** The visible screen right now, zoom removed. */

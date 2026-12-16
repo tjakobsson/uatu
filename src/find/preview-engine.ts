@@ -13,7 +13,7 @@ import {
 } from "./highlight";
 import type { FindEngine, FindOutcome } from "./engine";
 import { previewScrollRoot } from "../shell/preview-scroll-root";
-import { showPreviewSurface } from "../shell/tab-bar";
+import { revealPreviewSurface } from "../shell/tab-bar";
 import { findMatches, nearestSpan, stepIndex, type MatchOptions } from "./matcher";
 import { buildTextIndex, FIND_SKIP_ATTRIBUTE, locateSpan, toRange, type TextSpan } from "./text-index";
 
@@ -145,7 +145,7 @@ export function createPreviewEngine(
     // keyboard has hidden: the query cannot take focus in a hidden pane. A
     // no-op in desktop mode, where the preview is always rendered.
     revealSurface() {
-      (config.revealSurface ?? showPreviewSurface)();
+      (config.revealSurface ?? revealPreviewSurface)();
     },
 
     focusSurface() {

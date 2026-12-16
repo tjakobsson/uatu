@@ -263,6 +263,32 @@ test.describe("the rail's marks: iPhone Duo, folded", () => {
 });
 
 test.describe("the tab bar's placement", () => {
+  test("a rail on a short screen keeps each tab's name inside a 44 px cell", async ({ page, request }, testInfo) => {
+    await boot(page, request, DUO.folded);
+    await expect(page.locator("html")).toHaveAttribute("data-tab-bar", "rail-right");
+    // As short as a window gets with a keyboard up: 480 px.
+    await page.setViewportSize({ width: DUO.folded.viewport.width, height: 480 });
+    await expect.poll(async () => (await box(page, "#touch-tab-files")).height).toBeCloseTo(44, 0);
+    for (const selector of TABS) {
+      const cell = await box(page, selector);
+      expect(cell.width, selector).toBeGreaterThanOrEqual(44);
+      const label = page.locator(`${selector} .touch-tab-label`);
+      await expect(label, selector).toBeVisible();
+      const name = await label.evaluate(element => {
+        const rect = element.getBoundingClientRect();
+        return { top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height };
+      });
+      // The whole name, drawn inside its cell under the icon.
+      expect(name.height, selector).toBeGreaterThan(6);
+      expect(name.width, selector).toBeGreaterThan(10);
+      expect(name.top, selector).toBeGreaterThanOrEqual(cell.top - 0.5);
+      expect(name.bottom, selector).toBeLessThanOrEqual(cell.bottom + 0.5);
+      const icon = await page.locator(`${selector} svg`).first().evaluate(element => element.getBoundingClientRect().bottom);
+      expect(name.top, selector).toBeGreaterThanOrEqual(icon - 0.5);
+    }
+    await captureScreenshot(page, testInfo, "rail-folded-short");
+  });
+
   test("follows the insets without a reload", async ({ page, request }) => {
     await boot(page, request, DUO.folded);
     const viewport = DUO.folded.viewport;

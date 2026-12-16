@@ -339,8 +339,11 @@ function layoutPanel(): void {
   // layout; in split layout the rendered pane starts below it and there is no
   // overlap. Taking the lower of the two edges handles both without asking
   // which layout is live.
+  // In a split the rail is lifted over Preview's pane as the sheet is, and
+  // it hangs in the corner an open find bar's buttons are in: it starts
+  // under the bar too.
   const header = document.querySelector<HTMLElement>(".preview-header");
-  const contentTop = Math.max(port.top, header ? header.getBoundingClientRect().bottom : port.top + 64);
+  const contentTop = Math.max(port.top, header ? header.getBoundingClientRect().bottom : port.top + 64, findBarBottomInPane());
   const top = contentTop + 8;
 
   panel.style.top = `${Math.round(top)}px`;

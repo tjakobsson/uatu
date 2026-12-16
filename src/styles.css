@@ -11999,17 +11999,24 @@ html[data-ui-mode="touch"] .chat-group-dot {
 
 /* Keep the rail's strip clear of content so dots never overlay bubbles. */
 html[data-ui-mode="touch"] .chat-surface[data-chat-rail] .chat-timeline {
-  padding-right: 1.5rem;
+  padding-right: calc(1.5rem + var(--chat-rail-clear, 0px));
+}
+
+/* Side by side, the divider's strip takes the touches over the surface's
+   last 14 px. The dots are a control, so the rail stands clear of it. */
+html[data-ui-mode="touch"][data-split="side"] .chat-surface {
+  --chat-rail-clear: 14px;
 }
 
 /* The surface runs under a side inset and pads for it. The rail is placed
    from the surface's edge, so it steps in by the same amount. */
 html[data-ui-mode="touch"] .chat-prompt-rail {
-  right: calc(var(--usable-right) + 0.2rem);
+  right: calc(var(--usable-right) + var(--chat-rail-clear, 0px) + 0.2rem);
 }
 
 html[data-ui-mode="touch"] .chat-prompt-rail-label {
-  right: calc(var(--usable-right) + 1.9rem);
+  right: calc(var(--usable-right) + var(--chat-rail-clear, 0px) + 1.9rem);
+  max-width: min(70vw, 22rem, calc(100% - var(--usable-left) - var(--usable-right) - var(--chat-rail-clear, 0px) - 2.4rem));
 }
 
 /* Scrub support: the rail owns its touches (no page scroll while sliding),
@@ -12028,7 +12035,9 @@ html[data-ui-mode="touch"] .chat-prompt-rail-label {
   right: 1.9rem;
   transform: translateY(-50%);
   z-index: 4;
-  max-width: min(70vw, 22rem);
+  /* No wider than the surface it is drawn in, less the rail's strip and a
+     margin at the far edge, so a long prompt loses its end and not its start. */
+  max-width: min(70vw, 22rem, calc(100% - 2.4rem));
   padding: 0.4rem 0.6rem;
   border: 1px solid var(--border-medium);
   border-radius: 0.5rem;
@@ -13371,6 +13380,12 @@ html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-l
 @media (max-height: 500px) {
   html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-left"]) { --rail-cell: 44px; }
   html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-left"]) :is(.touch-tab, .touch-split-toggle, .touch-switcher)::before { inset: 0; }
+  /* The slim bottom bar is icons alone. A rail's cell still holds the icon
+     and the name, closer together, so the names stay. */
+  html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-left"]) .touch-tab-label {
+    position: static; width: auto; height: auto; margin: 0; overflow: visible; clip: auto; line-height: 1.1;
+  }
+  html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-left"]) .touch-tab { gap: 0.1rem; }
 }
 
 /* --------------------------------------------------------------------------

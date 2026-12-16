@@ -73,24 +73,17 @@ export function setActiveTab(tab: TouchTab, options: TabChangeOptions = {}): voi
   }
 }
 
-/** A user navigation just changed what the preview shows — a document pick
- *  (tree row, search result), a commit click. In
- *  touch mode that intent includes SEEING it, so the Preview surface comes
- *  forward, unless a split already shows it beside the active surface; in
- *  desktop mode the preview is already visible and this is a no-op. Programmatic updates (follow Rules C/D, file events) must never
- *  call this. */
+/** A user navigation just changed what the preview shows (a document pick
+ *  from a tree row or a search result, a commit click, a file named in Chat),
+ *  or something in Preview is about to take focus (its find bar). In touch
+ *  mode that includes SEEING it, so the Preview surface comes forward. Where
+ *  a split already shows it beside the active surface the tab stays, and a
+ *  Preview pane the keyboard has hidden, a stacked split with the keyboard
+ *  open for the other pane and no room for both, is put back on screen: a
+ *  match cannot be scrolled to in a hidden pane and focus cannot enter one.
+ *  In desktop mode the preview is already visible and this is a no-op.
+ *  Programmatic updates (follow Rules C/D, file events) must never call this. */
 export function revealPreviewSurface(): void {
-  if (uiMode() === "touch" && !previewBeside()) {
-    setActiveTab("preview");
-  }
-}
-
-/** Something in Preview is about to take focus (its find bar), so Preview has
- *  to be on screen now. A split that is on can still have it out of sight: a
- *  stacked one with the keyboard open for the other pane and no room for
- *  both. `revealPreviewSurface` would leave it there, and focus cannot enter
- *  a hidden pane. */
-export function showPreviewSurface(): void {
   if (uiMode() !== "touch") return;
   if (previewBeside()) showSplitPane("preview");
   else setActiveTab("preview");

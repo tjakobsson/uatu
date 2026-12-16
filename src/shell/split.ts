@@ -380,6 +380,10 @@ export function updateSplit(): void {
   const input = measure();
   writtenVisualTop = input.visualTop;
   const layout = splitLayout(input);
+  // A fold reported in the middle of a drag takes the divider out of the
+  // reader's hand, as a keyboard or a player that leaves it nowhere to go
+  // does. The drag ends there: a release on the hinge is not a ratio chosen.
+  if (dragPosition !== null && (layout.divider === null || layout.divider.held)) cancelDividerDrag?.();
   const { attributes, properties } = describe(layout, input.viewport, input.windowHeight, input.visualTop, input.keyboardTop !== undefined);
   // The screen's edges are in the key: a bar that became a rail, or a surface
   // top that moved, changes every surface's box with the split off.
@@ -449,8 +453,18 @@ function commitDivider(position: number): void {
   updateSplit();
 }
 
+/** Ends a drag of the divider under way without storing where it was let go. */
+let cancelDividerDrag: (() => void) | null = null;
+
 function wireDivider(element: HTMLElement): () => void {
   let pointer: number | null = null;
+  cancelDividerDrag = () => {
+    if (pointer === null) return;
+    if (element.hasPointerCapture(pointer)) element.releasePointerCapture(pointer);
+    pointer = null;
+    dragPosition = null;
+    element.toggleAttribute("data-dragging", false);
+  };
   const onDown = (event: PointerEvent) => {
     const layout = current;
     if (!layout || layout.arrangement === "off" || !layout.divider || layout.divider.held) return;
@@ -508,6 +522,7 @@ function wireDivider(element: HTMLElement): () => void {
   element.addEventListener("keydown", onKeydown);
   element.addEventListener("dblclick", onDoubleClick);
   return () => {
+    cancelDividerDrag = null;
     element.removeEventListener("pointerdown", onDown);
     element.removeEventListener("pointermove", onMove);
     element.removeEventListener("pointerup", onUp);

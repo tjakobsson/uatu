@@ -341,6 +341,7 @@ As a rail, each tab SHALL keep a touch target of at least 44 by 44 CSS px, its l
 #### Scenario: A short screen
 - **WHEN** the rail renders on a screen 500 CSS px tall or less
 - **THEN** each of its cells is 44 px tall
+- **AND** each tab shows its label under its icon, inside its cell
 - **AND** every tab and the switcher button sit above the bottom inset
 
 ### Requirement: An open keyboard is recognised however the platform reports it

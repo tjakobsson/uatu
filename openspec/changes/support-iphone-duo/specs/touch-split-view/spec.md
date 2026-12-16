@@ -105,6 +105,11 @@ The two panes SHALL be separated by a divider the user can drag with a finger an
 - **THEN** the divider sits between the two panes and reads as disabled
 - **AND** a drag or a key on it changes nothing, so the divider returns to where the user left it when the player is made smaller
 
+#### Scenario: Chat's prompt rail beside the divider
+- **WHEN** Chat shows beside Preview with its prompt rail and the user holds a finger on a dot
+- **THEN** the dot answers and the divider does not move
+- **AND** in a Chat pane 320 px wide the label starts inside the pane and a long prompt is cut at its end
+
 #### Scenario: The terminal transcript over a split
 - **WHEN** the terminal's transcript is open over a split
 - **THEN** the divider is not a Tab stop and takes no keys until the transcript closes
@@ -136,6 +141,11 @@ When the platform reports that the viewport spans two segments, each pane SHALL 
 - **WHEN** a reported fold holds the divider
 - **THEN** assistive technology reads the divider as disabled
 - **AND** it reads as movable again when the report ends
+
+#### Scenario: A fold reported during a drag
+- **WHEN** the platform reports a fold while a finger is dragging the divider
+- **THEN** the drag ends with the divider on the fold
+- **AND** lifting the finger stores nothing, so the ratio the user had applies when the report ends
 
 #### Scenario: Typing over a reported fold after the page moved
 - **WHEN** the device reports two vertically stacked segments and the keyboard moves the visible area down the page, with at least 300 px of it on each side of the boundary
@@ -199,6 +209,14 @@ While the software keyboard is open, the surface holding focus SHALL keep its in
 #### Scenario: A keyboard that outlasts the field's focus
 - **WHEN** the keyboard is open for Preview's find field in a side-by-side split and a press on the find bar's Next button takes focus from the field
 - **THEN** both panes still end at the keyboard until the keyboard has gone
+
+#### Scenario: A keyboard that shortens the window and outlasts the field's focus
+- **WHEN** the platform shortens the window for the keyboard and a press on the find bar's Next button takes focus from the find field
+- **THEN** the split stays as it was with both panes ending at the keyboard until the keyboard has gone
+
+#### Scenario: A search result picked while Preview is hidden
+- **WHEN** the project search field has focus in a stacked split, the keyboard has hidden Preview, and the user picks a result
+- **THEN** Preview shows on screen with the match in view
 
 #### Scenario: A status column on Chat's side
 - **WHEN** Chat is a pane 634 CSS px wide with a 112 px left inset inside it and the keyboard leaves 380 px of height
@@ -269,6 +287,10 @@ In a split, Preview SHALL scroll inside its own pane and the other pane SHALL NO
 #### Scenario: Find over the outline
 - **WHEN** the outline is open over a Preview pane and the user opens find
 - **THEN** the find field and its buttons show above the outline, whether the document is at its top or scrolled
+
+#### Scenario: Find beside the outline's rail
+- **WHEN** the outline shows as a rail beside the document in a Preview pane and the user opens find
+- **THEN** the find bar's Previous, Next and Close buttons are not covered by the rail
 
 #### Scenario: Outline navigation
 - **WHEN** the user picks a heading from the outline in a split

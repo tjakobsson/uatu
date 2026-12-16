@@ -627,10 +627,57 @@ describe("a software keyboard, however the platform reports it", () => {
     const duo = device([669, 951]);
     duo.show({ visible: 951 });
     expect(duo.show({ layout: [669, 516], visible: 516, focus: field }).keyboard).toBe(435);
-    // Focus has moved to a button and the keyboard has not gone yet.
-    expect(duo.show({ visible: 516, focus: body })).toMatchObject({ keyboard: 0, restLayoutHeight: 516 });
-    // Back in the field a moment later, it is still a keyboard.
+    // Focus has moved to a button and the keyboard has not gone yet: it is
+    // still a keyboard, and the display is still judged by its whole height.
+    expect(duo.show({ visible: 516, focus: body })).toMatchObject({ keyboard: 435, restLayoutHeight: 951 });
+    // Back in the field a moment later, the same.
     expect(duo.show({ visible: 516, focus: field })).toMatchObject({ keyboard: 435, restLayoutHeight: 951 });
+    // It goes: both heights return, with the button still focused.
+    expect(duo.show({ layout: [669, 951], visible: 951, focus: body })).toMatchObject({ keyboard: 0, restLayoutHeight: 951 });
+  });
+
+  test("a keyboard is given its time to go and no more: after that a short window is the screen", () => {
+    const duo = device([669, 951]);
+    duo.show({ visible: 951 });
+    expect(duo.show({ layout: [669, 516], visible: 516, focus: field }).keyboard).toBe(435);
+    expect(duo.show({ visible: 516, focus: body }).keyboard).toBe(435);
+    const now = performance.now;
+    try {
+      const later = now.call(performance) + KEYBOARD_LEAVES_MS + 1;
+      performance.now = () => later;
+      expect(duo.show({ visible: 516, focus: body })).toMatchObject({ keyboard: 0, restLayoutHeight: 516 });
+    } finally {
+      performance.now = now;
+    }
+  });
+
+  test("the surfaces are told when a keyboard that outlasted its field never reported going", async () => {
+    type Listener = (event: { target: unknown }) => void;
+    const listeners: Record<string, Listener> = {};
+    const doc = {
+      documentElement: { clientWidth: 669, clientHeight: 951 },
+      activeElement: body as unknown,
+      addEventListener: (type: string, listener: Listener) => { listeners[type] = listener; },
+    };
+    const viewport = Object.assign(new EventTarget(), { width: 669, height: 951, offsetTop: 0, offsetLeft: 0, scale: 1 });
+    const win = { innerWidth: 669, innerHeight: 951, visualViewport: viewport, document: doc };
+    expect(screenViewport(win).keyboard).toBe(0);
+    // The keyboard shortens the window to 516 while the field has focus.
+    doc.activeElement = field;
+    Object.assign(win, { innerHeight: 516 });
+    doc.documentElement.clientHeight = 516;
+    viewport.height = 516;
+    expect(screenViewport(win).keyboard).toBe(435);
+    // Focus leaves and the window stays short: still read as its keyboard.
+    doc.activeElement = body;
+    listeners.focusout!({ target: field });
+    expect(screenViewport(win).keyboard).toBe(435);
+    // When its time is up the reader says so, once, and the short window is the screen.
+    let resizes = 0;
+    const told = new Promise<void>(resolve => viewport.addEventListener("resize", () => { resizes += 1; resolve(); }));
+    await told;
+    expect(resizes).toBe(1);
+    expect(screenViewport(win)).toMatchObject({ keyboard: 0, restLayoutHeight: 516 });
   });
 
   test("a window with no active element reads as it always did", () => {
