@@ -3292,6 +3292,54 @@ describe("chat reversible-history composer", () => {
     } finally { window.dispatchEvent(new Event("pagehide")); }
   });
 
+  test("undo's refresh re-reads a legacy head that finished past its cursor once the rewrite closed the stream", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
+    const answer = (markdown: string) => ({ id: "answer:one", type: "assistant_message" as const, createdAt: 1, completedAt: 1, markdown });
+    const undo = deferred<ReversibleHistoryResult>();
+    const refreshHead = deferred<ConversationSnapshot>();
+    let phase: "initial" | "refreshing" | "exact" = "initial", heads = 0, undos = 0, streams = 0;
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    const api = questionApi(document, { capabilities: ["reversible-history"] });
+    api.commands = async () => [{ name: "undo", description: "Undo", argumentHint: "", kind: "local-operation" }];
+    api.undo = async () => { undos++; return undo.promise; };
+    api.snapshot = async () => {
+      heads++;
+      if (phase === "initial") return { ...snapshot("one"), cursor: cursorAt(0), items: [answer("Before undo")] };
+      if (phase === "refreshing") { phase = "exact"; return refreshHead.promise; }
+      return { ...snapshot("one"), cursor: cursorAt(2), items: [answer("After undo")] };
+    };
+    api.stream = (_id, _cursor, next) => { handlers = next; streams++; return { close() {} }; };
+    try {
+      const { initChat } = await import(`./ui.ts?undo-refresh-read-through=${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => streams === 1 && document.querySelector('[data-chat-item-id="answer:one"]') !== null);
+      const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
+      submit(document.querySelector<HTMLFormElement>("#chat-composer")!, input, "/undo");
+      await waitUntil(() => undos === 1);
+      phase = "refreshing";
+      const before = heads;
+      undo.resolve({ outcome: "changed", state: { staged: true, canUndo: true, canRedo: true, revertedMessages: [] }, restoredDraft: { text: "Undo draft" } });
+      await waitUntil(() => heads === before + 1, () => `heads ${heads}`);
+      // The rewrite's resync closes the stream, so nothing will deliver the
+      // event the legacy read finished past.
+      handlers!.resync({ type: "resync", generation: "g", sequence: 1, conversationId: "one", reason: "conversation-rewritten" });
+      refreshHead.resolve({ ...snapshot("one"), cursor: cursorAt(1), readThrough: 2, items: [answer("After undo")] });
+      // Past the range catch-up wait (1 s), which the closed stream cannot end.
+      for (let waited = 0; waited < 5_000 && input.value !== "Undo draft"
+        && document.querySelector("#chat-composer-error")?.textContent?.includes("could not be refreshed") !== true; waited += 20) await Bun.sleep(20);
+      expect(document.querySelector("#chat-composer-error")?.textContent ?? "").not.toContain("could not be refreshed");
+      expect(input.value).toBe("Undo draft");
+      expect(heads).toBe(before + 2);
+      await waitUntil(() => document.querySelector('[data-chat-item-id="answer:one"]')?.textContent?.includes("After undo") === true,
+        () => `answer ${document.querySelector('[data-chat-item-id="answer:one"]')?.textContent}`);
+    } finally { window.dispatchEvent(new Event("pagehide")); }
+  });
+
   test("undo hands a visual's resync during its refresh to recovery, which retries a failed read", async () => {
     const { document, window } = parseHTML(html);
     installDomGlobals(document, window);

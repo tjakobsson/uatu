@@ -3255,7 +3255,14 @@ export function initChat(api = new ChatApiClient()): void {
           return null;
         }
         const target = Math.max(newestRead, viewed);
-        if (!await streamEvents.waitFor(id, head.generation, target, RANGE_CATCH_UP_WAIT_MS, signal) || !ownsRead()) return null;
+        const reached = await streamEvents.waitFor(id, head.generation, target, RANGE_CATCH_UP_WAIT_MS, signal);
+        if (!ownsRead()) return null;
+        // A read that finished past its own position waits for events no
+        // stream may deliver (a rewrite's resync closed it): read once more.
+        if (!reached) {
+          if (attempt === 0 && readThroughs.size > 0) continue;
+          return null;
+        }
         snapshot = settle();
         if (!snapshot) {
           if (attempt === 0) continue;
