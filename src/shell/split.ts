@@ -8,6 +8,7 @@
 //   --split-divider                         the line between the panes, px
 //   --split-primary-right                   side: from the divider to the right edge
 //   --split-primary-top                     stacked: where the lower pane starts, past a fold's hinge
+//   --split-primary-bottom                  from the window's bottom edge to the keyboard's top (absent with no keyboard)
 //   --split-preview-left                    Preview's left edge
 //   --split-preview-bottom                  from Preview's bottom to the viewport's
 //   --split-visual-top                      how far the keyboard has moved the visible area down the page (absent at rest)
@@ -21,6 +22,7 @@ import { screenViewport } from "../shared/visual-viewport";
 import { previewScrollRoot, scrollportRect } from "./preview-scroll-root";
 import {
   ratioForDivider,
+  segmentsFromVisibleTop,
   splitLayout,
   type SplitArrangement,
   type SplitInput,
@@ -95,6 +97,11 @@ function readInsets(): SplitInsets {
   return { top: px(style.paddingTop), right: px(style.paddingRight), bottom: px(style.paddingBottom), left: px(style.paddingLeft) };
 }
 
+/** What the bottom tab bar reserves when it shows, read from the stylesheet: Chat hides the bar while its input has focus. */
+function restingBarSize(): number {
+  return insetProbe ? Number.parseFloat(getComputedStyle(insetProbe).marginBottom) || 0 : 0;
+}
+
 type SegmentedViewport = { segments?: readonly DOMRectReadOnly[] | null };
 
 function readSegments(): SplitRect[] | undefined {
@@ -122,6 +129,7 @@ function measure(): SplitInput & { windowHeight: number; visualTop: number } {
   // the panes end where the visible area does.
   const field = textEntryFocused();
   const keyboard = field !== null && screen.keyboard > Math.max(80, bar);
+  const visualTop = keyboard ? screen.top : 0;
   const ratios = dragPosition === null || !current?.roomy
     ? appState.touchSplitRatios
     : { ...appState.touchSplitRatios, [current.roomy]: dragPosition / (current.roomy === "side" ? screen.layoutWidth : screen.restLayoutHeight) };
@@ -135,15 +143,17 @@ function measure(): SplitInput & { windowHeight: number; visualTop: number } {
     // every top the layout writes. `windowHeight` runs from the visible
     // area's top to the bottom edge that `bottom` is measured from.
     windowHeight: keyboard ? screen.height + screen.occludedBottom : screen.layoutHeight,
-    visualTop: keyboard ? screen.top : 0,
+    visualTop,
     insets: readInsets(),
     restScale: Number.parseFloat(document.documentElement.style.getPropertyValue("--rest-scale")) || 1,
-    tabBar: { placement: edges.tabBar, size: bar },
+    tabBar: { placement: edges.tabBar, size: bar, restSize: restingBarSize() },
     choice: appState.touchSplitChoice,
     ratios,
     keyboardTop: keyboard ? screen.height : undefined,
     typingIn: keyboard ? (field.closest(".preview-shell") ? "preview" : "primary") : undefined,
-    segments: readSegments(),
+    // A fold is reported where it is on the page, and the hinge does not
+    // move when the keyboard pans the visible area.
+    segments: segmentsFromVisibleTop(readSegments(), visualTop),
   };
 }
 
@@ -229,7 +239,7 @@ function onPreviewScroll(event: Event): void {
 /** Under this width Preview lays out as it does on a phone: styles.css has the same number as a media query. */
 const NARROW_PREVIEW = 640;
 
-function describe(layout: SplitLayout, viewport: { width: number; height: number }, windowHeight: number, visualTop: number): { attributes: Record<string, string | null>; properties: Record<string, string | null> } {
+function describe(layout: SplitLayout, viewport: { width: number; height: number }, windowHeight: number, visualTop: number, typing: boolean): { attributes: Record<string, string | null>; properties: Record<string, string | null> } {
   const px = (value: number) => `${Math.round(value * 100) / 100}px`;
   const split = layout.arrangement !== "off" && layout.preview && layout.divider;
   return {
@@ -244,11 +254,13 @@ function describe(layout: SplitLayout, viewport: { width: number; height: number
       "--split-divider": px(layout.divider!.position + (layout.arrangement === "stacked" ? visualTop : 0)),
       "--split-primary-right": layout.arrangement === "side" ? px(viewport.width - (layout.primary.left + layout.primary.width)) : null,
       "--split-primary-top": layout.arrangement === "stacked" ? px(layout.primary.top + visualTop) : null,
+      // Files has no viewport controller of its own: while a keyboard is up it ends where the visible area does.
+      "--split-primary-bottom": typing ? px(Math.max(0, windowHeight - (layout.primary.top + layout.primary.height))) : null,
       "--split-preview-left": px(layout.preview!.left),
       // From the window's bottom edge, which is the keyboard's top where the platform shortens the window for it.
       "--split-preview-bottom": px(Math.max(0, windowHeight - (layout.preview!.top + layout.preview!.height))),
       "--split-visual-top": visualTop > 0 ? px(visualTop) : null,
-    } : { "--split-divider": null, "--split-primary-right": null, "--split-primary-top": null, "--split-preview-left": null, "--split-preview-bottom": null, "--split-visual-top": null },
+    } : { "--split-divider": null, "--split-primary-right": null, "--split-primary-top": null, "--split-primary-bottom": null, "--split-preview-left": null, "--split-preview-bottom": null, "--split-visual-top": null },
   };
 }
 
@@ -284,7 +296,7 @@ export function updateSplit(): void {
   if (announcing) return;
   const input = measure();
   const layout = splitLayout(input);
-  const { attributes, properties } = describe(layout, input.viewport, input.windowHeight, input.visualTop);
+  const { attributes, properties } = describe(layout, input.viewport, input.windowHeight, input.visualTop, input.keyboardTop !== undefined);
   // The screen's edges are in the key: a bar that became a rail, or a surface
   // top that moved, changes every surface's box with the split off.
   const key = JSON.stringify([attributes, properties, layout.on, layout.divider, currentScreenEdges()]);

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chatComposerHalfCap, chatInputMax, chatInputTwoLinesFit, chatViewportMetrics, ChatViewportController } from "./viewport";
+import { chatComposerHalfCap, chatInputMax, chatInputTwoLinesFit, chatPaneWidth, chatViewportMetrics, ChatViewportController } from "./viewport";
 import { parseHTML } from "linkedom";
 
 const TOUCH_MARKUP = '<html data-ui-mode="touch" data-active-tab="chat"><body><section></section><form></form></body></html>';
@@ -52,6 +52,26 @@ function harness(markup = TOUCH_MARKUP) {
     },
   };
 }
+
+describe("the width Chat is laid out in", () => {
+  const root = (split: string | null, primaryRight: string | null) => ({
+    getAttribute: (name: string) => name === "data-split" ? split : null,
+    style: { getPropertyValue: (name: string) => name === "--split-primary-right" ? primaryRight ?? "" : "" },
+  }) as unknown as HTMLElement;
+
+  test("is the window's with no split, and with a stacked one", () => {
+    expect(chatPaneWidth(root(null, null), 1268)).toBe(1268);
+    expect(chatPaneWidth(root("off", null), 1268)).toBe(1268);
+    expect(chatPaneWidth(root("stacked", null), 892)).toBe(892);
+  });
+
+  test("is the pane's beside Preview", () => {
+    expect(chatPaneWidth(root("side", "948px"), 1268)).toBe(320);
+    expect(chatPaneWidth(root("side", "634px"), 1268)).toBe(634);
+    // Not written yet: the window's width.
+    expect(chatPaneWidth(root("side", null), 1268)).toBe(1268);
+  });
+});
 
 describe("chat visual viewport geometry", () => {
   test("player height and visible tabs each reserve their own band above a keyboard", () => {

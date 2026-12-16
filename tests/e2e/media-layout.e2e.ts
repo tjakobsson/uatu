@@ -329,8 +329,11 @@ for (const engine of ["chromium", "webkit"] as const) {
       await expect(page.locator("#media-dock video")).toBeVisible();
       await expect(page.locator("video")).toHaveCount(1);
       await expect.poll(sameAndPlaying).toBe(true);
+      // Unfolded, the pane is back and so is the picture: the dock gives it up.
       await moveToDisplay(page, display);
       await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+      await expect(picture).toBeVisible();
+      await expect(page.locator("#media-dock video")).toHaveCount(0);
       await expect.poll(sameAndPlaying).toBe(true);
       await page.locator("#touch-tab-files").click();
       await dock.getByRole("button", { name: "Pause", exact: true }).click();

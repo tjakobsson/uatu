@@ -6,6 +6,7 @@ import { hideViewToggle } from "../preview/view-mode";
 import { mountLayoutToolbar } from "../preview/layout";
 import { refreshOutline } from "../preview/outline";
 import { documentIndex } from "../shell/document-state";
+import { onSplitLayoutChange, previewPaneShown } from "../shell/split";
 import "./preview.css";
 
 let unsubscribe: (() => void) | null = null;
@@ -53,7 +54,20 @@ export function renderMediaPreview(doc: DocumentMeta, epoch: string | null): voi
   // Preparation belongs to navigation. A subscriber must never undo Close.
   mediaPlayer.present(source);
   let mountedElement: HTMLMediaElement | null = null;
-  unsubscribe = mediaPlayer.subscribe(state => {
+  // A fold or a tall keyboard takes Preview's pane away, and the dock holds
+  // the picture meanwhile (media/dock.ts). When the pane comes back the
+  // picture returns to it, unless the dock was expanded to show it there.
+  let paneShown = previewPaneShown();
+  const stopSplit = onSplitLayoutChange(() => {
+    const returned = !paneShown;
+    paneShown = previewPaneShown();
+    if (!paneShown || !returned) return;
+    const state = mediaPlayer.snapshot();
+    if (!state.element || state.source?.id !== source.id || state.source.rootId !== source.rootId) return;
+    if (document.getElementById("media-dock")?.hasAttribute("data-expanded")) return;
+    mediaPlayer.attachElement(host);
+  });
+  const stopPlayer = mediaPlayer.subscribe(state => {
     const latest = latestSource();
     const same = state.source?.id === source.id && state.source.rootId === source.rootId;
     if (same && state.element && mountedElement !== state.element) {
@@ -70,4 +84,5 @@ export function renderMediaPreview(doc: DocumentMeta, epoch: string | null): voi
     else download.removeAttribute("href");
     download.hidden = !latest;
   });
+  unsubscribe = () => { stopPlayer(); stopSplit(); };
 }

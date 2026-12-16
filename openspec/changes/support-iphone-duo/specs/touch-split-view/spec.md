@@ -37,6 +37,10 @@ On a roomy viewport in touch mode with the split on, when Files, Chat, or Termin
 - **WHEN** touch mode runs on a 956 by 440 viewport
 - **THEN** only the active surface is shown
 
+#### Scenario: A tab bar hidden for a focused input
+- **WHEN** touch mode runs on a 950 by 520 viewport with a 56 px tab bar, and Chat hides the bar because its input has focus
+- **THEN** only Chat is shown, as before the focus
+
 #### Scenario: Two Safari windows side by side stay single
 - **WHEN** Safari shows the app in a 385 px wide window on the inner display
 - **THEN** only the active surface is shown
@@ -110,6 +114,10 @@ When the platform reports that the viewport spans two segments, each pane SHALL 
 - **WHEN** the device reports two vertically stacked segments and the keyboard opens with at least 300 px left in each
 - **THEN** the divider stays on the boundary between the segments
 
+#### Scenario: Typing over a reported fold after the page moved
+- **WHEN** the device reports two vertically stacked segments and the keyboard moves the visible area down the page, with at least 300 px of it on each side of the boundary
+- **THEN** the divider stays on the boundary between the segments
+
 #### Scenario: Opened flat again
 - **WHEN** the device stops reporting two segments
 - **THEN** the panes return to the stored ratio
@@ -135,6 +143,15 @@ While the software keyboard is open, the surface holding focus SHALL keep its in
 - **WHEN** the user focuses the chat composer on a 951 by 669 viewport and the keyboard opens
 - **THEN** Chat and Preview both remain, each as tall as the visible area
 
+#### Scenario: Searching in Files beside Preview
+- **WHEN** the project search field has focus in a side-by-side split and the keyboard moves the visible area down the page
+- **THEN** the field stays inside the visible area
+- **AND** the results end at the keyboard, where Preview's pane ends
+
+#### Scenario: Typing in a narrow Chat pane
+- **WHEN** Chat is 320 px wide beside Preview and the keyboard leaves 380 px visible
+- **THEN** the send button stays inside Chat's pane
+
 #### Scenario: Terminal input
 - **WHEN** the user types in the terminal in either arrangement
 - **THEN** the prompt line stays above the keyboard
@@ -149,6 +166,10 @@ Showing a surface in a pane, showing it alone, and hiding it SHALL use the same 
 #### Scenario: The terminal refits
 - **WHEN** Terminal moves from a full-width surface to a half-width pane
 - **THEN** its column count matches the pane's width
+
+#### Scenario: A playing video across a fold
+- **WHEN** a video plays in the Preview pane, the device is folded, and it is unfolded again
+- **THEN** the same video is still playing and its picture is back in the Preview pane
 
 ### Requirement: Preview keeps its functions inside a pane
 In a split, Preview SHALL scroll inside its own pane and the other pane SHALL NOT move with it. Its header and actions, the view-mode chooser, find, the outline, heading anchors, the diff view, and diagram and image viewers SHALL work as they do when Preview is alone. The header and the metadata card SHALL lay out for the pane's width: 640 CSS px or narrower gets a phone's layout. A document update from Follow or a file event SHALL appear in the pane without changing the active tab.

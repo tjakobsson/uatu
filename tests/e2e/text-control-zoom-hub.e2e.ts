@@ -75,6 +75,23 @@ test("the workspace switcher and the worktree dialog", async ({ hub, hubContext 
   await expect(dialog).toBeVisible();
   await walk.collect(page);
   expect(walk.names()).toContain("#switcher-search");
-  expect(await dialog.locator("input, select, textarea").count(), "the worktree dialog has fields").toBeGreaterThan(0);
+  // The dialog's fields are in a shadow root: the walk has to have reached them.
+  expect(walk.names()).toEqual(expect.arrayContaining(["input[name=branch]", "input[data-branch-search]"]));
   expect(walk.undersized()).toEqual([]);
+});
+
+test("the worktree dialog's fields on a device that rests at scale 0.75", async ({ hub, hubContext }) => {
+  const page = await hubContext.newPage();
+  await restAtScale(page, DUO_REST_SCALE);
+  await page.setViewportSize(DUO_FOLDED);
+  await page.goto(hub.workspaces[0]!.sessionUrl);
+  await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+  const walk = new TextControlWalk();
+  await openWorkspaceSwitcher(page);
+  await page.getByRole("button", { name: "New worktree in atlas", exact: true }).click();
+  await page.getByRole("menuitem", { name: "New branch / worktree", exact: true }).click();
+  await expect(page.getByRole("dialog").filter({ has: page.locator("input") }).last()).toBeVisible();
+  await walk.collect(page);
+  expect(walk.names()).toEqual(expect.arrayContaining(["input[name=branch]", "input[data-branch-search]"]));
+  expect(walk.undersized(DUO_ZOOM_FREE_TEXT_SIZE)).toEqual([]);
 });

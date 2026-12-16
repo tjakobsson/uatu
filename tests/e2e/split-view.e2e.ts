@@ -496,6 +496,72 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     expect((await box(page, ".preview-shell")).bottom).toBeCloseTo(resting.bottom, 0);
   });
 
+  test("typing in Project Search keeps the Files pane inside the visible area, its field and its results", async ({ page, request }) => {
+    await boot(page, request, display);
+    await page.locator("#touch-tab-files").click();
+    await page.keyboard.press("ControlOrMeta+Shift+f");
+    await expect(page.locator("#search-query")).toBeFocused();
+    await page.locator("#search-query").fill("document long enough to scroll");
+    // The finished search: the list is not rebuilt after this.
+    await expect(page.locator("#search-summary")).toHaveText(/^\d+ results · 1 file$/, { timeout: 10_000 });
+    const resting = await box(page, ".sidebar");
+    // The installed app's keyboard: the visible area runs from 310 to 830 on the page.
+    await keyboard(page, 520, 310);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    await expect.poll(async () => (await box(page, ".sidebar")).top).toBeCloseTo(310, 0);
+    const files = await box(page, ".sidebar");
+    expect(files.bottom).toBeCloseTo(830, 0);
+    expect(files.right).toBeCloseTo(resting.right, 0);
+    // Files ends where Preview does, on both edges.
+    const preview = await box(page, ".preview-shell");
+    expect(preview.bottom).toBeCloseTo(files.bottom, 0);
+    const field = await box(page, "#search-query");
+    expect(field.top).toBeGreaterThanOrEqual(310);
+    expect(field.bottom).toBeLessThanOrEqual(830);
+    // The results scroll inside the pane, so the last one can be brought above the keyboard.
+    await page.locator(".search-hit").last().scrollIntoViewIfNeeded();
+    const last = await box(page, ".search-hit >> nth=-1");
+    expect(last.top).toBeGreaterThanOrEqual(310);
+    expect(last.bottom).toBeLessThanOrEqual(830.5);
+    await keyboard(page, null);
+    await expect.poll(async () => (await box(page, ".sidebar")).top).toBeCloseTo(resting.top, 0);
+    expect((await box(page, ".sidebar")).bottom).toBeCloseTo(resting.bottom, 0);
+  });
+
+  test("a keyboard that leaves a short band keeps Send inside Chat's pane, under the input in a narrow one", async ({ page, request }) => {
+    await boot(page, request, display);
+    await page.locator("#touch-tab-chat").click();
+    const composer = async () => {
+      const [pane, input, send] = [await box(page, "#chat-surface"), await box(page, "#chat-input"), await box(page, "#chat-send")];
+      return { pane, input, send, wide: await page.locator("html").evaluate(root => root.hasAttribute("data-chat-wide-short")) };
+    };
+    // Chat in half the window, 634 px: room for the input and its actions on one row.
+    await page.locator("#chat-input").click();
+    await keyboard(page, 380);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-wide-short", "");
+    const half = await composer();
+    expect(half.send.right).toBeLessThanOrEqual(half.pane.right + 0.5);
+    expect(half.send.left).toBeGreaterThanOrEqual(half.input.right - 0.5);
+    await keyboard(page, null);
+    await page.locator("#chat-input").blur();
+
+    // The divider at its left stop: Chat is 320 px wide, under what that row needs.
+    await page.locator("#split-divider").focus();
+    await page.keyboard.press("Home");
+    await expect.poll(async () => (await box(page, "#chat-surface")).width).toBeCloseTo(320, 0);
+    await page.locator("#chat-input").click();
+    await keyboard(page, 380);
+    await expect.poll(async () => (await box(page, "#chat-surface")).bottom).toBeLessThanOrEqual(380.5);
+    await expect(page.locator("html")).not.toHaveAttribute("data-chat-wide-short", "");
+    const narrow = await composer();
+    expect(narrow.wide).toBe(false);
+    expect(narrow.send.right).toBeLessThanOrEqual(narrow.pane.right + 0.5);
+    expect(narrow.input.right).toBeLessThanOrEqual(narrow.pane.right + 0.5);
+    // The actions are a row of their own, under the input.
+    expect(narrow.send.top).toBeGreaterThanOrEqual(narrow.input.bottom - 0.5);
+    expect(narrow.send.bottom).toBeLessThanOrEqual(380.5);
+  });
+
   test("a keyboard that shortens the window keeps both panes, the rail and the corner allowance", async ({ page, request }) => {
     await boot(page, request, display);
     await page.locator("#touch-tab-chat").click();
@@ -817,6 +883,53 @@ test.describe("a fold the platform reports", () => {
 
     await report(page, null);
     await expect.poll(async () => (await box(page, "#chat-surface")).top).toBeCloseTo(height / 2, 0);
+  });
+
+  test("stacked: a keyboard that moves the visible area down the page leaves the divider on the hinge", async ({ page, request }) => {
+    const display = DUO.unfoldedPortrait;
+    const { width, height } = display.viewport;
+    await withSegments(page);
+    await boot(page, request, display);
+    await page.locator("#touch-tab-chat").click();
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    // The hinge is reported where it is on the page: from 620 to 650.
+    await report(page, [{ left: 0, top: 0, width, height: 620 }, { left: 0, top: 650, width, height: height - 650 }]);
+    await expect.poll(async () => (await box(page, "#chat-surface")).top).toBeCloseTo(650, 0);
+    const resting = await box(page, ".preview-shell");
+    await page.locator("#chat-input").click();
+    // 900 px visible, starting 150 px down the page: from 150 to 1050, with
+    // more than 300 px on each side of the hinge.
+    await keyboard(page, 900, 150);
+    await expect.poll(async () => (await box(page, ".preview-shell")).top).toBeCloseTo(resting.top + 150, 0);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    expect((await box(page, ".preview-shell")).bottom).toBeCloseTo(620, 0);
+    const chat = await box(page, "#chat-surface");
+    expect(chat.top).toBeCloseTo(650, 0);
+    expect(chat.bottom).toBeLessThanOrEqual(1050.5);
+    expect((await box(page, "#chat-send")).bottom).toBeLessThanOrEqual(1050.5);
+    await keyboard(page, null);
+    await expect.poll(async () => (await box(page, ".preview-shell")).top).toBeCloseTo(resting.top, 0);
+    expect((await box(page, "#chat-surface")).top).toBeCloseTo(650, 0);
+  });
+});
+
+test.describe("a window just under the split's height", () => {
+  // 950 x 520 with a 56 px tab bar leaves 464 px, under the 480 a side-by-side split asks for.
+  const display: Display = { viewport: { width: 950, height: 520 }, points: { top: 0, right: 0, bottom: 0, left: 0 }, rest: 1 };
+
+  test("focusing Chat's input hides the tab bar and still shows one surface", async ({ page, request }) => {
+    await boot(page, request, display);
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "off");
+    await expect(page.locator("#split-toggle")).toBeHidden();
+    await page.locator("#chat-input").click();
+    await expect(page.locator("#touch-tab-bar")).toBeHidden();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "off");
+    await expect(page.locator("html")).not.toHaveAttribute("data-split-roomy", /./);
+    await expect(page.locator(".preview-shell")).toBeHidden();
+    await expect(page.locator("#split-toggle")).toBeHidden();
+    expect((await box(page, "#chat-surface")).width).toBeCloseTo(950, 0);
   });
 });
 

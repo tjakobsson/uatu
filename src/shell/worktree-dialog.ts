@@ -833,7 +833,10 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     // <h2>, which focuses it and labels the dialog, and its own Cancel. The
     // retired general inventory was the only wide view, and the only one
     // that needed a separate title bar and Close button.
-    root.innerHTML = `<style>:host{font:14px system-ui}main{padding:16px}button,input,select{font:inherit;padding:8px;max-width:100%;box-sizing:border-box}a{color:inherit}button,a{cursor:pointer}[hidden]{display:none!important}</style><main></main>`;
+    // The page's rule that keeps a focused field from zooming iOS does not
+    // reach into a shadow root, so the fields here carry their own copy
+    // (shared/zoom-free-text). `--zoom-free-text` is inherited from the root.
+    root.innerHTML = `<style>:host{font:14px system-ui}main{padding:16px}button,input,select{font:inherit;padding:8px;max-width:100%;box-sizing:border-box}@media (any-pointer:coarse){input:not([type=checkbox],[type=radio],[type=hidden]),select,textarea{font-size:max(var(--zoom-free-text,16px),1em)}}a{color:inherit}button,a{cursor:pointer}[hidden]{display:none!important}</style><main></main>`;
     const main = root.querySelector("main")!;
     const close = () => dialog.close();
 

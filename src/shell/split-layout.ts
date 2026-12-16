@@ -43,8 +43,13 @@ export type SplitInput = {
   insets: SplitInsets;
   /** The scale the page rests at: 1 on most devices, 0.75 on an iPhone Duo. */
   restScale: number;
-  /** `size` is the bar's whole height at the bottom, its safe-area padding included. A rail sits inside the side inset and takes nothing more. */
-  tabBar: { placement: TabBarPlacement; size: number };
+  /**
+   * `size` is the bar's whole height at the bottom as it shows now, its
+   * safe-area padding included: 0 while Chat hides the bar for a focused
+   * input. `restSize` is what the bar reserves when it shows, which is what
+   * "roomy" is judged on. A rail sits inside the side inset and takes nothing more.
+   */
+  tabBar: { placement: TabBarPlacement; size: number; restSize?: number };
   choice: SplitChoice;
   /** The divider's place as a fraction of the viewport along the split axis. */
   ratios: SplitRatios;
@@ -52,7 +57,7 @@ export type SplitInput = {
   keyboardTop?: number;
   /** Which pane holds the field the keyboard is open for. Absent with no keyboard, and read as the active surface. */
   typingIn?: "primary" | "preview";
-  /** The viewport's segments where the platform reports a fold. */
+  /** The viewport's segments where the platform reports a fold, measured from the same top as `keyboardTop`. */
   segments?: readonly SplitRect[];
 };
 
@@ -126,6 +131,15 @@ function foldOf(segments: readonly SplitRect[] | undefined): { arrangement: Spli
   return null;
 }
 
+/**
+ * The platform reports a fold in the layout viewport's coordinates. With a
+ * keyboard up the panes are laid out from the visible area's top instead, so
+ * the segments move up by as far as the keyboard moved that area down.
+ */
+export function segmentsFromVisibleTop(segments: readonly SplitRect[] | undefined, visualTop: number): SplitRect[] | undefined {
+  return segments?.map(segment => ({ ...segment, top: segment.top - visualTop }));
+}
+
 function clampDivider(position: number, min: number, max: number): number {
   // An area too small for two minimum panes: split it down the middle.
   if (max < min) return (min + max) / 2;
@@ -142,7 +156,11 @@ export function splitLayout(input: SplitInput): SplitLayout {
 
   if (input.mode !== "touch") return single(null, false, null);
   const fold = foldOf(input.segments);
-  const roomy = roomyArrangement(usable, input.restScale) === null ? null : fold?.arrangement ?? roomyArrangement(usable, input.restScale);
+  // Judged with the tab bar in place: hiding the bar for a focused input must
+  // not make a window roomy that is not roomy at rest.
+  const resting = usableArea({ ...input, tabBar: { ...input.tabBar, size: input.tabBar.restSize ?? input.tabBar.size } });
+  const room = roomyArrangement(resting, input.restScale);
+  const roomy = room === null ? null : fold?.arrangement ?? room;
   if (roomy === null) return single(null, false, null);
   const on = input.choice[roomy];
   if (!on) return single(roomy, false, null);

@@ -36,9 +36,9 @@ export async function restAtScale(page: Page, scale: number): Promise<void> {
 export type TextControl = { name: string; size: number; rendered: boolean };
 
 /**
- * Every text control in the document, rendered or not: a control inside a
- * closed dialog has a computed text size too, and it is the one it will have
- * when the dialog opens. Buttons, checkboxes, sliders and file pickers take no
+ * Every text control in the document and in the open shadow roots under it,
+ * rendered or not: a control inside a closed dialog has a computed text size
+ * too, and it is the one it will have when the dialog opens. Buttons, checkboxes, sliders and file pickers take no
  * keyboard and are left out.
  */
 export function textControls(page: Page): Promise<TextControl[]> {
@@ -50,13 +50,19 @@ export function textControls(page: Page): Promise<TextControl[]> {
       "select",
       "[contenteditable]:not([contenteditable=false])",
     ].join(", ");
-    return [...document.querySelectorAll<HTMLElement>(selector)].map(element => {
+    // A dialog that renders in a shadow root has fields too, and no page rule reaches them.
+    const within = (root: Document | ShadowRoot): HTMLElement[] => [
+      ...root.querySelectorAll<HTMLElement>(selector),
+      ...[...root.querySelectorAll<HTMLElement>("*")].flatMap(element => element.shadowRoot ? within(element.shadowRoot) : []),
+    ];
+    return within(document).map(element => {
       const tag = element.tagName.toLowerCase();
       const classes = typeof element.className === "string" && element.className.trim()
         ? `.${element.className.trim().split(/\s+/).join(".")}` : "";
+      const field = element.getAttribute("name");
       const marker = [...element.attributes].find(attribute => attribute.name.startsWith("data-") && attribute.value === "")?.name;
       return {
-        name: element.id ? `#${element.id}` : `${tag}${classes}${marker ? `[${marker}]` : ""}`,
+        name: element.id ? `#${element.id}` : `${tag}${classes}${marker ? `[${marker}]` : ""}${!classes && !marker && field ? `[name=${field}]` : ""}`,
         size: Number.parseFloat(getComputedStyle(element).fontSize),
         rendered: element.getClientRects().length > 0,
       };

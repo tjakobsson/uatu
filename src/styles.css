@@ -13056,6 +13056,8 @@ html[data-layout-offer][data-ui-mode="desktop"] .app-shell { padding-bottom: cal
   width: 0;
   height: 0;
   padding: var(--surface-top) var(--usable-right) var(--usable-bottom) var(--usable-left);
+  /* What the bottom tab bar reserves when it shows, hidden or not. */
+  margin-bottom: var(--tab-bar-total);
   visibility: hidden;
   pointer-events: none;
 }
@@ -13125,8 +13127,22 @@ html[data-ui-mode="touch"][data-split="stacked"] :is(.sidebar, .chat-surface, .c
   --status-corner-height: 0px;
 }
 
+/* Files has no viewport controller of its own. While a keyboard is up the
+   split gives it the visible area's top and bottom, as it gives Preview, so
+   a search field stays in view and its results end at the keyboard. */
+html[data-ui-mode="touch"][data-split="side"][data-active-tab="files"] .sidebar {
+  top: var(--split-visual-top, 0px);
+  bottom: var(--split-primary-bottom, var(--tab-bar-total));
+}
+
 html[data-ui-mode="touch"][data-split="stacked"][data-active-tab="files"] .sidebar {
   top: var(--split-primary-top);
+  bottom: var(--split-primary-bottom, var(--tab-bar-total));
+}
+
+/* A player docked above the tab bar still takes its room from Files. */
+html[data-media-player][data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"])[data-active-tab="files"] .sidebar {
+  bottom: max(var(--split-primary-bottom, var(--tab-bar-total)), var(--media-bottom-inset, 0px));
 }
 
 html[data-ui-mode="touch"][data-split="stacked"] :is(.chat-surface, .chat-drilldown) {

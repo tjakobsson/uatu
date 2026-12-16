@@ -338,13 +338,17 @@ pane rectangles. `shell/split.ts` writes them to `<html>` (`data-split`, the
 pane properties), owns the control in the tab bar, the divider and the
 reading-position carry, and announces changes through
 `onSplitLayoutChange`. A viewport is roomy enough for a split by its size in
-points. Preview-bound navigation leaves the active tab alone while Preview is
-showing in a pane (`previewShowsBesideActiveTab()`). The media dock stays one
-bar under both panes, and a video's picture stays in Preview while a pane
-shows it. Where the platform reports two segments, the panes take one each
-and the lower pane of a stack starts after the hinge (`--split-primary-top`).
-With a keyboard up the panes are laid out in the visible area and follow it
-down the page (`--split-visual-top`).
+points, with the tab bar counted whether or not Chat has hidden it for a
+focused input. Preview-bound navigation leaves the active tab alone while
+Preview is showing in a pane (`previewShowsBesideActiveTab()`). The media dock
+stays one bar under both panes, and a video's picture stays in Preview while a
+pane shows it: the dock holds it while the pane is gone, and
+`media/preview.ts` takes it back when the pane returns. Where the platform
+reports two segments, the panes take one each and the lower pane of a stack
+starts after the hinge (`--split-primary-top`). With a keyboard up the panes
+are laid out in the visible area and follow it down the page
+(`--split-visual-top`), and Files, which has no viewport controller, ends at
+the keyboard with them (`--split-primary-bottom`).
 
 The e2e stand-ins for the iPhone Duo's displays are in
 `tests/e2e/foldable-helpers.ts`. Emulation does not reproduce the phone's

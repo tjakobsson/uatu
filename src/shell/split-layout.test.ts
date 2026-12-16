@@ -7,6 +7,7 @@ import {
   readSplitChoice,
   readSplitRatios,
   roomyArrangement,
+  segmentsFromVisibleTop,
   splitLayout,
   usableArea,
   type SplitInput,
@@ -127,6 +128,18 @@ describe("which viewports are roomy", () => {
   test("the keyboard does not change whether a viewport is roomy", () => {
     expect(arrangement(page({ width: 951, height: 669 }, { keyboardTop: 389 }))).toBe("side");
     expect(arrangement(page({ width: 669, height: 951 }, { keyboardTop: 516 }))).toBe("stacked");
+  });
+
+  test("a tab bar hidden for a focused input does not change it either", () => {
+    // 950 x 520 with a 56 px bar: 464 px of height, under the 480 a side-by-side split asks for.
+    const window = { width: 950, height: 520 };
+    expect(arrangement(page(window))).toBeNull();
+    // Chat hides the bar while its input has focus. The window is judged with the bar in place.
+    expect(arrangement(page(window, { tabBar: { placement: "bottom", size: 0, restSize: BAR } }))).toBeNull();
+    // Where the window is roomy at rest, the panes run down to where the bar was.
+    const roomy = splitLayout(page({ width: 950, height: 560 }, { tabBar: { placement: "bottom", size: 0, restSize: BAR } }));
+    expect(roomy.roomy).toBe("side");
+    expect(roomy.primary.height).toBe(560);
   });
 
   test("the thresholds are in screen points", () => {
@@ -270,6 +283,23 @@ describe("a reported fold", () => {
     // 250 px left under the hinge: the surface takes the visible area, and no pane is drawn across the hinge.
     expect(hinged(875)).toMatchObject({ arrangement: "off", single: "keyboard", preview: null });
     expect(hinged(875, "preview")).toMatchObject({ arrangement: "stacked", primaryHidden: true });
+  });
+
+  test("the hinge stays where it is on the page when the keyboard moves the visible area down it", () => {
+    // The same two screens, reported in the page's coordinates. The keyboard
+    // leaves 950 px visible, starting 100 px down the page.
+    const reported = [{ left: 0, top: 0, width: 834, height: 575 }, { left: 0, top: 625, width: 834, height: 569 }];
+    const visualTop = 100;
+    const layout = splitLayout(page({ width: 834, height: 1194 }, {
+      insets: { top: 24, right: 0, bottom: 20, left: 0 }, choice: { side: true, stacked: true },
+      segments: segmentsFromVisibleTop(reported, visualTop), keyboardTop: 950,
+    }));
+    expect(layout.arrangement).toBe("stacked");
+    // Measured from the visible area's top, as every pane is with a keyboard up: back on the page, 575 and 625.
+    expect(layout.divider!.position + visualTop).toBe(575);
+    expect(layout.primary.top + visualTop).toBe(625);
+    expect(layout.primary.top + layout.primary.height).toBe(950);
+    expect(segmentsFromVisibleTop(undefined, visualTop)).toBeUndefined();
   });
 
   test("opened flat again, the stored ratio applies", () => {

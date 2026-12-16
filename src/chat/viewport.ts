@@ -7,6 +7,13 @@ import { EMERGENCY_READING } from "./work-budget";
 /** A restored page reports its final metrics a moment after the transition. */
 const RESYNC_SETTLE_MS = 250;
 
+/** The width Chat is laid out in: the window's, or its pane's beside Preview (shell/split.ts writes both stamps). */
+export function chatPaneWidth(root: HTMLElement, layoutWidth: number): number {
+  if (root.getAttribute("data-split") !== "side") return layoutWidth;
+  const right = Number.parseFloat(root.style.getPropertyValue("--split-primary-right"));
+  return Number.isFinite(right) ? Math.max(0, layoutWidth - right) : layoutWidth;
+}
+
 export class ChatViewportController {
   private frame: number | null = null;
   private resyncFrame: number | null = null;
@@ -134,7 +141,9 @@ export class ChatViewportController {
     const touch = root.getAttribute("data-ui-mode") === "touch";
     root.toggleAttribute("data-chat-compact", touch && metrics.keyboardVisible && height <= 450);
     root.toggleAttribute("data-chat-short", touch && height <= 450);
-    root.toggleAttribute("data-chat-wide-short", touch && height <= 390 && screen.layoutWidth >= 600);
+    // Send goes beside the input where Chat is wide enough for both: its own
+    // pane in a side-by-side split, the window otherwise.
+    root.toggleAttribute("data-chat-wide-short", touch && height <= 390 && chatPaneWidth(root, screen.layoutWidth) >= 600);
     // While a request is being answered the keyboard covers the chrome rather
     // than removing it: the surface keeps its LAYOUT height, so the composer
     // and the pinned tracks slide down underneath the keyboard, still there
