@@ -3710,7 +3710,9 @@ html:not([data-ui-mode="touch"]) .app-shell:has(.terminal-panel[data-dock="right
   padding: 0.3rem 0.75rem;
   border-bottom: 1px solid var(--border-soft);
 }
-.files-toolbar .files-pane-filter { flex: 0 0 auto; }
+/* In a pane too narrow for its three modes on one line (large text in a
+   320 px pane) the filter takes the row's width and its modes wrap. */
+.files-toolbar .files-pane-filter { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; }
 .files-query-control { position: relative; display: flex; flex: 1 1 7rem; min-width: 7rem; }
 .files-query-control input {
   width: 100%; min-width: 0; border: 1px solid var(--border-soft); border-radius: 0.3rem;

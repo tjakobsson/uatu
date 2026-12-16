@@ -1924,6 +1924,9 @@ export function setupTerminalPanel(
             event.preventDefault();
             event.stopPropagation();
             setActiveTab("terminal");
+            // Terminals saved from an earlier show came back with the tab,
+            // and none of them is new: the one asked for is still owed.
+            if (panes.size > 0) splitActive();
             return;
           }
           event.preventDefault();

@@ -543,6 +543,30 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await captureScreenshot(page, testInfo, "split-landscape-find-narrow-pane");
   });
 
+  test("with text twice the size, the Files filter's modes wrap in a pane 320 px wide and stay in it", async ({ page, request }, testInfo) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    await page.evaluate(() => { document.documentElement.style.fontSize = "32px"; });
+    await page.locator("#split-divider").focus();
+    await page.keyboard.press("Home");
+    await expect.poll(async () => (await box(page, ".sidebar")).width).toBeCloseTo(320, 0);
+    const pane = await box(page, ".sidebar");
+    const modes = await page.locator("#files-pane-filter button").evaluateAll(buttons => buttons.map(button => {
+      const rect = button.getBoundingClientRect();
+      return { name: button.textContent!.trim(), left: rect.left, right: rect.right };
+    }));
+    expect(modes.map(mode => mode.name)).toEqual(["All", "Recent", "Changed"]);
+    for (const mode of modes) {
+      expect(mode.left, `${mode.name} left, in the pane`).toBeGreaterThanOrEqual(pane.left - 0.5);
+      expect(mode.right, `${mode.name} right, in the pane`).toBeLessThanOrEqual(pane.right + 0.5);
+    }
+    // The last mode can be reached: a tap on it selects it.
+    await page.locator("#files-pane-filter button", { hasText: "Changed" }).click();
+    await expect(page.locator("#files-pane-filter button", { hasText: "Changed" })).toHaveClass(/is-active/);
+    await captureScreenshot(page, testInfo, "split-landscape-files-filter-large-text");
+  });
+
   test("with text twice the size, Find wraps in a Preview pane 416 px wide and keeps every control in it", async ({ page, request }, testInfo) => {
     await boot(page, request, display);
     await openLong(page);
@@ -1662,6 +1686,26 @@ test.describe("unfolded iPhone Duo in portrait: working in the stacked split", (
     await expect(page.locator(".terminal-pane")).toHaveCount(1);
   });
 
+  test("the terminal's new-pane shortcut, with terminals saved behind a closed panel, brings them back and adds one", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-terminal").click();
+    await waitForTerminalReady(page);
+    await expect(page.locator(".terminal-pane")).toHaveCount(1);
+    // Desktop layout hides the panel and keeps its session, and touch layout comes back to it hidden.
+    const flip = () => page.locator("#ui-mode-toggle").evaluate(node => (node as HTMLButtonElement).click());
+    await flip();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    await page.keyboard.press("Control+`");
+    await expect(page.locator(".terminal-panel")).toBeHidden();
+    await flip();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
+    await expect(page.locator("html")).not.toHaveAttribute("data-active-tab", "terminal");
+    await page.keyboard.press("Control+Shift+`");
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "terminal");
+    await expect(page.locator(".terminal-pane")).toHaveCount(2);
+  });
+
   test("a scroll that goes on after the window widened is still followed when the split is left", async ({ page, request }) => {
     await boot(page, request, display);
     await openLong(page);
@@ -2053,6 +2097,27 @@ test.describe("a window just under the split's height", () => {
     await expect(page.locator(".preview-shell")).toBeHidden();
     await expect(page.locator("#split-toggle")).toBeHidden();
     expect((await box(page, "#chat-surface")).width).toBeCloseTo(950, 0);
+  });
+});
+
+test.describe("a band beside a status cluster on a window wider than it is tall under the band", () => {
+  // 740 x 830 with a 90 px top inset and a 56 px tab bar. Below the whole inset there are 684 px, wider than tall.
+  // The surfaces start 18 px down, in the band, and have 756 px: taller than wide.
+  const display: Display = { viewport: { width: 740, height: 830 }, points: { top: 90, right: 0, bottom: 0, left: 0 }, rest: 1 };
+
+  test("the arrangement goes by the room the panes get: stacked, and off until asked for", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("html")).toHaveAttribute("data-status-corner", /./);
+    await expect(page.locator("html")).toHaveAttribute("data-split-roomy", "stacked");
+    await expect(page.locator("html")).toHaveAttribute("data-split", "off");
+    await expect(page.locator("#split-toggle")).toHaveAttribute("aria-pressed", "false");
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    // Preview is the pane at the top and starts in the band.
+    expect((await box(page, ".preview-shell")).top).toBeLessThan(90);
+    expect((await box(page, ".preview-shell")).width).toBeCloseTo(740, 0);
   });
 });
 
