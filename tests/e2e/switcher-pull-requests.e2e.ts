@@ -510,6 +510,36 @@ test.describe("another repository's pull requests", () => {
     await expect(step(page).getByRole("button", { name: "View #208 in beacon" })).toContainText("Goes to beacon");
   });
 
+  test("a choice left open while its checkout stops acts on the Hub's facts now: View goes to the checkout running instead, or back to the lists when none runs", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    await openWorkspaceSwitcher(page);
+    await expander(page, "beacon").click();
+    await prRow(page, 208, "beacon").click();
+    const view = step(page).getByRole("button", { name: "View #208 in beacon" });
+    await expect(view).toContainText("Goes to beacon");
+    // beacon stops, its worktree runs: the open choice says so, and View
+    // goes there.
+    expect((await page.request.post(`${hub.origin}/api/hub/sessions/feat-search/start`)).ok()).toBe(true);
+    expect((await page.request.post(`${hub.origin}/api/hub/sessions/beacon/stop`)).ok()).toBe(true);
+    await expect(view).toContainText("Goes to feat/search");
+    // None runs: View gives way to the lists, where the group offers Start.
+    expect((await page.request.post(`${hub.origin}/api/hub/sessions/feat-search/stop`)).ok()).toBe(true);
+    await expect(view).toContainText("Goes to beacon");
+    await view.click();
+    await expect(step(page)).toBeHidden();
+    await expect(block(page, "beacon")).toContainText("No checkout of beacon is running.");
+    expect(new URL(page.url()).pathname).toMatch(/^\/s\/atlas\//);
+    // Running again through the worktree: View lands there.
+    expect((await page.request.post(`${hub.origin}/api/hub/sessions/feat-search/start`)).ok()).toBe(true);
+    await expect(prRow(page, 208, "beacon")).toBeVisible();
+    await prRow(page, 208, "beacon").click();
+    await expect(view).toContainText("Goes to feat/search");
+    await view.click();
+    await expect.poll(() => new URL(page.url()).pathname).toBe("/s/feat-search/");
+    expect(new URL(page.url()).searchParams.get("pr")).toBe("208");
+  });
+
   test("a repository with no running checkout says so and offers Start; once it runs, its pull requests are listed", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);

@@ -159,6 +159,9 @@ export type SwitcherHub = {
   worktreeSource(repositoryKey?: string): { api: string; sourceId: string } | null;
   // The current repository's group key (its main checkout's id), or null.
   currentRepositoryKey(): string | null;
+  // A repository group's pull request facts (`key`: its main checkout's id)
+  // from the Hub's latest list, or null when it lists no such group.
+  pullRequestRepository(key: string): RepositoryPullRequests | null;
   // Starts a workspace for its repository's pull requests; the page stays.
   startForPullRequests(workspaceId: string): void;
   // Opens a pull request in another workspace (its `?pr=<n>` page).
@@ -1078,10 +1081,16 @@ function ownListInGroup(): boolean {
   return pullRequestsInGroups() && hub?.currentRepositoryKey() != null;
 }
 
-// Another repository group's facts, as last drawn; null for the session's own
-// (`key` null) or a group no longer shown.
+// Another repository group's facts, from the Hub's latest list (a choice
+// step stays on screen while checkouts start and stop, and its View and
+// Check out act on the facts as they are now); null for the session's own
+// (`key` null) or a group no longer listed.
 function otherRepository(key: string | null): RepositoryPullRequests | null {
-  return key === null ? null : state.repositories.get(key) ?? null;
+  if (key === null || !hub) return null;
+  const now = hub.pullRequestRepository(key);
+  if (now) state.repositories.set(key, now);
+  else state.repositories.delete(key);
+  return now;
 }
 
 function listFor(key: string | null): PullRequestList | null {
@@ -1922,9 +1931,17 @@ function viewHere(number: number): void {
 // Another repository's pull request is viewed in that repository's running
 // checkout (its main checkout while it runs): this page goes there, to its
 // `?pr=<n>`.
+// With none running any more, the choice gives way to the lists, where the
+// group says so and offers Start.
 function viewIn(key: string, number: number): void {
   const source = otherRepository(key)?.source;
-  if (!source) return;
+  if (!source) {
+    state.step = null;
+    renderPanel();
+    const panel = $<HTMLElement>("#hub-menu");
+    if (panel) focusDialogStart(panel);
+    return;
+  }
   closeSwitcher({ restoreFocus: false });
   hub?.openPullRequestIn(source.id, number);
 }

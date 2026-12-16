@@ -48,6 +48,7 @@ import {
   chipBranchLabel,
   currentSessionRunning,
   foldNewerActivity,
+  repositoryPullRequests,
   repositoryTitle,
   switcherBadge,
   workspaceName,
@@ -380,6 +381,11 @@ export function initHubNav(): void {
       const current = latest.find(entry => entry.id === currentId);
       return current ? checkoutRepositoryKey(latest, current) : null;
     },
+    // A repository group's pull request facts as the Hub's list says them
+    // now (its source, its Start), or null when no such group is listed.
+    pullRequestRepository: key => latest.some(entry => entry.id === key || entry.parentId === key)
+      ? repositoryPullRequests(latest, activity, key, currentId, id => rowStart.get(id) ?? null)
+      : null,
     // A repository group's Start, which lists its pull requests: the session
     // starts and the page stays; the Hub's report that it runs re-renders
     // the group, which then reads the list.
