@@ -865,6 +865,88 @@ test.describe("unfolded iPhone Duo in portrait", () => {
     await expect(page.locator("#touch-tab-chat")).not.toHaveAttribute("data-badge", "");
   });
 
+  test("typing in the outline's filter keeps Preview and the outline when the panes would be under 300 px", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-chat").click();
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    await page.locator("#outline-toggle").click();
+    const filter = page.locator(".uatu-outline-filter");
+    await filter.click();
+    await expect(filter).toBeFocused();
+    // 600 px of visible height is under two panes of 300. The field is Preview's, so Preview stays.
+    await keyboard(page, 600);
+    await expect(page.locator("html")).toHaveAttribute("data-split-primary", "hidden");
+    await expect(page.locator(".preview-shell")).toBeVisible();
+    await expect(page.locator(".uatu-outline")).toBeVisible();
+    await expect(filter).toBeFocused();
+    await expect(filter).toBeInViewport({ ratio: 1 });
+    expect((await box(page, ".uatu-outline-filter")).bottom).toBeLessThanOrEqual(600.5);
+    await filter.fill("Section 4");
+    await expect(page.locator(".uatu-outline-link:visible", { hasText: "Section 41" })).toBeVisible();
+    expect((await box(page, ".uatu-outline")).bottom).toBeLessThanOrEqual(600.5);
+    await keyboard(page, null);
+    await expect(page.locator("html")).not.toHaveAttribute("data-split-primary", /.*/);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    await expect(page.locator("#chat-surface")).toBeVisible();
+  });
+
+  test("the divider follows a drag while the keyboard has moved the visible area down the page", async ({ page, request }) => {
+    await boot(page, request, display);
+    await page.locator("#touch-tab-chat").click();
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    await page.locator("#chat-input").click();
+    // 700 px visible, starting 200 px down the page: from 200 to 900. Each
+    // pane keeps 300 px, so the divider may sit between 524 and 600 on the page.
+    await keyboard(page, 700, 200);
+    await expect.poll(async () => (await box(page, ".preview-shell")).bottom).toBeCloseTo(600, 0);
+    const x = display.viewport.width / 2;
+    await page.mouse.move(x, 600);
+    await page.mouse.down();
+    await page.mouse.move(x, 580, { steps: 3 });
+    await page.mouse.move(x, 550, { steps: 3 });
+    // Under the finger while it is held.
+    await expect.poll(async () => (await box(page, ".preview-shell")).bottom).toBeCloseTo(550, 0);
+    expect((await box(page, "#chat-surface")).top).toBeCloseTo(550, 0);
+    await page.mouse.up();
+    // And where it was let go.
+    await expect.poll(async () => (await box(page, ".preview-shell")).bottom).toBeCloseTo(550, 0);
+    const divider = await box(page, ".split-divider");
+    expect((divider.top + divider.bottom) / 2).toBeCloseTo(550, 0);
+    await expect(page.locator("#chat-input")).toBeFocused();
+  });
+
+  test("a long draft scrolls in the input of a short Chat pane and leaves the transcript showing", async ({ page, request }) => {
+    await boot(page, request, display);
+    await page.locator("#touch-tab-chat").click();
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    // The divider as far down as it goes: Chat is 320 px tall.
+    await page.locator("#split-divider").focus();
+    await page.keyboard.press("End");
+    await expect.poll(async () => (await box(page, "#chat-surface")).height).toBeCloseTo(320, 0);
+    const input = page.locator("#chat-input");
+    await input.fill(Array.from({ length: 40 }, (_, line) => `Line ${line} of a draft far longer than the pane.`).join("\n"));
+    // The focused input hides the tab bar, and the pane runs down to where the bar was.
+    const pane = await box(page, "#chat-surface");
+    expect(pane.height).toBeLessThan(440);
+    // 40% of the pane, not of the window: the rest of the pane is the transcript's and the actions'.
+    await expect.poll(async () => (await box(page, "#chat-input")).height).toBeLessThanOrEqual(pane.height * 0.4 + 1);
+    expect(await input.evaluate((field: HTMLTextAreaElement) => field.scrollHeight > field.clientHeight)).toBe(true);
+    const typed = await box(page, "#chat-input");
+    expect(typed.top).toBeGreaterThanOrEqual(pane.top - 0.5);
+    expect((await box(page, "#chat-send")).bottom).toBeLessThanOrEqual(pane.bottom + 0.5);
+    const transcript = await box(page, ".chat-transcript-area");
+    expect(transcript.top).toBeGreaterThanOrEqual(pane.top - 0.5);
+    expect(transcript.height).toBeGreaterThan(40);
+    // Given the room back, the input grows into it.
+    await page.locator("#split-divider").focus();
+    await page.keyboard.press("Home");
+    await expect.poll(async () => (await box(page, "#chat-input")).height).toBeGreaterThan(typed.height + 40);
+  });
+
   test("a keyboard that moves the visible area down the page takes the stack with it", async ({ page, request }) => {
     await boot(page, request, display);
     await page.locator("#touch-tab-chat").click();

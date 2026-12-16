@@ -14,6 +14,18 @@ export function chatPaneWidth(root: HTMLElement, layoutWidth: number): number {
   return Number.isFinite(right) ? Math.max(0, layoutWidth - right) : layoutWidth;
 }
 
+/**
+ * How much of Chat's band Preview takes from the top in a stacked split
+ * (shell/split.ts writes where the lower pane starts). Chat's box is that
+ * much shorter than the band its controller measures, and so is the room a
+ * draft may grow into.
+ */
+export function chatPaneTopCut(root: HTMLElement, top: number): number {
+  if (root.getAttribute("data-split") !== "stacked") return 0;
+  const paneTop = Number.parseFloat(root.style.getPropertyValue("--split-primary-top"));
+  return Number.isFinite(paneTop) ? Math.max(0, paneTop - top) : 0;
+}
+
 export class ChatViewportController {
   private frame: number | null = null;
   private resyncFrame: number | null = null;
@@ -172,7 +184,10 @@ export class ChatViewportController {
       if (this.lastTop !== top) this.surface.style.setProperty("--chat-visual-top", `${top}px`);
       if (this.lastHeight !== surfaceHeight) this.surface.style.setProperty("--chat-visual-height", `${surfaceHeight}px`);
       if (this.lastCovered !== covered) this.surface.style.setProperty("--chat-keyboard-inset", `${covered}px`);
-      this.syncInput(metrics.height, surfaceHeight);
+      // Under Preview in a stack, the caps follow the pane: a long draft
+      // scrolls in the input and leaves the transcript its room.
+      const cut = chatPaneTopCut(root, top);
+      this.syncInput(Math.max(0, metrics.height - cut), Math.max(0, surfaceHeight - cut));
       this.lastVisibleHeight = metrics.height;
       this.lastTop = top;
       this.lastHeight = surfaceHeight;

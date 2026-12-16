@@ -150,7 +150,8 @@ function measure(): SplitInput & { windowHeight: number; visualTop: number } {
     choice: appState.touchSplitChoice,
     ratios,
     keyboardTop: keyboard ? screen.height : undefined,
-    typingIn: keyboard ? (field.closest(".preview-shell") ? "preview" : "primary") : undefined,
+    // The outline is Preview's too, though it hangs beside the pane in the document.
+    typingIn: keyboard ? (field.closest(".preview-shell, .uatu-outline") ? "preview" : "primary") : undefined,
     // A fold is reported where it is on the page, and the hinge does not
     // move when the keyboard pans the visible area.
     segments: segmentsFromVisibleTop(readSegments(), visualTop),
@@ -294,6 +295,8 @@ function syncControls(layout: SplitLayout, viewport: { width: number; height: nu
   }
 }
 
+/** How far down the page the visible area starts in the layout as last measured: 0 with no keyboard. */
+let writtenVisualTop = 0;
 let lastViewport: { width: number; height: number } | null = null;
 const sameViewport = (viewport: { width: number; height: number }) => lastViewport !== null && lastViewport.width === viewport.width && lastViewport.height === viewport.height;
 
@@ -301,6 +304,7 @@ const sameViewport = (viewport: { width: number; height: number }) => lastViewpo
 export function updateSplit(): void {
   if (announcing) return;
   const input = measure();
+  writtenVisualTop = input.visualTop;
   const layout = splitLayout(input);
   const { attributes, properties } = describe(layout, input.viewport, input.windowHeight, input.visualTop, input.keyboardTop !== undefined);
   // The screen's edges are in the key: a bar that became a rail, or a surface
@@ -350,8 +354,13 @@ export function updateSplit(): void {
 
 // --- The divider -------------------------------------------------------------
 
+/**
+ * Where the pointer is along the split axis, in the coordinates the layout
+ * runs in. With a keyboard up a stack is laid out from the visible area's
+ * top, which the platform may have moved down the page.
+ */
 function axisPosition(event: PointerEvent, arrangement: SplitArrangement): number {
-  return arrangement === "side" ? event.clientX : event.clientY;
+  return arrangement === "side" ? event.clientX : event.clientY - writtenVisualTop;
 }
 
 function commitDivider(position: number): void {

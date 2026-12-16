@@ -199,6 +199,8 @@ A third round was about the surface that waits under Preview's find, which is hi
 
 Writing the terminal test turned up one more. Escape leaves the Terminal tab in touch mode, which was right while the terminal was the only surface on screen. Beside Preview it took an Escape typed in Preview's find field and switched tabs with the find bar still open. An Escape from inside Preview's pane is now left to Preview.
 
+A fourth round found three places that still measured from the wrong box. The outline is Preview's, but it hangs beside the pane in the document, so a field in it, the heading filter, was taken for the active surface's: its keyboard hid Preview and the outline with it, the field included. The function is now told the outline's fields are Preview's, and the terminal's Escape leaves the outline alone as it leaves the pane. A drag of the stacked divider read the pointer on the page while the layout ran from the visible area's top, so under a keyboard that had moved that area the divider jumped by the pan. The pointer is now moved into the layout's coordinates. And Chat's controller capped a draft at 40% of the band it measures, which in a stack is the whole window: in a 320 px pane the input could grow taller than the pane. It now takes off what Preview has above the pane before it sets the caps.
+
 ### 5. Split on by default side by side, off by default stacked
 
 Side by side on the unfolded display gives two panes that are each wider than the folded phone's usable 382 px.

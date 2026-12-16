@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chatComposerHalfCap, chatInputMax, chatInputTwoLinesFit, chatPaneWidth, chatViewportMetrics, ChatViewportController } from "./viewport";
+import { chatComposerHalfCap, chatInputMax, chatInputTwoLinesFit, chatPaneTopCut, chatPaneWidth, chatViewportMetrics, ChatViewportController } from "./viewport";
 import { parseHTML } from "linkedom";
 
 const TOUCH_MARKUP = '<html data-ui-mode="touch" data-active-tab="chat"><body><section></section><form></form></body></html>';
@@ -70,6 +70,30 @@ describe("the width Chat is laid out in", () => {
     expect(chatPaneWidth(root("side", "634px"), 1268)).toBe(634);
     // Not written yet: the window's width.
     expect(chatPaneWidth(root("side", null), 1268)).toBe(1268);
+  });
+});
+
+describe("what Preview takes from Chat's band in a stacked split", () => {
+  const root = (split: string | null, primaryTop: string | null) => ({
+    getAttribute: (name: string) => name === "data-split" ? split : null,
+    style: { getPropertyValue: (name: string) => name === "--split-primary-top" ? primaryTop ?? "" : "" },
+  }) as unknown as HTMLElement;
+
+  test("nothing with no split, and nothing side by side", () => {
+    expect(chatPaneTopCut(root(null, null), 0)).toBe(0);
+    expect(chatPaneTopCut(root("off", null), 0)).toBe(0);
+    expect(chatPaneTopCut(root("side", "634px"), 0)).toBe(0);
+  });
+
+  test("everything above the lower pane's top", () => {
+    // Chat is the lower 320 px of a 1268 px window: the input's 40% cap is 128 px, not 507.
+    expect(chatPaneTopCut(root("stacked", "948px"), 0)).toBe(948);
+    expect(chatInputMax(1268 - chatPaneTopCut(root("stacked", "948px"), 0), 48)).toBe(128);
+    // A keyboard moved the band 200 px down the page: the pane's top is on the page too.
+    expect(chatPaneTopCut(root("stacked", "600px"), 200)).toBe(400);
+    // A top above the band takes nothing, and neither does one not written yet.
+    expect(chatPaneTopCut(root("stacked", "100px"), 200)).toBe(0);
+    expect(chatPaneTopCut(root("stacked", null), 0)).toBe(0);
   });
 });
 

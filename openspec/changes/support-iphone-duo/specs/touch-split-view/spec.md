@@ -91,6 +91,10 @@ The two panes SHALL be separated by a divider the user can drag with a finger an
 - **THEN** Preview widens and Files narrows, down to 320 px and no further
 - **AND** the ratio is restored after a reload
 
+#### Scenario: Dragging while the keyboard has moved the page
+- **WHEN** the keyboard has moved the visible area down the page in a stacked split and the user drags the divider
+- **THEN** the divider stays under the finger and is left where it was released
+
 #### Scenario: Snapping back to centre
 - **WHEN** the user releases the divider within 16 px of the centre
 - **THEN** the divider sits on the viewport's centre line
@@ -156,6 +160,14 @@ While the software keyboard is open, the surface holding focus SHALL keep its in
 #### Scenario: Searching in Files with no room for two panes
 - **WHEN** the project search field has focus in a stacked split and the keyboard leaves less than 300 px a pane
 - **THEN** Preview hides and Files keeps its field and its results inside the visible area
+
+#### Scenario: Filtering the outline in a stacked split
+- **WHEN** the outline's filter field has focus in a stacked split and the keyboard leaves less than 300 px a pane
+- **THEN** Preview and the outline take the visible area with the field showing
+
+#### Scenario: A long draft in a short Chat pane
+- **WHEN** Chat is the lower pane of a stacked split at 320 px tall and the draft has 40 lines
+- **THEN** the draft scrolls inside the input, and the transcript and the send button stay in the pane
 
 #### Scenario: A reply lands while Preview's find has the screen
 - **WHEN** Chat is hidden under Preview for its find field and the agent finishes a reply
