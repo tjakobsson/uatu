@@ -21,6 +21,7 @@
 import { MEDIA_LAYOUT_EVENT, mediaDockHeight } from "../media/layout";
 import { screenViewport, takesText } from "../shared/visual-viewport";
 import { previewScrollRoot, scrollportRect } from "./preview-scroll-root";
+import { getSelectionGeneration } from "./selection";
 import {
   ratioForDivider,
   segmentsFromVisibleTop,
@@ -214,7 +215,7 @@ type ReadingPosition = { block: Element; offset: number };
 let reading: ReadingPosition | null = null;
 // A taller Preview can clamp scrollTop before the keyboard closes. Keep
 // the original offset only while the reader stays at that clamped end.
-let clippedReading: { root: HTMLElement; top: number } | null = null;
+let clippedReading: { root: HTMLElement; top: number; generation: number } | null = null;
 let readingTimer: ReturnType<typeof setTimeout> | null = null;
 /** When the position was last noted during a scroll that has not come to rest. */
 let readingNotedAt = 0;
@@ -437,11 +438,12 @@ export function updateSplit(): void {
   const moves = root.getAttribute("data-split") !== layout.arrangement;
   if (layout.primaryHidden && !root.hasAttribute("data-split-primary")) {
     const pane = previewScrollRoot();
-    clippedReading = { root: pane, top: pane.scrollTop };
+    clippedReading = { root: pane, top: pane.scrollTop, generation: getSelectionGeneration() };
   } else if (!layout.primaryHidden && clippedReading) {
-    // Find or the reader may have scrolled elsewhere while typing.
-    const pane = clippedReading.root;
-    if (moves || pane.scrollTop + pane.clientHeight < pane.scrollHeight - 1) clippedReading = null;
+    // Follow can replace the document without replacing the scroll pane.
+    // Find or the reader may also have scrolled elsewhere while typing.
+    const { root: pane, generation } = clippedReading;
+    if (moves || generation !== getSelectionGeneration() || pane.scrollTop + pane.clientHeight < pane.scrollHeight - 1) clippedReading = null;
   }
   // A scroll the reader has only just made may not be noted yet. It can
   // still be read unless the window itself changed size under the pane, and

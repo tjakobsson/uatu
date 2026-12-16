@@ -2,11 +2,15 @@ import { describe, expect, test } from "bun:test";
 
 import { keepTextControlsZoomFree } from "./zoom-free-text";
 
-function page(layoutWidth: number, reading: { scale: number; width: number } | null) {
+function page(layoutWidth: number, reading: { scale: number; width: number } | null, widths?: { inner: number; css: number }) {
   const properties = new Map<string, string>();
   let writes = 0;
   const viewport = reading ? Object.assign(new EventTarget(), reading) : null;
-  const win = Object.assign(new EventTarget(), { visualViewport: viewport });
+  const win = Object.assign(new EventTarget(), {
+    visualViewport: viewport,
+    innerWidth: widths?.inner,
+    matchMedia: (query: string) => ({ matches: (widths?.css ?? layoutWidth) >= Number(query.match(/\d+/)?.[0]) }),
+  });
   const doc = { documentElement: {
     clientWidth: layoutWidth,
     style: {
@@ -30,6 +34,12 @@ describe("the text size that does not zoom on focus", () => {
   test("a page that rests at scale 1 keeps the stylesheet's 16px", () => {
     expect(page(466, { scale: 1, width: 466 }).size()).toBeUndefined();
     expect(page(1194, null).size()).toBeUndefined();
+  });
+
+  test("a scrollbar and overflow give different resting scales at the same visible width", () => {
+    const reading = { scale: 1, width: 390 };
+    expect(page(390, { ...reading }, { inner: 404, css: 404 }).restScale()).toBeUndefined();
+    expect(page(390, { ...reading }, { inner: 404, css: 390 }).restScale()).toBe("0.965");
   });
 
   test("a page that rests at 0.75 needs 16 points on the glass: 21.34px", () => {

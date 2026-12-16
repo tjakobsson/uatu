@@ -524,8 +524,12 @@ describe("a page that rests below scale 1", () => {
 
   test("a classic scrollbar takes width without magnifying the page", () => {
     const win = read([400, 800], { width: 385, height: 800, offsetTop: 0, scale: 1 }, { clientWidth: 385, clientHeight: 800 });
-    expect(pageMagnification(win)).toBe(1);
-    expect(screenViewport(win).zoomed).toBe(false);
+    const desktop = { ...win, matchMedia: (query: string) => ({ matches: query === "(min-width: 386px)" }) };
+    expect(pageMagnification(desktop)).toBe(1);
+    expect(screenViewport(desktop).zoomed).toBe(false);
+    desktop.visualViewport.width /= 2;
+    desktop.visualViewport.scale = 2;
+    expect(pageMagnification(desktop)).toBe(2);
   });
 
   test("a phone page whose content overflows rests with the whole content width visible", () => {
@@ -534,6 +538,10 @@ describe("a page that rests below scale 1", () => {
     const win = read([404, 873], { width: 404, height: 873, offsetTop: 0, scale: 0.965 }, narrow);
     expect(pageMagnification(win)).toBe(1);
     expect(screenViewport(win)).toMatchObject({ height: 873, layoutHeight: 873, occludedBottom: 0, keyboard: 0, restLayoutHeight: 873, zoomed: false });
+    // At scale 1 the visual width exactly matches the root, but the CSS
+    // viewport is still only 390px wide. The extra 14px are content.
+    const atOne = read([404, 873], { width: 390, height: 844, offsetTop: 0, scale: 1 }, narrow);
+    expect(pageMagnification({ ...atOne, matchMedia: () => ({ matches: false }) })).toBeCloseTo(404 / 390);
     // Pinched to twice that, the window keeps its size and the rectangle halves.
     const pinched = read([404, 873], { width: 202, height: 436.5, offsetTop: 200, scale: 1.93 }, narrow);
     expect(screenViewport(pinched)).toMatchObject({ top: 0, height: 873, occludedBottom: 0, keyboard: 0, zoomed: true });

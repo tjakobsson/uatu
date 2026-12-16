@@ -215,10 +215,10 @@ export function pageMagnification(win: ViewportWindow = window): number {
   const viewport = win.visualViewport;
   if (!viewport) return 1;
   const clientWidth = win.document?.documentElement?.clientWidth || 0;
-  // A classic scrollbar is in innerWidth but outside both content boxes.
-  // Don't discard innerWidth on phones that scale down overflowing content.
-  if (viewport.scale === 1 && viewport.width && clientWidth > 0 && Math.abs(viewport.width - clientWidth) < 1) return 1;
-  const restWidth = Math.max(win.innerWidth || 0, clientWidth);
+  // CSS viewport width includes a classic scrollbar but excludes overflowing
+  // content. Either can make innerWidth wider than the root, even at scale 1.
+  const gutter = clientWidth > 0 && win.innerWidth > clientWidth && win.matchMedia?.(`(min-width: ${clientWidth + 1}px)`).matches;
+  const restWidth = gutter ? clientWidth : Math.max(win.innerWidth || 0, clientWidth);
   if (viewport.width && viewport.width > 0 && restWidth > 0) return restWidth / viewport.width;
   return viewport.scale ?? 1;
 }

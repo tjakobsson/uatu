@@ -18,7 +18,7 @@
 // `:root` definition of `--device-safe-*` in styles.css divides by it.
 
 type ZoomFreeViewport = Pick<VisualViewport, "scale" | "width"> & Pick<EventTarget, "addEventListener">;
-type ZoomFreeWindow = Pick<EventTarget, "addEventListener"> & { innerWidth?: number; visualViewport?: ZoomFreeViewport | null };
+type ZoomFreeWindow = Pick<EventTarget, "addEventListener"> & { innerWidth?: number; visualViewport?: ZoomFreeViewport | null; matchMedia?: Window["matchMedia"] };
 type ZoomFreeDocument = { documentElement: { clientWidth: number; style: Pick<CSSStyleDeclaration, "setProperty" | "removeProperty"> } };
 
 /**
@@ -37,7 +37,9 @@ export function keepTextControlsZoomFree(doc: ZoomFreeDocument, win: ZoomFreeWin
     const visible = viewport?.width ?? 0;
     // The width the page shows at rest (see pageMagnification in
     // visual-viewport.ts): the root's box on WebKit, the window on Chromium.
-    const layout = Math.max(root.clientWidth || 0, win.innerWidth || 0);
+    const clientWidth = root.clientWidth || 0;
+    const gutter = clientWidth > 0 && (win.innerWidth || 0) > clientWidth && win.matchMedia?.(`(min-width: ${clientWidth + 1}px)`).matches;
+    const layout = gutter ? clientWidth : Math.max(clientWidth, win.innerWidth || 0);
     if (viewport && visible > 0 && layout > 0 && viewport.scale > 0) {
       // The page is at rest when that whole width is visible, and the
       // scale it reports then is its resting scale. Mid-zoom the reported

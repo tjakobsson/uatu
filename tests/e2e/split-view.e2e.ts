@@ -1455,6 +1455,30 @@ test.describe("unfolded iPhone Duo in portrait", () => {
     await expect.poll(() => pane.evaluate(shell => shell.scrollTop)).toBeCloseTo(end, 0);
   });
 
+  test("Follow replaces the document while Find hides Chat without inheriting the old scroll offset", async ({ page, request }) => {
+    await boot(page, request, display);
+    await page.locator("#touch-tab-chat").click();
+    await page.locator("#split-toggle").click();
+    await fs.writeFile(workspacePath("long.md"), `${LONG}\nSaved again.\n`);
+    await expect(page.locator("#preview-title")).toHaveText("Long");
+    await page.locator("#split-divider").focus();
+    await page.keyboard.press("Home");
+    const pane = page.locator(".preview-shell");
+    await pane.click({ position: { x: 40, y: 200 } });
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(page.locator("#find-query")).toBeFocused();
+    await pane.evaluate(shell => { shell.scrollTop = shell.scrollHeight; });
+    await keyboard(page, 560);
+    await expect(page.locator("html")).toHaveAttribute("data-split-primary", "hidden");
+    await fs.writeFile(workspacePath("next.md"), `# Next\n\n${"New paragraph.\n\n".repeat(4)}`);
+    await expect(page.locator("#preview-title")).toHaveText("Next");
+    await expect(page.locator("html")).toHaveAttribute("data-split-primary", "hidden");
+    await expect.poll(() => pane.evaluate(shell => shell.scrollHeight - shell.clientHeight)).toBe(0);
+    await keyboard(page, null);
+    await expect.poll(() => pane.evaluate(shell => shell.scrollHeight - shell.clientHeight)).toBeGreaterThan(0);
+    expect(await pane.evaluate(shell => shell.scrollTop)).toBe(0);
+  });
+
   test("Project Search invoked from Chat while Preview's find has the screen switches to Files and takes the typing", async ({ page, request }) => {
     await boot(page, request, display);
     await openLong(page);
