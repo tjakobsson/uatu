@@ -35,7 +35,6 @@ import { applyWatchContext } from "../shared/watch-context";
 import { clearDocumentSelection, resumeDocumentSelection, setPreviewMode, setSelectedId, setPendingDocumentPath } from "./selection";
 import { readSelectionCleared } from "./selection-storage";
 import { pullRequestStore } from "../github/pull-request-store";
-import { revealPreviewSurface } from "./tab-bar";
 import { setShowIgnored } from "./ignored-visibility";
 import { resolveIgnoredVisibility } from "./ignored-default";
 import {
@@ -43,6 +42,7 @@ import {
   commitPreviewParamsFromUrl,
   pullRequestPreviewParamsFromUrl,
   renderSurfacePreview,
+  revealArrivedFile,
 } from "./url";
 
 export async function loadInitialState(onWorkspaceReady?: () => void) {
@@ -124,10 +124,7 @@ export async function loadInitialState(onWorkspaceReady?: () => void) {
     setPreviewMode({ kind: "pull-request", repositoryId: initialPullRequestPreview.repositoryId, number: initialPullRequestPreview.number });
     pullRequestStore.chooseRepository(initialPullRequestPreview.repositoryId);
     pullRequestStore.select(initialPullRequestPreview.number);
-    // A link naming one of its files opens on that file: on touch the
-    // Preview tab comes forward. A reload keeps the tab the reader was on.
-    const navigation = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
-    if (initialPullRequestPreview.path && navigation?.type !== "reload") revealPreviewSurface();
+    revealArrivedFile(initialPullRequestPreview);
   } else if (awaitedPullRequest !== null) {
     setFollowEnabled(false);
     setSelectedId(null);

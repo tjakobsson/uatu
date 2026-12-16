@@ -16,6 +16,7 @@ import { pullRequestPreviewParams, pullRequestRepository, pullRequestStore, type
 
 import { setPreviewMode, setSelectedId } from "./selection";
 import { setFollowEnabled } from "./follow";
+import { revealPreviewSurface } from "./tab-bar";
 
 export type CommitPreviewParams = { repositoryId: string; sha: string };
 export type CommitPreviewResolution =
@@ -144,12 +145,21 @@ export function resolvePendingPullRequestPreview(): boolean {
   if (params) {
     pendingPullRequest = null;
     activatePullRequestPreview(params, { pushHistory: false });
+    revealArrivedFile(params);
     return true;
   }
   if (appState.repositoryFreshness.status === "pending") return false;
   pendingPullRequest = null;
   pending.unavailable();
   return true;
+}
+
+// A link naming one of a pull request's files opens on that file: on touch
+// the Preview tab comes forward, whether the link opened at once or waited
+// for Git data. A reload keeps the tab the reader was on.
+export function revealArrivedFile(params: PullRequestPreviewParams): void {
+  const navigation = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+  if (params.path && navigation?.type !== "reload") revealPreviewSurface();
 }
 
 // Where the reader was when they started viewing another pull request: the

@@ -797,6 +797,28 @@ test.describe("touch", () => {
     await expect(page.locator('#preview [data-thread-id="thread-639-docs"]')).toBeVisible();
   });
 
+  test("a link to a file that waits for Git data still brings the Preview tab forward when it opens", async ({ page, request }) => {
+    await resetTouchGithub(page, request);
+    // The reader was on Files.
+    await page.locator("#touch-tab-files").click();
+    await expect(page.locator("#touch-tab-files")).toHaveAttribute("aria-selected", "true");
+    // The session has not collected Git data yet when the link arrives:
+    // the first state answer names no repository, the live stream's then
+    // does.
+    let held = false;
+    await page.route(/\/api\/state(\?|$)/, async route => {
+      if (held) return route.continue();
+      held = true;
+      const response = await route.fetch();
+      const body = await response.json() as Record<string, unknown>;
+      await route.fulfill({ response, json: { ...body, repositories: [], repositoryState: { status: "pending", generation: 0 } } });
+    });
+    await page.goto("/?pr=639&path=docs/terminal.md");
+    await expect(page.locator("#preview h1", { hasText: "Terminal" })).toBeVisible();
+    expect(held).toBe(true);
+    await expect(page.locator("#touch-tab-preview")).toHaveAttribute("aria-selected", "true");
+  });
+
   test("two marked Source lines side by side: each takes the taps within its own bounds", async ({ page, request }) => {
     await resetTouchGithub(page, request);
     // Line 3 holds #639's thread; a pending comment of the reviewer's
