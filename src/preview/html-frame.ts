@@ -1,7 +1,7 @@
 // The rendered-HTML frame's lifetime: its token URL, its frame bridge
 // connection, the scroll position kept across file-edit reloads, the
 // per-file "Allow external resources" / "Disable scripts" switches, the
-// blocked-resources notice and "Open in new tab".
+// blocked-resources notice, the linked-page notice and "Open in new tab".
 //
 // mount.ts decides *whether* to show a page (its load guards discard stale
 // reloads) and calls presentHtmlFrame; this module owns the one frame on
@@ -23,6 +23,11 @@
 // shown rendered. The page reloaded is the one in the frame, which a link
 // followed inside it may have changed from the opened file. A change to the
 // shown file itself reloads through mount.ts.
+//
+// While a followed link shows another page, the header says which ("Showing
+// <path> · Back"; Back opens the opened file again in the same modes), and
+// "Open in new tab" opens the page shown. A page reached by a link starts at
+// its top: only a load this module started restores the kept scroll.
 //
 // Every navigation of the frame, and every mint started for one, takes the
 // next navigation number; a mint navigates only while it is still the latest
@@ -62,6 +67,9 @@ type HtmlFrame = {
   // its bridge reported with its resources: a link followed inside the page
   // may have left the opened file. Null until the page reports one.
   pagePath: string | null;
+  // Whether the load in progress is one this module started (a reload or a
+  // switch), whose kept scroll is restored; a followed link's is not.
+  ownLoad: boolean;
   // Bumped by every navigation and every attempt to start one (a mint), so
   // only the latest attempt may navigate: an older mint, possibly in modes
   // the switches no longer show, yields.
@@ -81,6 +89,9 @@ const openTabButton = requireElement<HTMLButtonElement>("#html-open-tab");
 const modesChip = requireElement<HTMLElement>("#html-view-modes");
 const blockedNotice = requireElement<HTMLElement>("#html-blocked-notice");
 const blockedAllow = requireElement<HTMLButtonElement>("#html-blocked-allow");
+const linkedNotice = requireElement<HTMLElement>("#html-linked-notice");
+const linkedPath = requireElement<HTMLElement>("#html-linked-path");
+const linkedBack = requireElement<HTMLButtonElement>("#html-linked-back");
 
 let current: HtmlFrame | null = null;
 const consumedFrameUrls = new WeakSet<HtmlFramePayload>();
@@ -94,6 +105,30 @@ export function currentHtmlFrameBridge(): FrameBridgeConnection | null {
 // The rendered-HTML page on screen, for placing things over it.
 export function currentHtmlFrameElement(): HTMLIFrameElement | null {
   return current?.iframe.isConnected ? current.iframe : null;
+}
+
+// The page in the frame on screen, which a link followed inside it may have
+// changed from the opened file: its workspace path (in the opened file's
+// root) and its document id when the index knows it. Null when no rendered
+// HTML page is shown or it has not reported its path yet.
+export function currentHtmlFramePage(): { path: string; documentId: string | null } | null {
+  const frame = current;
+  if (!frame?.iframe.isConnected || frame.pagePath === null) return null;
+  return { path: frame.pagePath, documentId: linkedDocumentId(frame) };
+}
+
+// Whether the frame shows a page other than the opened file.
+function showsLinkedPage(frame: HtmlFrame): boolean {
+  return frame.pagePath !== null && frame.pagePath !== findDocumentById(frame.documentId)?.relativePath;
+}
+
+const pageListeners = new Set<() => void>();
+
+// Runs `listener` whenever the page in the frame may have changed (a link
+// followed, Back, another document, the frame ended).
+export function onHtmlFramePageChange(listener: () => void): () => void {
+  pageListeners.add(listener);
+  return () => pageListeners.delete(listener);
 }
 
 // What the page on screen reports, for the marking features (preview/marking).
@@ -176,13 +211,19 @@ async function mintForFrame(frame: HtmlFrame, documentId: string): Promise<{ fra
   return { frameUrl };
 }
 
-// The document of the page in the frame: the one a followed link reached,
-// found by its path in the opened file's root, or else the opened file.
-function pageDocumentId(frame: HtmlFrame): string {
-  if (frame.pagePath === null) return frame.documentId;
+// The document a followed link reached, found by its path in the opened
+// file's root, or null when the index does not know it.
+function linkedDocumentId(frame: HtmlFrame): string | null {
+  if (frame.pagePath === null) return null;
   const rootId = findDocumentById(frame.documentId)?.rootId;
   const root = appState.roots.find(candidate => candidate.id === rootId);
-  return root?.docs.find(candidate => candidate.relativePath === frame.pagePath)?.id ?? frame.documentId;
+  return root?.docs.find(candidate => candidate.relativePath === frame.pagePath)?.id ?? null;
+}
+
+// The document of the page in the frame: the one a followed link reached,
+// or else the opened file.
+function pageDocumentId(frame: HtmlFrame): string {
+  return linkedDocumentId(frame) ?? frame.documentId;
 }
 
 // Reloads the page on screen on a fresh token, scroll kept (onReady). The
@@ -213,6 +254,7 @@ onDocumentsChanged(() => {
 function navigate(frame: HtmlFrame, frameUrl: string): void {
   frame.navigations += 1;
   frame.pagePath = null;
+  frame.ownLoad = true;
   frame.blockedHosts.clear();
   // With srcdoc present the frame ignores src; set src first so removing
   // srcdoc loads the new page once.
@@ -239,6 +281,16 @@ function endFrame(): void {
   current?.bridge.dispose();
   current = null;
   syncControls();
+}
+
+// Tells the page listeners when the page in the frame changed since they
+// were last told.
+let notifiedPage = "";
+function notifyPageChange(): void {
+  const page = current ? `${current.documentId}\0${current.pagePath ?? ""}` : "";
+  if (page === notifiedPage) return;
+  notifiedPage = page;
+  for (const listener of pageListeners) listener();
 }
 
 // Shows `frameUrl` for `payload`. When the same document's page is already
@@ -271,12 +323,16 @@ export function presentHtmlFrame(payload: HtmlFramePayload, frameUrl: string): {
     resources: new Map(),
     ownRevision: ownRevisionOf(payload.id),
     pagePath: null,
+    ownLoad: false,
     navigations: 0,
     bridge: connectFrameBridge(iframe, {
       onReady: () => {
         if (current !== frame) return;
         frame.ownRevision = ownRevisionOf(frame.documentId);
-        if (frame.scrollY > 0) frame.bridge.restoreScroll(frame.scrollY);
+        // A page a followed link opened starts at its top.
+        if (!frame.ownLoad) frame.scrollY = 0;
+        else if (frame.scrollY > 0) frame.bridge.restoreScroll(frame.scrollY);
+        frame.ownLoad = false;
         notifyFrameListeners("onPageLoad");
       },
       onScroll: y => {
@@ -297,6 +353,7 @@ export function presentHtmlFrame(payload: HtmlFramePayload, frameUrl: string): {
       // replaces the list (a page reached by a link has its own).
       onResources: (paths, page) => {
         if (current !== frame) return;
+        const pageChanged = frame.pagePath !== page;
         frame.pagePath = page;
         const opened = findDocumentById(frame.documentId);
         const rootId = opened?.rootId;
@@ -304,6 +361,7 @@ export function presentHtmlFrame(payload: HtmlFramePayload, frameUrl: string): {
         // assets; the opened file's own edits reload through mount.ts.
         const watched = page !== null && page !== opened?.relativePath ? [...paths, page] : paths;
         frame.resources = new Map(watched.map(path => [path, frame.resources.get(path) ?? revisionOf(rootId, path)]));
+        if (pageChanged) syncControls();
       },
       onCspViolation: violation => {
         if (current !== frame) return;
@@ -345,6 +403,10 @@ function syncControls(): void {
   const blocked = frame ? [...frame.blockedHosts] : [];
   blockedNotice.hidden = blocked.length === 0;
   blockedNotice.title = blocked.length ? `Blocked: ${blocked.join(", ")}` : "";
+  const linked = frame && showsLinkedPage(frame) ? frame.pagePath : null;
+  linkedNotice.hidden = linked === null;
+  linkedPath.textContent = linked ?? "";
+  notifyPageChange();
 }
 
 // Flips one switch for the page on screen, stores it for this file on this
@@ -380,13 +442,22 @@ scriptsToggle.addEventListener("click", () => {
   if (current) void changePrefs({ scriptsOff: !current.prefs.scriptsOff });
 });
 blockedAllow.addEventListener("click", () => void changePrefs({ external: true }));
+// Back from a page a followed link opened: the opened file again, at its
+// top, in the modes the switches show.
+linkedBack.addEventListener("click", () => {
+  const frame = current;
+  if (!frame) return;
+  frame.scrollY = 0;
+  void reloadOpenedFile(frame);
+});
 
-// Opens the same sandboxed page in a new tab, on a fresh token in the file's
-// current modes, without an opener (the CSP sandbox keeps it opaque there).
+// Opens the page shown (the opened file, or the page a followed link
+// reached) in a new tab, on a fresh token in the file's current modes,
+// without an opener (the CSP sandbox keeps it opaque there).
 openTabButton.addEventListener("click", async () => {
   const frame = current;
   if (!frame) return;
-  const frameUrl = await mintFrameUrl(frame.documentId, frame.prefs);
+  const frameUrl = await mintFrameUrl(pageDocumentId(frame), frame.prefs);
   if (!frameUrl) return;
   window.open(new URL(frameUrl, window.location.href).href, "_blank", "noopener,noreferrer");
 });

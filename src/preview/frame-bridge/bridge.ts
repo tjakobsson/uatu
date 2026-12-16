@@ -84,6 +84,7 @@ const RESOURCES_DEBOUNCE_MS = 100;
 
   const COMMANDS: { [K in HostCommand["kind"]]: (command: Extract<HostCommand, { kind: K }>) => void } = {
     "get-selection": command => post({ kind: "selection", requestId: command.requestId, selection: withPagePath(readSelection(document.getSelection())) }),
+    "clear-selection": () => document.getSelection()?.removeAllRanges(),
     "restore-scroll": command => {
       applyRestore(command.y);
       if (document.readyState !== "complete") pendingRestore = command.y;

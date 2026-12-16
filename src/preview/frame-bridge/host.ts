@@ -83,6 +83,9 @@ export type FrameBridgeConnection = {
   // answer within the timeout.
   requestSelection(timeoutMs?: number): Promise<BridgeSelection | null>;
   restoreScroll(y: number): void;
+  // Clears the text selection of the page the channel is bound to; nothing
+  // between documents, whose next page has no selection to clear.
+  clearSelection(): void;
   // Turns the page's element picker on or off (off forgets its marks).
   setPicker(on: boolean): void;
   // Empties the picker's marked set, leaving it on.
@@ -258,6 +261,9 @@ export function connectFrameBridge(
         pending.set(requestId, { resolve, timer: setTimeout(() => settle(requestId, null), timeoutMs), load: null });
         send({ kind: "get-selection", requestId }, requestId);
       });
+    },
+    clearSelection() {
+      if (bound !== null) post({ kind: "clear-selection" }, bound);
     },
     restoreScroll(y) {
       send({ kind: "restore-scroll", y: Math.min(BRIDGE_LIMITS.scrollY, Math.max(0, Math.round(y) || 0)) });

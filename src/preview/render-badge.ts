@@ -12,11 +12,14 @@
 import { onRenderPageViewChange, renderPageView, watchRenderPage } from "../chat/render-indicator";
 import { appState } from "../shell/state";
 import { findDocumentById } from "../shell/storage";
+import { currentHtmlFramePage, onHtmlFramePageChange } from "./html-frame";
 
-// The workspace path of the document the preview shows, or null.
+// The workspace path of the document the preview shows, or null: for
+// rendered HTML, the page in the frame, which a followed link may have
+// changed from the selected file.
 function previewedPath(): string | null {
   if (appState.previewMode.kind !== "document" || !appState.selectedId) return null;
-  return findDocumentById(appState.selectedId)?.relativePath ?? null;
+  return currentHtmlFramePage()?.path ?? findDocumentById(appState.selectedId)?.relativePath ?? null;
 }
 
 export function initPreviewRenderBadge(): void {
@@ -38,5 +41,6 @@ export function initPreviewRenderBadge(): void {
   // header's path line when the preview changes what it shows, so the badge
   // follows the line rather than each presenter.
   new MutationObserver(paint).observe(previewPath, { childList: true, characterData: true, subtree: true });
+  onHtmlFramePageChange(paint);
   paint();
 }

@@ -21,7 +21,7 @@ import { revealCaret, revealsAfterRefit } from "./caret";
 import { notificationAwaiting, notificationConversation } from "./notification-navigation";
 import { setActiveTab } from "../shell/tab-bar";
 import { expandChatPanel, isChatPanelOpen } from "./surface";
-import { createChatDraftSink, registerChatDraftSink } from "./draft-insert";
+import { createChatDraftSink, registerChatDraftSink, type ChatDraftWait } from "./draft-insert";
 import { attachmentCountLabel, openQuoteDialog, QUOTE_CHIP_SELECTOR, quoteChipLabel, quoteChipMarkup, readQuoteChip } from "./quote-chip";
 import { personalTopic } from "../shell/personal-live";
 import { CHAT_SURFACE_ACTIVE_EVENT, chatSurfaceInView } from "./surface-visibility";
@@ -3567,79 +3567,154 @@ export function initChat(api = new ChatApiClient()): void {
   // creation).
   // `anchor` places the menu at a rectangle outside the chat (the preview's
   // "Add to chat"); without one it sits under the New button.
-  const chooseAgentForCreation = (anchorRect?: DOMRect): Promise<string | undefined | null> => {
-    if (agentStatuses.length <= 1) return Promise.resolve(agentStatuses[0]?.agent.id);
-    return new Promise(resolve => {
-      document.querySelector("#chat-agent-menu")?.remove();
-      const menu = document.createElement("div");
-      menu.id = "chat-agent-menu";
-      menu.className = "chat-agent-menu";
-      menu.setAttribute("role", "menu");
-      const defaultId = agentStatusFor(presentation.lastAgentId)?.agent.id ?? agentStatuses[0]!.agent.id;
-      const finish = (value: string | null) => {
-        menu.remove();
-        document.removeEventListener("pointerdown", onOutside, true);
-        document.removeEventListener("keydown", onKey, true);
-        resolve(value);
-      };
-      const onOutside = (event: Event) => {
-        if (!menu.contains(event.target as Node)) finish(null);
-      };
-      const onKey = (event: KeyboardEvent) => {
-        if (event.key === "Escape") finish(null);
-      };
-      for (const status of agentStatuses) {
-        const unavailable = status.availability.state === "unavailable";
-        const item = document.createElement("button");
-        item.type = "button";
-        item.className = "chat-agent-menu__item";
-        item.setAttribute("role", "menuitem");
-        item.dataset.agentId = status.agent.id;
-        if (status.agent.id === defaultId) item.classList.add("is-default");
-        if (unavailable) item.classList.add("is-unavailable");
-        const name = document.createElement("span");
-        name.textContent = status.agent.name;
-        item.append(name);
+  //
+  // The preview can ask before the chat has loaded its agents: the menu then
+  // opens at once with a loading row (agentMenuWait) and fills in place once
+  // they are known. While it loads only its Cancel or Escape ends it, so a
+  // press elsewhere cannot silently drop the waiting add.
+  type AgentMenu = {
+    element: HTMLElement;
+    // Ends the menu: removes it and settles whoever waits on it with `value`.
+    end(value: string | null): void;
+    // Removes the menu without settling anyone.
+    close(): void;
+    // Who waits on the menu's outcome (replaced when it fills).
+    onEnd: (value: string | null) => void;
+    loading: boolean;
+  };
+  let openAgentMenu: AgentMenu | null = null;
+
+  const mountAgentMenu = (anchorRect: DOMRect | undefined): AgentMenu => {
+    // One menu at a time; a newer one dismisses the older (whose add then
+    // adds nothing) rather than leaving it waiting forever.
+    openAgentMenu?.end(null);
+    document.querySelector("#chat-agent-menu")?.remove();
+    const element = document.createElement("div");
+    element.id = "chat-agent-menu";
+    element.className = "chat-agent-menu";
+    let ended = false;
+    const finish = (value: string | null, settle: boolean) => {
+      if (ended) return;
+      ended = true;
+      element.remove();
+      document.removeEventListener("pointerdown", onOutside, true);
+      document.removeEventListener("keydown", onKey, true);
+      if (openAgentMenu === menu) openAgentMenu = null;
+      if (settle) menu.onEnd(value);
+    };
+    const onOutside = (event: Event) => {
+      if (!menu.loading && !element.contains(event.target as Node)) finish(null, true);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") finish(null, true);
+    };
+    const menu: AgentMenu = {
+      element,
+      end: value => finish(value, true),
+      close: () => finish(null, false),
+      onEnd: () => {},
+      loading: false,
+    };
+    // Fixed positioning against the button: the header row is not a
+    // positioning context, and the menu must not disturb its layout.
+    const anchor = anchorRect ?? newButton.getBoundingClientRect();
+    element.style.position = "fixed";
+    element.style.top = `${Math.round(anchor.bottom + 4)}px`;
+    if (anchorRect) {
+      // Outside the chat, which may be collapsed or behind another tab,
+      // and above the preview's marking layers (the review panel).
+      element.dataset.anchor = "preview";
+      element.style.left = `${Math.round(Math.max(8, Math.min(anchor.left, window.innerWidth - 240)))}px`;
+      document.body.append(element);
+    } else {
+      element.style.right = `${Math.round(Math.max(8, window.innerWidth - anchor.right))}px`;
+      newButton.insertAdjacentElement("afterend", element);
+    }
+    document.addEventListener("pointerdown", onOutside, true);
+    document.addEventListener("keydown", onKey, true);
+    openAgentMenu = menu;
+    return menu;
+  };
+
+  // The menu with its loading row, for an add that waits for the chat.
+  const agentMenuWait = (anchorRect: DOMRect | undefined): ChatDraftWait & { menu: AgentMenu } => {
+    const menu = mountAgentMenu(anchorRect);
+    menu.loading = true;
+    menu.element.setAttribute("aria-busy", "true");
+    menu.element.setAttribute("aria-label", "Choose an agent");
+    const row = document.createElement("div");
+    row.className = "chat-agent-menu__loading";
+    row.setAttribute("role", "status");
+    const spinner = document.createElement("span");
+    spinner.className = "chat-agent-menu__spinner";
+    spinner.setAttribute("aria-hidden", "true");
+    const label = document.createElement("span");
+    label.textContent = "Loading chat…";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "chat-agent-menu__cancel";
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", () => menu.end(null));
+    row.append(spinner, label, cancel);
+    menu.element.append(row);
+    const cancelled = new Promise<void>(resolve => { menu.onEnd = () => resolve(); });
+    return { menu, cancelled, close: () => menu.close() };
+  };
+
+  // Fills `menu` with the offered agents; resolves with the one chosen, or
+  // null when dismissed.
+  const fillAgentMenu = (menu: AgentMenu): Promise<string | null> => new Promise(resolve => {
+    menu.onEnd = resolve;
+    menu.loading = false;
+    menu.element.replaceChildren();
+    menu.element.removeAttribute("aria-busy");
+    menu.element.removeAttribute("aria-label");
+    menu.element.setAttribute("role", "menu");
+    const defaultId = agentStatusFor(presentation.lastAgentId)?.agent.id ?? agentStatuses[0]!.agent.id;
+    for (const status of agentStatuses) {
+      const unavailable = status.availability.state === "unavailable";
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "chat-agent-menu__item";
+      item.setAttribute("role", "menuitem");
+      item.dataset.agentId = status.agent.id;
+      if (status.agent.id === defaultId) item.classList.add("is-default");
+      if (unavailable) item.classList.add("is-unavailable");
+      const name = document.createElement("span");
+      name.textContent = status.agent.name;
+      item.append(name);
+      if (unavailable) {
+        const note = document.createElement("span");
+        note.className = "chat-agent-menu__note";
+        note.textContent = status.availability.state === "unavailable" ? status.availability.message : "";
+        item.append(note);
+        item.setAttribute("aria-disabled", "true");
+      }
+      item.addEventListener("click", () => {
         if (unavailable) {
-          const note = document.createElement("span");
-          note.className = "chat-agent-menu__note";
-          note.textContent = status.availability.state === "unavailable" ? status.availability.message : "";
-          item.append(note);
-          item.setAttribute("aria-disabled", "true");
+          // The menu entry may be the only access to an agent with no
+          // conversations; choosing it presents the diagnosis and Retry
+          // (spec: an unavailable agent is explained at creation, and
+          // every failed agent is repairable from the page). The menu
+          // stays open — the healthy agent remains one click away.
+          if (status.availability.state === "unavailable") showUnavailable(status.agent.id, status.availability, { takeover: false });
+          return;
         }
-        item.addEventListener("click", () => {
-          if (unavailable) {
-            // The menu entry may be the only access to an agent with no
-            // conversations; choosing it presents the diagnosis and Retry
-            // (spec: an unavailable agent is explained at creation, and
-            // every failed agent is repairable from the page). The menu
-            // stays open — the healthy agent remains one click away.
-            if (status.availability.state === "unavailable") showUnavailable(status.agent.id, status.availability, { takeover: false });
-            return;
-          }
-          finish(status.agent.id);
-        });
-        menu.append(item);
-      }
-      // Fixed positioning against the button: the header row is not a
-      // positioning context, and the menu must not disturb its layout.
-      const anchor = anchorRect ?? newButton.getBoundingClientRect();
-      menu.style.position = "fixed";
-      menu.style.top = `${Math.round(anchor.bottom + 4)}px`;
-      if (anchorRect) {
-        // Outside the chat, which may be collapsed or behind another tab,
-        // and above the preview's marking layers (the review panel).
-        menu.dataset.anchor = "preview";
-        menu.style.left = `${Math.round(Math.max(8, Math.min(anchor.left, window.innerWidth - 240)))}px`;
-        document.body.append(menu);
-      } else {
-        menu.style.right = `${Math.round(Math.max(8, window.innerWidth - anchor.right))}px`;
-        newButton.insertAdjacentElement("afterend", menu);
-      }
-      menu.querySelector<HTMLButtonElement>(".chat-agent-menu__item.is-default")?.focus();
-      document.addEventListener("pointerdown", onOutside, true);
-      document.addEventListener("keydown", onKey, true);
-    });
+        menu.end(status.agent.id);
+      });
+      menu.element.append(item);
+    }
+    menu.element.querySelector<HTMLButtonElement>(".chat-agent-menu__item.is-default")?.focus();
+  });
+
+  // `waiting`: the menu an add opened while the chat loaded, which this
+  // fills (or closes, when there is no choice to offer).
+  const chooseAgentForCreation = (anchorRect?: DOMRect, waiting?: AgentMenu | null): Promise<string | undefined | null> => {
+    if (agentStatuses.length <= 1) {
+      waiting?.close();
+      return Promise.resolve(agentStatuses[0]?.agent.id);
+    }
+    return fillAgentMenu(waiting ?? mountAgentMenu(anchorRect));
   };
 
   // Creates a conversation with the chosen agent (undefined: the only one)
@@ -3686,11 +3761,18 @@ export function initChat(api = new ChatApiClient()): void {
   // conversation's draft, or, with none selected, to a new conversation's
   // after the agent menu. Focus stays where it is, so the preview stays where
   // the user is working.
+  const draftWaits = new WeakMap<ChatDraftWait, AgentMenu>();
   registerChatDraftSink(createChatDraftSink({
+    isReady: () => bootstrapped,
     ready: () => bootstrap(),
+    wait: options => {
+      const wait = agentMenuWait(options.anchor);
+      draftWaits.set(wait, wait.menu);
+      return wait;
+    },
     selected: () => activeConversationId(),
-    create: async options => {
-      const chosenAgent = await chooseAgentForCreation(options.anchor);
+    create: async (options, wait) => {
+      const chosenAgent = await chooseAgentForCreation(options.anchor, wait ? draftWaits.get(wait) : null);
       return chosenAgent === null ? null : createConversationWith(chosenAgent, false);
     },
     attach: (id, quotes) => composer.attachQuotes(id, quotes),

@@ -175,7 +175,10 @@ page has an opaque origin wherever it is opened. Uatu never adds
   and served from the token route. It talks to the parent only through
   `postMessage`, and the parent accepts messages only from its own frame's
   `contentWindow`. It handles:
-  - selection reporting;
+  - selection reporting, and `clear-selection`, which empties the page's
+    selection once its quote is taken (like every command, bound to the
+    load id; the host sends it only to the bound load and never queues it
+    for the next document, which has no selection to clear);
   - the element picker (highlight overlay, element path, line lookup through
     the nearest `[data-uatu-lines]`), with presses and clicks captured so
     page handlers do not run. Its marked set lives in the frame; every change
@@ -184,6 +187,15 @@ page has an opaque origin wherever it is opened. Uatu never adds
   - scroll capture and restore across reloads;
   - external-resource block reports from `securitypolicyviolation` events;
   - render commands (D7).
+- **Followed links.** A link followed inside the frame navigates it to
+  another page in the root; the bridge reports that page's path with its
+  resources. The host (`preview/html-frame.ts`) keeps the header naming the
+  opened file and adds "Showing <path> · Back"; Back mints the opened file
+  again in the frame's modes, scroll reset. "Open in new tab" mints for the
+  page shown. Only loads the host started restore the kept scroll, so a page
+  reached by a link starts at its top. Quotes already carry the page's path
+  from the bridge; review mode's grouping and outdated check and the
+  agent-viewing badge read the page shown from `currentHtmlFramePage()`.
 - **Trust.** Page scripts can forge bridge messages. The worst outcome is a
   wrong quote in a draft the user reviews, or a wrong render result. Neither
   crosses the sandbox. Message payloads are validated by schema and length.
@@ -262,7 +274,14 @@ page has an opaque origin wherever it is opened. Uatu never adds
   The composer shows each one as a chip in the attachments strip beside
   staged images (`chat/quote-chip.ts`): file name and place (lines and element
   path, or "N elements"), a button named "Quote from <file>, <place>" that
-  opens the full quote read-only in a dialog, and its own remove control. The
+  opens the full quote read-only in a dialog, and its own remove control.
+  The chip has two lines, the file over the place, so neither crowds out the
+  other, and "· with note" never shrinks. A long file name or element path is
+  shortened in the middle in the label (28 characters; an element path keeps
+  its first and last steps), since the end names what was quoted; CSS
+  ellipses only catch what still overflows, and the tooltip and accessible
+  name keep both whole. Touch mode keeps the chip and its remove control at
+  44 px. The
   strip's count names both kinds ("1 image, 2 quotes"). A review sends one
   quote attachment per comment, its quote followed by its note, in document
   order.
@@ -296,7 +315,23 @@ page has an opaque origin wherever it is opened. Uatu never adds
   chip opens the text.
 - **No conversation open.** "Add to chat" calls the existing creation path
   (`chooseAgentForCreation` with `lastAgentId` preselected), then attaches the
-  quote to the new conversation's draft. A dismissed menu does nothing.
+  quote to the new conversation's draft. A dismissed menu does nothing. The
+  chat loads its agents when first shown, which can take seconds, so an add
+  arriving before that opens the agent menu at once with a loading row
+  ("Loading chat…", a spinner and Cancel) and the sink
+  (`createChatDraftSink`'s `wait`) hands that same menu to creation, which
+  fills it in place; if a conversation is selected by then, it just closes.
+  While loading, a press outside the menu does not dismiss it (the user has
+  nothing to choose yet and a stray click must not drop the quote); Cancel
+  and Escape do. A newer menu dismisses an older one, settling its add as
+  nothing added, rather than leaving it waiting.
+- **Confirmation.** After an add the preview shows "Added to chat" with
+  **Open chat** (desktop) or **Show Chat** (touch). The action is hidden when
+  the chat is already the surface in front (`chatSurfaceInView`: the desktop
+  panel open, or the Chat tab).
+- **Consumed selections.** Taking a selection's quote (Add to chat, or Add
+  comment in review mode) clears the selection: this page's directly, an HTML
+  page's through the bridge's `clear-selection`.
 - **Review comments** live in a dedicated Hub store,
   `src/hub/review-comments.ts`, keyed by user and workspace, persisted in the
   state dir like the worker-dismissal store. It is not part of personal

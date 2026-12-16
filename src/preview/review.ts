@@ -27,6 +27,7 @@ import { findDocumentById, findDocumentByRelativePath } from "../shell/storage";
 import { tabBarBottomInset } from "../shell/tab-bar";
 import { uiMode } from "../shell/ui-mode";
 import { contextualAppUrl } from "../shell/watch-context";
+import { currentHtmlFramePage, onHtmlFramePageChange } from "./html-frame";
 import { markingTarget, onMarkingChange, setQuoteInterceptor, showConfirmation, shownPath } from "./marking";
 import { quotedPrompt, type QuoteSet } from "./quote";
 import { htmlSourceTextAt, outdatedAnchors, pinnedComment, refusalMessage, renderedTextAt, reviewGroups, reviewQuotes } from "./review-model";
@@ -114,7 +115,10 @@ async function refreshOutdated(): Promise<void> {
   const shown = store.comments.filter(comment => comment.path === path);
   if (shown.length === 0) return;
   const target = markingTarget();
-  const documentId = appState.selectedId;
+  // A rendered HTML page may show a page a followed link reached: its
+  // comments are checked against that page's source.
+  const framePage = target?.kind === "frame" ? currentHtmlFramePage() : null;
+  const documentId = framePage ? framePage.documentId : appState.selectedId;
   const doc = documentId ? findDocumentById(documentId) : null;
   let textAt: TextAt | null = null;
   if (target?.kind === "dom") textAt = renderedTextLookup(target.root);
@@ -543,6 +547,7 @@ export function initReviewMode(): void {
   });
   registerRecoveryWork(() => store?.refresh() ?? Promise.resolve());
   onMarkingChange(() => { render(); scheduleOutdated(); });
+  onHtmlFramePageChange(() => { render(); scheduleOutdated(); });
   onDocumentsChanged(render);
   window.addEventListener("resize", () => { if (on) place(); });
   void store.refresh();

@@ -370,7 +370,8 @@ for (const size of SIZES) {
       await openFile(page, HTML);
       await expect(frame(page).locator("#plans")).toBeVisible();
 
-      await selectText(page, "#lede", true);
+      if (await isTouch(page)) await selectText(page, "#lede", true);
+      else await frame(page).locator("#lede").click({ clickCount: 3 });
       await expect(addButton(page)).toBeVisible();
       // Positioned from the bridge's report, over the frame.
       const frameBox = (await page.locator("#preview > iframe.uatu-html-frame").boundingBox())!;
@@ -382,6 +383,40 @@ for (const size of SIZES) {
       await expect(confirmation(page)).toBeVisible();
       await expect.poll(() => stagedQuotes(page)).toEqual(["In `marking/page.html` line 8 (`p#lede`):\n> Plans for every team."]);
       await expect(draft(page)).toHaveValue("");
+      // The quoted selection no longer stays highlighted in the frame, and
+      // the action does not offer itself again.
+      await expect.poll(() => frame(page).locator("body").evaluate(() => document.getSelection()?.isCollapsed ?? true)).toBe(true);
+      await page.waitForTimeout(400);
+      await expect(addButton(page)).toBeHidden();
+    });
+
+    test("the confirmation offers to open the chat only while the chat is not in front", async ({ page, request }) => {
+      await selectSeededConversation(page, request, "");
+      const touch = await isTouch(page);
+      if (!touch) await openChatPanel(page);
+      await openFile(page, MD);
+      await selectText(page, "#preview p:first-of-type");
+      await press(page, addButton(page));
+      await expect(confirmation(page)).toBeVisible();
+      await expect(confirmation(page)).toContainText("Added to chat");
+      await expect.poll(() => stagedQuotes(page)).toEqual([MD_SELECTION_QUOTE]);
+      const action = confirmation(page).locator(".preview-quote-confirmation__action");
+      if (touch) {
+        // The Chat tab is behind the Preview: the way there is offered.
+        await expect(action).toBeVisible();
+        await expect(action).toHaveText("Show Chat");
+      } else {
+        // The chat panel is open beside the preview: no "Open chat".
+        await expect(page.locator("html")).toHaveAttribute("data-chat-panel", "open");
+        await expect(action).toBeHidden();
+        await expect(quoteChips(page)).toBeVisible();
+        // With the panel collapsed again, the next add offers it.
+        await page.locator("#chat-collapse").click();
+        await selectText(page, "#preview p:nth-of-type(2)");
+        await press(page, addButton(page));
+        await expect(action).toBeVisible();
+        await expect(action).toHaveText("Open chat");
+      }
     });
 
     test("after following a link inside the frame, quotes name the page now shown", async ({ page, request }) => {
@@ -406,6 +441,57 @@ for (const size of SIZES) {
         "In `marking/details.html` line 6 (`p#detail-text`):\n> Details of every plan.",
         "In `marking/details.html` line 5 (`h2#detail-head`):\n> Plan details",
       ]);
+    });
+
+    test("while the chat loads, the first Add to chat opens the agent menu at once with a loading row that a press elsewhere keeps", async ({ page, request }, testInfo) => {
+      await control(request, { action: "agents", count: 2 });
+      // Hold the chat's agent list: the chat stays loading until released.
+      let release!: () => void;
+      const released = new Promise<void>(resolve => { release = resolve; });
+      await page.route(url => url.pathname.endsWith("/api/chat/status"), async route => {
+        await released;
+        await route.continue();
+      });
+      try {
+        await page.reload();
+        await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+        await openFile(page, MD);
+        const menu = page.locator("#chat-agent-menu");
+        const loading = menu.locator(".chat-agent-menu__loading");
+
+        // Cancel ends the wait and adds nothing.
+        await selectText(page, "#preview p:first-of-type");
+        await press(page, addButton(page));
+        await expect(loading).toBeVisible({ timeout: 1_000 });
+        await expect(loading).toContainText("Loading chat…");
+        await expect(menu).toHaveAttribute("aria-busy", "true");
+        if (await isTouch(page)) await expectTouchTarget(loading.getByRole("button", { name: "Cancel" }), "Cancel");
+        await captureScreenshot(page, testInfo, `preview-marking-agent-menu-loading-${size.name}`);
+        await press(page, loading.getByRole("button", { name: "Cancel" }));
+        await expect(menu).toHaveCount(0);
+        await expect(confirmation(page)).toBeHidden();
+
+        // A press elsewhere while it loads keeps the waiting add.
+        await selectText(page, "#preview p:first-of-type");
+        await press(page, addButton(page));
+        await expect(loading).toBeVisible({ timeout: 1_000 });
+        await press(page, page.locator("#preview-title"));
+        await page.waitForTimeout(300);
+        await expect(loading).toBeVisible();
+
+        // Loaded: the same menu fills in place with the agents.
+        release();
+        await expect(menu.locator(".chat-agent-menu__item.is-default")).toBeFocused();
+        await expect(loading).toHaveCount(0);
+        await expect(menu).not.toHaveAttribute("aria-busy", "true");
+        await press(page, menu.getByRole("menuitem", { name: /Claude Code/ }));
+        await expect(confirmation(page)).toBeVisible();
+        await expect.poll(() => conversationCount(request)).toBe(1);
+        await expect.poll(() => stagedQuotes(page)).toEqual([MD_SELECTION_QUOTE]);
+      } finally {
+        release();
+        await page.unrouteAll({ behavior: "ignoreErrors" });
+      }
     });
 
     test("with no conversation, Add to chat opens the agent menu; dismissing adds nothing, choosing creates the conversation with the quote", async ({ page, request }, testInfo) => {

@@ -758,7 +758,8 @@ Source and Diff stay on the code path.
   its own declaration (`<meta charset=windows-1252>`, say) decides how it
   decodes. The
   bridge talks to the host page over origin-checked, schema-validated
-  `postMessage`: selections and the element picker's marked set (each element
+  `postMessage`: selections (and `clear-selection`, sent only to the bound
+  load, once a selection's quote is taken) and the element picker's marked set (each element
   naming the workspace path of the page now in the frame, which a followed
   link may have changed), the element picker itself, which keeps its set of
   at most 10 elements inside the frame and reports all of it on every change
@@ -778,7 +779,12 @@ Source and Diff stay on the code path.
   and later ones fail at once until a bridge says `ready` again. A
   change to one of those files, or to a page a link inside the frame led to,
   reloads the page now in the frame in place, like an edit of the page itself
-  (`preview/html-frame.ts`). Every navigation of the frame, and every mint
+  (`preview/html-frame.ts`). While a followed link shows another page, the
+  header names it ("Showing <path> · Back"; Back reopens the opened file at
+  its top in the same modes), "Open in new tab" opens it, and
+  `currentHtmlFramePage()` gives review mode and the agent-viewing badge the
+  page shown; only loads the host started restore the kept scroll, so a
+  linked page starts at its top. Every navigation of the frame, and every mint
   started for one, takes the frame's next navigation number; only the latest
   may navigate, and only while the switches still show the modes it was
   minted in, so a slow reload cannot bring back a mode the user turned off.

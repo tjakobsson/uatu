@@ -14,26 +14,52 @@ export type ChatDraftSink = {
   // Attaches `quotes`, in order, to the selected conversation's draft,
   // leaving its text as typed. With no conversation selected, offers the
   // agent menu for a new one first. Resolves false when nothing was added
-  // (the menu was dismissed, creation failed, or there is no chat).
+  // (the wait or the menu was cancelled, creation failed, or there is no
+  // chat).
   add(quotes: readonly string[], options?: ChatDraftInsertOptions): Promise<boolean>;
+};
+
+// What the user sees while an add waits for the chat to load: the agent
+// menu, opened at once with a loading row. Only the user's Cancel (or
+// Escape) ends the wait; a press elsewhere does not.
+export type ChatDraftWait = {
+  // Settles when the user cancels the wait.
+  cancelled: Promise<void>;
+  // Removes it without counting as a cancel.
+  close(): void;
 };
 
 // The sink over the chat's own pieces: the selected conversation, the
 // creation path (the agent menu, null when dismissed) and the composer that
 // keeps the conversation's staged quotes.
 export function createChatDraftSink(chat: {
-  // Resolves once the chat knows its conversations and agents (it loads them
-  // when first shown, which may not have happened yet).
+  // Whether the chat knows its conversations and agents yet (it loads them
+  // when first shown, which may not have happened).
+  isReady(): boolean;
+  // Resolves once it does.
   ready(): Promise<void>;
+  // Shows at once that an add is waiting for the chat to load.
+  wait(options: ChatDraftInsertOptions): ChatDraftWait;
   selected(): string | null;
-  create(options: ChatDraftInsertOptions): Promise<string | null>;
+  // Offers the agent menu and creates the conversation; given the wait, the
+  // menu takes over its place instead of opening anew.
+  create(options: ChatDraftInsertOptions, wait: ChatDraftWait | null): Promise<string | null>;
   attach(id: string, quotes: readonly string[]): void;
 }): ChatDraftSink {
   return {
     async add(quotes, options = {}) {
       if (quotes.length === 0) return false;
-      await chat.ready();
-      const id = chat.selected() ?? await chat.create(options);
+      const wait = chat.isReady() ? null : chat.wait(options);
+      if (wait) {
+        const loaded = await Promise.race([
+          chat.ready().then(() => true, () => true),
+          wait.cancelled.then(() => false),
+        ]);
+        if (!loaded) return false;
+      }
+      const selected = chat.selected();
+      if (selected) wait?.close();
+      const id = selected ?? await chat.create(options, wait);
       if (!id) return false;
       chat.attach(id, quotes);
       return true;

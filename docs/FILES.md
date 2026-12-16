@@ -121,10 +121,17 @@ and are remembered for it in this workspace:
 When a switch is on, the header names it ("external allowed", "scripts off").
 Editing the file, or a workspace file the page loads (such as its stylesheet,
 script or images), reloads the page in place and keeps its scroll position.
-After following a link inside the page, editing the linked page or a file it
-loads reloads that linked page.
 
-**Open in new tab** opens the same sandboxed page in a browser tab, with the
+You can follow links inside the page to other pages in the same watched root.
+The file list and the header's title still name the file you opened, and the
+header adds **Showing** with the path of the page now shown, then **Back**,
+which opens the file you opened again, at its top, with the same switches. A
+page reached by a link starts at its top. Editing the linked page or a file it
+loads reloads that linked page. Quotes, review comments and the "Agent is
+viewing this file" badge go by the page shown, not by the file you opened.
+
+**Open in new tab** opens the page shown (the file you opened, or the page a
+followed link reached) in a browser tab, sandboxed the same way, with the
 file's current switches. That tab still has an opaque origin and no access to
 Uatu.
 

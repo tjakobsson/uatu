@@ -573,6 +573,13 @@
                 <span class="preview-reload-message">External resources blocked</span>
                 <button type="button" class="preview-reload-retry" id="html-blocked-allow">Allow external resources</button>
               </span>
+              <!-- A link followed inside the page shows another page than
+                   the opened file: which one, and Back to the opened file. -->
+              <span id="html-linked-notice" class="html-linked-notice" role="status" hidden>
+                <span class="html-linked-message">Showing <code id="html-linked-path"></code></span>
+                <span class="html-linked-separator" aria-hidden="true">·</span>
+                <button type="button" class="preview-reload-retry" id="html-linked-back" aria-label="Back to the opened file">Back</button>
+              </span>
             </div>
             <div id="file-facts-strip" class="file-facts-strip" hidden></div>
           </div>

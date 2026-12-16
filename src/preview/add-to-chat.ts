@@ -104,9 +104,12 @@ export function initAddToChat(): void {
     if (!selection || !button) return;
     const anchor = button.getBoundingClientRect();
     hide();
-    // Consumed: this page's selection is cleared so it does not offer itself
-    // again (writing the draft moves the composer's caret, a selection change).
-    if (markingTarget()?.kind === "dom") document.getSelection()?.removeAllRanges();
+    // Consumed: the selection is cleared so it does not offer itself again
+    // or stay highlighted (writing the draft moves the composer's caret, a
+    // selection change) — this page's, or the HTML frame's through its bridge.
+    const target = markingTarget();
+    if (target?.kind === "dom") document.getSelection()?.removeAllRanges();
+    else if (target?.kind === "frame") target.bridge.clearSelection();
     void addQuote(selection, anchor);
   });
   document.body.append(button);

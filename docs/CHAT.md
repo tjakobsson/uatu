@@ -1024,7 +1024,8 @@ You can point the agent at parts of a rendered Markdown, AsciiDoc or HTML
 preview instead of describing where they are.
 
 - **Selected text.** Select text in the rendered preview and choose **Add to
-  chat** beside it.
+  chat** beside it. The selection is cleared once its quote is taken, also
+  inside a rendered HTML page.
 - **Picked elements.** Turn on the element picker in the preview action bar.
   Hover an element to see its element path, and click or tap it to mark it;
   click or tap a marked element (or anything inside it) to unmark it. Drag
@@ -1044,7 +1045,10 @@ preview instead of describing where they are.
 
 Each addition attaches one quote to the selected conversation's draft. It
 shows as a chip in the composer, beside any staged images, naming the file
-and the place: the lines and element path, or "2 elements" for a set. The
+on its first line and the place on its second: the lines and element path, or
+"2 elements" for a set, and "with note" for a review comment. A long file name
+or element path is shortened in the middle, keeping its end (the path's first
+and last steps); the chip's tooltip and accessible name keep them whole. The
 text you typed stays as you typed it. Click or tap a chip to read the whole
 quote; × removes it. When you send, Uatu adds each quote, in the order you
 added them, as plain text after your own words, so every agent receives the
@@ -1086,9 +1090,15 @@ A quote without known lines names only the file. Text longer than 1,200
 characters keeps its start and end around `…`. A quote of several elements
 takes at most 32 KiB (half a chat message's limit), so their texts are
 shortened further when they would not fit together. The preview stays in front; a
-confirmation offers **Open chat** (desktop) or **Show Chat** (touch). With no
-conversation selected, the agent menu for a new conversation opens first with
-your last-used agent preselected; dismissing it adds nothing.
+confirmation says **Added to chat** and offers **Open chat** (desktop) or
+**Show Chat** (touch), unless the chat is already in front (the desktop chat
+panel open beside the preview). With no conversation selected, the agent menu
+for a new conversation opens first with your last-used agent preselected;
+dismissing it adds nothing. When the chat has not loaded yet (the first
+addition after opening the page), the menu opens at once with **Loading
+chat…** and fills in with the agents when they are known; while it loads,
+only its **Cancel** or Escape ends it, so a click elsewhere does not drop the
+quote.
 
 ### Review mode
 

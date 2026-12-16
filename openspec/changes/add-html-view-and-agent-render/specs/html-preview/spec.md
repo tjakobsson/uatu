@@ -130,11 +130,40 @@ When the shown HTML file or a workspace file it loads changes, the rendered page
 - **THEN** the old page's reload does not replace the newly selected preview
 
 ### Requirement: Rendered HTML can open in a new tab
-The preview header SHALL offer "Open in new tab" for a rendered HTML document. It SHALL open the same sandboxed page with the file's current external-resources choice.
+The preview header SHALL offer "Open in new tab" for a rendered HTML document. It SHALL open the page shown in the frame (the opened file, or a page reached by a link followed inside it) under the same sandbox, with the opened file's current per-file switches.
 
 #### Scenario: Open in new tab
 - **WHEN** the user chooses "Open in new tab" on a rendered HTML file
 - **THEN** a new browser tab shows the page from the token route under the same sandbox
+
+#### Scenario: Open in new tab after following a link
+- **WHEN** the user has followed a link inside the page to `site/details.html` and chooses "Open in new tab"
+- **THEN** the new tab shows `site/details.html`, not the opened file, in the same modes
+
+### Requirement: A page reached by a followed link is named, with a way back
+When a link followed inside a rendered HTML page shows a workspace page other than the opened file, the preview header SHALL keep naming the opened file and SHALL show a compact notice "Showing <path> · Back" with the root-relative path of the page shown. Back SHALL open the opened file again, at its top, with the same per-file switches. A page reached by a link SHALL start at its top. The notice SHALL fit the header at 640px and narrower.
+
+#### Scenario: Following a link names the page shown
+- **WHEN** the user opens `site/index.html` and follows a link inside it to `site/details.html`
+- **THEN** the header still names `site/index.html`
+- **AND** it shows "Showing site/details.html · Back"
+
+#### Scenario: Back returns to the opened file
+- **WHEN** the user chooses Back with scripts disabled for the opened file
+- **THEN** the frame shows the opened file at its top with scripts still disabled
+- **AND** the notice is gone
+
+#### Scenario: The notice fits a phone
+- **WHEN** the notice names a long path at 390px wide in touch mode
+- **THEN** the path wraps inside the header and Back is a 44px target
+
+### Requirement: Marking and the viewing badge follow the page shown
+Quotes, review comments and the agent-viewing badge SHALL use the page shown in the frame, which a followed link may have changed from the opened file.
+
+#### Scenario: The badge and quotes follow the page shown
+- **WHEN** the agent's render page is `site/details.html` and the user follows a link to it inside the preview of `site/index.html`
+- **THEN** the preview header shows the agent-viewing badge
+- **AND** a quote taken from the page names `site/details.html`
 
 ### Requirement: Find in rendered HTML explains its limit
 Find SHALL NOT search inside the rendered HTML frame in this release. Invoking Find there SHALL explain that it is unavailable and offer to switch to Source.

@@ -29,6 +29,13 @@ Second paragraph here.
 Third paragraph here.
 `;
 
+// A long file name, whose chip must still show its place and note.
+const LONG_DOC = "review/quarterly-architecture-review-notes-final-draft.md";
+const LONG_DOC_TEXT = `# Long
+
+A paragraph in a long file.
+`;
+
 const SIZES = [
   { name: "desktop", options: { viewport: { width: 1280, height: 900 }, hasTouch: false, isMobile: false } },
   { name: "touch", options: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } },
@@ -51,17 +58,17 @@ async function press(page: Page, locator: ReturnType<Page["locator"]>): Promise<
   else await locator.click();
 }
 
-// Opens the workspace page and the review fixture in its preview.
-async function openReviewDoc(context: BrowserContext, workspace: HubE2EWorkspace): Promise<Page> {
+// Opens the workspace page and the review fixture (or `doc`) in its preview.
+async function openReviewDoc(context: BrowserContext, workspace: HubE2EWorkspace, doc = DOC): Promise<Page> {
   const page = await context.newPage();
   await page.goto(workspace.sessionUrl);
   await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
   const touch = await isTouch(page);
   if (touch) await page.locator("#touch-tab-files").click();
-  await openTreeFile(page, DOC);
+  await openTreeFile(page, doc);
   if (touch && (await page.locator("html").getAttribute("data-active-tab")) !== "preview") await page.locator("#touch-tab-preview").click();
-  await expect(page.locator("#preview-path")).toHaveText(DOC);
-  await expect(page.locator("#preview h1")).toHaveText("Review notes");
+  await expect(page.locator("#preview-path")).toHaveText(doc);
+  await expect(page.locator("#preview h1")).toHaveText(doc === DOC ? "Review notes" : "Long");
   return page;
 }
 
@@ -146,6 +153,44 @@ for (const size of SIZES) {
       const workspace = hub.workspaces[0]!;
       await fs.mkdir(path.join(workspace.path, "review"), { recursive: true });
       await fs.writeFile(path.join(workspace.path, DOC), DOC_TEXT);
+      await fs.writeFile(path.join(workspace.path, LONG_DOC), LONG_DOC_TEXT);
+    });
+
+    test("a long file's comment chip shows the file, the place and \"with note\" in full targets", async ({ browser, hub }, testInfo) => {
+      const workspace = hub.workspaces[0]!;
+      await childChatControl(workspace, { action: "seed", title: "Review", items: [] });
+      const context = await signedInContext(browser, hub, size);
+      try {
+        const page = await openReviewDoc(context, workspace, LONG_DOC);
+        await turnOnReview(page);
+        await pinParagraph(page, "A paragraph in a long file.", "Tighten this");
+        await press(page, panel(page).getByRole("button", { name: "Send to chat" }));
+        await expect.poll(() => stagedQuotes(page)).toEqual([`In \`${LONG_DOC}\` line 3 (\`p\`):\n> A paragraph in a long file.\n\nTighten this`]);
+        await press(page, page.locator("#preview-quote-confirmation").getByRole("button", { name: (await isTouch(page)) ? "Show Chat" : "Open chat" }));
+
+        const chip = page.locator("#chat-attachments").getByRole("button", { name: "Quote from quarterly-architecture-review-notes-final-draft.md, line 3 (p), with note", exact: true });
+        await expect(chip).toBeVisible();
+        // The file shortens in its middle, keeping its end; the place and the
+        // note are shown whole, inside the chip.
+        await expect(chip.locator(".chat-quote-chip-file")).toHaveText("quarterly-arch…inal-draft.md");
+        await expect(chip.locator(".chat-quote-chip-place")).toHaveText("line 3 (p)");
+        await expect(chip.locator(".chat-quote-chip-note")).toHaveText("· with note");
+        const unclipped = await chip.evaluate(element => [".chat-quote-chip-file", ".chat-quote-chip-place", ".chat-quote-chip-note"].map(selector => {
+          const part = element.querySelector<HTMLElement>(selector)!;
+          const box = part.getBoundingClientRect();
+          const outer = element.closest(".chat-quote-attachment")!.getBoundingClientRect();
+          return part.scrollWidth <= part.clientWidth + 1 && box.right <= outer.right + 0.5 && box.left >= outer.left - 0.5;
+        }));
+        expect(unclipped).toEqual([true, true, true]);
+        await expect(chip).toHaveAttribute("title", "Quote from review/quarterly-architecture-review-notes-final-draft.md, line 3 (p), with note");
+        if (await isTouch(page)) {
+          await expectTouchTarget(chip, "the quote chip");
+          await expectTouchTarget(page.locator("#chat-attachments .chat-quote-attachment .chat-attachment-remove"), "the quote chip's remove control");
+        }
+        await captureScreenshot(page, testInfo, `review-mode-long-chip-${size.name}`);
+      } finally {
+        await context.close();
+      }
     });
 
     test("pinned comments are sent to the draft as quote attachments in document order, then cleared", async ({ browser, hub }, testInfo) => {

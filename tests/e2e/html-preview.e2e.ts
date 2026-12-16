@@ -18,6 +18,7 @@ import { captureScreenshot } from "./evidence";
 import { expect, standardBeforeEach, test } from "./fixtures";
 import { chooseView, expectView, expectViewOffered } from "./view-helpers";
 import { openTreeFile } from "./tree-helpers";
+import { expectTouchTarget } from "./touch-target-helpers";
 
 const PAGE = "site/index.html";
 
@@ -155,6 +156,12 @@ const SIZES = [
 
 async function isTouch(page: Page): Promise<boolean> {
   return (await page.locator("html").getAttribute("data-ui-mode")) === "touch";
+}
+
+// Taps on touch, clicks on desktop.
+async function press(page: Page, locator: ReturnType<Page["locator"]>): Promise<void> {
+  if (await isTouch(page)) await locator.tap();
+  else await locator.click();
 }
 
 // Opens a file from the tree and lands on the preview, in either UI mode.
@@ -568,6 +575,84 @@ for (const size of SIZES) {
       await expect(linked).toHaveText("Page B");
       await expect(frame(page).locator("#a")).toHaveCount(0);
       await expect(page.locator("#preview-path")).toHaveText("site/linked-a.html");
+    });
+
+    test("after following a link, the header names the page shown, Open in new tab opens it, and Back returns to the opened file", async ({ page }, testInfo) => {
+      await fs.writeFile(workspacePath("site/linked-e.html"), `<!doctype html><meta charset="utf-8"><title>E</title><p id="e">Page E</p><a id="go" href="deeper/linked-page-with-a-long-name-f.html">To F</a><div style="height: 3000px"></div><p id="e-bottom">E bottom</p>\n`, "utf8");
+      await fs.mkdir(workspacePath("site/deeper"), { recursive: true });
+      await fs.writeFile(workspacePath("site/deeper/linked-page-with-a-long-name-f.html"), `<!doctype html><meta charset="utf-8"><title>F</title><p id="f">Page F</p><script>document.getElementById("f").dataset.ran = "yes";</script>\n`, "utf8");
+      await openFile(page, "site/linked-e.html");
+      await expect(frame(page).locator("#e")).toHaveText("Page E");
+      const notice = page.locator("#html-linked-notice");
+      await expect(notice).toBeHidden();
+      // Scripts off for the opened file: Back must keep that mode.
+      await press(page, page.locator("#html-scripts-toggle"));
+      await expect(frameElement(page)).toHaveAttribute("src", /\/html-view\/[^/]+\/wn\//);
+      await expect(frame(page).locator("#e")).toHaveText("Page E");
+
+      await press(page, frame(page).locator("#go"));
+      await expect(frame(page).locator("#f")).toHaveText("Page F");
+      // The header still names the opened file, and says which page is shown.
+      await expect(page.locator("#preview-path")).toHaveText("site/linked-e.html");
+      await expect(notice).toBeVisible();
+      await expect(notice).toHaveText(/Showing\s+site\/deeper\/linked-page-with-a-long-name-f\.html\s+·\s+Back/);
+      // The notice stays inside the header, also on a phone.
+      const width = page.viewportSize()!.width;
+      const box = (await notice.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(width);
+      const back = notice.getByRole("button", { name: "Back to the opened file" });
+      if (await isTouch(page)) await expectTouchTarget(back, "Back");
+      await captureScreenshot(page, testInfo, `html-preview-linked-page-${size.name}`);
+
+      // Open in new tab opens the page shown, in the same modes.
+      const [tab] = await Promise.all([
+        page.context().waitForEvent("page"),
+        press(page, page.locator("#html-open-tab")),
+      ]);
+      try {
+        await tab.waitForLoadState("domcontentloaded");
+        expect(tab.url()).toMatch(/\/html-view\/[^/]+\/wn\/\d+\/site\/deeper\/linked-page-with-a-long-name-f\.html$/);
+        await expect(tab.locator("#f")).toHaveText("Page F");
+        await expect(tab.locator("#f")).not.toHaveAttribute("data-ran", "yes");
+      } finally {
+        await tab.close();
+      }
+
+      await press(page, back);
+      await expect(frame(page).locator("#e")).toHaveText("Page E");
+      await expect(notice).toBeHidden();
+      await expect(frameElement(page)).toHaveAttribute("src", /\/html-view\/[^/]+\/wn\/\d+\/site\/linked-e\.html$/);
+      await expect(page.locator("#html-scripts-toggle")).toHaveAttribute("aria-pressed", "true");
+      // Back opens the file at its top.
+      expect(await frame(page).locator("body").evaluate(() => window.scrollY)).toBe(0);
+
+      // Open in new tab is the opened file again.
+      const [again] = await Promise.all([
+        page.context().waitForEvent("page"),
+        press(page, page.locator("#html-open-tab")),
+      ]);
+      try {
+        await again.waitForLoadState("domcontentloaded");
+        expect(again.url()).toMatch(/\/site\/linked-e\.html$/);
+      } finally {
+        await again.close();
+      }
+    });
+
+    test("a page reached by a link starts at its top, not at the opened file's scroll", async ({ page }) => {
+      await fs.writeFile(workspacePath("site/linked-g.html"), `<!doctype html><meta charset="utf-8"><title>G</title><div style="height: 2000px"></div><a id="go" href="linked-h.html">To H</a><div style="height: 2000px"></div>\n`, "utf8");
+      await fs.writeFile(workspacePath("site/linked-h.html"), `<!doctype html><meta charset="utf-8"><title>H</title><p id="h">Page H</p><div style="height: 5000px"></div>\n`, "utf8");
+      await openFile(page, "site/linked-g.html");
+      await recordFrameMessages(page);
+      const go = frame(page).locator("#go");
+      await go.scrollIntoViewIfNeeded();
+      await expect.poll(async () => Number((await frameMessages(page, "scroll")).at(-1)?.y ?? 0)).toBeGreaterThan(500);
+      await press(page, go);
+      await expect(frame(page).locator("#h")).toHaveText("Page H");
+      await expect(page.locator("#html-linked-notice")).toBeVisible();
+      await page.waitForTimeout(300);
+      expect(await frame(page).locator("body").evaluate(() => window.scrollY)).toBe(0);
     });
 
     test("an edit of a page reached by a link inside the frame reloads that page", async ({ page }) => {

@@ -130,6 +130,8 @@ describe("host commands", () => {
     expect(parseHostCommand(wire({ kind: "picker", on: true }))).toEqual({ kind: "picker", on: true });
     expect(parseHostCommand(wire({ kind: "picker", on: false, extra: 1 }))).toEqual({ kind: "picker", on: false });
     expect(parseHostCommand(wire({ kind: "picker-clear", extra: 1 }))).toEqual({ kind: "picker-clear" });
+    expect(parseHostCommand(wire({ kind: "clear-selection", extra: 1 }))).toEqual({ kind: "clear-selection" });
+    expect(parseHostCommand(envelope({ kind: "clear-selection" }, newLoadId()))).toEqual({ kind: "clear-selection" });
   });
 
   test("invalid commands are refused", () => {
@@ -146,7 +148,11 @@ describe("host commands", () => {
       wire({ kind: "marks", elements: [], limited: false }),
       { kind: "restore-scroll", y: 5 },
       { kind: "picker-clear" },
+      { kind: "clear-selection" },
+      { ...wire({ kind: "clear-selection" }), v: 2 },
     ]) expect(parseHostCommand(data)).toBeNull();
+    // A host command is not a frame message.
+    expect(parseFrameMessage(wire({ kind: "clear-selection" }))).toBeNull();
   });
 });
 

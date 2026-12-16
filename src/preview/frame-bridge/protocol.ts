@@ -145,6 +145,8 @@ export type FrameMessage =
 // Host → frame.
 export type HostCommand =
   | { kind: "get-selection"; requestId: number }
+  // Clears the page's text selection (its quote was taken).
+  | { kind: "clear-selection" }
   | { kind: "restore-scroll"; y: number }
   // Turns the element picker on or off; off also forgets its marked set.
   | { kind: "picker"; on: boolean }
@@ -365,6 +367,7 @@ const HOST_PARSERS: { [K in HostCommand["kind"]]: (data: Record_) => Extract<Hos
     const requestId = parseRequestId(data.requestId);
     return requestId === undefined ? null : { kind: "get-selection", requestId };
   },
+  "clear-selection": () => ({ kind: "clear-selection" }),
   "restore-scroll": data => (boundedNumber(data.y, 0, BRIDGE_LIMITS.scrollY) ? { kind: "restore-scroll", y: data.y } : null),
   picker: data => (typeof data.on === "boolean" ? { kind: "picker", on: data.on } : null),
   "picker-clear": () => ({ kind: "picker-clear" }),

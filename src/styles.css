@@ -3432,6 +3432,61 @@ html:not([data-ui-mode="touch"]) .app-shell:has(.terminal-panel[data-dock="right
   }
 }
 
+/* Rendered HTML showing a page a followed link reached, not the opened file
+   (preview/html-frame.ts): a quiet chip like the reload notice, in neutral
+   colors, whose path wraps in a narrow column; Back is the reload chip's
+   text control, with its touch overlay. */
+.html-linked-notice[hidden] {
+  display: none;
+}
+
+.html-linked-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: var(--text-subtle);
+  border: 1px solid var(--border-soft);
+  background: var(--surface-muted);
+  padding: 0.1rem 0.5rem;
+  border-radius: 0.6rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.html-linked-message {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.html-linked-message code {
+  font-size: inherit;
+  color: var(--text-strong);
+  word-break: break-all;
+  background: transparent;
+  padding: 0;
+}
+
+.html-linked-notice .preview-reload-retry {
+  color: var(--accent);
+}
+
+@media (max-width: 640px) {
+  .html-linked-notice {
+    gap: 0.3rem;
+    padding: 0.05rem 0.4rem;
+  }
+}
+
+/* In touch mode Back is a real 44px target; negative block margins keep it
+   from opening up the header's row. */
+html[data-ui-mode="touch"] #html-linked-back {
+  min-width: 44px;
+  min-height: 44px;
+  margin-block: -14px;
+}
+
 /* The selected conversation's agent has this file open as its render page
    (preview/render-badge.ts). Sized like .preview-type, in the accent; the
    Watch button inside it is a text control like the reload chip's Retry. */
@@ -5823,6 +5878,7 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
 
 .preview-pick-confirm[hidden],
 .preview-quote-confirmation[hidden],
+.preview-quote-confirmation__action[hidden],
 .preview-add-to-chat[hidden] {
   display: none;
 }
@@ -7453,7 +7509,7 @@ html[data-ui-mode="desktop"][data-notification-chat] .chat-expand-strip {
 }
 
 .chat-quote-attachment {
-  max-width: 18rem;
+  max-width: 20rem;
 }
 
 .chat-quote-attachment .chat-quote-chip {
@@ -7468,21 +7524,38 @@ html[data-ui-mode="desktop"][data-notification-chat] .chat-expand-strip {
   color: var(--text-subtle);
 }
 
-/* The file name gives way last: the place shortens first. */
+/* Two lines, the file over the place: each gets the chip's whole width.
+   quote-chip.ts already shortens a long name or element path in the middle;
+   the ellipses here only catch what still does not fit. */
+.chat-quote-chip-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
 .chat-quote-chip-file {
-  flex: 0 0 auto;
-  max-width: 10rem;
   overflow: hidden;
   text-overflow: ellipsis;
   font-weight: 600;
 }
 
+.chat-quote-chip-detail {
+  display: flex;
+  gap: 0.3em;
+  min-width: 0;
+  color: var(--text-subtle);
+}
+
 .chat-quote-chip-place {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  color: var(--text-subtle);
+}
+
+/* "with note" never gives way: the place shortens first. */
+.chat-quote-chip-note {
+  flex: 0 0 auto;
 }
 
 .chat-message-quotes {
@@ -9335,6 +9408,53 @@ html[data-ui-mode="desktop"]:not(.uatu-desktop-host) .chat-composer {
   font-size: 0.75rem;
   color: var(--text-muted);
   max-width: 18rem;
+}
+
+/* An add from the preview waiting for the chat to load: the menu opens at
+   once with this row and fills in place. Cancel keeps a 44px target in
+   touch mode. */
+.chat-agent-menu__loading {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.5rem 0.5rem 0.75rem;
+  color: var(--text-subtle);
+}
+
+.chat-agent-menu__loading > span:not(.chat-agent-menu__spinner) {
+  flex: 1 1 auto;
+}
+
+.chat-agent-menu__spinner {
+  flex: 0 0 auto;
+  width: 0.9rem;
+  height: 0.9rem;
+  border: 2px solid var(--border-medium);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: chat-status-spin 0.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-agent-menu__spinner {
+    animation: none;
+  }
+}
+
+.chat-agent-menu__cancel {
+  flex: 0 0 auto;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--border-medium);
+  border-radius: 0.4rem;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+html[data-ui-mode="touch"] .chat-agent-menu__cancel {
+  min-width: 44px;
+  min-height: 44px;
 }
 
 .chat-command-menu {
@@ -13172,6 +13292,10 @@ html[data-ui-mode="touch"] .chat-composer[hidden] { display: none; }
    long their names, they cannot push the input and Send below the band. */
 html[data-ui-mode="touch"] .chat-attachments { grid-area: attachments; flex-wrap: nowrap; min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; }
 html[data-ui-mode="touch"] .chat-attachments > .chat-attachment { flex: 0 0 auto; max-width: min(14rem, 70%); }
+/* A quote chip and its remove control keep 44px targets. */
+html[data-ui-mode="touch"] .chat-quote-chip { min-height: 44px; }
+html[data-ui-mode="touch"] .chat-attachments > .chat-quote-attachment { max-width: min(18rem, 85%); padding-block: 0; }
+html[data-ui-mode="touch"] .chat-quote-attachment .chat-attachment-remove { width: 44px; height: 44px; margin-inline-end: -0.4rem; }
 html[data-ui-mode="touch"] .chat-attachment-count { grid-area: attachments; }
 html[data-ui-mode="touch"] .chat-composer textarea { grid-area: input; width: 100%; }
 html[data-ui-mode="touch"] .chat-composer-notices { grid-area: notices; min-width: 0; }

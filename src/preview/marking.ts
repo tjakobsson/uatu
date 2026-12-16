@@ -1,7 +1,7 @@
 // Marking the rendered preview for the chat (design D5): what can be marked
 // right now, turning a selection or a set of marked elements into one quote
 // attached to the chat composer's draft, and the confirmation that offers to
-// open the chat.
+// open the chat (only while the chat is not already in front).
 //
 // Rendered Markdown and AsciiDoc are marked in this page's DOM (the
 // rendered pane is the root); rendered HTML through the frame bridge. The
@@ -9,13 +9,14 @@
 // (element-picker.ts) build on this.
 
 import { expandChatPanel } from "../chat/surface";
+import { chatSurfaceInView } from "../chat/surface-visibility";
 import { addQuotesToChat } from "../chat/draft-insert";
 import { getSelectedDestination } from "../shell/selection";
 import { appState } from "../shell/state";
 import { setActiveTab, tabBarBottomInset } from "../shell/tab-bar";
 import { uiMode } from "../shell/ui-mode";
 import type { BridgeElement, BridgeRect, FrameBridgeConnection } from "./frame-bridge/host";
-import { currentHtmlFrameBridge, currentHtmlFrameElement } from "./html-frame";
+import { currentHtmlFrameBridge, currentHtmlFrameElement, currentHtmlFramePage } from "./html-frame";
 import { formatQuoteSet, type QuoteSet } from "./quote";
 
 export type MarkableKind = "markdown" | "asciidoc" | "html";
@@ -79,8 +80,14 @@ export function frameRectToPage(iframe: HTMLIFrameElement, rect: BridgeRect): DO
   return new DOMRect(box.left + iframe.clientLeft + rect.x, box.top + iframe.clientTop + rect.y, rect.width, rect.height);
 }
 
-// The workspace-relative path of the shown document.
+// The workspace-relative path of the shown document: for rendered HTML, the
+// page in the frame, which a followed link may have changed from the
+// selected file.
 export function shownPath(): string {
+  if (markingTarget()?.kind === "frame") {
+    const page = currentHtmlFramePage();
+    if (page) return page.path;
+  }
   return getSelectedDestination()?.relativePath ?? document.querySelector("#preview-path")?.textContent ?? "";
 }
 
@@ -179,6 +186,9 @@ function hideConfirmation(): void {
 export function showConfirmation(): void {
   const view = confirmationElement();
   view.action.textContent = uiMode() === "touch" ? "Show Chat" : "Open chat";
+  // The chat already in front (the desktop panel open, the Chat tab) needs
+  // no way there.
+  view.action.hidden = chatSurfaceInView();
   view.root.style.bottom = `${tabBarBottomInset() + 16}px`;
   view.root.hidden = false;
   window.clearTimeout(view.timer);

@@ -89,6 +89,18 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900, touch: fals
       await renderTool(request, "render_click", { ref: refFor(outline, /link "Other page"/) }, conversationId);
       await expect.poll(async () => resultText(await renderTool(request, "render_snapshot", {}, conversationId))).toContain("site/other.html");
       await expect(badge(page)).toBeHidden();
+      // The same link followed inside the preview: the page in its frame is
+      // the agent's page, so the badge shows; Back to the opened file hides it.
+      const otherLink = page.frameLocator("#preview > iframe.uatu-html-frame").locator("#other");
+      if (viewport.touch) await otherLink.tap();
+      else await otherLink.click();
+      await expect(page.locator("#html-linked-notice")).toContainText("site/other.html");
+      await expect(badge(page)).toBeVisible();
+      const back = page.locator("#html-linked-back");
+      if (viewport.touch) await back.tap();
+      else await back.click();
+      await expect(page.locator("#html-linked-notice")).toBeHidden();
+      await expect(badge(page)).toBeHidden();
       await openFile(page, "site/other.html");
       await expect(badge(page)).toBeVisible();
 

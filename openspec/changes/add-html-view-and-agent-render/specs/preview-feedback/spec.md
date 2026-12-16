@@ -58,6 +58,14 @@ Each quote chip SHALL name the file and the place (the line range and element pa
 - **WHEN** a draft holds one image and two quotes and the touch composer shows its attachments as a count
 - **THEN** the count reads "1 image, 2 quotes"
 
+### Requirement: Quote chips keep the file, the place and the note visible
+A quote chip SHALL show the file and the place on lines of their own, and "with note" for a quote carrying a review note, never cut off. A long file name or element path SHALL be shortened in its middle (an element path keeping its first and last steps), the tooltip and accessible name keeping them whole. In touch mode the chip and its remove control SHALL be at least 44px targets.
+
+#### Scenario: A long file's chip keeps its place and note
+- **WHEN** a review comment on line 3 of `review/quarterly-architecture-review-notes-final-draft.md` is sent to the draft
+- **THEN** its chip shows the file name shortened in the middle with its extension, "line 3 (p)" and "· with note", none of them clipped
+- **AND** its accessible name is "Quote from quarterly-architecture-review-notes-final-draft.md, line 3 (p), with note"
+
 ### Requirement: Quote attachments are kept with the draft
 Quote attachments SHALL be kept with the draft's text in this browser, per conversation: they survive a reload and are cleared when the message is sent. When a sent message returns to the composer (a refused send, an edited pending message, a restored history entry), its quotes SHALL return as quote attachments.
 
@@ -125,6 +133,29 @@ Selecting text in a rendered preview SHALL show an "Add to chat" action near the
 - **THEN** the agent menu for a new conversation opens with the last-used agent preselected
 - **AND** choosing an agent creates the conversation and its draft holds the quote
 - **AND** dismissing the menu adds nothing and creates nothing
+
+### Requirement: A taken selection is cleared
+Once a selection's quote is taken ("Add to chat", or "Add comment" in review mode), the selection SHALL be cleared: in this page directly, inside a rendered HTML page through a frame bridge command bound to the page's load.
+
+#### Scenario: The selection is cleared in a rendered HTML page
+- **WHEN** the user selects text inside a rendered HTML page and chooses "Add to chat" or, in review mode, "Add comment"
+- **THEN** the page's selection is cleared and the action does not offer itself again
+
+### Requirement: The confirmation offers the chat only when it is not in front
+After a quote is added, the confirmation SHALL offer to open the chat (or show the Chat tab) only while the chat is not the surface in front.
+
+#### Scenario: The chat already in front
+- **WHEN** the desktop chat panel is open beside the preview and the user adds a quote
+- **THEN** the confirmation says the quote was added without offering "Open chat"
+
+### Requirement: The agent menu responds at once while the chat loads
+When an add needs the agent menu before the chat has loaded its agents, the menu SHALL open at once with a loading row, SHALL be dismissed only by its Cancel or Escape while loading, and SHALL fill in place when the agents are known.
+
+#### Scenario: The first add while the chat loads
+- **WHEN** no conversation is selected, the chat has not loaded its agents yet and the user chooses "Add to chat"
+- **THEN** the agent menu opens at once with a loading row and a Cancel control
+- **AND** a press elsewhere keeps it open
+- **AND** once the agents are known the menu lists them with the last-used agent preselected
 
 ### Requirement: Elements can be picked like an inspector
 The preview SHALL offer an element picker that works the same with mouse, pen and touch. While it is on, a mouse or pen pointer SHALL highlight the element under it with its element path, a click or tap SHALL mark one element, and the page's own handlers SHALL NOT run. A confirm bar SHALL show at every size, with an action that adds the marked elements as one quote, Clear, and Cancel. Adding SHALL end picking; Cancel, the toggle and Escape SHALL end it without side effects.
