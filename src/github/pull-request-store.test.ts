@@ -337,6 +337,32 @@ describe("PullRequestStore repository choice", () => {
     }
   });
 
+  test("a session with no Git repository asks once whether it serves GitHub, and off turns the pull request surfaces off", async () => {
+    const { githubApi } = await import("./client");
+    const original = githubApi.availability;
+    let asked = 0;
+    let answer: () => Promise<{ enabled: true }> = async () => ({ enabled: true });
+    githubApi.availability = () => { asked += 1; return answer(); };
+    try {
+      const served = new PullRequestStore();
+      served.syncRepositories([snapshot("/notes", "notes", "", "non-git")]);
+      served.syncRepositories([snapshot("/notes", "notes", "", "non-git")]);
+      await Promise.resolve();
+      expect(asked).toBe(1);
+      expect(served.state.enabled).toBeNull();
+
+      answer = async () => { throw new GithubRequestError(404, "GitHub pull requests are not enabled for this session."); };
+      const off = new PullRequestStore();
+      const emitted = new Promise<void>(resolve => off.subscribe(resolve));
+      off.syncRepositories([snapshot("/notes", "notes", "", "non-git")]);
+      await emitted;
+      expect(off.state.enabled).toBe(false);
+      expect(asked).toBe(2);
+    } finally {
+      githubApi.availability = original;
+    }
+  });
+
   test("a choice made before the snapshots arrive (a pull request URL at boot) applies when they do", async () => {
     const { githubApi } = await import("./client");
     const original = githubApi.summary;

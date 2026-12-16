@@ -138,6 +138,10 @@ export class PullRequestStore {
   private readonly watched = new Map<string, number>();
   private lastRefreshAt = 0;
   private returnListening = false;
+  // Whether the session serves GitHub at all, asked once when it has no Git
+  // repository (a plain folder asks no summary): null until answered.
+  private served: boolean | null = null;
+  private servedAsked = false;
 
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
@@ -205,6 +209,7 @@ export class PullRequestStore {
     this.snapshots = repositories;
     const repository = pullRequestRepository(repositories, this.chosenRepositoryId);
     const key = repository ? `${repository.id}\n${repository.metadata.branch ?? ""}\n${repository.metadata.commitShort ?? ""}` : "";
+    if (!repository) this.askServed();
     if (key === this.repositoryKey) return;
     const previousRepositoryId = this.state.repositoryId;
     const repositoryChanged = (repository?.id ?? null) !== previousRepositoryId;
@@ -223,6 +228,23 @@ export class PullRequestStore {
     }
     this.listenForReturn();
     void this.refresh(false);
+  }
+
+  // A session without a Git repository has no summary to say GitHub is off,
+  // yet a Hub's switcher lists other repositories' pull requests from it
+  // only while it serves GitHub: its availability answers that (404: off).
+  private askServed(): void {
+    if (this.served === false && this.state.repositoryId === null && this.state.enabled !== false) {
+      this.state = { ...this.state, enabled: false };
+      this.emit();
+    }
+    if (this.servedAsked) return;
+    this.servedAsked = true;
+    githubApi.availability().then(() => { this.served = true; }, error => {
+      if (!(error instanceof GithubRequestError && error.status === 404)) return;
+      this.served = false;
+      this.askServed();
+    });
   }
 
   // The workspace's Git repositories, the first being the default pull

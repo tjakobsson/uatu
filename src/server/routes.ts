@@ -495,6 +495,7 @@ export function buildRoutes(deps: BuildRoutesDeps): Serve.Routes<unknown, string
     // GitHub pull requests (src/github/http.ts adapts each entry to the
     // GithubService seam). Reads are GETs; every write is POST/PATCH/DELETE
     // behind the workspace credential and origin check.
+    [p("/api/github/availability")]: { GET: github.availability },
     [p("/api/github/summary")]: { GET: github.summary },
     [p("/api/github/refresh")]: { POST: github.refresh },
     [p("/api/github/pull-request")]: { GET: github.pullRequest },

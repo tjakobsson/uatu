@@ -20,11 +20,15 @@ describe("githubRouteHandlers", () => {
     const handlers = githubRouteHandlers(() => null, allow);
     const response = await handlers.summary(new Request("http://127.0.0.1/api/github/summary?repository=r"));
     expect(response.status).toBe(404);
+    expect((await handlers.availability(new Request("http://127.0.0.1/api/github/availability"))).status).toBe(404);
     expect((await handlers.comment(post("/comments", { repository: "r", number: 642, body: "x" }))).status).toBe(404);
   });
 
   test("reads validate their parameters", async () => {
     const handlers = githubRouteHandlers(() => new FakeGithubService(), allow);
+    const availability = await handlers.availability(new Request("http://127.0.0.1/api/github/availability"));
+    expect(availability.status).toBe(200);
+    expect(await availability.json()).toEqual({ enabled: true });
     expect((await handlers.summary(new Request("http://127.0.0.1/api/github/summary"))).status).toBe(400);
     expect((await handlers.pullRequest(new Request("http://127.0.0.1/api/github/pull-request?repository=r&number=abc"))).status).toBe(400);
     const ok = await handlers.pullRequest(new Request("http://127.0.0.1/api/github/pull-request?repository=r&number=642"));

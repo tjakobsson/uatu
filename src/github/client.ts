@@ -52,6 +52,7 @@ async function request<T>(method: string, path: string, query: Record<string, st
 type Target = { repository: string; number: number };
 
 export const githubApi = {
+  availability: () => request<{ enabled: true }>("GET", appUrl("/api/github/availability"), null),
   summary: (repository: string) => request<GithubSummary>("GET", appUrl("/api/github/summary"), { repository }),
   refresh: (repository: string) => request<GithubSummary>("POST", appUrl("/api/github/refresh"), null, { repository }),
   pullRequest: (target: Target) => request<PullRequestDetail>("GET", appUrl("/api/github/pull-request"), target),

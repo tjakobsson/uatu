@@ -36,6 +36,7 @@ type RouteRequest = Request & { params?: Record<string, string> };
 type Handler = (request: RouteRequest) => Promise<Response>;
 
 export type GithubRouteHandlers = {
+  availability: Handler;
   summary: Handler;
   refresh: Handler;
   pullRequest: Handler;
@@ -144,6 +145,11 @@ export function githubRouteHandlers(
     };
 
   return {
+    // Whether the session serves GitHub at all, whatever its folder: a plain
+    // folder has no repository to ask a summary for, yet the switcher's
+    // repository groups list other repositories' pull requests only while it
+    // does (UATU_GITHUB=off answers 404, as every route).
+    availability: read(async () => ({ enabled: true })),
     summary: read((service, url) => service.summary(repositoryParam(url.searchParams.get("repository")))),
     pullRequest: read((service, url) => service.pullRequest(
       repositoryParam(url.searchParams.get("repository")), numberParam(url.searchParams.get("number")))),
