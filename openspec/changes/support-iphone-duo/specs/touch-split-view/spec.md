@@ -100,6 +100,10 @@ The two panes SHALL be separated by a divider the user can drag with a finger an
 - **THEN** the lower pane keeps 320 CSS px above the player
 - **AND** with the player expanded so that less than two such panes are left and no fold reported, the panes share what is left, with the divider between them and above the player
 
+#### Scenario: A docked player on a keyboard that shrinks the window
+- **WHEN** a player is docked and the software keyboard opens on a platform where the window and the visible area shrink together
+- **THEN** the dock sits on the keyboard with no padding for the screen's bottom safe edge, so the room it takes from a split is its controls' alone
+
 #### Scenario: A divider with nowhere to go
 - **WHEN** an expanded player leaves less than two panes of 320 CSS px in a stacked split with no fold reported
 - **THEN** the divider sits between the two panes and reads as disabled
@@ -346,6 +350,15 @@ In a split, Preview SHALL scroll inside its own pane and the other pane SHALL NO
 #### Scenario: Find over the outline
 - **WHEN** the outline is open over a Preview pane and the user opens find
 - **THEN** the find field and its buttons show above the outline, whether the document is at its top or scrolled
+
+#### Scenario: The find bar grows over the outline's sheet
+- **WHEN** the outline's sheet is open under the find bar in a narrow Preview pane and the bar's count takes a row of its own, as "No results" does
+- **THEN** the sheet starts under the taller bar, and the bar's Close button takes its own press
+
+#### Scenario: The outline's sheet under a top inset
+- **WHEN** the outline's sheet opens in a Preview pane on a viewport with a top inset
+- **THEN** its heading starts at the end of the inset, or at the sheet's own top where that is lower, as it is under an open find bar
+- **AND** the sheet pads for the inset once, not on top of what its position already clears
 
 #### Scenario: Find beside the outline's rail
 - **WHEN** the outline shows as a rail beside the document in a Preview pane and the user opens find

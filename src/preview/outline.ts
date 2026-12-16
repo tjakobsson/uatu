@@ -845,6 +845,10 @@ export function initOutline(): void {
   const findBar = document.getElementById("find-bar");
   const findSlot = document.getElementById("preview-find-slot");
   if (findBar) new MutationObserver(onFindBarChange).observe(findBar, { attributes: true, attributeFilter: ["hidden"] });
+  // Its count can take a row of its own ("No results" in a narrow pane), with
+  // nothing shown, hidden or scrolled: the bar's box is watched as well.
+  const findBarBox = findBar?.querySelector(".find-bar-inner");
+  if (findBarBox && typeof ResizeObserver === "function") new ResizeObserver(onFindBarChange).observe(findBarBox);
   if (findSlot) new MutationObserver(onFindBarChange).observe(findSlot, { childList: true });
 
   outlineToggleButton.addEventListener("click", () => {

@@ -117,7 +117,10 @@ export function initMediaDock(player = mediaPlayer): () => void {
     const geometry = mediaLayoutGeometry(screen.layoutHeight, visualHeight, visualTop, tabBarBottomInset(), 0);
     dock.style.bottom = `${geometry.dockBottom}px`;
     dock.style.setProperty("--media-available-height", `${visualHeight}px`);
-    dock.toggleAttribute("data-safe-bottom", geometry.tabInset === 0 && geometry.occluded < 1);
+    // The bottom safe edge is the screen's. A keyboard that shrinks the window
+    // hides nothing below the visible area, and the dock then sits on the
+    // keyboard: no padding for an edge that is under it.
+    dock.toggleAttribute("data-safe-bottom", geometry.tabInset === 0 && geometry.occluded < 1 && !(screen.keyboard > 80));
     const height = dock.hidden ? 0 : dock.getBoundingClientRect().height;
     const inset = geometry.dockBottom + height;
     root.style.setProperty("--media-bottom-inset", `${inset}px`);

@@ -257,9 +257,12 @@ function fitSheetToVisualViewport(panel: HTMLElement, fit: boolean): void {
         panel.removeAttribute("data-short");
         return;
       }
-      panel.toggleAttribute("data-short", metrics.height < SHORT_SHEET_HEIGHT);
       panel.style.setProperty("--switcher-visual-top", `${Math.round(metrics.top)}px`);
       panel.style.setProperty("--switcher-visual-bottom", `${Math.round(metrics.occludedBottom)}px`);
+      // The sheet starts under the top inset, so on a display with a tall
+      // one it has less than the visible region: its own top says how much.
+      const top = panel.getClientRects().length > 0 ? panel.getBoundingClientRect().top : metrics.top;
+      panel.toggleAttribute("data-short", metrics.top + metrics.height - Math.max(top, metrics.top) < SHORT_SHEET_HEIGHT);
     },
   });
   visualSizer.attach();

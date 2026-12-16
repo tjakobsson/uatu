@@ -11,7 +11,7 @@ import { openChatConfiguration } from "./chat-helpers";
 import { workspacePath } from "./config";
 import { captureScreenshot } from "./evidence";
 import { expect, test } from "./fixtures";
-import { DUO, moveToDisplay, onDisplay, surfaceArea, underInsets, usableArea, type Display } from "./foldable-helpers";
+import { cssInsets, DUO, moveToDisplay, onDisplay, surfaceArea, underInsets, usableArea, type Display } from "./foldable-helpers";
 import { wavFixture } from "./media-fixtures";
 import { checkerboardPng, expectViewerClosed, expectViewerOpen } from "./media-viewer-helpers";
 import { afterAnimationFrames } from "./sync-helpers";
@@ -1787,6 +1787,31 @@ test.describe("unfolded iPhone Duo in portrait: working in the stacked split", (
     await expect(page.locator(".terminal-panel")).toBeVisible();
   });
 
+  test("a docked player on a keyboard that shrinks the window does not pad for the screen's bottom edge", async ({ page, request }) => {
+    await boot(page, request, display);
+    await fs.writeFile(workspacePath("split-audio.wav"), wavFixture(20));
+    await page.locator("#touch-tab-files").click();
+    await treeRow(page, "split-audio.wav").click();
+    await expect(page.locator(".media-preview")).toBeVisible();
+    await expect.poll(() => page.locator("audio").evaluate((node: HTMLMediaElement) => Number.isFinite(node.duration) && node.duration > 2)).toBe(true);
+    await page.locator(".media-preview").getByRole("button", { name: "Play", exact: true }).click();
+    const dock = page.locator("#media-dock");
+    await page.locator("#touch-tab-chat").click();
+    await expect(dock).toBeVisible();
+    const padding = () => dock.evaluate(element => Number.parseFloat(getComputedStyle(element).paddingBottom));
+    // The composer has focus, and the keyboard takes the window's lower part
+    // as the installed app's does: the window and the visible area both shrink.
+    await page.locator("#chat-input").click();
+    await page.setViewportSize({ width: display.viewport.width, height: 760 });
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    await expect(dock).toBeVisible();
+    // The dock sits on the keyboard: the home indicator's room is under it.
+    await expect(dock).not.toHaveAttribute("data-safe-bottom", /.*/);
+    expect(await padding()).toBe(6);
+    await page.setViewportSize(display.viewport);
+    await expect(page.locator("html")).not.toHaveAttribute("data-chat-keyboard", /.*/);
+  });
+
   test("focus on the player's slider while the keyboard is up for Preview's find leaves Preview showing", async ({ page, request }) => {
     await boot(page, request, display);
     await fs.writeFile(workspacePath("split-audio.wav"), wavFixture(20));
@@ -1966,6 +1991,49 @@ test.describe("a fold the platform reports", () => {
     await keyboard(page, null);
     await expect.poll(async () => (await box(page, ".preview-shell")).top).toBeCloseTo(resting.top, 0);
     expect((await box(page, "#chat-surface")).top).toBeCloseTo(650, 0);
+  });
+});
+
+test.describe("a split under a top inset: the outline's sheet in a narrow Preview pane", () => {
+  /** The unfolded display in landscape as the spec's scenario gives it: a page at scale 1 with a band along the top. */
+  const display: Display = { viewport: { width: 951, height: 669 }, points: { top: 73, right: 0, bottom: 33, left: 0 }, rest: 1 };
+  const sheet = (page: Page) => page.evaluate(() => {
+    const panel = document.querySelector<HTMLElement>(".uatu-outline")!;
+    const bar = document.querySelector<HTMLElement>("#preview-find-slot .find-bar:not([hidden]) .find-bar-inner");
+    return { top: panel.getBoundingClientRect().top, head: panel.querySelector(".uatu-outline-head")!.getBoundingClientRect().top, bar: bar?.getBoundingClientRect().bottom ?? 0 };
+  });
+
+  test("its controls start at the inset, or at the sheet's top where that is lower, and it stays under a find bar that grows", async ({ page, request }, testInfo) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    await page.locator("#split-divider").focus();
+    await page.keyboard.press("End");
+    await expect.poll(async () => (await box(page, ".preview-shell")).width).toBeCloseTo(320, 0);
+    await page.locator("#outline-toggle").click();
+    await expect(page.locator(".uatu-outline")).toHaveAttribute("data-presentation", "sheet");
+    const inset = cssInsets(display).top;
+    // The sheet starts above the inset's end, and pads for the rest of it only.
+    const alone = await sheet(page);
+    expect(alone.top).toBeLessThan(inset);
+    expect(alone.head).toBeCloseTo(inset, 0);
+    // Under an open find bar the sheet is clear of the inset already.
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(page.locator("#preview-find-slot #find-query")).toBeFocused();
+    await expect.poll(async () => { const now = await sheet(page); return now.top >= now.bar; }).toBe(true);
+    const under = await sheet(page);
+    expect(under.top).toBeGreaterThan(inset);
+    expect(under.head - under.top).toBeLessThan(4);
+    // A count that takes a row of its own makes the bar taller: the sheet follows it down.
+    await page.locator("#find-query").fill("zzzqqq");
+    await expect(page.locator("#find-status")).toHaveText("No results");
+    expect((await sheet(page)).bar).toBeGreaterThan(under.bar + 4);
+    await expect.poll(async () => { const now = await sheet(page); return now.top >= now.bar; }).toBe(true);
+    // Close is the bar's, not the sheet's, at its own point.
+    const close = await box(page, "#find-close");
+    expect(await page.evaluate(([x, y]) => document.elementFromPoint(x!, y!)?.closest("#find-close") !== null, [(close.left + close.right) / 2, (close.top + close.bottom) / 2])).toBe(true);
+    await captureScreenshot(page, testInfo, "split-band-outline-under-find");
   });
 });
 

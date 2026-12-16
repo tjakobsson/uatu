@@ -5964,8 +5964,10 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
   background: var(--surface);
   /* The surface box is already between the side insets: the shell it is
      measured from pads for them. The top is the scrollport's, which in touch
-     mode starts at the screen's edge. */
-  padding: var(--usable-top) 0 0;
+     mode starts at the screen's edge: the sheet pads for the top inset there.
+     In a split's pane it can start part of the way down the inset, or under
+     an open find bar and clear of it, and pads for what is left. */
+  padding: max(0px, calc(var(--usable-top) - var(--outline-surface-top, 0px))) 0 0;
 }
 
 /* No resize handle in the sheet: it is sized to the surface rather than to the

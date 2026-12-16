@@ -119,6 +119,42 @@ for (const name of ["folded", "foldedLandscape", "unfoldedLandscape", "unfoldedP
   });
 }
 
+test("iPhone Duo, unfoldedPortrait: with a keyboard up the switcher folds away by the room its sheet has under the top inset", async ({ hub, hubContext }) => {
+  const display = DUO.unfoldedPortrait;
+  const page = await hubContext.newPage();
+  await openSession(page, hub, display);
+  await openWorkspaceSwitcher(page);
+  const sheet = page.locator("#hub-menu");
+  await expect(page.locator("#switcher-status")).toBeVisible();
+  await page.locator("#switcher-search").click();
+  await expect(page.locator("#switcher-search")).toBeFocused();
+  // A keyboard that leaves 380 px. The sheet starts under a top inset of 109 px
+  // and has 259 of them, under the 280 its status card and footer need.
+  const visible = 380;
+  expect(visible - cssInsets(display).top).toBeLessThan(280);
+  await page.evaluate(height => {
+    const viewport = window.visualViewport!;
+    Object.defineProperty(viewport, "height", { configurable: true, get: () => height });
+    viewport.dispatchEvent(new Event("resize"));
+  }, visible);
+  await expect(sheet).toHaveAttribute("data-short", "");
+  await expect(page.locator("#switcher-status")).toBeHidden();
+  await expect(page.locator("#switcher-footer")).toBeHidden();
+  // A row of the list shows whole above the keyboard, where a finger reaches it.
+  const row = await rect(page.locator("#switcher-checkouts [role=option]"));
+  expect(row.height).toBeGreaterThan(0);
+  expect(row.top).toBeGreaterThanOrEqual((await rect(page.locator("#switcher-search"))).bottom - 0.5);
+  expect(row.bottom).toBeLessThanOrEqual(visible + 0.5);
+  // The keyboard closes: everything comes back.
+  await page.evaluate(() => {
+    const viewport = window.visualViewport!;
+    Object.defineProperty(viewport, "height", { configurable: true, get: () => window.innerHeight });
+    viewport.dispatchEvent(new Event("resize"));
+  });
+  await expect(sheet).not.toHaveAttribute("data-short", "");
+  await expect(page.locator("#switcher-status")).toBeVisible();
+});
+
 test("the switcher's footer says when a build was made", async ({ hub, hubContext }, testInfo) => {
   const page = await hubContext.newPage();
   // What scripts/build.ts compiles into the page's script. The version is the

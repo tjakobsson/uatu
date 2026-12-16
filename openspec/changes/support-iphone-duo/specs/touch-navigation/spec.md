@@ -246,6 +246,11 @@ In touch mode, every control and every line of content the user must read or ope
 - **WHEN** the switcher opens on a viewport taller than 500 px with a right inset
 - **THEN** its close button, status card, search field and rows sit left of the inset
 
+#### Scenario: The switcher over a keyboard under a tall top inset
+- **WHEN** the switcher's search has the keyboard up and the sheet, which starts under the top inset, is left with less than 280 px
+- **THEN** its status card and footer fold away, however tall the visible area above the keyboard is
+- **AND** a row of the list shows whole above the keyboard
+
 ### Requirement: The installed app covers the whole screen
 A page added to the Home Screen SHALL declare a status bar style that lets the web view cover the screen in every orientation, on the workspace page and on the Hub's pages. The page SHALL keep its content clear of the status area through the insets the device then reports. A rotation or a fold SHALL NOT leave an empty band beside the content.
 
