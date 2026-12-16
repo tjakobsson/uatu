@@ -9,7 +9,7 @@ The two shapes are measured in screen points: the usable area in CSS px times th
 ## ADDED Requirements
 
 ### Requirement: A roomy viewport shows Preview beside the active surface
-On a roomy viewport in touch mode with the split on, when Files, Chat, or Terminal is the active tab, the UI SHALL show that surface and Preview at the same time in two panes. In a side-by-side split the active surface SHALL take the left pane and Preview the right. In a stacked split Preview SHALL take the top pane and the active surface the bottom. When Preview is the active tab, Preview SHALL fill the usable area alone. On a viewport that is not roomy the split SHALL NOT apply. The active-tab rules of `touch-navigation` are unchanged: one tab is active and it is the one restored on reload.
+On a roomy viewport in touch mode with the split on, when Files, Chat, or Terminal is the active tab, the UI SHALL show that surface and Preview in two panes: side by side with the active surface on the left and Preview on the right, or stacked with Preview on top and the active surface below. When Preview is the active tab, Preview SHALL fill the usable area alone. On a viewport that is not roomy the split SHALL NOT apply. The active-tab rules of `touch-navigation` are unchanged.
 
 #### Scenario: Unfolded iPhone Duo in landscape
 - **WHEN** the installed app runs in touch mode on a 951 by 669 viewport with an 84 px right inset, Chat active and the split on
@@ -51,7 +51,7 @@ On a roomy viewport in touch mode with the split on, when Files, Chat, or Termin
 - **AND** Preview stays in its pane with the same document and scroll position
 
 ### Requirement: A split control turns the second pane off and on
-On a roomy viewport the tab bar SHALL hold one split control after the four tabs. It SHALL turn the Preview pane off and on, expose its state as a pressed toggle with an accessible name, and have a touch target of at least 44 by 44 CSS px. The split SHALL be on by default in the side-by-side arrangement and off by default in the stacked arrangement. The choice SHALL persist per device, separately for each arrangement. With the split off, the active surface SHALL fill the usable area. The control SHALL NOT render on a viewport that is not roomy.
+On a roomy viewport the tab bar SHALL hold one split control after the four tabs: a pressed toggle with an accessible name and a touch target of at least 44 by 44 CSS px that turns the Preview pane off and on. The split SHALL be on by default side by side and off by default stacked, and the choice SHALL persist per device, separately for each arrangement. With the split off, the active surface SHALL fill the usable area. The control SHALL NOT render on a viewport that is not roomy.
 
 #### Scenario: A full-width terminal
 - **WHEN** Terminal and Preview are showing on a 951 by 669 viewport and the user turns the split off
@@ -80,7 +80,7 @@ On a roomy viewport the tab bar SHALL hold one split control after the four tabs
 - **THEN** it holds the four tabs and no split control
 
 ### Requirement: The divider can be moved
-The two panes SHALL be separated by a divider the user can drag with a finger and move with the arrow keys when it has focus. Neither pane SHALL become smaller than 320 CSS px along the split axis. The divider SHALL snap to the centre line of the viewport when released near it. The chosen ratio SHALL persist per device, separately for side-by-side and stacked splits. By default the divider SHALL sit on the centre line of the viewport, not at half of the usable area, so the tab bar's strip does not move it off the fold.
+The two panes SHALL be separated by a divider the user can drag with a finger and move with the arrow keys when it has focus. Neither pane SHALL become smaller than 320 CSS px along the split axis. The divider SHALL snap to the centre line of the viewport when released near it. The chosen ratio SHALL persist per device, separately for each arrangement. By default the divider SHALL sit on the centre line of the viewport, not at half of the usable area.
 
 #### Scenario: Giving Preview more room
 - **WHEN** Files and Preview are side by side at 951 px wide and the user drags the divider left
@@ -142,7 +142,7 @@ Showing a surface in a pane, showing it alone, and hiding it SHALL use the same 
 - **THEN** its column count matches the pane's width
 
 ### Requirement: Preview keeps its functions inside a pane
-In a split, Preview SHALL scroll inside its own pane and the other pane SHALL NOT move with it. The preview header and its actions, the view-mode chooser, find, the outline, heading anchors, the diff view, and diagram and image viewers SHALL work as they do when Preview is alone. The preview header and the metadata card SHALL lay out for the pane's width, so a pane 640 CSS px wide or narrower gets the layout a phone gets. A document update from Follow or a file event SHALL appear in the pane without changing the active tab.
+In a split, Preview SHALL scroll inside its own pane and the other pane SHALL NOT move with it. Its header and actions, the view-mode chooser, find, the outline, heading anchors, the diff view, and diagram and image viewers SHALL work as they do when Preview is alone. The header and the metadata card SHALL lay out for the pane's width: 640 CSS px or narrower gets a phone's layout. A document update from Follow or a file event SHALL appear in the pane without changing the active tab.
 
 #### Scenario: Reading while the agent works
 - **WHEN** Chat and Preview are showing and the user scrolls the document

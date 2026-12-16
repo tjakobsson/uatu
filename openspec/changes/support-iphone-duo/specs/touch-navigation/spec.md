@@ -1,7 +1,3 @@
-In this delta, "usable area" means the layout viewport minus the device's safe-area insets on all four edges. "Roomy viewport" and "split" are defined in the `touch-split-view` spec.
-
-The modified requirements below start from the text the `add-workspace-switcher` change gives them, which is on main and not yet archived. That change archives first.
-
 ## RENAMED Requirements
 
 - FROM: `### Requirement: Touch mode shows a bottom tab bar with four surfaces`
@@ -155,7 +151,7 @@ On coarse-pointer devices, in windows 900px wide or less, and in touch mode, the
 ## ADDED Requirements
 
 ### Requirement: Touch surfaces stay inside the usable area
-In touch mode, every control and every line of content the user must read or operate SHALL stay inside the usable area on all four edges. This applies to the four surfaces and to everything that opens over them: sheets, dialogs, popovers, menus, viewers, notices and the find bar. Backgrounds MAY extend under system UI. The requirement SHALL hold for any combination of insets, including a single wide inset on one side.
+In touch mode, every control and every line of content the user must read or operate SHALL stay inside the usable area: the layout viewport minus the device's safe-area insets on all four edges. This applies to the four surfaces and to everything that opens over them: sheets, dialogs, popovers, menus, viewers, notices and the find bar. Backgrounds MAY extend under system UI. The requirement SHALL hold for any combination of insets, including a single wide inset on one side.
 
 #### Scenario: The configuration sheet clears a side status column
 - **WHEN** the installed app runs on a 466 by 678 viewport with an 84 px right inset and a 34 px bottom inset, and the user opens the chat configuration sheet
@@ -240,7 +236,11 @@ In an installed app on a device that reports a safe-area inset, on a display at 
 - **THEN** the surfaces start at the top of the screen
 
 ### Requirement: The surfaces use the band beside a status cluster
-Where the top inset is 72 points or more on a display at least 600 points wide, the four surfaces SHALL start 18 points below the top edge, not below the inset, and each surface's header SHALL keep the top right 150 points of the band free for the system's status cluster. This applies to the headers of Files, Chat, a transcript opened from Chat, Terminal and Preview, and to the find bar. In a stacked split it applies to the pane at the top. Sheets, dialogs, menus, viewers, notices and the switcher SHALL stay below the whole inset.
+Where the top inset is 72 points or more on a display at least 600 points wide, the four surfaces SHALL start 18 points below the top edge, not below the inset, and each surface's header SHALL keep the top right 150 points of the band free for the system's status cluster. In a stacked split this applies to the pane at the top. Sheets, dialogs, menus, viewers, notices and the switcher SHALL stay below the whole inset.
+
+#### Scenario: Every header and the find bar
+- **WHEN** the same display shows the header of Files, Chat, a transcript opened from Chat, Terminal or Preview, or the find bar
+- **THEN** that header or bar keeps the top right 150 by 82 points free
 
 #### Scenario: Unfolded iPhone Duo in portrait, installed app
 - **WHEN** the installed app runs on a 669 by 951 point display with an 82 point top inset and shows Files, Chat, Terminal or Preview
@@ -261,7 +261,7 @@ Where the top inset is 72 points or more on a display at least 600 points wide, 
 - **THEN** every surface starts below the inset
 
 ### Requirement: The tab bar moves into a wide side inset
-When touch mode runs with a left or right safe-area inset at least 72 points wide on the screen, the tab bar SHALL render as a vertical rail inside that inset, on that side, and SHALL NOT take a strip along the bottom. With such an inset on both sides the rail SHALL use the wider one. The rail SHALL be anchored to the bottom safe edge and be no taller than its controls need, so the top of the inset stays free for system status. Each tab SHALL keep a touch target of at least 44 by 44 CSS px, its label, its selected state and its badges. The switcher button and the split control SHALL sit in the rail below the tabs, in the order the bottom bar gives them. On a screen 500 CSS px tall or less the rail's cells SHALL shrink to their 44 px minimum. Surfaces SHALL then extend down to the bottom safe edge. With no side inset that wide, the bar SHALL stay along the bottom.
+When touch mode runs with a left or right safe-area inset at least 72 points wide on the screen, the tab bar SHALL render as a vertical rail inside that inset, the wider one where both sides have one, and surfaces SHALL extend down to the bottom safe edge. The rail SHALL be anchored to the bottom safe edge and be no taller than its controls need, so the top of the inset stays free for system status. With no side inset that wide, the bar SHALL stay along the bottom.
 
 #### Scenario: Folded iPhone Duo, installed app
 - **WHEN** the installed app runs in touch mode on the 466 by 678 point cover display with an 84 point right inset and a 34 point bottom inset
@@ -291,18 +291,26 @@ When touch mode runs with a left or right safe-area inset at least 72 points wid
 - **WHEN** a page that rests at scale 0.75 reports side insets of 59 points, which are 79 CSS px
 - **THEN** the tab bar renders along the bottom
 
+#### Scenario: The player sits beside the rail
+- **WHEN** a clip plays while the tab bar is a rail
+- **THEN** the compact player spans the surface's width at the bottom safe edge and does not extend under the rail
+
+### Requirement: The rail keeps the tab bar's controls
+As a rail, each tab SHALL keep a touch target of at least 44 by 44 CSS px, its label, its selected state and its badges. The switcher button and the split control SHALL sit in the rail below the tabs, in the order the bottom bar gives them. On a screen 500 CSS px tall or less the rail's cells SHALL shrink to their 44 px minimum.
+
 #### Scenario: The rail keeps the tab contract
 - **WHEN** the tab bar renders as a rail
 - **THEN** it has `role="tablist"` with a vertical orientation, one selected tab, and the same arrow-key, Home and End navigation
 - **AND** the Terminal unseen-output dot and the Chat attention mark still show
 - **AND** the switcher button stays outside the tablist and the arrow keys skip it
 
-#### Scenario: The player sits beside the rail
-- **WHEN** a clip plays while the tab bar is a rail
-- **THEN** the compact player spans the surface's width at the bottom safe edge and does not extend under the rail
+#### Scenario: A short screen
+- **WHEN** the rail renders on a screen 500 CSS px tall or less
+- **THEN** each of its cells is 44 px tall
+- **AND** every tab and the switcher button sit above the bottom inset
 
 ### Requirement: An open keyboard is recognised however the platform reports it
-Chat and Terminal SHALL treat the software keyboard as open whenever a text control has focus and the visible height is more than 80 CSS px below the height the same viewport has with no keyboard. This SHALL hold whether the platform shrinks only the visual viewport or the layout viewport as well, and at any page zoom. While the keyboard is open the composer SHALL NOT keep padding for the home indicator, and no blank band SHALL sit between the composer and the keyboard beyond what the platform's own bar above the keyboard needs.
+Chat and Terminal SHALL treat the software keyboard as open whenever a text control has focus and the visible height is more than 80 CSS px below the height the same viewport has with no keyboard, whether the platform shrinks only the visual viewport or the layout viewport as well, and at any page zoom. While the keyboard is open the composer SHALL NOT keep padding for the home indicator or leave a blank band above the keyboard beyond what the platform's own bar there needs.
 
 #### Scenario: The platform shrinks the layout viewport
 - **WHEN** the chat composer has focus on a 669 by 951 viewport and both the layout height and the visible height drop to 516
@@ -404,7 +412,7 @@ When the page is zoomed, by a pinch or by the platform, every surface SHALL keep
 - **THEN** the layout is the one a fresh load of the same viewport would show
 
 ### Requirement: Typing gives the transcript the room
-While the keyboard is open in Chat, if the transcript would be left with less than 240 CSS px of height, the conversation header SHALL hide and the transcript SHALL extend to the top of the visible area. Transcript text MAY scroll under the top inset and SHALL fade where it does. The composer, its send control and any attachments SHALL stay visible. When the keyboard dismisses, the header SHALL return and the transcript SHALL keep its scroll position relative to its last message. The draft and the selected conversation SHALL be unchanged throughout.
+While the keyboard is open in Chat, if the transcript would be left with less than 240 CSS px, the conversation header SHALL hide and the transcript SHALL extend to the top of the visible area, fading where its text scrolls under the top inset. The composer with its send control and attachments SHALL stay visible. When the keyboard dismisses, the header SHALL return and the transcript SHALL keep its place relative to its last message. The draft and the selected conversation SHALL NOT change.
 
 #### Scenario: Unfolded iPhone Duo in landscape
 - **WHEN** the chat composer has focus on a 951 by 669 viewport with a 73 px top inset and 389 px visible above the keyboard
