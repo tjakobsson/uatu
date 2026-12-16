@@ -84,6 +84,41 @@ test.describe("tool-result images in the timeline", () => {
         await expectViewerClosed(page);
       });
 
+      // Uatu's own tools are named for people in the step and the viewer,
+      // whichever agent's naming the call arrives in; the raw name stays on
+      // the label. Another MCP server's tool keeps its raw name.
+      for (const agent of [{ name: "Claude Code", tool: "mcp__uatu-render__render_screenshot" }, { name: "OpenCode 2.x", tool: "uatu-render_render_screenshot" }]) {
+        test(`${viewport.name}: a ${agent.name} render screenshot step and its viewer read "Render: screenshot"`, async ({ page, request }) => {
+          const conversationId = await boot(page, request);
+          const id = `tool:named-${randomUUID()}`;
+          await publishTool(request, conversationId, { id, name: agent.tool, output: "Captured docs/page.html", images: [{ mimeType: "image/png", data: PNG }] });
+          const row = page.locator(`#chat-items [data-chat-item-id="${id}"]`);
+          const label = row.locator(":scope > summary > span").first();
+          await expect(label).toHaveText("Render: screenshot");
+          await expect(label).toHaveAttribute("title", agent.tool);
+          await expect(row.locator(":scope > summary")).not.toContainText(agent.tool);
+          const thumbnail = row.locator(".chat-tool-image");
+          await expect(thumbnail).toHaveAttribute("aria-label", "View Render: screenshot image 1 full size");
+          await thumbnail.click();
+          await expectViewerOpen(page);
+          await expect(page.locator("dialog.media-viewer .media-viewer-caption")).toHaveText("Render: screenshot image 1");
+          await page.keyboard.press("Escape");
+          await expectViewerClosed(page);
+        });
+      }
+
+      test(`${viewport.name}: another MCP server's screenshot keeps its raw name`, async ({ page, request }) => {
+        const conversationId = await boot(page, request);
+        const id = `tool:other-${randomUUID()}`;
+        const raw = "mcp__playwright__browser_take_screenshot";
+        await publishTool(request, conversationId, { id, name: raw, output: "Captured", images: [{ mimeType: "image/png", data: PNG }] });
+        const row = page.locator(`#chat-items [data-chat-item-id="${id}"]`);
+        const label = row.locator(":scope > summary > span").first();
+        await expect(label).toHaveText(raw);
+        await expect(label).not.toHaveAttribute("title");
+        await expect(row.locator(".chat-tool-image")).toHaveAttribute("aria-label", `View ${raw} image 1 full size`);
+      });
+
       test(`${viewport.name}: a dropped screenshot shows the placeholder and no encoded text`, async ({ page, request }) => {
         const conversationId = await boot(page, request);
         const id = `tool:gone-${randomUUID()}`;

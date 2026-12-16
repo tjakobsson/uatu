@@ -16,6 +16,8 @@
 
 import { z } from "zod";
 
+import { UATU_GROUP_NAME as GROUP_NAME, UATU_SERVER_PREFIX, UATU_TOOL_NAME as TOOL_NAME } from "./display-name";
+
 export type UatuToolContent =
   | { type: "text"; text: string }
   | { type: "image"; data: string; mimeType: string };
@@ -34,6 +36,8 @@ export type UatuToolContext = {
 
 export type UatuTool<Schema extends z.ZodObject = z.ZodObject> = {
   // `[a-zA-Z0-9_-]+`: every transport exposes it inside a longer tool name.
+  // Named `<group>_<verb>` (`render_open`), people see "Render: open"
+  // (display-name.ts).
   name: string;
   description: string;
   input: Schema;
@@ -53,16 +57,13 @@ export type UatuToolGroup = {
   tools: ReadonlyArray<UatuTool<any>>;
 };
 
-const GROUP_NAME = /^[a-z0-9][a-z0-9-]*$/;
-const TOOL_NAME = /^[a-zA-Z0-9_-]+$/;
-
 export function uatuServerName(group: Pick<UatuToolGroup, "name">): string {
-  return `uatu-${group.name}`;
+  return `${UATU_SERVER_PREFIX}${group.name}`;
 }
 
 /** Whether an MCP server name is one of Uatu's own (`uatu-<group>`). */
 export function isUatuServerName(name: string): boolean {
-  return name.startsWith("uatu-") && GROUP_NAME.test(name.slice("uatu-".length));
+  return name.startsWith(UATU_SERVER_PREFIX) && GROUP_NAME.test(name.slice(UATU_SERVER_PREFIX.length));
 }
 
 export class UatuToolRegistry {

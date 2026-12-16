@@ -1,8 +1,10 @@
 // The render page's text snapshot (add-html-view-and-agent-render D7): a
 // bounded outline of what the page shows — headings, landmarks, text,
 // links, buttons, form fields and images — each with a reference an agent
-// passes back to act on or capture that element, and the source lines of
-// the nearest `[data-uatu-lines]` element when known.
+// passes back to act on or capture that element, the element's tag, id and
+// first classes when it has an id or class (`<p#clicks>`, so the agent can
+// find it in the source), and the source lines of the nearest
+// `[data-uatu-lines]` element when known.
 //
 // References belong to one page load. Each load draws a random prefix, so a
 // reference from before a reload or navigation names nothing on the new
@@ -16,6 +18,10 @@ export const SNAPSHOT_MAX_CHARS = 24_000;
 const NAME_MAX = 120;
 const TEXT_MAX = 300;
 const HREF_MAX = 200;
+// The element hint (`<tag#id.class>`): no other attribute value is shown.
+export const HINT_ID_MAX = 40;
+export const HINT_CLASS_MAX = 24;
+export const HINT_CLASSES = 2;
 
 export type RefTable = {
   // The element's reference, assigned on first sight.
@@ -209,6 +215,30 @@ function visibilityOf(element: Element): Visibility {
   return display === "contents" ? "boxless" : "hidden";
 }
 
+// Characters that would make the hint ambiguous on its line.
+const HINT_UNSAFE = /[\s<>[\]"]/;
+
+/**
+ * `<tag#id.class1.class2>` for an element with an id or a class, else "".
+ * Long ids and classes are clipped; at most two classes, and an id or class
+ * the line could not carry is left out. Uatu's own markup (an element with a
+ * `uatu-…` class, such as the Markdown wrapper) is not in the source, so it
+ * has no hint.
+ */
+export function elementHint(element: Element): string {
+  const classNames = (element.getAttribute("class") ?? "").split(/\s+/).filter(Boolean);
+  if (classNames.some(name => name.startsWith("uatu-"))) return "";
+  const id = (element.getAttribute("id") ?? "").trim();
+  const idPart = id && !HINT_UNSAFE.test(id) ? `#${clip(id, HINT_ID_MAX)}` : "";
+  const classes = classNames
+    .filter(name => !HINT_UNSAFE.test(name))
+    .slice(0, HINT_CLASSES)
+    .map(name => `.${clip(name, HINT_CLASS_MAX)}`)
+    .join("");
+  if (!idPart && !classes) return "";
+  return `<${element.tagName.toLowerCase()}${idPart}${classes}>`;
+}
+
 export type Snapshot = { outline: string; lines: number; truncated: boolean };
 
 // The outline of `root`'s visible content, one line per element of note.
@@ -220,7 +250,8 @@ export function buildSnapshot(root: Element, refs: RefTable): Snapshot {
   const push = (depth: number, element: Element, text: string): boolean => {
     if (out.length >= SNAPSHOT_MAX_LINES) { truncated = true; return false; }
     const lines = linesFor(element);
-    const line = `${"  ".repeat(depth)}- ${text} [ref=${refs.refFor(element)}]${lines ? ` (lines ${lines.start}-${lines.end})` : ""}`;
+    const hint = elementHint(element);
+    const line = `${"  ".repeat(depth)}- ${text}${hint ? ` ${hint}` : ""} [ref=${refs.refFor(element)}]${lines ? ` (lines ${lines.start}-${lines.end})` : ""}`;
     if (chars + line.length + 1 > SNAPSHOT_MAX_CHARS) { truncated = true; return false; }
     out.push(line);
     chars += line.length + 1;

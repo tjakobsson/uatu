@@ -54,6 +54,12 @@ describe("the uatu-render group", () => {
     const registry = new UatuToolRegistry();
     registry.register(group);
     expect(registry.guidance()).toContain("`uatu-render`: renders workspace HTML, SVG, Markdown and AsciiDoc files");
+
+    // The snapshot's element hints are announced, and refs stay the handle.
+    expect(registry.guidance()).toContain("`<tag#id.class>`");
+    const snapshot = group.tools.find(tool => tool.name === "render_snapshot")!;
+    expect(snapshot.description).toContain("`<tag#id.class>` when it has an id or class");
+    expect(snapshot.description).toContain("Use refs, not ids, to act on elements.");
   });
 
   test("render_open resolves the path, asks for a new page at the viewport, and reports title, size and switches", async () => {

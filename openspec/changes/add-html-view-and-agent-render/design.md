@@ -404,6 +404,11 @@ per group, and leave the planned `uatu-chat` name unchanged.
   by default, with a 2 MB output cap, scaled down rather than refused.
 - **Snapshot.** Walks the accessibility-relevant DOM, so roles, names and
   states, and assigns references valid until the next navigation or reload.
+  Each line also carries `<tag#id.class>` when its element has an id or a
+  class, so an agent can find the element in the source instead of guessing
+  (ids clipped at 40 characters, classes at 24, at most two classes; no other
+  attribute value; none for Uatu's own wrapper markup). The hint is for
+  reading; references stay the only way to act on an element.
 - **Viewing indicator.** Each render result carries the render page's path
   (or `null` when lost). The session publishes it on the conversation's own
   stream as `render.page`, so every tab showing the conversation renders the
@@ -429,6 +434,19 @@ per group, and leave the planned `uatu-chat` name unchanged.
   `zoom/`'s shared viewer, behind the existing blob/same-origin guard. Replay
   shows the image where the agent's transcript keeps it, otherwise the
   placeholder.
+- **Tool names.** The timeline step and the media viewer's caption name a
+  Uatu tool for people: "Render: open", "Render: screenshot". The name comes
+  from the registry's naming rule, not a list: the group name capitalized,
+  then the tool name without its `<group>_` prefix. One pure function
+  (`chat/uatu-tools/display-name.ts`) reads both agents' wrappings, Claude
+  Code's `mcp__uatu-<group>__<tool>` and OpenCode 2.x's
+  `uatu-<group>_<tool>`, so a new group or tool is named with nothing to
+  add. Antigravity and OpenCode 1.x never see the tools. The raw name stays
+  on the step's label (`title`, `data-tool-name`) for debugging; any other
+  tool, another MCP server's included, renders as before. A title field on
+  each registry entry was set aside: the registry lives in the session, and
+  carrying a title to the browser would add a field to every tool item on
+  the wire and in replay, for names the rule already gives.
 
 *Alternatives considered:*
 

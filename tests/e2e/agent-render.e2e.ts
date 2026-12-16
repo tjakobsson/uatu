@@ -181,7 +181,10 @@ test.describe("agent render operations", () => {
     await renderTool(request, "render_open", { path: "site/render.html" });
     const snapshot = resultText(await renderTool(request, "render_snapshot"));
     expect(snapshot).toContain('heading 1 "Pricing (script ran)"');
-    expect(snapshot).toMatch(/button "Buy" \[ref=[a-z0-9]+\] \(lines 11-11\)/);
+    expect(snapshot).toMatch(/button "Buy" <button#buy> \[ref=[a-z0-9]+\] \(lines 11-11\)/);
+    // Ids and classes relate a line to the source; no other attribute shows.
+    expect(snapshot).toMatch(/text "Clicks: 0" <p#clicks> \[ref=[a-z0-9]+\]/);
+    expect(snapshot).toMatch(/article "Pro plan" <article#card\.card> \[ref=/);
     expect(snapshot).toMatch(/textbox "Name" empty/);
 
     const clicked = await renderTool(request, "render_click", { ref: refFor(snapshot, /button "Buy"/) });

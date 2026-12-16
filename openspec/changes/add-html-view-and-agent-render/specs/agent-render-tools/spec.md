@@ -55,11 +55,16 @@ The `uatu-render` group SHALL offer `render_open`, `render_screenshot`, `render_
 - **THEN** the image is scaled to fit the bounds and the result says it was scaled
 
 ### Requirement: render_snapshot describes the page as text with references
-`render_snapshot` SHALL return a bounded text outline of the page's visible structure — headings, landmarks, text, links, buttons and form fields — with a reference for each actionable or capturable element and its source line range when known.
+`render_snapshot` SHALL return a bounded text outline of the page's visible structure — headings, landmarks, text, links, buttons and form fields — with a reference for each actionable or capturable element and its source line range when known. A line whose element has an id or class SHALL also show the element as `<tag#id.class>`, with long ids and classes clipped and at most two classes. The outline MUST NOT show any other attribute value. References SHALL remain the way to act on elements.
 
 #### Scenario: Snapshot lists actionable elements
 - **WHEN** an agent calls `render_snapshot` on a page with a "Buy" button
 - **THEN** the outline includes the button's name and a reference the agent can pass to `render_click`
+
+#### Scenario: Snapshot lines show ids and classes
+- **WHEN** an agent calls `render_snapshot` on a page with `<p id="clicks">Clicks: 0</p>` and `<button id="buy" class="btn primary large" data-secret="token">Buy</button>`
+- **THEN** the outline shows `text "Clicks: 0" <p#clicks>` and `button "Buy" <button#buy.btn.primary>`, each with its reference
+- **AND** the outline does not contain the third class or the `data-secret` value
 
 #### Scenario: References expire after the page changes
 - **WHEN** an agent uses a reference from before a reload or a new `render_open`
@@ -178,3 +183,14 @@ An image returned by a Uatu tool SHALL show as a thumbnail in that tool call's t
 #### Scenario: A dropped image shows a placeholder
 - **WHEN** the agent's history returns the tool call without its image
 - **THEN** the tool row shows "Screenshot not retained" and no encoded image text
+
+### Requirement: Uatu tools have readable names in the timeline
+A Uatu tool call's timeline step and the media viewer's caption for its images SHALL name the tool as its group and action, such as "Render: open" or "Render: screenshot", whichever agent made the call. The name SHALL follow from the registry's group and tool names, so a new group or tool is named without further changes. The agent's raw tool name SHALL stay available on the step for debugging. Tools of other MCP servers SHALL render as before.
+
+#### Scenario: Claude Code and OpenCode 2.x calls read the same
+- **WHEN** a Claude Code agent calls `mcp__uatu-render__render_screenshot`, or an OpenCode 2.x agent calls `uatu-render_render_screenshot`
+- **THEN** the step reads "Render: screenshot", hovering its name shows the raw tool name, and its image opens in the media viewer captioned "Render: screenshot image 1"
+
+#### Scenario: Another server's tool keeps its name
+- **WHEN** an agent calls `mcp__playwright__browser_take_screenshot`
+- **THEN** the step and the viewer caption show `mcp__playwright__browser_take_screenshot` as before

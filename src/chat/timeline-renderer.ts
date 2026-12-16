@@ -20,6 +20,7 @@ import { formatUsd } from "./usage";
 import { wakeupRowLabel } from "./scheduled-wakeups";
 import { dateTime, dayLabel, fullDate, knownTime, localDayKey, localDaysBetween, nextLocalMidnight, weekdayClock } from "./dates";
 import { LOGIN_FAILED_NOTICE_CODE, isLiveConversationStatus, isRateLimitStanding, type ActivityStatus, type ConversationItem, type ConversationStatus, type MessageAttachment, type PermissionOutcome, type QueuedMessage, type QuestionRequest, type RevertedUserMessage, type StructuredQuestion, type TokenUsage, type ToolImage, type ToolItem } from "./types";
+import { uatuToolDisplayName } from "./uatu-tools/display-name";
 
 type RenderedEntry = { node: HTMLElement; item: ConversationItem; active: boolean; variant: string; shellVariant?: string };
 const deferredBodies = new WeakMap<HTMLElement, () => void>();
@@ -1755,7 +1756,10 @@ function renderTool(item: ToolItem, open: boolean, readerClosed: boolean, todo: 
   const subject = detail.kind === "todo" ? todo?.task : `${toolSubject(detail) ?? ""}${subagentCost}` || undefined;
   const outcome = worker ? workerActivityStatus(worker) : item.status;
   const state = worker ? workerStateLabel(worker.status, worker.stateUncertain, worker.activity) : undefined;
-  return activityShell(escapeHtmlAttribute(item.id), outcome, label, subject, body, open, auto && !readerClosed, readerClosed, timestampAttribute(item.createdAt), state ?? activityStatusText(item.status, item.elapsedMs));
+  // Uatu's own tools show a friendly name; the agent's raw tool name stays
+  // on the label for debugging. Every other tool renders as before.
+  const rawName = uatuToolDisplayName(item.name) ? item.name : undefined;
+  return activityShell(escapeHtmlAttribute(item.id), outcome, label, subject, body, open, auto && !readerClosed, readerClosed, timestampAttribute(item.createdAt), state ?? activityStatusText(item.status, item.elapsedMs), rawName);
 }
 
 function hasToolImages(item: ToolItem): boolean {
@@ -1774,7 +1778,7 @@ function renderToolImages(item: ToolItem): string {
   const thumbnails = (item.images ?? []).map((image, index) => {
     const source = toolImageUrl(image);
     if (!source) return "";
-    const name = `${item.name} image ${index + 1}`;
+    const name = `${uatuToolDisplayName(item.name) ?? item.name} image ${index + 1}`;
     return `<button type="button" class="chat-attachment-view chat-tool-image" role="listitem" ${attachmentViewAttributes({ source, name, type: image.mimeType })} aria-label="${escapeHtmlAttribute(`View ${name} full size`)}"><img class="chat-tool-image-thumb" src="${escapeHtmlAttribute(source)}" alt="${escapeHtmlAttribute(name)}"></button>`;
   }).join("");
   const missing = item.imagesOmitted ? `<span class="chat-tool-image-missing" role="listitem">Screenshot not retained</span>` : "";
@@ -1939,12 +1943,12 @@ export function workspaceRelative(reference: string): string {
 // `auto` marks a row the stream opened rather than the reader. It is carried in
 // the DOM because that is where the next render reads the open state back from,
 // and the two have to stay distinguishable there.
-function activityShell(id: string, status: string, label: string, subject: string | undefined, body: string, open: boolean, auto: boolean, readerClosed: boolean, stamp: string, statusText = status): string {
+function activityShell(id: string, status: string, label: string, subject: string | undefined, body: string, open: boolean, auto: boolean, readerClosed: boolean, stamp: string, statusText = status, rawName?: string): string {
   const subjectHtml = subject ? `<span class="chat-activity-subject">${escapeHtml(workspaceRelative(subject))}</span>` : "";
   // Both markers ride on the rebuilt node, because a rebuild is how this row
   // survives streaming and neither state is recoverable from the item itself.
   const markers = `${!open && auto ? " data-auto-open" : ""}${readerClosed ? ` ${READER_CLOSED}` : ""}`;
-  return `<details class="chat-item chat-activity is-${status}" data-chat-item-id="${id}"${stamp}${open || auto ? " open" : ""}${markers}><summary><span>${escapeHtml(label)}</span>${subjectHtml}<span class="chat-activity-status">${escapeHtml(statusText)}</span></summary>${body}</details>`;
+  return `<details class="chat-item chat-activity is-${status}" data-chat-item-id="${id}"${stamp}${open || auto ? " open" : ""}${markers}><summary><span${rawName ? ` title="${escapeHtmlAttribute(rawName)}" data-tool-name="${escapeHtmlAttribute(rawName)}"` : ""}>${escapeHtml(label)}</span>${subjectHtml}<span class="chat-activity-status">${escapeHtml(statusText)}</span></summary>${body}</details>`;
 }
 
 /** "Background task finished" / "failed" / "stopped", or "Background task" while it runs. */

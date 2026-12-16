@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
-import { buildSnapshot, createRefTable, SNAPSHOT_MAX_LINES, STALE_REF_MESSAGE } from "./snapshot";
+import { buildSnapshot, createRefTable, elementHint, HINT_CLASS_MAX, HINT_ID_MAX, SNAPSHOT_MAX_LINES, STALE_REF_MESSAGE } from "./snapshot";
 
 const PAGE = `<!doctype html><html><body data-uatu-lines="1-30">
 <header data-uatu-lines="2-4"><h1 data-uatu-lines="3-3">Pricing</h1><nav aria-label="Site"><a href="index.html">Home</a></nav></header>
@@ -31,10 +31,10 @@ describe("render snapshot", () => {
     expect(outline).toContain('  - navigation "Site" [ref=');
     expect(outline).toContain('    - link "Home" → index.html [ref=');
     expect(outline).toMatch(/- main \[ref=test\w+\] \(lines 1-30\)/);
-    expect(outline).toMatch(/  - article "Pro plan" \[ref=\w+\] \(lines 8-12\)/);
+    expect(outline).toMatch(/  - article "Pro plan" <article\.card> \[ref=\w+\] \(lines 8-12\)/);
     expect(outline).toMatch(/    - text "Pro plan for teams" \[ref=\w+\] \(lines 8-12\)/);
     expect(outline).toMatch(/    - button "Buy" \[ref=\w+\] \(lines 11-11\)/);
-    expect(outline).toContain('textbox "Name" value="Ada"');
+    expect(outline).toContain('textbox "Name" value="Ada" <input#name> [ref=');
     expect(outline).toContain('textbox "Password" value=(hidden)');
     expect(outline).toContain('checkbox "Agree" checked');
     expect(outline).toContain('combobox "Plan" selected="Beta"');
@@ -69,6 +69,37 @@ describe("render snapshot", () => {
     expect(snapshot.truncated).toBe(true);
     expect(snapshot.outline.split("\n")).toHaveLength(SNAPSHOT_MAX_LINES + 1);
     expect(snapshot.outline.split("\n").at(-1)).toContain("outline truncated");
+  });
+});
+
+describe("render snapshot element hints", () => {
+  test("names an element's tag, id and first two classes, and nothing for a bare element", () => {
+    const { document } = parseHTML(`<html><body>
+      <p id="clicks">Clicks: 0</p>
+      <button class="btn primary large" id="buy" data-secret="token" title="Buy now">Buy</button>
+      <div class="note">Loose words</div>
+      <p>Plain</p>
+    </body></html>`);
+    const { outline } = buildSnapshot(document.body, createRefTable("hint"));
+    expect(outline).toMatch(/^- text "Clicks: 0" <p#clicks> \[ref=hinte\d+\]$/m);
+    expect(outline).toMatch(/^- button "Buy" <button#buy\.btn\.primary> \[ref=hinte\d+\]$/m);
+    expect(outline).toMatch(/^- text "Loose words" <div\.note> \[ref=hinte\d+\]$/m);
+    expect(outline).toMatch(/^- text "Plain" \[ref=hinte\d+\]$/m);
+    // Only id and class: no other attribute value reaches the outline.
+    expect(outline).not.toContain("token");
+    expect(outline).not.toContain("large");
+  });
+
+  test("clips long ids and classes, skips unsafe ones, and gives Uatu's own markup none", () => {
+    const { document } = parseHTML(`<html><body>
+      <p id="${"i".repeat(100)}" class="${"c".repeat(100)}">Long</p>
+      <p id="a b<c>" class="ok">Odd id</p>
+      <article class="markdown-body uatu-render-page"><p>Wrapped</p></article>
+    </body></html>`);
+    const [long, odd] = Array.from(document.querySelectorAll("p"));
+    expect(elementHint(long!)).toBe(`<p#${"i".repeat(HINT_ID_MAX - 1)}….${"c".repeat(HINT_CLASS_MAX - 1)}…>`);
+    expect(elementHint(odd!)).toBe("<p.ok>");
+    expect(elementHint(document.querySelector("article")!)).toBe("");
   });
 });
 

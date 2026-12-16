@@ -1153,9 +1153,12 @@ review mode is not offered.
 Claude Code and OpenCode 2.x agents can look at workspace pages the way you
 see them. The `uatu-render` tools render an HTML, SVG, Markdown or AsciiDoc
 file, take screenshots, read the page as text and click or type in it. They
-run without a permission prompt, and each call appears in the timeline as an
-ordinary tool call, with screenshots as thumbnails that open in the media
-viewer. Only Uatu's own `uatu-render` tools skip the prompt: if you configure an
+run without a permission prompt, and each call appears in the timeline as a
+tool step named for what it did, such as **Render: open** or **Render:
+screenshot**, with screenshots as thumbnails that open in the media viewer.
+Hover the step's name to see the agent's own tool name, such as
+`mcp__uatu-render__render_open` for Claude Code or `uatu-render_render_open`
+for OpenCode 2.x. Only Uatu's own `uatu-render` tools skip the prompt: if you configure an
 OpenCode MCP server that is also named `uatu-render`, its tools and Uatu's ask
 for permission like any other tool, and Uatu logs a warning naming the server.
 
@@ -1164,7 +1167,7 @@ for permission like any other tool, and Uatu logs a warning naming the server.
 | --- | --- | --- |
 | `render_open` | `path`, `viewport` | Renders a workspace file and reports its title, viewport, page size and your settings for the file. `viewport` is `desktop` (1280×800, the default), `phone` (390×844) or `{width, height}` from 240 to 2560 pixels. |
 | `render_screenshot` | `mode`, `ref` | Returns a PNG of the visible viewport (the default), the `full` page, or one `element` by its reference. |
-| `render_snapshot` | none | Lists the page's headings, landmarks, text, links, buttons and form fields, each with a reference and its source lines when known. |
+| `render_snapshot` | none | Lists the page's headings, landmarks, text, links, buttons and form fields, each with a reference, the element as `<tag#id.class>` when it has an id or class, and its source lines when known. |
 | `render_click` | `ref` | Clicks an element. |
 | `render_fill` | `ref`, `text` | Replaces the value of a field, select or editable element. |
 | `render_press` | `key` | Presses a key, such as `Enter` or `Shift+Tab`, in the field last filled. |
@@ -1173,7 +1176,10 @@ for permission like any other tool, and Uatu logs a warning naming the server.
 Each conversation has one render page. `render_open` replaces it, and the
 other tools act on it. References from `render_snapshot` stop working when
 the page reloads, navigates or is opened again; the agent then takes a new
-snapshot.
+snapshot. A snapshot line such as `- text "Clicks: 0" <p#clicks> [ref=…]
+(lines 12-12)` shows the element's id and first two classes so the agent can
+find it in the source. Long ids and classes are shortened, and no other
+attribute value appears.
 
 **Your open tab does the work.** Uatu renders the page in a hidden frame of
 your open, visible tab of the workspace. It does not change your preview,

@@ -77,7 +77,9 @@ src/
 │                   group per conversation) and OpenCode 2.x
 │                   (opencode/v2/uatu-tools: client MCP per server) adapt,
 │                   and the shared seam `add-chat-as-unit`'s `uatu-chat`
-│                   group registers on; uatu-tools/render-requests holds the
+│                   group registers on; uatu-tools/display-name names those
+│                   tools for people ("Render: open") from either agent's
+│                   raw name; uatu-tools/render-requests holds the
 │                   session's render requests for the user's open tabs: the
 │                   conversation's latest prompter, settle once, first claim
 │                   wins, the page holder's claim id, bounds and timeouts) and

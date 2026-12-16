@@ -26,7 +26,7 @@ export type RenderToolDeps = {
 
 export const RENDER_GROUP_GUIDANCE = "renders workspace HTML, SVG, Markdown and AsciiDoc files in the user's open Uatu tab so you can check them: "
   + "`render_open` (path, viewport desktop/phone/{width,height}) opens a page; `render_screenshot` returns a PNG (viewport, full page, or one element by snapshot ref); "
-  + "`render_snapshot` lists the page's headings, text, links, buttons and fields with refs and source lines; `render_click`, `render_fill`, `render_press` and `render_scroll` operate it. "
+  + "`render_snapshot` lists the page's headings, text, links, buttons and fields with refs, each element's tag, id and classes as `<tag#id.class>` when it has them, and source lines; `render_click`, `render_fill`, `render_press` and `render_scroll` operate it. "
   + "The tools need Uatu open and visible on this workspace; screenshots are DOM-based captures, close to but not exactly the browser's pixels.";
 
 const REF = z.string().regex(/^[a-z0-9]{1,32}$/, "a ref from render_snapshot");
@@ -172,7 +172,7 @@ export function createRenderToolGroup(deps: RenderToolDeps): UatuToolGroup {
 
   const snapshot: UatuTool<typeof emptyInput> = {
     name: "render_snapshot",
-    description: "Describe the render page as a text outline: headings, landmarks, text, links, buttons and form fields, each with a ref for the other render tools and its source lines when known. Refs expire when the page reloads, navigates or is reopened.",
+    description: "Describe the render page as a text outline: headings, landmarks, text, links, buttons and form fields, each with a ref for the other render tools, the element as `<tag#id.class>` when it has an id or class (long names clipped, at most two classes), and its source lines when known. Use refs, not ids, to act on elements. Refs expire when the page reloads, navigates or is reopened.",
     input: emptyInput,
     handler: (_args, context) => perform(deps, context, "snapshot", {}, result => {
       const data = record(result.data);

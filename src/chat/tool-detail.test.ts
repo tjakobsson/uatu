@@ -82,6 +82,13 @@ describe("humanizeToolName", () => {
     expect(humanizeToolName("apply_patch")).toBe("Apply patch");
     expect(humanizeToolName("server.tool/name")).toBe("server.tool/name");
   });
+  test("names Uatu's own tools for people and leaves other MCP tools as they were", () => {
+    expect(humanizeToolName("mcp__uatu-render__render_screenshot")).toBe("Render: screenshot");
+    expect(humanizeToolName("uatu-render_render_open")).toBe("Render: open");
+    expect(describeToolDetail({ name: "mcp__uatu-render__render_click", input: "{\"ref\":\"abcde1\"}" }).label).toBe("Render: click");
+    expect(humanizeToolName("mcp__playwright__browser_click")).toBe("mcp__playwright__browser_click");
+    expect(humanizeToolName("github_create_issue")).toBe("Github create issue");
+  });
 });
 
 describe("naiveLineDiff", () => {
