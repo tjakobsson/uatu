@@ -76,6 +76,7 @@ Each repository's GitHub summary SHALL carry one status: `ready`, `no-pull-reque
 #### Scenario: A read-only session is not a pause
 - **WHEN** the session runs with `UATU_GITHUB=read`
 - **THEN** no Review button carries the pause sign and nothing says sending is paused: the dialog's plain notice and every Review button's description say `Writes are off for this session: it reads GitHub only. Start it with UATU_GITHUB=full to send.`, and a disabled Submit carries `Writes are off for this session.`
+- **AND** while that session is also rate-limited or can't reach GitHub, the pane's stale line says only `Rate-limited · as of 14:02`, the banner `Writes are off for this session; drafts are kept.` and the Files scope only how old its data is: none of them says sending is paused
 
 #### Scenario: Retrying from a stale notice
 - **WHEN** the user activates Retry on a stale notice
@@ -316,7 +317,7 @@ The workspace SHALL list the resolved repository's open pull requests in the wor
 - **THEN** Pull requests is one line of guidance with `Open Hub Settings → Credentials` (outside a Hub, the `gh auth login` step; in a Hub's group, `GitHub isn't connected` with a `Connect in Settings ↗` row), and no pull request rows
 
 ### Requirement: Each repository's pull requests are listed under its Checkouts group
-In a Hub, when the workspace serves GitHub data, the switcher SHALL list every checked-out repository's open pull requests under that repository's group in Checkouts, each list collapsed until expanded and read when first expanded, from a running checkout of that repository with that checkout's credential.
+In a Hub, from any workspace whose session has not said GitHub is off, the switcher SHALL list every checked-out repository's open pull requests under that repository's group in Checkouts, each list collapsed until expanded and read when first expanded, from a running checkout of that repository with that checkout's credential. A workspace in no repository family SHALL keep its session's own list in the Pull requests section beside the groups.
 
 #### Scenario: Every repository's pull requests start collapsed
 - **WHEN** the user opens the switcher in a Hub whose checkouts span the repositories `atlas` and `beacon`
@@ -333,9 +334,23 @@ In a Hub, when the workspace serves GitHub data, the switcher SHALL list every c
 - **THEN** the group says `No checkout of beacon is running.` and offers `Start beacon to list its pull requests`, which starts beacon's main checkout without leaving the page; once the Hub says it runs, the list is read and shown
 - **AND** a failure to read the list (no credential, rate limit, GitHub unreachable, not on GitHub) is said inside that group, with Retry or Connect in Settings where they help
 
+#### Scenario: A stale list from another repository's checkout
+- **WHEN** beacon's checkout is rate-limited or can't reach GitHub and answers the last list it read
+- **THEN** beacon's group shows that list under `Rate-limited · as of 14:02` (or `GitHub unreachable · as of 14:02`) with Retry, never as a fresh list
+
+#### Scenario: The checkout a list comes through changes
+- **WHEN** beacon's list was read through its main checkout and then the main checkout stops while a worktree of beacon runs, or no checkout of beacon runs and the user starts one
+- **THEN** the list and its count are read again through the checkout that now runs, the one View goes to, also within the same opening of the switcher
+
+#### Scenario: A workspace outside any repository family
+- **WHEN** the current workspace is a folder inside a repository registered on its own (its session reads that repository's pull requests, but the Hub groups it with no repository), or a plain folder
+- **THEN** every repository group still ends with its `Pull requests` expander, read through that repository's own checkout
+- **AND** the folder inside a repository shows its session's own list in the Pull requests section beside the groups, which the Pull request pane's Browse opens the switcher at; a plain folder has no such section, and the filter sits in Checkouts' heading
+
 #### Scenario: Viewing or checking out another repository's pull request
 - **WHEN** the user chooses beacon's #208 from atlas
 - **THEN** the choice offers `View in beacon` and `Check out as a worktree…`, whose new folder is `in beacon`: View goes to beacon's running checkout on `?pr=208`, and Check out creates the worktree from beacon's main checkout with the remote beacon's list names
+- **AND** on touch, View lands with that page's Preview tab in front, whatever tab beacon's page last had; a reload there keeps the tab the reader is on
 - **AND** a pull request already checked out in beacon offers Go to its worktree first
 
 #### Scenario: Searching across the repositories' lists
@@ -464,6 +479,7 @@ Choosing **View here** for a pull request SHALL make it what Files and Preview s
 - **WHEN** the user chooses `← Back to feat/view-pr`
 - **THEN** the pane shows the branch's pull request (or its no-pull-request state), the Files pane shows the workspace tree, and a preview of the viewed pull request gives way to the location viewing began from on this page (`docs/hub.md` when View here was chosen there), as a new history entry
 - **AND** when the page never saw viewing begin (the viewed pull request was opened by URL or reload), the preview gives way to the branch's own pull request, else the workspace's default document
+- **AND** after Back, the browser's Back to the viewed pull request and then its `← Back` return to the same location viewing began from: the location belongs to that viewing's history entries, not to one use
 
 #### Scenario: Touch mode
 - **WHEN** the user views a pull request on a touch device
@@ -513,7 +529,7 @@ The pull request view SHALL have a file view (`?pr=<n>&path=<path>[&rev=base]`) 
 - **WHEN** the file has review threads and is shown in Rendered or Source
 - **THEN** a bar above it says `1 thread on this file`, with the first thread's author, line and an excerpt, and **Show in Diff**, which switches to Diff and focuses that thread
 - **AND** on Base the bar says `1 thread on the PR head`, with no line or excerpt (the threads are on the head's lines, which the base may not have), and marks no lines
-- **AND** Source marks each line holding a current thread (a current thread's line is a head line, so the mark is exact); a marked line stays text whose code is what a screen reader reads: it takes focus, carries the description `1 review thread on line 3: Enter shows it in Diff`, and a click (one that selects no text), Enter or Space opens its thread in Diff like Rendered's marker
+- **AND** Source marks each line holding a current thread (a current thread's line is a head line, so the mark is exact), and a pending comment of the reviewer's only on the commit its review was started at; when the head has moved past the content shown, the new head's threads and pending comments mark nothing until the file is read again; a marked line stays text whose code is what a screen reader reads: it takes focus, carries the description `1 review thread on line 3: Enter shows it in Diff`, and a click (one that selects no text), Enter or Space opens its thread in Diff like Rendered's marker
 - **AND** a pending comment of the reviewer's that starts a thread is marked the same way at its line, with a dashed ✎ mark (`1 pending comment of yours on line 5: Show in Diff`), opening that comment in Diff; Rendered's marker for a block holding both counts both (`1 review thread and 1 pending comment of yours on lines 3, 5`)
 - **AND** neither Rendered nor Source offers a composer
 
@@ -534,7 +550,7 @@ The pull request view SHALL have a file view (`?pr=<n>&path=<path>[&rev=base]`) 
 #### Scenario: Direct arrival, reload, Back and Forward
 - **WHEN** the reviewer reloads `?pr=639&path=docs/terminal.md`, or goes Back and Forward between files, or from a file to Files changed
 - **THEN** the same file, revision and tab are shown again, and Conversation and Files changed keep their drafts while a file is open
-- **AND** on touch, a fresh load of such a link brings the Preview tab forward, showing the file, whichever tab was used last; a reload keeps the tab the reader was on
+- **AND** on touch, a fresh load of such a link brings the Preview tab forward, showing the file, whichever tab was used last, also when the link waits for the session's Git data before it opens; a reload keeps the tab the reader was on
 
 #### Scenario: GitHub answers again
 - **WHEN** the file view shows `?pr=639&path=docs/terminal.md`, GitHub stops answering or the credential goes (the view gives way to a card), and GitHub then answers again
@@ -582,7 +598,7 @@ The pull request view SHALL have a file view (`?pr=<n>&path=<path>[&rev=base]`) 
 - **AND** on a phone the threads bar keeps its counts short (`11 threads · 10 pending on this file`), inside its border, and is named by what it shows
 - **AND** while the base is shown, folded, a **Base ×** badge stays on that row beside the chooser, so the reader never takes the old file for the proposed one; it is a 44px button that goes back to the head in one tap, and it takes the threads' count's place (the threads are the head's; File details still shows them), so File details stays on the row; the document still starts within 220px
 - **AND** Rendered is the reading mode and Diff the commenting mode, with no new gestures
-- **AND** a Source line holding a thread takes a tap anywhere in a 44px band around it, though the line is no taller than its neighbours
+- **AND** a Source line holding a thread takes a tap anywhere in a 44px band around it, though the line is no taller than its neighbours; of two marked lines side by side, each takes every tap within its own bounds
 
 #### Scenario: A narrow desktop preview
 - **WHEN** the file view is shown on a desktop whose preview is narrower than 760px, for example 664px beside an open Chat panel in a 1440×900 window

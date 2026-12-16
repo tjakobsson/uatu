@@ -332,7 +332,10 @@ In a Hub, the switcher lists pull requests under each repository's Checkouts gro
 - **Search** filters only lists already read, expanded or not, and never reads a list: typing would otherwise start a GitHub call per repository per keystroke. A repository whose name matches keeps its expander.
 - **Choosing** another repository's pull request offers `View in <repo>` (its running checkout at `?pr=<n>`) and `Check out as a worktree…` (its folder line and name say `in <repo>`), the existing pull request checkout from that repository's main checkout, with the remote and facts its list returned.
 - **Markup:** the expander is an option with `aria-expanded` in the Checkouts listbox, its rows and actions options in a `group`, and notes `role="none"`, so the listbox keeps one keyboard model and stays valid ARIA.
-- Groups appear only when the current session serves GitHub data, since its availability is the only one known before any list is read.
+- **Any workspace:** groups appear in every Hub workspace, whatever its own repository, unless its session said GitHub is off (the Hub sets that for every session alike). A workspace in no repository family (a plain folder, or a folder inside a repository registered on its own, whose session still reads that repository's pull requests) has no group of its own: its session's own list keeps the Pull requests section beside the groups.
+- **Tied to its source:** another repository's list, its read in this opening and a read under way belong to the checkout they come through. When the group's source changes (the main checkout stops and a worktree runs; none runs and Start starts one) the list is read again through the new source, the one View goes to; an answer from the old source is dropped.
+- **Stale lists:** a checkout rate-limited or cut off from GitHub answers its last list read with 200; the list says so (`PullRequestList.stale`: the status and when it was read), and the group shows it as stale with Retry.
+- **View brings Preview forward:** View in another repository's checkout leaves a one-shot record of the URL it opens (sessionStorage, `shell/view-intent.ts`); that page takes it at boot and, on touch, brings its Preview tab forward over its saved tab.
 
 ### D10. Inline UI on `@pierre/diffs`
 

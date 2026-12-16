@@ -17,18 +17,25 @@ Diff, comment on lines and finish a review. Merging stays on GitHub.
   and on a desktop Change Overview, which describes your checkout, folds to
   make room (unfold it and it stays unfolded while you view pull requests).
   The Viewing strip's **← Back** returns to the page you were on when you
-  chose View here.
+  chose View here, also when you come back to the pull request with the
+  browser's Back.
   **Check out as a worktree…** gives it
   its own checkout (see [Check out a pull request](./WORKTREES.md#check-out-a-pull-request)).
   The list shows up to 100. When GitHub has more open pull requests, it ends with
   **n more on GitHub ↗**.
   In a Hub, each repository you have checked out lists its pull requests under
-  its group in Checkouts, collapsed until you expand it. Another repository's
+  its group in Checkouts, collapsed until you expand it, from any workspace,
+  a plain folder included. Another repository's
   list is read from a running checkout of it, with that checkout's GitHub
-  credential; when none runs, the group offers to start one. Its pull requests
-  offer **View in <repository>** (that checkout, on the pull request) and
+  credential; when none runs, the group offers to start one. If that checkout
+  is rate-limited or can't reach GitHub, the group shows the last list it read
+  with the time and Retry. Its pull requests
+  offer **View in <repository>** (that checkout, on the pull request, with
+  Preview in front on a phone) and
   **Check out as a worktree…**, which makes the new folder in that
-  repository. Search filters the lists
+  repository. A workspace that is a folder inside a repository, registered on
+  its own, keeps its own pull requests in the Pull requests section beside
+  the groups. Search filters the lists
   already shown; it doesn't read a repository's list for you.
 
 ## Connect GitHub
@@ -102,7 +109,10 @@ line reads `Rate-limited · sending paused until 14:32`, the pull request
 view's banner says the limit resets `at 14:32, in 12 min`, and Finish review
 opens read-only under `Sending is paused until 14:32.` Retry asks anyway.
 While GitHub is unreachable or rate-limited, the last answer stays on screen
-with the time it was read. Sending is paused, and your drafts are kept.
+with the time it was read. Sending is paused, and your drafts are kept. A
+session that only reads GitHub (`UATU_GITHUB=read`) has nothing to pause: its
+pane line reads `Rate-limited · as of 14:02`, and Review still says writes are
+off for the session.
 
 GitHub sometimes answers with part of a pull request left out. That happens
 when a long timeline is cut, when there are more threads or files than uatu
