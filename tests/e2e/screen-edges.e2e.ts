@@ -528,9 +528,9 @@ test.describe("the band beside the status cluster: iPhone Duo, unfoldedPortrait"
     await captureScreenshot(page, testInfo, "band-portrait-preview-find");
   });
 
-  test("with text twice the size, the find bar wraps beside the status cluster and none of it goes under", async ({ page, request }) => {
+  test("with text twice the size, the find bar hangs below the status cluster and none of it is beside or under it", async ({ page, request }) => {
     await boot(page, request, display);
-    // A browser whose text size is doubled: the bar's one row is wider than what the cluster leaves.
+    // A browser whose text size is doubled: the bar's one row is wider than what the cluster leaves beside it.
     await page.evaluate(() => { document.documentElement.style.fontSize = "32px"; });
     await page.locator("#touch-tab-files").click();
     await treeRow(page, "long.md").click();
@@ -541,12 +541,23 @@ test.describe("the band beside the status cluster: iPhone Duo, unfoldedPortrait"
     await expect(page.locator("#find-query")).toBeVisible();
     await page.keyboard.type("Paragraph");
     await expect(page.locator("#find-next")).toBeEnabled();
-    const cluster = await page.evaluate(() => innerWidth - Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--status-corner-width")));
+    // Scrolled, the bar would be at the surface's top: it stops at the cluster's lower edge.
+    const inset = cssInsets(display).top;
     const controls = await page.locator(".find-bar-inner").evaluate(inner => Array.from(inner.querySelectorAll<HTMLElement>("#find-query, button"))
       .filter(control => control.getClientRects().length > 0)
-      .map(control => ({ name: control.id || control.getAttribute("aria-label") || control.className, right: control.getBoundingClientRect().right })));
+      .map(control => {
+        const rect = control.getBoundingClientRect();
+        return { name: control.id || control.getAttribute("aria-label") || control.className, top: rect.top, left: rect.left, right: rect.right };
+      }));
     expect(controls.length).toBeGreaterThan(4);
-    for (const control of controls) expect(control.right, control.name).toBeLessThanOrEqual(cluster + 0.5);
+    for (const control of controls) {
+      expect(control.top, `${control.name} top`).toBeGreaterThanOrEqual(inset - 0.5);
+      expect(control.left, `${control.name} left`).toBeGreaterThanOrEqual(0);
+      expect(control.right, `${control.name} right`).toBeLessThanOrEqual(display.viewport.width + 0.5);
+    }
+    // With the surface's whole width it is one row again.
+    expect((await box(page, "#find-close")).top).toBeLessThan((await box(page, "#find-query")).bottom);
+    expect(await underInsets(page, display), "find bar").toEqual([]);
   });
 
   test("with the keyboard up, the chat configuration sheet fills the visible band from below the status cluster", async ({ page, request }, testInfo) => {

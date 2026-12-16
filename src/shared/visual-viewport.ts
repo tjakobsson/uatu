@@ -42,6 +42,9 @@ export type VisualViewportSizer = {
   // back to the CSS (dvh, top: 0) geometry.
   detach(): void;
   isAttached(): boolean;
+  // Emits the metrics the viewport has now, while attached: for a consumer
+  // about to lay itself out before the viewport's own event has reached it.
+  measure(): void;
 };
 
 // Call `listener` on every change of the visible viewport. Both events
@@ -91,6 +94,9 @@ export function createVisualViewportSizer(options: {
       onMetrics(null);
     },
     isAttached: () => stop !== null,
+    measure() {
+      if (stop) emit();
+    },
   };
 }
 

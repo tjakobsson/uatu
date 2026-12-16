@@ -1356,15 +1356,20 @@ test.describe("unfolded iPhone Duo in portrait", () => {
     await expect(page.locator("#find-bar")).toBeHidden();
     await expect.poll(async () => (await box(page, ".uatu-outline")).top - (await box(page, ".preview-header")).bottom).toBeCloseTo(8, 0);
 
-    // Opened with the document scrolled, the bar is at the pane's top, over
-    // the header, and the rail hangs from the header. Back at the document's
-    // top the bar is under the header again, and the rail follows it down.
+    // Opened with the document scrolled, the bar hangs from the status
+    // cluster's lower edge, which is above the header's, and the rail is under
+    // the bar. Back at the document's top the bar is under the header again,
+    // and the rail follows it down.
     const pane = page.locator(".preview-shell");
     await pane.evaluate(element => { element.scrollTop = 1200; });
     await expect.poll(() => pane.evaluate(element => element.scrollTop)).toBe(1200);
     await page.keyboard.press("ControlOrMeta+f");
     await expect(page.locator("#preview-find-slot #find-query")).toBeFocused();
-    await expect.poll(async () => (await box(page, ".find-bar-inner")).bottom).toBeLessThan((await box(page, ".preview-header")).bottom);
+    const cluster = cssInsets(display).top;
+    await expect.poll(async () => (await box(page, ".find-bar-inner")).top).toBeLessThan((await box(page, ".preview-header")).bottom);
+    expect((await box(page, ".find-bar-inner")).top).toBeGreaterThanOrEqual(cluster - 0.5);
+    await expect.poll(async () => (await box(page, ".uatu-outline")).top - (await box(page, ".find-bar-inner")).bottom).toBeGreaterThanOrEqual(-0.5);
+    expect(await uncovered()).toEqual([]);
     await pane.evaluate(element => { element.scrollTop = 0; });
     await expect.poll(async () => (await box(page, ".find-bar-inner")).top).toBeGreaterThanOrEqual((await box(page, ".preview-header")).bottom - 0.5);
     await expect.poll(async () => (await box(page, ".uatu-outline")).top - (await box(page, ".find-bar-inner")).bottom).toBeGreaterThanOrEqual(-0.5);
@@ -1453,6 +1458,43 @@ test.describe("unfolded iPhone Duo in portrait", () => {
     await expect(page.locator("html")).toHaveAttribute("data-active-tab", "terminal");
     await expect(page.locator("html")).not.toHaveAttribute("data-split-primary", "hidden");
     await expect(page.locator(".terminal-panel")).toBeVisible();
+  });
+
+  test("a terminal with a full scrollback, hidden under Preview's find, comes back with every line it had", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-terminal").click();
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    await waitForShell(page);
+    // More lines than the scrollback holds, so the oldest kept is not the first printed.
+    await typeInTerminal(page, "seq 1 7000; echo full-$((40+2))");
+    await expect(page.locator(".terminal-pane-host").first()).toContainText("full-42");
+    /** The oldest number the terminal still holds, read from its transcript. */
+    const oldest = async () => {
+      await page.getByRole("button", { name: "Select terminal text" }).click();
+      const transcript = page.locator("body > .terminal-transcript");
+      await expect(transcript).toBeVisible();
+      const text = await transcript.innerText();
+      await page.locator(".terminal-transcript-return").click();
+      await expect(transcript).toHaveCount(0);
+      return Number(text.split("\n").find(line => /^\d+$/.test(line.trim())));
+    };
+    const before = await oldest();
+    expect(before).toBeGreaterThan(1);
+    // The keyboard for Preview's find leaves 450 px, under the divider's line.
+    await page.locator("#preview h1").click();
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(page.locator("#preview-find-slot #find-query")).toBeFocused();
+    await keyboard(page, 450);
+    await expect(page.locator("html")).toHaveAttribute("data-split-primary", "hidden");
+    await afterAnimationFrames(page);
+    await keyboard(page, null);
+    await expect(page.locator("html")).not.toHaveAttribute("data-split-primary", /.*/);
+    await afterAnimationFrames(page);
+    await expect(page.locator(".terminal-panel")).toBeVisible();
+    // Fitted once to the height it had under the keyboard, the terminal would have dropped its oldest rows.
+    expect(await oldest()).toBe(before);
   });
 
   test("a terminal hidden under Preview's find keeps its grid, and a reply that lands in a hidden Chat waits to be seen", async ({ page, request }) => {
@@ -2138,16 +2180,64 @@ test.describe("a split under a top inset: the outline's sheet in a narrow Previe
     const under = await sheet(page);
     expect(under.top).toBeGreaterThan(inset);
     expect(under.head - under.top).toBeLessThan(4);
-    // A count that takes a row of its own makes the bar taller: the sheet follows it down.
+    await captureScreenshot(page, testInfo, "split-band-outline-under-find");
+    // With text twice the size a count takes a row of its own and makes the bar taller: the sheet follows it down.
+    await page.evaluate(() => { document.documentElement.style.fontSize = "32px"; });
+    await expect.poll(async () => { const now = await sheet(page); return now.bar > under.bar && now.top >= now.bar; }).toBe(true);
+    const large = await sheet(page);
     await page.locator("#find-query").fill("zzzqqq");
     await expect(page.locator("#find-status")).toHaveText("No results");
-    expect((await sheet(page)).bar).toBeGreaterThan(under.bar + 4);
+    expect((await sheet(page)).bar).toBeGreaterThan(large.bar + 4);
     await expect.poll(async () => { const now = await sheet(page); return now.top >= now.bar; }).toBe(true);
     // Close is the bar's, not the sheet's, at its own point.
     const close = await box(page, "#find-close");
     expect(await page.evaluate(([x, y]) => document.elementFromPoint(x!, y!)?.closest("#find-close") !== null, [(close.left + close.right) / 2, (close.top + close.bottom) / 2])).toBe(true);
-    await captureScreenshot(page, testInfo, "split-band-outline-under-find");
   });
+  for (const text of [{ size: "16px", name: "the usual text size", rows: 2 }, { size: "32px", name: "text twice the size", rows: 4 }] as const) {
+    test(`Find in a Preview pane 320 px wide under the status cluster, at ${text.name}: the bar has the pane's width below the cluster`, async ({ page, request }, testInfo) => {
+      await boot(page, request, display);
+      await openLong(page);
+      await page.locator("#touch-tab-chat").click();
+      await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+      await expect(page.locator("html")).toHaveAttribute("data-status-corner", /./);
+      await page.evaluate(size => { document.documentElement.style.fontSize = size; }, text.size);
+      await page.locator("#split-divider").focus();
+      await page.keyboard.press("End");
+      await expect.poll(async () => (await box(page, ".preview-shell")).width).toBeCloseTo(320, 0);
+      await page.locator("#preview h1").click();
+      await page.keyboard.press("ControlOrMeta+f");
+      await expect(page.locator("#preview-find-slot #find-query")).toBeFocused();
+      await page.locator("#find-query").fill("Section");
+      await expect(page.locator("#find-status")).toHaveText(/1 of \d+/);
+      const inset = cssInsets(display).top;
+      const controls = () => page.locator(".find-bar-inner").evaluate(inner => Array.from(inner.querySelectorAll<HTMLElement>("#find-query, #find-status, button"))
+        .filter(control => control.getClientRects().length > 0 && getComputedStyle(control).visibility === "visible")
+        .map(control => {
+          const rect = control.getBoundingClientRect();
+          return { name: control.id || control.getAttribute("aria-label") || control.className, top: Math.round(rect.top), left: rect.left, right: rect.right };
+        }));
+      // At the document's top, and scrolled, where the bar would be at the pane's top beside the cluster.
+      for (const scrolled of [0, 900]) {
+        await page.locator(".preview-shell").evaluate((element, top) => { element.scrollTop = top; }, scrolled);
+        await afterAnimationFrames(page);
+        const pane = await box(page, ".preview-shell");
+        const bar = await box(page, ".find-bar-inner");
+        const shown = await controls();
+        expect(shown.length).toBe(8);
+        for (const control of shown) {
+          expect(control.left, `${control.name} left, in the pane`).toBeGreaterThanOrEqual(pane.left - 0.5);
+          expect(control.right, `${control.name} right, in the pane`).toBeLessThanOrEqual(pane.right + 0.5);
+          expect(control.top, `${control.name} top, below the cluster`).toBeGreaterThanOrEqual(inset - 0.5);
+        }
+        // As wide as the pane lets it be, and no more rows than that width asks for: a row is 1.6 rem and its gap.
+        expect(pane.right - bar.right).toBeLessThan(40);
+        expect(bar.left - pane.left).toBeLessThan(40);
+        expect(bar.bottom - bar.top).toBeLessThan((text.rows + 0.5) * 1.9 * Number.parseFloat(text.size));
+      }
+      if (text.size === "16px") await captureScreenshot(page, testInfo, "split-band-find-narrow-pane");
+    });
+  }
+
   test("beside Preview, Chat's header keeps no room for the status cluster, and its conversation picker stays wide enough to read", async ({ page, request }, testInfo) => {
     await boot(page, request, display);
     await openLong(page);

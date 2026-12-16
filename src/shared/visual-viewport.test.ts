@@ -112,6 +112,20 @@ describe("createVisualViewportSizer", () => {
     expect(sizer.isAttached()).toBe(false);
   });
 
+  test("measure emits what the viewport has now, before its event, and nothing once detached", () => {
+    const viewport = stubViewport(450);
+    const seen: Array<VisualViewportMetrics | null> = [];
+    const sizer = createVisualViewportSizer({ viewport, onMetrics: m => seen.push(m) });
+    sizer.attach();
+    // The keyboard has gone and the event has not reached this sizer yet.
+    (viewport as { height: number }).height = 1268;
+    sizer.measure();
+    expect(seen).toEqual([{ height: 450, offsetTop: 0 }, { height: 1268, offsetTop: 0 }]);
+    sizer.detach();
+    sizer.measure();
+    expect(seen).toEqual([{ height: 450, offsetTop: 0 }, { height: 1268, offsetTop: 0 }, null]);
+  });
+
   test("a real visual viewport's whole rectangle and scale go with each update", () => {
     const viewport = stubViewport(600, 20, { width: 400, offsetLeft: 10, scale: 2 });
     const seen: Array<VisualViewportMetrics | null> = [];

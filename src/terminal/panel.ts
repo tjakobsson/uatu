@@ -2054,6 +2054,11 @@ export function setupTerminalPanel(
   window.addEventListener("resize", () => {
     applyDockToDom();
     applyDisplayModeToDom();
+    // The split announces a resize from inside the viewport's own event when
+    // a keyboard closes, and it hears that event before this panel's sizer
+    // does: the height written is still the one under the keyboard. Fitted
+    // to that, a full scrollback loses its oldest lines for good.
+    viewportSizer.measure();
     fitAll();
   });
 

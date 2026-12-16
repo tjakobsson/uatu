@@ -195,9 +195,9 @@ In touch mode, every control and every line of content the user must read or ope
 - **WHEN** the same viewport shows the image viewer, the aside dialog, the action confirmation, the diagram viewer, the worktree dialog, the files options popover, the outline panel, the workspace switcher, or the stale-client notice
 - **THEN** the overlay's controls and text sit inside the usable area
 
-#### Scenario: The find bar beside the status cluster with large text
-- **WHEN** Preview's find bar is open beside the status cluster and the text is twice its usual size
-- **THEN** the bar wraps to a second row and none of its controls is under the cluster
+#### Scenario: The find bar under the status cluster
+- **WHEN** Preview's find bar is open on a display with a status cluster, at the usual text size or twice it, with the document at its top or scrolled
+- **THEN** the bar hangs below the cluster's lower edge with the surface's width, and none of its controls is beside or under the cluster
 
 #### Scenario: The shell output window beside a rail
 - **WHEN** the shell output window opens in touch mode with the tabs as a rail in a left or a right inset

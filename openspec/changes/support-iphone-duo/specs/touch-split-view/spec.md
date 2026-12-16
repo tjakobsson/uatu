@@ -314,6 +314,10 @@ Showing a surface in a pane, showing it alone, and hiding it SHALL use the same 
 - **THEN** the program's terminal keeps its columns and rows until Terminal shows again
 - **AND** when the keyboard closes and Terminal shows again, the program sees no other size on the way: not the rows the tab bar's room would add
 
+#### Scenario: A terminal with a full scrollback hidden for Preview's find
+- **WHEN** a terminal whose scrollback is full is hidden in a stacked split for Preview's find field, and the keyboard closes
+- **THEN** Terminal shows again with every line it held
+
 #### Scenario: A fold in the middle of a scroll
 - **WHEN** Preview is still scrolling in its pane and the device is folded
 - **THEN** Preview next shows the part of the document the scroll had reached, not where it began
@@ -366,7 +370,7 @@ In a split, Preview SHALL scroll inside its own pane and the other pane SHALL NO
 - **THEN** the find field and its buttons show above the outline, whether the document is at its top or scrolled
 
 #### Scenario: The find bar grows over the outline's sheet
-- **WHEN** the outline's sheet is open under the find bar in a narrow Preview pane and the bar's count takes a row of its own, as "No results" does
+- **WHEN** the outline's sheet is open under the find bar in a narrow Preview pane and the bar's count takes a row of its own, as "No results" does with the text twice its usual size
 - **THEN** the sheet starts under the taller bar, and the bar's Close button takes its own press
 
 #### Scenario: The outline's sheet under a top inset
@@ -385,6 +389,10 @@ In a split, Preview SHALL scroll inside its own pane and the other pane SHALL NO
 #### Scenario: Find in a pane with large text
 - **WHEN** Preview's find bar is open in a pane 416 px wide and the text is twice its usual size
 - **THEN** the bar wraps and its field, its count and its buttons are all inside the pane
+
+#### Scenario: Find in a narrow pane under the status cluster
+- **WHEN** Preview's find bar is open in a pane 320 px wide under the status cluster, at the usual text size or twice it
+- **THEN** the bar is below the cluster with the pane's width, and its field, its count and its buttons are all inside the pane
 
 #### Scenario: The Files filter in a pane with large text
 - **WHEN** Files is in a pane 320 px wide and the text is twice its usual size

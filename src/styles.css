@@ -9886,9 +9886,15 @@ html[data-ui-mode="touch"] .app-shell {
   padding: var(--surface-top) var(--usable-right) var(--tab-bar-total) var(--usable-left);
 }
 
-html[data-ui-mode="touch"] .preview-header,
-html[data-ui-mode="touch"] #preview-find-slot {
+html[data-ui-mode="touch"] .preview-header {
   top: var(--surface-top);
+}
+
+/* The find bar hangs from its slot. Under a status cluster the slot stops at
+   the cluster's lower edge, so the bar has the pane's whole width below it
+   and none of it is beside the cluster, where a narrow pane leaves too little. */
+html[data-ui-mode="touch"] #preview-find-slot {
+  top: calc(var(--surface-top) + var(--status-corner-height));
 }
 
 html[data-ui-mode="touch"][data-active-tab="preview"]:not(.uatu-desktop-host) body::before {
@@ -10145,8 +10151,12 @@ html[data-ui-mode="touch"]:not([data-split="side"], [data-split="stacked"]) .pre
 /* The shell clips there and does not scroll, so its header has nothing to
    stick against: the offset that keeps it under the top inset while the page
    scrolls would push it that far down, over the layout chooser. */
-html[data-ui-mode="touch"]:not([data-split="side"], [data-split="stacked"]) .preview-shell:has(> .preview.is-split) :is(.preview-header, #preview-find-slot) {
+html[data-ui-mode="touch"]:not([data-split="side"], [data-split="stacked"]) .preview-shell:has(> .preview.is-split) .preview-header {
   top: 0;
+}
+
+html[data-ui-mode="touch"]:not([data-split="side"], [data-split="stacked"]) .preview-shell:has(> .preview.is-split) #preview-find-slot {
+  top: var(--status-corner-height);
 }
 
 html[data-ui-mode="touch"]:not([data-active-tab="chat"]) .chat-surface {
@@ -13306,8 +13316,12 @@ html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .prev
   --usable-left: 0px;
 }
 
-html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) :is(.preview-header, #preview-find-slot) {
+html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .preview-header {
   top: 0;
+}
+
+html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) #preview-find-slot {
+  top: var(--status-corner-height);
 }
 
 /* A pane of phone width lays Preview out as a phone does: the header's
@@ -13515,16 +13529,6 @@ html[data-ui-mode="touch"][data-status-corner] .preview-header {
   box-sizing: border-box;
   min-height: var(--status-corner-height);
   padding-right: max(1.75rem, var(--status-corner-width));
-}
-
-/* Where the text is large enough that the bar's one row does not fit in what
-   the cluster leaves, the buttons take a second row and none goes under it. */
-html[data-ui-mode="touch"][data-status-corner] #preview-find-slot .find-bar-inner {
-  right: var(--status-corner-width);
-  max-width: calc(100% - var(--status-corner-width));
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  row-gap: 0.25rem;
 }
 
 /* Under a rail the surfaces end at the bottom safe edge, where the bottom
