@@ -207,6 +207,18 @@ A page added to the Home Screen SHALL declare a status bar style that lets the w
 - **WHEN** the app was added to the Home Screen before this change
 - **THEN** it keeps the earlier status bar until it is removed and added again
 
+### Requirement: The installed app is laid out for the whole height of the screen
+In an installed app the workspace page's root SHALL be at least as tall as the large viewport, so that the surfaces and the tab bar reach the bottom of the screen even where the platform reports a window shorter than the screen it covers. In a browser tab the root SHALL keep the height of the visible page, so the page does not scroll.
+
+#### Scenario: The window is reported shorter than the screen
+- **WHEN** the installed app covers a 669 px tall screen and the platform reports a window 648 px tall
+- **THEN** the tab bar ends at the bottom of the screen, above the bottom inset
+- **AND** a tap on a tab there selects it
+
+#### Scenario: A browser tab
+- **WHEN** the same page is open in a browser tab
+- **THEN** the root is no taller than the visible page
+
 ### Requirement: Content stays clear of a rounded corner that no inset covers
 In an installed app on a device that reports a safe-area inset, on a display at least 600 points on its short side, where a top corner of the screen has a top inset under 18 points and a side inset under 16 points, the usable area SHALL start 18 points below the top edge. Surfaces and everything that opens over them SHALL keep their controls and text below it. Backgrounds MAY run to the edge. Where the condition does not hold, the top of the usable area SHALL be the top inset alone.
 

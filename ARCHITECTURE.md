@@ -312,7 +312,16 @@ answers, and `shell/screen-edges-stamp.ts` is its one writer:
 terminal panel, the desktop shell, the media dock, the sheets):
 `screenViewport()` gives the visible rectangle, the keyboard's height and
 whether the page is magnified, judged from widths so a page resting at 0.75 is
-at rest. Two WebKit faults are absorbed there. A reading that is not a positive
+at rest. A keyboard is one height however the platform reports it: the layout
+height less the visible height where the keyboard overlays the page, and the
+drop from the tallest unfocused height where the platform shrinks both.
+`restLayoutHeight` is the layout height with no keyboard up, and it is what
+says which display this is: the split and the screen edges judge by it, so
+typing never changes the arrangement, the rail or the corner allowance. While
+the keyboard is up in Chat and the transcript would be under 240 px, the
+conversation header yields to it (`chatHeaderYields`,
+`data-chat-typing-room`), and it returns when the keyboard goes.
+Two WebKit faults are absorbed there. A reading that is not a positive
 finite size is ignored (`isUsableReading`), and after the layout width changes
 a keyboard is believed only while a text field has focus (`mayBeTyping`).
 `shell/scroll-clamp.ts` puts back a window the platform left scrolled past its
@@ -327,7 +336,10 @@ pane properties), owns the control in the tab bar, the divider and the
 reading-position carry, and announces changes through
 `onSplitLayoutChange`. A viewport is roomy enough for a split by its size in
 points. Preview-bound navigation leaves the active tab alone while Preview is
-showing in a pane (`previewShowsBesideActiveTab()`).
+showing in a pane (`previewShowsBesideActiveTab()`). The media dock stays one
+bar under both panes, and a video's picture stays in Preview while a pane
+shows it. Where the platform reports two segments, the panes take one each
+and the lower pane of a stack starts after the hinge (`--split-primary-top`).
 
 The e2e stand-ins for the iPhone Duo's displays are in
 `tests/e2e/foldable-helpers.ts`. Emulation does not reproduce the phone's
