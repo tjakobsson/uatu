@@ -195,9 +195,12 @@ type Creation = { pr: ChosenPullRequest; repository: string | null; branch: stri
 const creationKey = (repository: string | null, number: number) => repository === null ? String(number) : `${repository}#${number}`;
 // Another repository's list, read through a running checkout of it.
 type OtherList = {
+  // The running checkout the list (or the error) came through.
+  source: string;
   list: PullRequestList | null;
   error: { message: string; status: number; state: string | null } | null;
-  loading: boolean;
+  // The checkout a read under way asks, if any.
+  loading: string | null;
 };
 // The notice that a created worktree is ready (the design's "Go to").
 type ReadyNotice = { branch: string; workspaceId: string; differs: boolean };
@@ -234,7 +237,9 @@ const state = {
   // In a Hub, each repository group's pull requests, by the group's key:
   // which are expanded (each opening starts with none) or show all, the
   // other repositories' lists (kept between openings, re-read on the first
-  // expansion of each), and the facts each group was last drawn with.
+  // expansion of each, and whenever the checkout they are read through
+  // changes: readThisOpening holds `readKey`s), and the facts each group
+  // was last drawn with.
   expandedRepositories: new Set<string>(),
   showAllRepositories: new Set<string>(),
   readThisOpening: new Set<string>(),
@@ -1068,8 +1073,20 @@ function otherRepository(key: string | null): RepositoryPullRequests | null {
 }
 
 function listFor(key: string | null): PullRequestList | null {
-  return key === null ? currentList() : state.otherLists.get(key)?.list ?? null;
+  return key === null ? currentList() : otherListEntry(key)?.list ?? null;
 }
+
+// Another repository's list as read through the checkout that is its source
+// now. One read through another checkout (its main checkout stopped and a
+// worktree runs, or none ran until Start) is not that list: it is read again.
+function otherListEntry(key: string): OtherList | null {
+  const entry = state.otherLists.get(key);
+  const source = state.repositories.get(key)?.source?.id ?? null;
+  return entry && source !== null && entry.source === source ? entry : null;
+}
+
+// What `readThisOpening` holds: a repository's list read through a checkout.
+const readKey = (key: string, sourceId: string) => `${key}\n${sourceId}`;
 
 function checkoutFor(pr: ChosenPullRequest, key: string | null): SwitcherCheckout | null {
   const branch = pullRequestLocalBranch(pr);
@@ -1233,26 +1250,33 @@ async function loadList(manual: boolean): Promise<void> {
 // with that checkout's own credential (that session's
 // `/api/github/pull-requests`, its own pull request repository's). A failed
 // re-read keeps the last list on screen.
+// An answer is kept only while that checkout is still the group's source;
+// otherwise the new source is read.
 async function loadOtherList(repository: RepositoryPullRequests): Promise<void> {
   const source = repository.source;
-  const entry = state.otherLists.get(repository.key) ?? { list: null, error: null, loading: false };
-  if (!source || entry.loading) return;
-  entry.loading = true;
+  if (!source) return;
+  const known = state.otherLists.get(repository.key);
+  if (known?.loading === source.id) return;
+  const entry: OtherList = known?.source === source.id ? known : { source: source.id, list: null, error: null, loading: null };
+  entry.loading = source.id;
   state.otherLists.set(repository.key, entry);
-  state.readThisOpening.add(repository.key);
+  state.readThisOpening.add(readKey(repository.key, source.id));
   const document_ = root;
+  let list: PullRequestList | null = null;
+  let error: OtherList["error"] = null;
   try {
-    entry.list = await githubApi.workspacePullRequests(source.id);
-    entry.error = null;
+    list = await githubApi.workspacePullRequests(source.id);
   } catch (failure) {
-    entry.error = {
+    error = {
       message: errorMessage(failure),
       status: failure instanceof GithubRequestError ? failure.status : 0,
       state: failure instanceof GithubRequestError ? failure.state : null,
     };
-  } finally {
-    entry.loading = false;
   }
+  if (entry.loading === source.id) entry.loading = null;
+  if (state.otherLists.get(repository.key) !== entry) return;
+  if (list) entry.list = list;
+  entry.error = error;
   if (root === document_) renderIfOpen();
 }
 
@@ -1570,13 +1594,16 @@ function otherListNames(name: string): boolean {
 function otherListModel(repository: RepositoryPullRequests, expanded: boolean): ListModel {
   const searching = state.query.trim() !== "";
   if (!repository.source) {
+    // Whatever was read stopped with its checkout: once one runs again (its
+    // Start), the list is read again.
+    for (const read of state.readThisOpening) if (read.startsWith(readKey(repository.key, ""))) state.readThisOpening.delete(read);
     const start = repository.start;
     const note: ListNote = { html: `No checkout of ${escapeHtml(repository.name)} is running.` };
     if (start) note.start = { id: start.id, label: start.state ? START_WORDS[start.state] : `Start ${start.name} to list its pull requests` };
     return noteOnly([note]);
   }
-  const entry = state.otherLists.get(repository.key);
-  if (expanded && !state.readThisOpening.has(repository.key) && !entry?.loading) void loadOtherList(repository);
+  const entry = otherListEntry(repository.key);
+  if (expanded && !state.readThisOpening.has(readKey(repository.key, repository.source.id)) && entry?.loading !== repository.source.id) void loadOtherList(repository);
   const failure = entry?.error ?? null;
   const failureNote = (): ListNote => {
     if (!failure) return { html: "" };
@@ -1689,7 +1716,7 @@ function runBlockAction(action: HTMLElement): void {
         void pullRequestStore.retry();
         void loadList(true);
       } else if (repository) {
-        state.readThisOpening.delete(key);
+        if (repository.source) state.readThisOpening.delete(readKey(key, repository.source.id));
         void loadOtherList(repository);
         renderPanel();
       }
