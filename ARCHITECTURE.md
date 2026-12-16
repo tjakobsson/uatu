@@ -314,7 +314,8 @@ terminal panel, the desktop shell, the media dock, the sheets):
 whether the page is magnified, judged from widths so a page resting at 0.75 is
 at rest. A keyboard is one height however the platform reports it: the layout
 height less the visible height where the keyboard overlays the page, and the
-drop from the tallest unfocused height where the platform shrinks both.
+drop from the last unfocused height where the platform shrinks both, with
+the root's client height as a floor while a field has focus.
 `restLayoutHeight` is the layout height with no keyboard up, and it is what
 says which display this is: the split and the screen edges judge by it, so
 typing never changes the arrangement, the rail or the corner allowance. While
@@ -323,7 +324,9 @@ conversation header yields to it (`chatHeaderYields`,
 `data-chat-typing-room`), and it returns when the keyboard goes.
 Two WebKit faults are absorbed there. A reading that is not a positive
 finite size is ignored (`isUsableReading`), and after the layout width changes
-a keyboard is believed only while a text field has focus (`mayBeTyping`).
+a keyboard is believed only while a text field has focus (`mayBeTyping`), and
+where the keyboard is known to shorten the window, only while the window is
+shortened.
 `shell/scroll-clamp.ts` puts back a window the platform left scrolled past its
 document, and the installed app's root is `100lvh` tall so the layout reaches
 the screen's bottom edge.
@@ -340,6 +343,8 @@ showing in a pane (`previewShowsBesideActiveTab()`). The media dock stays one
 bar under both panes, and a video's picture stays in Preview while a pane
 shows it. Where the platform reports two segments, the panes take one each
 and the lower pane of a stack starts after the hinge (`--split-primary-top`).
+With a keyboard up the panes are laid out in the visible area and follow it
+down the page (`--split-visual-top`).
 
 The e2e stand-ins for the iPhone Duo's displays are in
 `tests/e2e/foldable-helpers.ts`. Emulation does not reproduce the phone's

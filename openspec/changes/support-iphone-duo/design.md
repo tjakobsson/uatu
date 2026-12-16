@@ -217,6 +217,16 @@ Checking each overlay on the folded display and on the unfolded one in portrait 
 
 The media dock stays one bar under both panes, beside a rail or above the bottom bar, and both panes end at its top, compact or expanded. A video's picture stays in Preview while Preview is on screen, which in a split is every tab. Before the split, touch mode moved the picture to the dock whenever the active tab was not Preview, and in a split that left an empty frame in the pane beside a thumbnail in the dock. The dock takes the picture when Preview goes: a fold, the split turned off, a stacked split hidden for typing. It takes it in the step that writes the layout, so the picture is never drawn hidden, which is when WebKit pauses a video.
 
+The panes also follow the visible area down the page. The installed app in the simulator, unfolded, with the Chat keyboard up in a side-by-side split:
+
+| | Window | Root's client height | Visual viewport | Preview pane |
+| --- | --- | --- | --- | --- |
+| At rest | 951 by 669 | 648 | 951 by 669 | 18 to 635 |
+| Keyboard up, first build | 951 by 337 | 648 | 337 tall, 311 px down | 293 px above the visible area, its header off screen |
+| Keyboard up, as built | 951 by 337 | 648 | 337 tall, 311 px down | 18 to 337 of the visible area |
+
+A fixed box is placed in the block the page is laid out in, which keeps its 648 px, and the keyboard shows the lower 337 of them. Chat already took its top from the visual viewport's offset. The split now does the same: with a keyboard up it lays the panes out in the visible area and adds the offset to every top it writes, Preview's, the divider's and the lower pane's in a stack. It listens for the visual viewport's `scroll` as well as its `resize`, since the pan is a scroll. With no keyboard the offset is not used.
+
 Desktop mode's chat panel has a guard that collapses the panel when the work row is too narrow. Touch mode hides the work row behind Chat and shows it again beside Chat in a split, so the guard flipped on every rotation and split change and announced a surface change after the layout had moved. Chat notes its reading position on that announcement, so it took the position from the new layout and a reader scrolled back in a conversation lost their place about every other rotation. The guard is not judged in touch mode. It is judged again on the switch to desktop mode.
 
 The first render of a document waits while Preview is hidden, which in touch mode used to mean any tab but Preview. Beside another tab in a split, Preview is on screen, so that wait reads the split's state too. Without it a reload on Files, Chat or Terminal left the pane saying no document was selected until Preview had once been the active tab, which the simulator showed after every restart.
@@ -234,6 +244,8 @@ As built, the reader keeps the baseline and reports one keyboard height from two
 The reader also reports the layout height the window has with no keyboard up: the layout height where the keyboard overlays the page, and the layout height plus what the keyboard took where the platform shrinks both. The split and the screen edges judge the display by that resting height. Judged by the shortened window, an unfolded display in landscape with 333 points left above the keyboard was no longer roomy and no longer large enough for a corner allowance, so the first key press in Chat would have closed a side-by-side split and moved every surface up 18 points. The panes still end at the real window's bottom, and a stacked split still hides Preview when two panes of 300 px do not fit above the keyboard.
 
 A reading made with nothing focused is the baseline: a window that got shorter is the new screen. One reading is not taken at its word. For 600 ms after a field that had a keyboard loses focus, a shorter reading is that keyboard on its way out, so the taller height is kept, and the reader looks again when the 600 ms are up. The first version kept the tallest reading for as long as the width stayed. That made a window shortened with nothing focused, a browser window dragged or an iPad window resized, read as a keyboard the next time a field took focus, and the existing e2e cases that shorten the window to stand in for a small screen found it.
+
+A shape first seen with a field in focus has no such reading. A fold, an unfold or a rotation forgets the baseline, and if the field keeps its focus through it, nothing is read unfocused before the next keyboard comes. In the simulator that keyboard was not detected: the split closed and the display was judged by the 337 px window. Where the keyboard shortens the window, the root's client height does not follow, as the table in decision 7 shows. So while a field has focus, the root's client height is a floor under the baseline. Where the keyboard overlays the page the root is no taller than the window, and the floor changes nothing.
 
 Two costs remain. A window that is made shorter while a field has focus reads as a keyboard of that height until the width changes or the field has been out of focus for 600 ms, which on a computer means the tab bar hides while a window is dragged shorter with the composer focused. And a keyboard that stays up for more than 600 ms with focus on a button, on a platform that shrinks both heights, becomes the baseline and is not read as a keyboard until it has closed once. Both are narrower than what they replace, a keyboard nobody detected.
 
@@ -430,7 +442,11 @@ The first build applied the rule at all times: no focused field, no keyboard. It
 
 This is the first half of decision 8 in a narrower form, and it is what removes the tab bar's blink in a rotation. The second half stays as written: the simulator's first row shows the installed app shrinking the layout viewport with the visual one, so a keyboard that is up is still not reported as one there, and task 6.1 builds the baseline for that.
 
-One state is left. A fold with the keyboard up leaves focus in the field, so the stale reading is still used until the reader taps the field, which brings the keyboard and a fresh reading, or taps the transcript or another control. A tap on bare background does not take focus from a field on iOS. Blurring the field on every change of width would fix it and would also dismiss a keyboard that is really up on every rotation. Whether the phone keeps its keyboard through a fold, as the simulator does not, is for the device check to say, and this is decided again then.
+One state was left: a change of shape with the keyboard up leaves focus in the field, so the stale reading is still believed. Unfolding in the simulator with the Chat keyboard up showed it at its worst. No keyboard was drawn, the window had its whole 669 px, the visual viewport still said 337 px tall and 148 px down, and Chat and Preview were laid out in that band in the middle of the screen until a tap.
+
+A window at its whole height is the tell where the keyboard shortens the window. The reader notes when it has seen that happen on this page: a field focused and the window shorter than the root's client height, with the page not magnified. From then on, a doubted reading with a field focused is believed only while the window is shortened. With the rule, the same unfold ends in the resting layout with no tap, and tapping the field brings a keyboard that is read at once through decision 8's floor. Where the keyboard overlays the page the window is never shortened, the note is never made, and a keyboard that stays up through a rotation is believed as before.
+
+That leaves the overlay platforms, where a stale reading with the field still focused is used until the reader taps the field, which brings the keyboard and a fresh reading, or taps the transcript or another control. A tap on bare background does not take focus from a field on iOS. Blurring the field on every change of width would fix it and would also dismiss a keyboard that is really up on every rotation. Whether the phone keeps its keyboard through a fold, as the simulator does not, is for the device check to say.
 
 An e2e test that resizes the window and then stands in a keyboard has to focus a field first, as a person would have.
 
@@ -446,7 +462,9 @@ The same session, unfolding with the Chat keyboard up:
 
 The platform scrolls the window to bring a focused field above the keyboard, and after the change of display it leaves the window there. The document is exactly as tall as the viewport, so there is nothing to scroll and no gesture brings it back. A page drawn part of a screen too high, with bare background under it, is what the phone's screenshots of margins after a rotation look like, though that has not been measured there.
 
-A window cannot be scrolled further than its document is taller than the viewport. When it is, with no field focused and the page not magnified, the app scrolls it to the furthest position the document allows. It checks 300 ms after the last scroll, resize or loss of focus, so it never acts while the platform is still moving things. It leaves a focused field alone, because the scroll under a keyboard is the platform's and is within the document's range there, as the first row shows.
+A window cannot be scrolled further than its document is taller than the viewport. When it is, with no keyboard up and the page not magnified, the app scrolls it to the furthest position the document allows. It checks 300 ms after the last scroll, resize or loss of focus, so it never acts while the platform is still moving things. It leaves a keyboard alone, because the scroll under one is the platform's and is within the document's range there, as the first row shows.
+
+The first build left any focused field alone. The unfold in the second row keeps the field focused, so the window stayed where it was until focus moved, and a tap on the transcript did not always move it. A focused field with no keyboard read is now treated like no field at all, and decision 20 is what says no keyboard is up there.
 
 This is unlike the correction withdrawn in decision 17. That one asked the platform to measure again in the hope a reported pan would go away. This one corrects a position the page can read to be impossible, with the request that was seen to fix it.
 
@@ -526,16 +544,16 @@ Decision 9's typing layout ran the transcript under the status row with a fade. 
 
 ## Migration Plan
 
-Four pull requests, each releasable alone.
+The plan was four pull requests, each releasable alone. It was built on one branch and goes in as one pull request, because the parts turned out to share the viewport reader and the screen-edge stamp and were checked together on the device. The order they were built in, and the order the commits keep:
 
-1. Zoom: the text size floor and the viewport reader. It is first because it affects every iPhone and iPad and the fault is in v0.8.0, so it is a visible `fix`.
+1. Zoom: the text size floor and the viewport reader. It affects every iPhone and iPad and the fault is in v0.8.0, so the release notes carry it as a visible `fix`.
 2. Usable-area properties, the overlay fixes, the discipline test and the side rail. This fixes the sheet on both displays.
 3. Keyboard detection and the typing layout.
 4. The split view.
 
 The `touch-navigation` delta is written on top of `add-workspace-switcher`'s delta. That change archives before this one, or its switcher scenarios are copied into this delta again at archive time.
 
-No stored data changes shape. New storage keys default as decision 5 describes. Rollback is a revert of any one pull request.
+No stored data changes shape. New storage keys default as decision 5 describes. Rollback is a revert of the pull request.
 
 ## Open Questions
 

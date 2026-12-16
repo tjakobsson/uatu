@@ -8,10 +8,10 @@
 // screen with bare background under it.
 //
 // A window cannot be scrolled further than its document is taller than the
-// viewport. When it is, with no field focused and the page not magnified,
+// viewport. When it is, with no keyboard up and the page not magnified,
 // this scrolls it to the furthest position the document allows.
 
-import { isPageZoomed, takesText } from "../shared/visual-viewport";
+import { isPageZoomed, screenViewport, takesText } from "../shared/visual-viewport";
 
 /** How long things must be still before the position is judged. */
 const QUIET_MS = 300;
@@ -26,6 +26,17 @@ export function scrollInRange(reading: { scrollY: number; scrollHeight: number; 
   return reading.scrollY > furthest + 1 ? furthest : null;
 }
 
+/**
+ * Whether the position is this module's to judge. A finger can hold the page
+ * past its end, and the scroll under a keyboard is the platform's. A
+ * magnified page is the reader's to pan. A focused field alone is not a
+ * keyboard: after an unfold the field can keep its focus with no keyboard on
+ * the screen, and the window is left scrolled all the same.
+ */
+export function mayPutBack(state: { touching: boolean; textFocused: boolean; keyboard: number; zoomed: boolean }): boolean {
+  return !state.touching && !state.zoomed && !(state.textFocused && state.keyboard > 0);
+}
+
 export function initScrollClamp(): void {
   if (typeof window === "undefined") return;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -33,9 +44,8 @@ export function initScrollClamp(): void {
 
   const check = () => {
     timer = null;
-    // A finger can hold the page past its end, and the scroll under a
-    // keyboard is the platform's. A magnified page is the reader's to pan.
-    if (touching || takesText(document.activeElement) || isPageZoomed()) return;
+    const textFocused = takesText(document.activeElement);
+    if (!mayPutBack({ touching, textFocused, keyboard: textFocused ? screenViewport().keyboard : 0, zoomed: isPageZoomed() })) return;
     const target = scrollInRange({
       scrollY: window.scrollY,
       scrollHeight: document.documentElement.scrollHeight,

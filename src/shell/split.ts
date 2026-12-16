@@ -10,6 +10,7 @@
 //   --split-primary-top                     stacked: where the lower pane starts, past a fold's hinge
 //   --split-preview-left                    Preview's left edge
 //   --split-preview-bottom                  from Preview's bottom to the viewport's
+//   --split-visual-top                      how far the keyboard has moved the visible area down the page (absent at rest)
 //
 // It also owns the split control in the tab bar, the divider between the
 // panes, and carrying Preview's reading position when Preview moves between
@@ -106,7 +107,7 @@ function textEntryFocused(): boolean {
   return active !== null && (active.matches("input, textarea, select") || active.isContentEditable);
 }
 
-function measure(): SplitInput & { windowHeight: number } {
+function measure(): SplitInput & { windowHeight: number; visualTop: number } {
   // First: the insets read below and the tab bar's size follow its stamp.
   const edges = syncScreenEdges();
   const screen = screenViewport();
@@ -125,13 +126,19 @@ function measure(): SplitInput & { windowHeight: number } {
     mode: uiMode(),
     activeTab: activeTab(),
     viewport: { width: screen.layoutWidth, height: screen.restLayoutHeight },
-    windowHeight: screen.layoutHeight,
+    // With a keyboard up the panes are laid out in the visible area, measured
+    // from its top. The platform may have moved that area down the page to
+    // keep the field in view: `visualTop` is how far, and it is added to
+    // every top the layout writes. `windowHeight` runs from the visible
+    // area's top to the bottom edge that `bottom` is measured from.
+    windowHeight: keyboard ? screen.height + screen.occludedBottom : screen.layoutHeight,
+    visualTop: keyboard ? screen.top : 0,
     insets: readInsets(),
     restScale: Number.parseFloat(document.documentElement.style.getPropertyValue("--rest-scale")) || 1,
     tabBar: { placement: edges.tabBar, size: bar },
     choice: appState.touchSplitChoice,
     ratios,
-    keyboardTop: keyboard ? screen.layoutHeight - screen.occludedBottom : undefined,
+    keyboardTop: keyboard ? screen.height : undefined,
     segments: readSegments(),
   };
 }
@@ -213,7 +220,7 @@ function onPreviewScroll(event: Event): void {
 /** Under this width Preview lays out as it does on a phone: styles.css has the same number as a media query. */
 const NARROW_PREVIEW = 640;
 
-function describe(layout: SplitLayout, viewport: { width: number; height: number }, windowHeight: number): { attributes: Record<string, string | null>; properties: Record<string, string | null> } {
+function describe(layout: SplitLayout, viewport: { width: number; height: number }, windowHeight: number, visualTop: number): { attributes: Record<string, string | null>; properties: Record<string, string | null> } {
   const px = (value: number) => `${Math.round(value * 100) / 100}px`;
   const split = layout.arrangement !== "off" && layout.preview && layout.divider;
   return {
@@ -224,13 +231,14 @@ function describe(layout: SplitLayout, viewport: { width: number; height: number
       "data-split-preview": split && layout.preview!.width <= NARROW_PREVIEW ? "narrow" : null,
     },
     properties: split ? {
-      "--split-divider": px(layout.divider!.position),
+      "--split-divider": px(layout.divider!.position + (layout.arrangement === "stacked" ? visualTop : 0)),
       "--split-primary-right": layout.arrangement === "side" ? px(viewport.width - (layout.primary.left + layout.primary.width)) : null,
-      "--split-primary-top": layout.arrangement === "stacked" ? px(layout.primary.top) : null,
+      "--split-primary-top": layout.arrangement === "stacked" ? px(layout.primary.top + visualTop) : null,
       "--split-preview-left": px(layout.preview!.left),
       // From the window's bottom edge, which is the keyboard's top where the platform shortens the window for it.
       "--split-preview-bottom": px(Math.max(0, windowHeight - (layout.preview!.top + layout.preview!.height))),
-    } : { "--split-divider": null, "--split-primary-right": null, "--split-primary-top": null, "--split-preview-left": null, "--split-preview-bottom": null },
+      "--split-visual-top": visualTop > 0 ? px(visualTop) : null,
+    } : { "--split-divider": null, "--split-primary-right": null, "--split-primary-top": null, "--split-preview-left": null, "--split-preview-bottom": null, "--split-visual-top": null },
   };
 }
 
@@ -266,7 +274,7 @@ export function updateSplit(): void {
   if (announcing) return;
   const input = measure();
   const layout = splitLayout(input);
-  const { attributes, properties } = describe(layout, input.viewport, input.windowHeight);
+  const { attributes, properties } = describe(layout, input.viewport, input.windowHeight, input.visualTop);
   // The screen's edges are in the key: a bar that became a rail, or a surface
   // top that moved, changes every surface's box with the split off.
   const key = JSON.stringify([attributes, properties, layout.on, layout.divider, currentScreenEdges()]);
@@ -413,6 +421,8 @@ export function initSplit(): () => void {
   listen(window, "load", update);
   listen(window, "pageshow", update);
   listen(window.visualViewport, "resize", update);
+  // The keyboard's pan: the panes follow the visible area down the page.
+  listen(window.visualViewport, "scroll", update);
   listen(document, "focusin", update);
   listen(document, "focusout", update);
   listen((navigator as Navigator & { devicePosture?: EventTarget }).devicePosture, "change", update);

@@ -265,6 +265,8 @@ type FocusWatch = {
   rest: number | null;
   /** A keyboard was read while a field last had focus: for a moment after, a short reading is that keyboard leaving. */
   typed: boolean;
+  /** This platform's keyboard has been seen to shorten the window, see `windowShortened`. */
+  shortens: boolean;
   seenAt: number;
   timer: ReturnType<typeof setTimeout> | null;
 };
@@ -285,6 +287,11 @@ const shapeWidth = (win: ViewportWindow) => win.document?.documentElement?.clien
  * next takes focus, which is a keyboard reporting itself afresh. Focus alone
  * does not end it: a field focused by script brings no keyboard.
  *
+ * Focus is not always enough either. An unfold with the keyboard up can leave
+ * the field focused, no keyboard drawn and the old short viewport reported.
+ * Where the keyboard is known to shorten the window, a window at its whole
+ * height says so, and the doubted reading is not used.
+ *
  * Undefined is "nothing to doubt", which reads as it always did: before any
  * change of shape, and where the window cannot say (a stand-in with no
  * active element).
@@ -299,17 +306,34 @@ export function mayBeTyping(win: ViewportWindow = window): boolean | undefined {
   if (!doc || !("activeElement" in doc)) return undefined;
   let watch = focusWatches.get(doc);
   if (!watch) {
-    watch = { width: null, doubted: false, awaiting: false, telling: false, rest: null, typed: false, seenAt: -Infinity, timer: null };
+    watch = { width: null, doubted: false, awaiting: false, telling: false, rest: null, typed: false, shortens: false, seenAt: -Infinity, timer: null };
     focusWatches.set(doc, watch);
     watchTextFocus(win, watch);
   }
   noteShape(win, watch);
   if (takesText(doc.activeElement)) {
+    if (windowShortened(win)) watch.shortens = true;
+    // The field kept its focus through the change of shape, and the window
+    // has its whole height on a platform whose keyboard shortens it: no
+    // keyboard is up, whatever the visual viewport goes on reporting. Nor
+    // is one leaving, so the time a keyboard was last believed stays.
+    else if (watch.doubted && watch.shortens && !isPageZoomed(win)) return false;
     watch.seenAt = clock();
     return true;
   }
   if (!watch.doubted) return undefined;
   return clock() - watch.seenAt < KEYBOARD_LEAVES_MS;
+}
+
+/**
+ * Whether the window is shorter than the block the page is laid out in. Only
+ * a keyboard that shortens the window does that, as in the iPhone Duo's
+ * installed app: the root's client height keeps the height it had. A
+ * magnified page is not asked, because WebKit's inner height follows a pinch.
+ */
+function windowShortened(win: ViewportWindow): boolean {
+  const block = win.document?.documentElement?.clientHeight || 0;
+  return block > 0 && win.innerHeight > 0 && win.innerHeight < block - 1 && !isPageZoomed(win);
 }
 
 /** A new layout width is a new shape: from here a keyboard is doubted. */
@@ -454,9 +478,17 @@ function withRestHeight(win: ViewportWindow, layout: LayoutSize): LayoutSize {
   if (!doc || !watch) return layout;
   const focused = takesText(doc.activeElement);
   const visible = screenViewportFrom(win.visualViewport, layout).height;
+  // Where the keyboard shortens the window, the root's client height does
+  // not follow: the block the page is laid out in keeps the height it had.
+  // It is the height to judge by until this shape has been seen with nothing
+  // focused, which after a fold or a rotation with a field in focus is not
+  // until the keyboard has closed once. Everywhere else it is no taller than
+  // the window and changes nothing.
+  const block = focused ? doc.documentElement?.clientHeight || 0 : 0;
+  const rest = Math.max(watch.rest ?? 0, block);
   if (Number.isFinite(visible) && visible > 0) {
     if (focused) {
-      if (Math.max(layout.height, watch.rest ?? 0) > visible) watch.typed = true;
+      if (Math.max(layout.height, rest) > visible) watch.typed = true;
     } else if (watch.typed && clock() - watch.seenAt < KEYBOARD_LEAVES_MS) {
       watch.rest = Math.max(watch.rest ?? 0, visible);
     } else {
@@ -464,7 +496,8 @@ function withRestHeight(win: ViewportWindow, layout: LayoutSize): LayoutSize {
       watch.typed = false;
     }
   }
-  return { ...layout, focused, ...(watch.rest === null ? {} : { restHeight: watch.rest }) };
+  const restHeight = focused ? rest : watch.rest ?? 0;
+  return { ...layout, focused, ...(restHeight > 0 ? { restHeight } : {}) };
 }
 
 /** The visible screen right now, zoom removed. */

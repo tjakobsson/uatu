@@ -55,14 +55,20 @@ async function openLong(page: Page): Promise<void> {
   await expect(page.locator("#preview-title")).toHaveText("Long");
 }
 
-/** A software keyboard: the visible area ends `height` px down while a text control has focus. */
-async function keyboard(page: Page, visibleHeight: number | null): Promise<void> {
-  await page.evaluate(height => {
+/**
+ * A software keyboard: the visible area is `height` px tall while a text
+ * control has focus, and starts `top` px down the page where the platform
+ * moved it to keep the field in view.
+ */
+async function keyboard(page: Page, visibleHeight: number | null, top = 0): Promise<void> {
+  await page.evaluate(({ height, top }) => {
     const viewport = window.visualViewport!;
     if (height === null) Object.defineProperty(viewport, "height", { configurable: true, get: () => window.innerHeight });
     else Object.defineProperty(viewport, "height", { configurable: true, get: () => height });
+    Object.defineProperty(viewport, "offsetTop", { configurable: true, get: () => top });
+    viewport.dispatchEvent(new Event("scroll"));
     viewport.dispatchEvent(new Event("resize"));
-  }, visibleHeight);
+  }, { height: visibleHeight, top });
 }
 
 test.describe("unfolded iPhone Duo in landscape", () => {
@@ -367,6 +373,35 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await expect.poll(async () => (await box(page, ".preview-shell")).bottom).toBeGreaterThan(700);
   });
 
+  test("a keyboard that moves the visible area down the page takes both panes with it", async ({ page, request }) => {
+    await boot(page, request, display);
+    await page.locator("#touch-tab-chat").click();
+    const resting = await box(page, ".preview-shell");
+    await page.locator("#chat-input").click();
+    // The installed app with its keyboard up: the visible area is the lower
+    // part of the block the page is laid out in. Positions here are measured
+    // from that block's top, so the visible area runs from 160 to 680.
+    await keyboard(page, 520, 160);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    await expect.poll(async () => (await box(page, ".preview-shell")).top).toBeCloseTo(160 + resting.top, 0);
+    const preview = await box(page, ".preview-shell");
+    expect(preview.bottom).toBeCloseTo(680, 0);
+    expect(preview.left).toBeCloseTo(resting.left, 0);
+    // Preview's header is inside the visible area, not above it.
+    expect((await box(page, ".preview-header")).top).toBeGreaterThanOrEqual(160);
+    const divider = await box(page, ".split-divider");
+    expect(divider.top).toBeCloseTo(preview.top, 0);
+    expect(divider.bottom).toBeCloseTo(680, 0);
+    const chat = await box(page, "#chat-surface");
+    expect(chat.top).toBeGreaterThanOrEqual(159.5);
+    expect(chat.bottom).toBeLessThanOrEqual(680.5);
+    expect((await box(page, "#chat-send")).bottom).toBeLessThanOrEqual(680.5);
+    // The keyboard goes and the page is back where it was.
+    await keyboard(page, null);
+    await expect.poll(async () => (await box(page, ".preview-shell")).top).toBeCloseTo(resting.top, 0);
+    expect((await box(page, ".preview-shell")).bottom).toBeCloseTo(resting.bottom, 0);
+  });
+
   test("a keyboard that shortens the window keeps both panes, the rail and the corner allowance", async ({ page, request }) => {
     await boot(page, request, display);
     await page.locator("#touch-tab-chat").click();
@@ -491,6 +526,31 @@ test.describe("unfolded iPhone Duo in portrait", () => {
     await keyboard(page, null);
     await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
     expect(await reading(page)).toBe(section);
+  });
+
+  test("a keyboard that moves the visible area down the page takes the stack with it", async ({ page, request }) => {
+    await boot(page, request, display);
+    await page.locator("#touch-tab-chat").click();
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    const resting = await box(page, ".preview-shell");
+    await page.locator("#chat-input").click();
+    // 700 px visible, starting 200 px down the block the page is laid out in.
+    await keyboard(page, 700, 200);
+    await expect.poll(async () => (await box(page, ".preview-shell")).top).toBeCloseTo(200 + resting.top, 0);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    const preview = await box(page, ".preview-shell");
+    const chat = await box(page, "#chat-surface");
+    expect(preview.height).toBeGreaterThanOrEqual(300);
+    expect(chat.height).toBeGreaterThanOrEqual(300);
+    expect(chat.top).toBeCloseTo(preview.bottom, 0);
+    expect(chat.bottom).toBeLessThanOrEqual(900.5);
+    expect((await box(page, "#chat-send")).bottom).toBeLessThanOrEqual(900.5);
+    const divider = await box(page, ".split-divider");
+    expect((divider.top + divider.bottom) / 2).toBeCloseTo(preview.bottom, 0);
+    await keyboard(page, null);
+    await expect.poll(async () => (await box(page, ".preview-shell")).top).toBeCloseTo(resting.top, 0);
+    await expect.poll(async () => (await box(page, "#chat-surface")).top).toBeCloseTo(resting.bottom, 0);
   });
 
   test("a keyboard that shortens the window keeps the stack while each pane has 300 px, then hides Preview", async ({ page, request }) => {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { scrollInRange } from "./scroll-clamp";
+import { mayPutBack, scrollInRange } from "./scroll-clamp";
 
 describe("a window scrolled past its document", () => {
   test("goes back to the furthest position the document allows", () => {
@@ -20,5 +20,17 @@ describe("a window scrolled past its document", () => {
     // Preview, scrolled to its end, and a fraction past it on a scaled page.
     expect(scrollInRange({ scrollY: 1319, scrollHeight: 1988, viewportHeight: 669 })).toBeNull();
     expect(scrollInRange({ scrollY: 1319.6, scrollHeight: 1988, viewportHeight: 669 })).toBeNull();
+  });
+
+  test("is judged only when nothing else holds it there", () => {
+    const still = { touching: false, textFocused: false, keyboard: 0, zoomed: false };
+    expect(mayPutBack(still)).toBe(true);
+    // The scroll under a keyboard is the platform's.
+    expect(mayPutBack({ ...still, textFocused: true, keyboard: 331 })).toBe(false);
+    // After an unfold the field can keep its focus with no keyboard up.
+    expect(mayPutBack({ ...still, textFocused: true })).toBe(true);
+    // A finger holding the page past its end, and a magnified page.
+    expect(mayPutBack({ ...still, touching: true })).toBe(false);
+    expect(mayPutBack({ ...still, zoomed: true })).toBe(false);
   });
 });

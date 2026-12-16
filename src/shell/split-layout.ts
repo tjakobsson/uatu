@@ -48,7 +48,7 @@ export type SplitInput = {
   choice: SplitChoice;
   /** The divider's place as a fraction of the viewport along the split axis. */
   ratios: SplitRatios;
-  /** The bottom edge of the visible area while the software keyboard is open. Absent with no keyboard. */
+  /** The bottom edge of the visible area while the software keyboard is open, measured from the visible area's top. Absent with no keyboard. */
   keyboardTop?: number;
   /** The viewport's segments where the platform reports a fold. */
   segments?: readonly SplitRect[];

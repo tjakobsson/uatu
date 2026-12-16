@@ -13127,7 +13127,8 @@ html[data-ui-mode="touch"][data-split="stacked"] .terminal-panel[data-display="f
 html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .preview-shell {
   position: fixed;
   z-index: 20;
-  top: var(--surface-top);
+  /* A keyboard can move the visible area down the page: the pane goes with it. */
+  top: calc(var(--surface-top) + var(--split-visual-top, 0px));
   left: var(--split-preview-left);
   right: var(--usable-right);
   bottom: var(--split-preview-bottom);
@@ -13203,7 +13204,7 @@ html[data-ui-mode="touch"] .split-divider:not([hidden]) {
 }
 
 html[data-ui-mode="touch"][data-split="side"] .split-divider {
-  top: var(--surface-top);
+  top: calc(var(--surface-top) + var(--split-visual-top, 0px));
   bottom: var(--split-preview-bottom);
   left: calc(var(--split-divider) - 14px);
   width: 28px;

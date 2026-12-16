@@ -259,6 +259,54 @@ describe("the screen with page zoom taken out", () => {
     expect(screenViewport(bare)).toMatchObject({ top: 27, height: 321, occludedBottom: 330 });
   });
 
+  test("where the keyboard shortens the window, a window at its whole height has no keyboard", () => {
+    type Listener = (event: { target: unknown }) => void;
+    const listeners: Record<string, Listener> = {};
+    const field = { tagName: "TEXTAREA" };
+    const doc = {
+      documentElement: { clientWidth: 466, clientHeight: 657 },
+      activeElement: field as unknown,
+      addEventListener: (type: string, listener: Listener) => { listeners[type] = listener; },
+    };
+    // The iPhone Duo's installed app, folded, with the Chat keyboard up: the
+    // window is 326 px tall and the block it is laid out in keeps its 657.
+    const viewport = Object.assign(new EventTarget(), { height: 326, offsetTop: 331, width: 466, offsetLeft: 0, scale: 1 });
+    const win = { innerWidth: 466, innerHeight: 326, visualViewport: viewport, document: doc };
+    expect(mayBeTyping(win)).toBe(true);
+    expect(screenViewport(win)).toMatchObject({ height: 326, keyboard: 331, restLayoutHeight: 657 });
+    // The unfold as the simulator leaves it: the field still focused, no
+    // keyboard drawn, the window at its whole height and the viewport short.
+    Object.assign(win, { innerWidth: 951, innerHeight: 669 });
+    Object.assign(doc.documentElement, { clientWidth: 951, clientHeight: 648 });
+    Object.assign(viewport, { height: 337, offsetTop: 148, width: 951 });
+    expect(mayBeTyping(win)).toBe(false);
+    expect(screenViewport(win)).toMatchObject({ top: 0, height: 669, occludedBottom: 0, keyboard: 0, restLayoutHeight: 669 });
+    // The field is tapped and its keyboard comes: the window is shortened
+    // again, and this shape has never been seen with nothing focused.
+    win.innerHeight = 337;
+    Object.assign(viewport, { height: 337, offsetTop: 311 });
+    expect(mayBeTyping(win)).toBe(true);
+    expect(screenViewport(win)).toMatchObject({ top: 311, height: 337, keyboard: 311, restLayoutHeight: 648 });
+    // A magnified page is not asked: WebKit's inner height follows a pinch.
+    Object.assign(win, { innerWidth: 475.5, innerHeight: 334.5 });
+    Object.assign(viewport, { height: 334.5, offsetTop: 0, width: 475.5, scale: 2 });
+    expect(mayBeTyping(win)).toBe(true);
+  });
+
+  test("a keyboard that overlays the page is believed through a change of shape while a field has focus", () => {
+    const field = { tagName: "TEXTAREA" };
+    const doc = { documentElement: { clientWidth: 390, clientHeight: 844 }, activeElement: field as unknown, addEventListener: () => {} };
+    const viewport = Object.assign(new EventTarget(), { height: 508, offsetTop: 0, width: 390, offsetLeft: 0, scale: 1 });
+    const win = { innerWidth: 390, innerHeight: 844, visualViewport: viewport, document: doc };
+    expect(mayBeTyping(win)).toBe(true);
+    // A rotation with the keyboard up, on a platform whose window keeps its height.
+    Object.assign(win, { innerWidth: 844, innerHeight: 390 });
+    Object.assign(doc.documentElement, { clientWidth: 844, clientHeight: 390 });
+    Object.assign(viewport, { height: 190, width: 844 });
+    expect(mayBeTyping(win)).toBe(true);
+    expect(screenViewport(win)).toMatchObject({ height: 190, keyboard: 200 });
+  });
+
   test("when the keyboard's time to leave is up, the surfaces are told to measure again", async () => {
     type Listener = (event: { target: unknown }) => void;
     const listeners: Record<string, Listener> = {};
