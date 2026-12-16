@@ -27,6 +27,8 @@ src/
 ├── chat/           the agent chat surface — shared seam + machinery at
 │                   the root (provider/types/adapter/agents/replay/
 │                   receipts/client/validation/timeline-renderer/ui;
+│                   history-position names where an older-history page
+│                   continues, valid while the conversation only grows;
 │                   ansi renders tool output as terminal text against the
 │                   terminal's palette; media-viewer opens attachments and
 │                   visuals in zoom/'s shared viewer behind the blob:/same-
@@ -77,7 +79,9 @@ src/
 │                   at the root), chat/claude/ (probe runtime,
 │                   per-conversation SDK sessions, transcript reader,
 │                   model catalog, normalization, account: what
-│                   `accountInfo()` says about the login) and
+│                   `accountInfo()` says about the login, transcript-index:
+│                   incremental reading of one transcript file behind
+│                   every history page, undo turn and paused cron) and
 │                   chat/antigravity/ (runtime: the `agy` PATH runtime;
 │                   connection: one `agy acp` process over the official
 │                   ACP SDK, owned from spawn to group cleanup; provider:

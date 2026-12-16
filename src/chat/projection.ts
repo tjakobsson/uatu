@@ -36,14 +36,29 @@ export type ChatProjection = {
   // spoken since the submission left — the stream publishes commits in
   // server order, so whatever it said is at least as new as the response.
   configurationRevision: number;
+  // Rows installed from reads taken after the projection's own position
+  // (a loaded range assembled from several reads): the position each row's
+  // read covers. An event about such a row at or before that position is
+  // already in the row and only advances the sequence. Dropped once the
+  // projection passes every position.
+  rowReads?: RowReads;
 };
+
+/** Per-row read positions, and the newest of them. */
+export type RowReads = { rows: ReadonlyMap<string, number>; until: number };
+
+/** A snapshot assembled from several reads, with each row's read position. */
+export type LoadedRange = ConversationSnapshot & { rowReads?: ReadonlyMap<string, number> };
 
 export type ProjectionResult = { projection: ChatProjection; outcome: "applied" | "duplicate" | "gap" | "resync" };
 
-export function projectionFromSnapshot(snapshot: ConversationSnapshot, acceptedDrafts: AcceptedDraft[] = []): ChatProjection {
+export function projectionFromSnapshot(snapshot: LoadedRange, acceptedDrafts: AcceptedDraft[] = []): ChatProjection {
   const sequence = decodeCursorSequence(snapshot.cursor) ?? 0;
   const queued = snapshot.queued ?? [];
+  let until = sequence;
+  for (const position of snapshot.rowReads?.values() ?? []) until = Math.max(until, position);
   return {
+    ...(until > sequence ? { rowReads: { rows: snapshot.rowReads!, until } } : {}),
     conversationId: snapshot.conversation.id,
     generation: snapshot.generation,
     sequence,
@@ -210,6 +225,13 @@ export function applyChatEvent(current: ChatProjection, event: ChatEvent, cursor
   }
   if (event.sequence <= current.sequence) return { projection: current, outcome: "duplicate" };
   if (event.sequence !== current.sequence + 1) return { projection: current, outcome: "gap" };
+  const rowReads = current.rowReads && event.sequence < current.rowReads.until ? current.rowReads : undefined;
+  const rowId = event.type === "item.upsert" ? event.item.id : event.type === "item.remove" || event.type === "item.text_delta" ? event.itemId : undefined;
+  if (rowId !== undefined && (current.rowReads?.rows.get(rowId) ?? -1) >= event.sequence) {
+    // This row came from a read that already covers the event.
+    const { rowReads: _covered, ...rest } = current;
+    return { projection: { ...rest, sequence: event.sequence, cursor, ...(rowReads ? { rowReads } : {}) }, outcome: "applied" };
+  }
 
   let items = current.items;
   let status = current.status;
@@ -243,9 +265,11 @@ export function applyChatEvent(current: ChatProjection, event: ChatEvent, cursor
     queued = event.queued;
     queueRevision += 1;
   }
+  const { rowReads: _previous, ...base } = current;
   return {
     projection: {
-      ...current,
+      ...base,
+      ...(rowReads ? { rowReads } : {}),
       sequence: event.sequence,
       cursor,
       items,
@@ -342,4 +366,142 @@ function decodeCursorSequence(cursor: string): number | null {
   } catch {
     return null;
   }
+}
+
+/** A conversation event as the page's live stream delivered it. */
+export type ReceivedChatEvent = { event: ChatEvent; cursor: string };
+
+/**
+ * Brings a loaded range to the live stream's position without reading it
+ * again. The range was assembled from several reads, each taken at its own
+ * stream position: `assembled` carries the earliest of them as its cursor,
+ * and `origins` names, per row, the position of the read its copy came from.
+ * The events received after the earliest position are replayed in order, but
+ * an event about a row is skipped when that row's own read already covers it
+ * — so a text delta is never applied twice. Everything else (rows no read
+ * held, conversation status, queue, configuration) follows the events.
+ * `readThroughs` names, per row, where a read without a change fence finished
+ * (snapshot `readThrough`): its row may or may not hold a text delta between
+ * its position and there, so such a delta cannot be placed.
+ *
+ * Null when the received events do not continue the range without a hole,
+ * or include a delta a row's read may already hold: the range cannot be
+ * brought current from what this page heard.
+ */
+export function catchUpLoadedRange(assembled: ConversationSnapshot, origins: ReadonlyMap<string, number>, events: readonly ReceivedChatEvent[], readThroughs: ReadonlyMap<string, number> = new Map(), acceptedDrafts: AcceptedDraft[] = []): ChatProjection | null {
+  let projection = projectionFromSnapshot({ ...assembled, rowReads: origins }, acceptedDrafts);
+  for (const { event, cursor } of events) {
+    if (event.sequence <= projection.sequence) continue;
+    if (event.type === "item.text_delta" && event.sequence > (origins.get(event.itemId) ?? Infinity)
+      && event.sequence <= (readThroughs.get(event.itemId) ?? -1)) return null;
+    const result = applyChatEvent(projection, event, cursor);
+    if (result.outcome !== "applied") return null;
+    projection = result.projection;
+  }
+  return projection;
+}
+
+/** Approximate byte budget per conversation in the client stream-event log. */
+export const CHAT_EVENT_LOG_BYTES = 1024 * 1024;
+const RETIRED_GENERATION_LIMIT = 8;
+
+function estimateBytes(value: unknown): number {
+  if (typeof value === "string") return value.length * 2;
+  if (typeof value !== "object" || value === null) return 8;
+  let total = 32;
+  if (Array.isArray(value)) {
+    for (const entry of value) total += estimateBytes(entry);
+    return total;
+  }
+  for (const [key, entry] of Object.entries(value)) total += key.length * 2 + estimateBytes(entry);
+  return total;
+}
+
+/**
+ * The events this page's live stream delivered, per conversation: a bounded
+ * record a loaded-range refresh replays instead of reading the range again
+ * while the conversation keeps streaming. It keeps the newest events of the
+ * last `conversations` conversations it heard from, bounded by both count
+ * (`perConversation`) and estimated bytes (`bytesPerConversation`, though
+ * the newest event is always kept), in sequence order without duplicates; a
+ * generation change starts over. A generation never returns once replaced, so
+ * a late event from one the log already left is ignored.
+ */
+export class ChatEventLog {
+  private readonly logs = new Map<string, { generation: string; retired: string[]; events: Array<ReceivedChatEvent & { bytes: number }>; bytes: number; lastSequence: number }>();
+  private readonly waiters = new Set<() => void>();
+
+  constructor(private readonly perConversation = 1_024, private readonly conversations = 4, private readonly bytesPerConversation = CHAT_EVENT_LOG_BYTES) {}
+
+  record(event: ChatEvent, cursor: string): void {
+    if (event.type === "resync") return;
+    let log = this.logs.get(event.conversationId);
+    if (log && log.generation !== event.generation && log.retired.includes(event.generation)) return;
+    if (!log || log.generation !== event.generation) {
+      const retired = log ? [...log.retired, log.generation].slice(-RETIRED_GENERATION_LIMIT) : [];
+      log = { generation: event.generation, retired, events: [], bytes: 0, lastSequence: -1 };
+    }
+    this.logs.delete(event.conversationId);
+    this.logs.set(event.conversationId, log);
+    for (const [id] of this.logs) if (this.logs.size > this.conversations) this.logs.delete(id);
+    if (event.sequence <= log.lastSequence) return;
+    log.lastSequence = event.sequence;
+    const bytes = estimateBytes(event) + cursor.length * 2;
+    log.events.push({ event, cursor, bytes });
+    log.bytes += bytes;
+    // The newest event always stays, even one over the byte budget alone: the
+    // log must keep knowing the newest position it received.
+    while (log.events.length > this.perConversation || (log.bytes > this.bytesPerConversation && log.events.length > 1)) {
+      const removed = log.events.shift()!;
+      log.bytes -= removed.bytes;
+    }
+    for (const wake of [...this.waiters]) wake();
+  }
+
+  /** The received events after `sequence`, or null when the record no longer
+   * (or never did) reaches back to the event right after it. */
+  since(conversationId: string, generation: string, sequence: number): ReceivedChatEvent[] | null {
+    const log = this.logs.get(conversationId);
+    if (!log || log.generation !== generation) return null;
+    const first = log.events[0]?.event.sequence;
+    if (first === undefined || first > sequence + 1) return null;
+    return log.events.filter(entry => entry.event.sequence > sequence).map(({ event, cursor }) => ({ event, cursor }));
+  }
+
+  /** The newest received position, if any. */
+  latest(conversationId: string, generation: string): number | undefined {
+    const log = this.logs.get(conversationId);
+    return log?.generation === generation ? log.events.at(-1)?.event.sequence : undefined;
+  }
+
+  /** Resolves true once an event at or after `sequence` was received, false
+   * after `timeoutMs` or on abort. */
+  waitFor(conversationId: string, generation: string, sequence: number, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
+    const reached = () => (this.latest(conversationId, generation) ?? -1) >= sequence;
+    if (reached()) return Promise.resolve(true);
+    return new Promise(resolve => {
+      const finish = (value: boolean) => { clearTimeout(timer); this.waiters.delete(check); signal?.removeEventListener("abort", aborted); resolve(value); };
+      const check = () => { if (reached()) finish(true); };
+      const aborted = () => finish(false);
+      const timer = setTimeout(() => finish(false), timeoutMs);
+      this.waiters.add(check);
+      signal?.addEventListener("abort", aborted, { once: true });
+    });
+  }
+}
+
+/** A projection as the snapshot it would install as, over a template's
+ * paging fields (older cursor, history frontier). */
+export function snapshotOfProjection(projection: ChatProjection, template: ConversationSnapshot): LoadedRange {
+  return {
+    ...template,
+    conversation: projection.conversation ?? template.conversation,
+    ...(projection.configuration ? { configuration: projection.configuration } : {}),
+    generation: projection.generation,
+    cursor: projection.cursor,
+    items: projection.items,
+    queued: projection.queued,
+    ...(projection.reversibleHistory ? { reversibleHistory: projection.reversibleHistory } : {}),
+    ...(projection.rowReads ? { rowReads: projection.rowReads.rows } : {}),
+  };
 }
