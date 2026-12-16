@@ -505,6 +505,22 @@ export function screenViewport(win: ViewportWindow = window): ScreenViewport {
   return screenViewportFrom(win.visualViewport, layoutViewportSize(win));
 }
 
+/**
+ * The band of the page on the glass right now, in the layout viewport's
+ * pixels, for scrolling something to where the reader can see it. At rest it
+ * is the screen as `screenViewport` gives it. Zoomed in it is the part the
+ * reader has zoomed to: half as tall at 2x as the screen a surface is sized
+ * for, and wherever they have panned to. Null where the platform has no
+ * visual viewport.
+ */
+export function visibleBand(win: ViewportWindow = window): { top: number; height: number } | null {
+  const viewport = win.visualViewport;
+  if (!viewport) return null;
+  const screen = screenViewport(win);
+  if (screen.zoomed && isUsableReading(viewport)) return { top: viewport.offsetTop, height: viewport.height };
+  return { top: screen.top, height: screen.height };
+}
+
 export type ScreenViewportSizer = VisualViewportSizer;
 
 /**

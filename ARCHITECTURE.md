@@ -306,6 +306,10 @@ answers, and `shell/screen-edges-stamp.ts` is its one writer:
   cluster in its right corner, the four surfaces start at `--surface-top`
   and their headers keep the cluster's box free. Overlays keep
   `--usable-top`.
+- The screen's values again (`--screen-usable-*`), for a dialog whose element
+  is a child of a pane and which opens over the screen: a pane in a split
+  sets `--usable-*` to 0 on the sides another pane clears, and Chat's side
+  answer and action confirmation take the screen's back.
 
 **The visible viewport.** `shared/visual-viewport.ts` turns
 `window.visualViewport` into screen terms for every consumer (Chat, the
@@ -327,6 +331,9 @@ finite size is ignored (`isUsableReading`), and after the layout width changes
 a keyboard is believed only while a text field has focus (`mayBeTyping`), and
 where the keyboard is known to shorten the window, only while the window is
 shortened.
+`visibleBand()` is for scrolling a control into view: the screen at rest, and
+on a zoomed page the part the reader zoomed to, which is where Chat's reveal
+puts a question's field.
 `shell/scroll-clamp.ts` puts back a window the platform left scrolled past its
 document, and the installed app's root is `100lvh` tall so the layout reaches
 the screen's bottom edge.
@@ -340,8 +347,13 @@ reading-position carry, and announces changes through
 `onSplitLayoutChange`. A viewport is roomy enough for a split by its size in
 points, with the tab bar counted whether or not Chat has hidden it for a
 focused input. Preview-bound navigation leaves the active tab alone while
-Preview is showing in a pane (`previewShowsBesideActiveTab()`). The media dock
-stays one bar under both panes, and a video's picture stays in Preview while a
+Preview is showing in a pane (`previewShowsBesideActiveTab()`). Find needs
+Preview on screen at once (`showPreviewSurface()`), as Project Search needs
+Files (`revealFilesSurface()`): where the keyboard, open for the other pane,
+has hidden the one asked for, that field gives up focus so the pane is there
+for the new one. The media dock
+stays one bar under both panes, its height an input to the layout so the panes
+keep their floors above it, and a video's picture stays in Preview while a
 pane shows it: the dock holds it while the pane is gone, and
 `media/preview.ts` takes it back when the pane returns. Where the platform
 reports two segments, the panes take one each and the lower pane of a stack

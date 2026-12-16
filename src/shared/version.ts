@@ -18,7 +18,10 @@ export type BuildInfo = {
   branch: string;
   commitSha: string;
   commitShort: string;
-  buildTime: string;
+  // When the build was made. Null for a run from source: nothing was built,
+  // and the time the module was evaluated would read as a newer build on
+  // every reload.
+  buildTime: string | null;
   release: boolean;
 };
 
@@ -183,7 +186,7 @@ export function readGitBuildInfo(version: string = PACKAGE_VERSION): BuildInfo {
     branch,
     commitSha,
     commitShort,
-    buildTime: new Date().toISOString(),
+    buildTime: null,
     release: false,
   };
 }
@@ -206,9 +209,10 @@ export function formatBuildIdentifier(build: BuildInfo): string {
 
 // When the build was made, in the viewer's time zone: "15 Dec 2026, 17:02".
 // Two hubs can run one version and commit from different working trees, and
-// the identifier alone cannot tell them apart. Empty for a time that does
-// not parse.
-export function formatBuildTime(buildTime: string, locale?: string): string {
+// the identifier alone cannot tell them apart. Empty for a run from source,
+// which has no build time, and for a time that does not parse.
+export function formatBuildTime(buildTime: string | null, locale?: string): string {
+  if (buildTime === null) return "";
   const built = new Date(buildTime);
   if (Number.isNaN(built.getTime())) return "";
   return built.toLocaleString(locale, {

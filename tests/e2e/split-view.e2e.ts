@@ -793,6 +793,56 @@ test.describe("unfolded iPhone Duo in portrait", () => {
     expect((await box(page, ".sidebar")).bottom).toBeCloseTo(resting.bottom, 0);
   });
 
+  test("Find invoked while the keyboard has hidden Preview shows Preview and takes the typing", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-files").click();
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    await page.keyboard.press("ControlOrMeta+Shift+f");
+    await expect(page.locator("#search-query")).toBeFocused();
+    await keyboard(page, 560, 300);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "off");
+    await expect(page.locator(".preview-shell")).toBeHidden();
+    // Find is Preview's: its field cannot take focus in a hidden pane.
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(page.locator("#find-query")).toBeFocused();
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "files");
+    await expect(page.locator("html")).toHaveAttribute("data-split-primary", "hidden");
+    await expect(page.locator(".preview-shell")).toBeVisible();
+    const field = await box(page, "#find-query");
+    expect(field.top).toBeGreaterThanOrEqual(300);
+    expect(field.bottom).toBeLessThanOrEqual(860);
+    // Find closes and the keyboard goes: Files is beside Preview again.
+    await page.keyboard.press("Escape");
+    await keyboard(page, null);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    await expect(page.locator(".sidebar")).toBeVisible();
+    await expect(page.locator(".preview-shell")).toBeVisible();
+  });
+
+  test("Project Search invoked while Preview's find has the screen shows Files and takes the typing", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-files").click();
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    await page.locator(".preview-shell").click({ position: { x: 40, y: 200 } });
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(page.locator("#find-query")).toBeFocused();
+    await keyboard(page, 560, 300);
+    await expect(page.locator("html")).toHaveAttribute("data-split-primary", "hidden");
+    await expect(page.locator(".sidebar")).toBeHidden();
+    // The search field is in Files, which waits out of sight under Preview.
+    await page.keyboard.press("ControlOrMeta+Shift+f");
+    await expect(page.locator("#search-query")).toBeFocused();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "off");
+    await expect(page.locator(".sidebar")).toBeVisible();
+    const field = await box(page, "#search-query");
+    expect(field.top).toBeGreaterThanOrEqual(300);
+    expect(field.bottom).toBeLessThanOrEqual(860);
+  });
+
   test("a terminal hidden under Preview's find keeps its grid, and a reply that lands in a hidden Chat waits to be seen", async ({ page, request }) => {
     await boot(page, request, display);
     await openLong(page);

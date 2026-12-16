@@ -289,3 +289,61 @@ for (const name of ["folded", "unfoldedPortrait"] as const) {
     });
   });
 }
+
+// In a split the Chat pane clears no inset on the side Preview has (the top
+// when stacked, the status column side by side). A dialog opened from Chat is
+// laid out on the screen all the same, and keeps the screen's insets.
+for (const name of ["unfoldedPortrait", "unfoldedLandscape"] as const) {
+  const display = DUO[name];
+  const arrangement = name === "unfoldedPortrait" ? "stacked" : "side";
+
+  test.describe(`iPhone Duo, ${name}, in a ${arrangement} split`, () => {
+    /** Chat in front beside Preview. Before the conversation starts: a focused input hides the tab bar. */
+    const split = async (page: Page) => {
+      await page.locator("#touch-tab-chat").click();
+      if (arrangement === "stacked") await page.locator("#split-toggle").click();
+      await expect(page.locator("html")).toHaveAttribute("data-split", arrangement);
+    };
+
+    test("the side answer keeps its text and its close control inside the usable area", async ({ page, request }) => {
+      await boot(page, request, display, { workers: true });
+      await split(page);
+      await newConversation(page);
+      await page.route("**/aside", route => route.fulfill({ json: { text: `# Side answer\n\n${"A paragraph of the answer that is long enough to wrap at the right edge of the reader on any display.\n\n".repeat(30)}` } }));
+      await page.locator("#chat-input").fill("/btw Summarize it");
+      await page.locator("#chat-send").tap();
+      const ready = page.locator("#chat-aside-ready");
+      await expect(ready).toHaveText("Side answer ready");
+      await page.locator("#chat-input").blur();
+      await ready.tap();
+      await expect(page.locator("#chat-aside-dialog")).toBeVisible();
+      await expectInside(page, display, ["#chat-aside-dialog", "#chat-aside-close"]);
+      // Centred between the side insets.
+      const [reader, area] = [await box(page, "#chat-aside-dialog"), usableArea(display)];
+      expect((reader.left + reader.right) / 2).toBeCloseTo((area.left + area.right) / 2, 0);
+      expect(await clear(page, display)).toEqual([]);
+    });
+
+    test("the action confirmation keeps its text and its buttons inside the usable area", async ({ page, request }) => {
+      await boot(page, request, display, { workers: true });
+      await split(page);
+      const conversationId = await newConversation(page);
+      await page.locator("#chat-input").fill("Start parent");
+      const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
+      await page.locator("#chat-send").tap();
+      expect((await accepted).ok()).toBe(true);
+      for (const background of [false, true]) {
+        expect((await request.post("/__e2e/chat", { data: { action: "opencode", op: "launchWorker", conversationId, background } })).ok()).toBe(true);
+      }
+      await page.getByRole("button", { name: "Stop parent", exact: true }).tap();
+      const dialog = page.getByRole("dialog", { name: "Stop parent?", exact: true });
+      await expect(dialog).toBeVisible();
+      await expectInside(page, display, ["#chat-action-confirm", "#chat-action-confirm-accept"]);
+      // Centred in the usable area, not in the screen.
+      const [confirm, area] = [await box(page, "#chat-action-confirm"), usableArea(display)];
+      expect((confirm.left + confirm.right) / 2).toBeCloseTo((area.left + area.right) / 2, 0);
+      expect((confirm.top + confirm.bottom) / 2).toBeCloseTo((area.top + area.bottom) / 2, 0);
+      expect(await clear(page, display)).toEqual([]);
+    });
+  });
+}

@@ -13,6 +13,7 @@ import {
   screenViewport,
   screenViewportFrom,
   takesText,
+  visibleBand,
   type ScreenViewport,
   type VisualViewportLike,
   type VisualViewportMetrics,
@@ -427,6 +428,26 @@ describe("the screen with page zoom taken out", () => {
 // What an iPhone Duo reported on the probe page, installed and in Safari. Its
 // pages rest at scale 0.75 with a layout viewport a third larger than the
 // screen, so the reported scale says nothing about zoom on its own.
+describe("the band of the page on the glass", () => {
+  test("at rest it is the screen, the keyboard's pan included", () => {
+    expect(visibleBand({ innerWidth: 466, innerHeight: 678, visualViewport: { height: 348, offsetTop: 40, width: 466, offsetLeft: 0, scale: 1 } })).toEqual({ top: 40, height: 348 });
+    // A page resting at 0.75 is not zoomed.
+    expect(visibleBand({ innerWidth: 1268, innerHeight: 892, visualViewport: { height: 892, offsetTop: 0, width: 1268, offsetLeft: 0, scale: 0.75 } })).toEqual({ top: 0, height: 892 });
+  });
+
+  test("zoomed in it is the part the reader zoomed to, where the screen is the whole", () => {
+    const zoomed = { innerWidth: 400, innerHeight: 400, visualViewport: { height: 200, offsetTop: 60, width: 200, offsetLeft: 0, scale: 2 } };
+    expect(screenViewport(zoomed)).toMatchObject({ top: 0, height: 400, zoomed: true });
+    expect(visibleBand(zoomed)).toEqual({ top: 60, height: 200 });
+  });
+
+  test("a reading that cannot be a screen leaves the layout viewport, and no visual viewport leaves nothing", () => {
+    expect(visibleBand({ innerWidth: 951, innerHeight: 669, visualViewport: { height: 0, offsetTop: 0, width: 951, offsetLeft: 0, scale: 1 } })).toEqual({ top: 0, height: 669 });
+    expect(visibleBand({ innerWidth: 951, innerHeight: 669 })).toBeNull();
+    expect(visibleBand({ innerWidth: 951, innerHeight: 669, visualViewport: null })).toBeNull();
+  });
+});
+
 describe("a page that rests below scale 1", () => {
   const root = { clientWidth: 892, clientHeight: 1159 };
   const read = (inner: [number, number], viewport: { width: number; height: number; offsetTop: number; scale: number }, box = root) =>

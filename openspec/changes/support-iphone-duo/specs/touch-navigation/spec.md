@@ -89,6 +89,15 @@ A keyboard shortcut that acts on a specific surface SHALL make that surface visi
 - **THEN** the find bar opens on the Preview pane and Chat stays the active tab
 - **AND** after an interaction in Chat instead, `⌘F` opens Chat's find as it does when Chat is alone
 
+#### Scenario: Find with Preview hidden under the keyboard
+- **WHEN** project search has focus in a stacked split, the keyboard has left room for Files only, and the user presses `⌘F`
+- **THEN** Preview takes the visible area with the find bar's input focused, and Files stays the active tab
+- **AND** when the keyboard dismisses, both panes show again
+
+#### Scenario: Project search with Files hidden under Preview's find
+- **WHEN** Preview's find field has focus in a stacked split, the keyboard has left room for Preview only, and the user presses `⇧⌘F`
+- **THEN** Files takes the visible area with the search field focused
+
 #### Scenario: Project search brings the Files tab forward
 - **WHEN** the Preview or Terminal tab is active and the user presses `⇧⌘F` on a hardware keyboard
 - **THEN** the Files tab becomes active with the Search pane visible and its query input focused
@@ -165,6 +174,10 @@ In touch mode, every control and every line of content the user must read or ope
 #### Scenario: Overlays clear a side inset
 - **WHEN** the same viewport shows the image viewer, the aside dialog, the action confirmation, the diagram viewer, the worktree dialog, the files options popover, the outline panel, the workspace switcher, or the stale-client notice
 - **THEN** the overlay's controls and text sit inside the usable area
+
+#### Scenario: A dialog opened from a pane in a split
+- **WHEN** Chat is in a split and the aside dialog or the action confirmation opens
+- **THEN** it clears the screen's insets as it does with Chat alone: below the top inset in a stacked split, and centred left of the status column side by side
 
 #### Scenario: Each surface clears a side inset
 - **WHEN** the same viewport shows Files, Preview, Chat, or Terminal
@@ -402,6 +415,10 @@ When the page is zoomed, by a pinch or by the platform, every surface SHALL keep
 #### Scenario: A sheet opened while zoomed
 - **WHEN** the user opens the chat configuration sheet or the workspace switcher while the page is zoomed
 - **THEN** it has the size and position it has unzoomed
+
+#### Scenario: Answering a question while zoomed
+- **WHEN** the page is zoomed to 2, the keyboard is open, and the user focuses the field of a question in Chat
+- **THEN** the field and its answer buttons are scrolled into the part of the page that shows, above the keyboard
 
 #### Scenario: Panning
 - **WHEN** the user pans a zoomed page

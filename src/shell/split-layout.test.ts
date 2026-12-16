@@ -318,6 +318,72 @@ describe("a reported fold", () => {
   });
 });
 
+describe("a docked media player", () => {
+  const portrait = (changes: Partial<SplitInput> = {}) =>
+    page({ width: 669, height: 951 }, { insets: { top: 73, right: 0, bottom: 34, left: 0 }, activeTab: "files", choice: { side: true, stacked: true }, ...changes });
+
+  test("stacked: the panes end at the dock's top, and the lower one keeps its 320 px", () => {
+    // The bar reserves 90 px and the dock sits on it: 100 px tall, its top at 761.
+    const layout = splitLayout(portrait({ dock: 100 }));
+    expect(layout.arrangement).toBe("stacked");
+    // The centre line (475.5) would leave Files 285.5 px above the dock.
+    expect(layout.divider).toMatchObject({ position: 441, min: 393, max: 441, onFold: false });
+    expect(layout.preview).toEqual({ left: 0, top: 73, width: 669, height: 368 });
+    expect(layout.primary).toEqual({ left: 0, top: 441, width: 669, height: 320 });
+    expect(layout.usable).toMatchObject({ top: 73, height: 688 });
+  });
+
+  test("stacked: an expanded dock that leaves under two panes splits what is left, the divider between them", () => {
+    const layout = splitLayout(portrait({ dock: 400 }));
+    // 388 px from the status band to the dock.
+    expect(layout).toMatchObject({ roomy: "stacked", on: true, arrangement: "stacked", single: null });
+    expect(layout.preview).toEqual({ left: 0, top: 73, width: 669, height: 194 });
+    expect(layout.primary).toEqual({ left: 0, top: 267, width: 669, height: 194 });
+    expect(layout.divider!.position).toBe(267);
+    // No stored ratio moves it out of that.
+    expect(splitLayout(portrait({ dock: 400, ratios: { side: 0.5, stacked: 0.9 } })).divider!.position).toBe(267);
+  });
+
+  test("the dock does not change what the viewport has room for", () => {
+    expect(splitLayout(portrait({ dock: 700 }))).toMatchObject({ roomy: "stacked", on: true });
+    expect(splitLayout(portrait({ dock: 0 }))).toEqual(splitLayout(portrait()));
+  });
+
+  test("typing: the dock sits on the keyboard, and what is left above it decides whether Preview stays", () => {
+    // 700 px visible and a 100 px dock: 527 px for the panes, under two of 300.
+    const cramped = splitLayout(portrait({ activeTab: "chat", keyboardTop: 700, dock: 100 }));
+    expect(cramped).toMatchObject({ arrangement: "off", single: "keyboard", preview: null });
+    expect(cramped.primary).toEqual({ left: 0, top: 73, width: 669, height: 527 });
+    expect(splitLayout(portrait({ activeTab: "chat", keyboardTop: 700 })).arrangement).toBe("stacked");
+  });
+
+  test("side by side: both panes end at the dock, above a bottom bar and beside a rail", () => {
+    const landscape = (changes: Partial<SplitInput> = {}) => page({ width: 951, height: 669 }, { insets: { top: 0, right: 84, bottom: 34, left: 0 }, dock: 100, ...changes });
+    const bar = splitLayout(landscape());
+    expect(bar.primary).toMatchObject({ top: 0, height: 479 });
+    expect(bar.preview).toMatchObject({ top: 0, height: 479 });
+    // A rail takes no height. The dock sits on the bottom inset, which the rail pads by.
+    const rail = splitLayout(landscape({ tabBar: { placement: "rail-right", size: 34 } }));
+    expect(rail.primary).toMatchObject({ top: 0, height: 535 });
+    expect(rail.preview).toMatchObject({ top: 0, height: 535 });
+  });
+
+  test("a fold holds the divider under a dock that leaves the lower pane 320 px, and lets go under a taller one", () => {
+    const segments = [{ left: 0, top: 0, width: 834, height: 575 }, { left: 0, top: 625, width: 834, height: 569 }];
+    const hinged = (dock: number) =>
+      splitLayout(page({ width: 834, height: 1194 }, { insets: { top: 24, right: 0, bottom: 20, left: 0 }, choice: { side: true, stacked: true }, segments, dock }));
+    // The bar reserves 76 px: a 100 px dock starts at 1018, 393 px under the hinge.
+    const compact = hinged(100);
+    expect(compact.divider).toMatchObject({ position: 575, onFold: true });
+    expect(compact.primary).toMatchObject({ top: 625, height: 393 });
+    // A 500 px dock starts at 618, above the lower screen: the panes share 24 to 618.
+    const expanded = hinged(500);
+    expect(expanded.divider).toMatchObject({ position: 321, onFold: false });
+    expect(expanded.preview).toMatchObject({ top: 24, height: 297 });
+    expect(expanded.primary).toMatchObject({ top: 321, height: 297 });
+  });
+});
+
 describe("the divider's stored ratio", () => {
   const divider = { min: 320, max: 547, centre: 475.5 };
 

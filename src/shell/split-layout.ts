@@ -59,6 +59,12 @@ export type SplitInput = {
   typingIn?: "primary" | "preview";
   /** The viewport's segments where the platform reports a fold, measured from the same top as `keyboardTop`. */
   segments?: readonly SplitRect[];
+  /**
+   * The media dock's height, 0 or absent with nothing docked. It sits on what
+   * the tab bar reserves at the bottom (`tabBar.size`, whatever the bar's
+   * placement), or on the keyboard, and the panes end at its top.
+   */
+  dock?: number;
 };
 
 export type SplitDivider = {
@@ -149,8 +155,14 @@ function clampDivider(position: number, min: number, max: number): number {
 export function splitLayout(input: SplitInput): SplitLayout {
   const usable = usableArea(input);
   const keyboardTop = input.keyboardTop === undefined ? undefined : Math.max(usable.top, Math.min(input.keyboardTop, input.viewport.height));
-  // The keyboard covers the tab bar: the visible area runs down to it.
-  const visible: SplitRect = keyboardTop === undefined ? usable : { ...usable, height: Math.max(0, keyboardTop - usable.top) };
+  // The keyboard covers the tab bar: the visible area runs down to it. A
+  // docked player sits on the keyboard, or on the bar's room at rest, and the
+  // panes end where it starts.
+  const dock = Math.max(0, input.dock ?? 0);
+  const visibleBottom = keyboardTop !== undefined ? keyboardTop - dock
+    : dock > 0 ? Math.min(bottom(usable), input.viewport.height - Math.max(0, input.tabBar.size) - dock)
+    : bottom(usable);
+  const visible: SplitRect = { ...usable, height: Math.max(0, visibleBottom - usable.top) };
   const single = (roomy: SplitArrangement | null, on: boolean, why: SplitLayout["single"]): SplitLayout =>
     ({ roomy, on, arrangement: "off", single: why, usable: visible, primary: visible, preview: null, divider: null });
 
@@ -183,7 +195,11 @@ export function splitLayout(input: SplitInput): SplitLayout {
   // Stacked: Preview on top, the active surface under it, next to the tab bar and the keyboard.
   const centre = input.viewport.height / 2;
   const floor = keyboardTop === undefined ? SPLIT_MIN_PANE : SPLIT_MIN_TYPING_PANE;
-  const hinge = fold?.arrangement === "stacked" ? fold : null;
+  // At rest a fold holds the divider wherever it is, except under a docked
+  // player tall enough to leave the lower pane less than its floor: the pane
+  // would be a strip, or nothing, so the two share what is left instead.
+  const underDock = keyboardTop === undefined && dock > 0 && fold?.arrangement === "stacked" && bottom(visible) - fold.end < floor;
+  const hinge = fold?.arrangement === "stacked" && !underDock ? fold : null;
   // A reported fold holds the divider while typing too, as long as each pane
   // keeps its floor on its own side of the hinge.
   const cramped = keyboardTop !== undefined

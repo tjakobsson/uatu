@@ -380,6 +380,31 @@ for (const engine of ["chromium", "webkit"] as const) {
       expect((await rect(".sidebar")).top).toBeCloseTo(display.viewport.height / 2, 0);
       await expect(page.locator("video")).toHaveCount(1);
       await captureScreenshot(page, testInfo, `${engine}-split-video-stacked`);
+
+      // The divider goes down as far as leaves Files 320 px above the player, and no further.
+      const handle = page.locator("#split-divider");
+      await handle.focus();
+      await page.keyboard.press("End");
+      await expect.poll(async () => (await rect(".sidebar")).height).toBeCloseTo(320, 0);
+      await fits("stacked, the divider at its lowest");
+      expect((await rect("#split-divider")).bottom).toBeLessThan((await rect("#media-dock")).top);
+      // Expanded, the player leaves under two panes of 320: they share what is
+      // left, with the divider between them and above the player.
+      await dock.getByRole("button", { name: "Expand video", exact: true }).click();
+      await expect.poll(async () => (await rect("#media-dock")).height).toBeGreaterThan(stacked.height + 100);
+      const tall = await fits("stacked, expanded");
+      await expect.poll(async () => Math.abs((await rect(".sidebar")).height - (await rect(".preview-shell")).height)).toBeLessThan(1);
+      const [upper, lower, line] = [await rect(".preview-shell"), await rect(".sidebar"), await rect("#split-divider")];
+      expect(upper.height).toBeGreaterThan(150);
+      expect(upper.bottom).toBeCloseTo(lower.top, 0);
+      expect(lower.bottom).toBeCloseTo(tall.top, 0);
+      expect((line.top + line.bottom) / 2).toBeCloseTo(lower.top, 0);
+      expect(line.bottom).toBeLessThan(tall.top);
+      await expect(handle).toBeVisible();
+      await captureScreenshot(page, testInfo, `${engine}-split-video-stacked-expanded`);
+      // Compact again, the divider is where it was left.
+      await dock.getByRole("button", { name: "Compact video", exact: true }).click();
+      await expect.poll(async () => (await rect(".sidebar")).height).toBeCloseTo(320, 0);
     } finally { await browser.close(); }
   });
 }

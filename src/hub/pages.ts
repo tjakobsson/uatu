@@ -797,7 +797,7 @@ function authenticatedPage(pageName: AuthenticatedPage, authenticatedUser: strin
     pageName === "dashboard" ? "UatuCode Hub" : `UatuCode Hub — ${pageName === "clone" ? "Add workspace" : "Settings"}`,
     `${authenticatedChrome(pageName, authenticatedUser)}
 <div data-hub-page="${pageName}">
-<p id="hub-version" class="hub-version" data-built="${escapeHtml(BUILD.buildTime)}"></p>
+<p id="hub-version" class="hub-version" data-built="${escapeHtml(BUILD.buildTime ?? "")}"></p>
 <p id="action-error" class="error-text" hidden></p>
 ${content}
 </div>

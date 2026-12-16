@@ -264,6 +264,22 @@ body {
   --usable-right: var(--device-safe-right);
   --usable-bottom: var(--device-safe-bottom);
   --usable-left: var(--device-safe-left);
+  /* The screen's own insets, as the root has them. A pane in a split sets
+     --usable-* to 0 on the sides another pane clears, and everything in it
+     inherits that. A dialog in the top layer is laid out on the screen
+     whichever pane holds its element, and takes these back. */
+  --screen-usable-top: var(--usable-top);
+  --screen-usable-right: var(--usable-right);
+  --screen-usable-bottom: var(--usable-bottom);
+  --screen-usable-left: var(--usable-left);
+}
+
+/* Chat's dialogs are children of the Chat surface and open over the screen. */
+:is(.chat-aside-dialog, .chat-action-confirm) {
+  --usable-top: var(--screen-usable-top);
+  --usable-right: var(--screen-usable-right);
+  --usable-bottom: var(--screen-usable-bottom);
+  --usable-left: var(--screen-usable-left);
 }
 
 .desktop-safe-area-probe {

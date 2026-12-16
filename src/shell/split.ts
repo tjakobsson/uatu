@@ -18,6 +18,7 @@
 // panes, and carrying Preview's reading position when Preview moves between
 // scrolling the page (alone) and scrolling inside its pane (in a split).
 
+import { MEDIA_LAYOUT_EVENT, mediaDockHeight } from "../media/layout";
 import { screenViewport } from "../shared/visual-viewport";
 import { previewScrollRoot, scrollportRect } from "./preview-scroll-root";
 import {
@@ -64,6 +65,19 @@ export function previewPaneShown(): boolean {
  */
 export function previewShowsBesideActiveTab(): boolean {
   return current !== null && current.on && current.single !== "preview-tab";
+}
+
+/**
+ * Puts a pane back on screen when the keyboard, open for a field in the other
+ * one, has left room for one pane only. That field gives up focus, so the
+ * panes are laid out as they are with no keyboard, and what asked (Find for
+ * Preview, Project Search for Files) can then focus its own field.
+ */
+function showPaneForFocus(pane: "preview" | "primary"): void {
+  const hidden = pane === "preview" ? current?.single === "keyboard" : current?.primaryHidden === true;
+  if (!hidden) return;
+  textEntryFocused()?.blur();
+  updateSplit();
 }
 
 export function onSplitLayoutChange(listener: SplitListener): () => void {
@@ -155,6 +169,7 @@ function measure(): SplitInput & { windowHeight: number; visualTop: number } {
     // A fold is reported where it is on the page, and the hinge does not
     // move when the keyboard pans the visible area.
     segments: segmentsFromVisibleTop(readSegments(), visualTop),
+    dock: mediaDockHeight(),
   };
 }
 
@@ -449,7 +464,7 @@ export function initSplit(): () => void {
   document.body.append(insetProbe);
 
   const cleanups: (() => void)[] = [];
-  setPreviewBesideCheck(previewShowsBesideActiveTab);
+  setPreviewBesideCheck(previewShowsBesideActiveTab, showPaneForFocus);
   cleanups.push(() => setPreviewBesideCheck(() => false));
   const listen = (target: EventTarget | null | undefined, type: string, listener: EventListener) => {
     if (!target) return;
@@ -464,6 +479,8 @@ export function initSplit(): () => void {
   listen(window.visualViewport, "resize", update);
   // The keyboard's pan: the panes follow the visible area down the page.
   listen(window.visualViewport, "scroll", update);
+  // A docked player changed height: expanded, compact, or gone.
+  listen(document, MEDIA_LAYOUT_EVENT, update);
   listen(document, "focusin", update);
   listen(document, "focusout", update);
   listen((navigator as Navigator & { devicePosture?: EventTarget }).devicePosture, "change", update);

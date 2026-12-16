@@ -85,14 +85,29 @@ export function revealPreviewSurface(): void {
   }
 }
 
+/** Something in Preview is about to take focus (its find bar), so Preview has
+ *  to be on screen now. A split that is on can still have it out of sight: a
+ *  stacked one with the keyboard open for the other pane and no room for
+ *  both. `revealPreviewSurface` would leave it there, and focus cannot enter
+ *  a hidden pane. */
+export function showPreviewSurface(): void {
+  if (uiMode() !== "touch") return;
+  if (previewBeside()) showSplitPane("preview");
+  else setActiveTab("preview");
+}
+
 // Whether Preview already shows beside the active surface (touch-split-view).
 // shell/split.ts answers; it registers here because it imports this module.
 let previewBeside: () => boolean = () => false;
+let showSplitPane: (pane: "preview" | "primary") => void = () => {};
 
 /** In a split, a navigation to preview content shows it in the Preview pane
- *  and leaves the active tab alone. `check` says whether that is the case. */
-export function setPreviewBesideCheck(check: () => boolean): void {
+ *  and leaves the active tab alone. `check` says whether that is the case,
+ *  and `show` puts a pane back on screen when the keyboard, open for the
+ *  other one, has hidden it. */
+export function setPreviewBesideCheck(check: () => boolean, show: (pane: "preview" | "primary") => void = () => {}): void {
   previewBeside = check;
+  showSplitPane = show;
 }
 
 /** The Files counterpart: a user action is about to act on something in the
@@ -102,9 +117,11 @@ export function setPreviewBesideCheck(check: () => boolean): void {
  *  sidebar hidden, so the shortcut was consumed and looked dead (#192). A
  *  no-op in desktop mode, where the sidebar is part of the layout. */
 export function revealFilesSurface(): void {
-  if (uiMode() === "touch") {
-    setActiveTab("files");
-  }
+  if (uiMode() !== "touch") return;
+  // Already the active tab, Files can still be out of sight: in a stacked
+  // split, under Preview while its find field has the keyboard.
+  if (appState.activeTab === "files") showSplitPane("primary");
+  else setActiveTab("files");
 }
 
 /** The vertical space the tab bar occupies at the bottom of the layout

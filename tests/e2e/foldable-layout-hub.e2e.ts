@@ -4,8 +4,12 @@
 // whole screen (the status bar style in each page's head), so these pages pad
 // by the device's insets themselves.
 
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
 import type { Locator, Page } from "@playwright/test";
 
+import type { BuildInfo } from "../../src/shared/version";
 import { QUIET_BEFORE_NOTICE_MS } from "../../src/shell/attention-notice";
 import { captureScreenshot } from "./evidence";
 import { DUO, cssInsets, onDisplay, paintedColour, underInsets, usableArea, type Display } from "./foldable-helpers";
@@ -76,8 +80,10 @@ for (const name of ["folded", "foldedLandscape", "unfoldedLandscape", "unfoldedP
     await openWorkspaceSwitcher(page);
     await expect(page.locator("#switcher-search")).toBeVisible();
     expect(await underInsets(page, display)).toEqual([]);
-    // The footer says which build this is and when it was made.
-    await expect(page.locator("#switcher-footer .switcher-build")).toHaveText(/ · built .*\d{4}.* \d{2}:\d{2}$/);
+    // The footer says which build this is. This hub runs from source, so
+    // there is no build to give a time for.
+    await expect(page.locator("#switcher-footer .switcher-build")).toHaveText(/\S/);
+    await expect(page.locator("#switcher-footer .switcher-build")).not.toContainText("built");
     await captureScreenshot(page, testInfo, `foldable-${name}-switcher`);
     if (name === "folded" || name === "unfoldedLandscape") {
       // The page follows the system's theme as it changes.
@@ -106,10 +112,25 @@ for (const name of ["folded", "foldedLandscape", "unfoldedLandscape", "unfoldedP
       expect(main, path).toBeLessThanOrEqual(area.right + 0.5);
     }
     await page.goto(`${hub.origin}/`);
-    await expect(page.locator("#hub-version")).toHaveText(/ · built .*\d{4}.* \d{2}:\d{2}$/);
+    // From source the version line is the identifier alone.
+    await expect(page.locator("#hub-version")).toHaveText(/\S/);
+    await expect(page.locator("#hub-version")).not.toContainText("built");
     await captureScreenshot(page, testInfo, `foldable-${name}-hub-dashboard`);
   });
 }
+
+test("the switcher's footer says when a build was made", async ({ hub, hubContext }, testInfo) => {
+  const page = await hubContext.newPage();
+  // What scripts/build.ts compiles into the page's script. The version is the
+  // server's and the commit is unknown, so the freshness check sees one build.
+  const { version } = JSON.parse(readFileSync(path.resolve(process.cwd(), "package.json"), "utf8")) as { version: string };
+  const build: BuildInfo = { version, branch: "main", commitSha: "unknown", commitShort: "unknown", buildTime: "2026-12-16T04:52:00Z", release: false };
+  await page.addInitScript(injected => { (window as unknown as { __UATU_BUILD__: unknown }).__UATU_BUILD__ = injected; }, build);
+  await openSession(page, hub, DUO.folded);
+  await openWorkspaceSwitcher(page);
+  await expect(page.locator("#switcher-footer .switcher-build")).toHaveText(/^main@unknown · built .*2026.* \d{2}:\d{2}$/);
+  await captureScreenshot(page, testInfo, "switcher-build-time");
+});
 
 for (const name of ["unfoldedLandscape", "unfoldedPortrait"] as const) {
   const display = DUO[name];

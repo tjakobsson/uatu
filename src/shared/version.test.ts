@@ -4,8 +4,10 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  BUILD,
   BUNDLED_WEB_REVISION,
   formatBuildIdentifier,
+  formatBuildTime,
   HUB_API_REVISION,
   readGitHeadFromFiles,
   type BuildInfo,
@@ -38,6 +40,19 @@ describe("formatBuildIdentifier", () => {
   test("dev build without git falls back to branch@unknown", () => {
     const build = makeBuild({ commitSha: "unknown", commitShort: "unknown" });
     expect(formatBuildIdentifier(build)).toBe("main@unknown");
+  });
+});
+
+describe("formatBuildTime", () => {
+  test("a build says when it was made", () => {
+    expect(formatBuildTime("2026-12-16T04:52:00Z", "en-GB")).toMatch(/^1[67] Dec 2026.* \d{2}:\d{2}$/);
+  });
+
+  test("a run from source has no build time, so nothing is shown as one", () => {
+    // The tests run from source: nothing injected a build.
+    expect(BUILD.buildTime).toBeNull();
+    expect(formatBuildTime(BUILD.buildTime)).toBe("");
+    expect(formatBuildTime("not a time")).toBe("");
   });
 });
 

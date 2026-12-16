@@ -95,6 +95,11 @@ The two panes SHALL be separated by a divider the user can drag with a finger an
 - **WHEN** the keyboard has moved the visible area down the page in a stacked split and the user drags the divider
 - **THEN** the divider stays under the finger and is left where it was released
 
+#### Scenario: A docked player under a stacked split
+- **WHEN** a video is docked above the tab bar in a stacked split and the user moves the divider down as far as it goes
+- **THEN** the lower pane keeps 320 CSS px above the player
+- **AND** with the player expanded so that less than two such panes are left, the panes share what is left, with the divider between them and above the player
+
 #### Scenario: Snapping back to centre
 - **WHEN** the user releases the divider within 16 px of the centre
 - **THEN** the divider sits on the viewport's centre line

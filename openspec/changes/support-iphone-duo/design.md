@@ -153,6 +153,8 @@ A second gain is testability. Playwright cannot set `env()` values, and it can s
 
 The properties also carry one correction. The device reports insets in screen points and the page lays out in CSS px. Where the page rests at scale 1 the two are equal. Where it rests lower, the properties divide each inset by the resting scale, which `shared/zoom-free-text.ts` already measures and now also writes to the root as `--rest-scale`. The division is made once, in the `:root` definition of `--device-safe-*`, so desktop mode gets it too. On the Duo the 84 point column becomes 112 px and the 34 point strip 45 px.
 
+A pane in a split sets a usable-area property to 0 on the side another pane clears: the top of the lower pane in a stack, the status column's side of the left pane. Everything in the pane inherits that, and that included two dialogs. The side answer and the action confirmation are children of the Chat surface in the document and open in the top layer, over the screen. In a stack the side answer opened 12 px from the top, under the status band, and side by side both were centred on the screen with the status column inside their box. The root now carries its own values a second time, as `--screen-usable-*`, and those two dialogs take them back. The configuration sheet does not: it is laid out in its pane.
+
 ### 2. Stamp the tab bar placement from measured insets
 
 A small module resolves the insets through the existing probe and stamps `data-tab-bar="bottom"`, `"rail-right"` or `"rail-left"` on `<html>`. CSS keys the bar's direction and each surface's bottom padding on it. The pre-paint boot script in `index.html` stamps the same value so the first frame is right, and `boot-stamp.test.ts` keeps the two in step. The module re-measures on `resize`, `orientationchange`, and visual viewport resize.
@@ -200,6 +202,8 @@ A third round was about the surface that waits under Preview's find, which is hi
 Writing the terminal test turned up one more. Escape leaves the Terminal tab in touch mode, which was right while the terminal was the only surface on screen. Beside Preview it took an Escape typed in Preview's find field and switched tabs with the find bar still open. An Escape from inside Preview's pane is now left to Preview.
 
 A fourth round found three places that still measured from the wrong box. The outline is Preview's, but it hangs beside the pane in the document, so a field in it, the heading filter, was taken for the active surface's: its keyboard hid Preview and the outline with it, the field included. The function is now told the outline's fields are Preview's, and the terminal's Escape leaves the outline alone as it leaves the pane. A drag of the stacked divider read the pointer on the page while the layout ran from the visible area's top, so under a keyboard that had moved that area the divider jumped by the pan. The pointer is now moved into the layout's coordinates. And Chat's controller capped a draft at 40% of the band it measures, which in a stack is the whole window: in a 320 px pane the input could grow taller than the pane. It now takes off what Preview has above the pane before it sets the caps.
+
+A fifth round found two things the function was not told. A docked player sits on the tab bar or on the keyboard and takes its room from the panes, and the function sized a stack as if it were not there: the divider could go down until the lower pane was behind the player, and an expanded player could cover the pane and the divider with it. The dock's height is now an input. The panes end at its top, each floor is kept above it, and where an expanded player leaves less than two panes they share what is left with the divider between them. The dock does not change which arrangement a viewport has room for. A reported fold holds the divider under a player that leaves the lower pane its 320 px, and lets go under a taller one, since a pane held to the hinge would be a strip or nothing. The other was Find. A stacked split with the keyboard open for the other pane and no room for both has Preview out of sight, and the tab bar's rule for a split, leave the active tab alone, left it there: the shortcut was taken and the find field could not take focus in a hidden pane. Find now asks for Preview on screen. In that state the split takes focus from the field that has it and lays the panes out as they are with no keyboard, so the find field can take focus, and from then on the keyboard is Preview's. Testing that turned up the same fault the other way round. With Preview's find holding the keyboard and Files waiting out of sight under it, Project Search was already on the active tab, so nothing changed and its field could not take focus. It asks the split for its pane the same way.
 
 ### 5. Split on by default side by side, off by default stacked
 
@@ -325,6 +329,8 @@ While zoomed, surfaces are laid out as they would be unzoomed, against the layou
 
 At normal zoom the reader returns the numbers each consumer computes today, so nothing changes there, including the pan iOS makes when the keyboard opens.
 
+Scrolling a control to where the reader can see it is the one use that wants the zoomed window and not the screen. Chat brings a question's field and its answer buttons to the bottom of the band above the keyboard. Read from the screen with zoom taken out, that band is twice as tall at 2x as what shows, and its bottom is under the keyboard. So the reader has a second answer, `visibleBand`: the screen at rest, and on a zoomed page the visual viewport's own rectangle, pan included. Sizes come from the first and reveals from the second.
+
 The early returns could stay if zoom never happened. Decision 12 removes the known causes, and a pinch is still allowed, so the layout has to be right when zoomed.
 
 The probe confirms that iOS reports `window.innerWidth` and `innerHeight` as the zoomed window: 669 by 869 for a layout viewport of 892 by 1159. While zoomed, the reader takes the larger of the window's inner size and `document.documentElement`'s client size.
@@ -354,6 +360,8 @@ The Hub's pages are the ones most people add to the Home Screen, so their head d
 ### 16. Build time beside the build identifier
 
 The switcher's footer and the Hub dashboard's version line show when the build was made, in the viewer's time zone. A test hub and a production hub can run the same version and commit with different working trees, and the identifier alone cannot tell them apart. The time comes from the build information already compiled into the binary and the page's script. No API carries it.
+
+A run from source has no build, so it shows no time. Its build information is read when the module loads, and a time taken then would be the hub's start on the dashboard and the page's last load in the switcher, each reading as a newer build after a restart or a reload of the same code. The build script sets the time, and without it the line is the identifier alone.
 
 ### 17. Put a stray pan back
 
