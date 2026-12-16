@@ -471,7 +471,7 @@ describe("chat visual viewport geometry", () => {
     }
   });
 
-  for (const mode of ["touch", "desktop"]) test(`pinch zoom leaves ${mode} geometry and keyboard state browser-owned`, () => {
+  for (const mode of ["touch", "desktop"]) test(`a zoomed page keeps the ${mode} layout it has unzoomed`, () => {
     const f = harness();
     try {
       f.root.setAttribute("data-ui-mode", mode);
@@ -481,6 +481,7 @@ describe("chat visual viewport geometry", () => {
       const normalTop = f.style("--chat-visual-top");
       expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
 
+      // Magnified to 2x and panned: half the pixels, the same screen.
       f.viewport.scale = 2;
       f.viewport.height = 400;
       f.viewport.offsetTop = 100;
@@ -488,20 +489,77 @@ describe("chat visual viewport geometry", () => {
       expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
       expect(f.style("--chat-visual-height")).toBe(normalHeight);
       expect(f.style("--chat-visual-top")).toBe(normalTop);
-      expect(f.requests()).toBe(1);
+    } finally {
+      f.restore();
+    }
+  });
 
-      // Return to normal scale with a real keyboard present. Its smaller
-      // viewport is application-owned again and must not be ignored.
-      f.viewport.scale = 1;
+  test("a keyboard that opens and closes while zoomed is seen", () => {
+    const f = harness();
+    try {
+      f.controller.apply();
+      const normalHeight = f.style("--chat-visual-height");
+
+      // The reference: a 300px keyboard at normal zoom.
       f.viewport.height = 500;
       f.controller.apply();
       expect(f.root.hasAttribute("data-chat-keyboard")).toBe(true);
-      expect(f.requests()).toBe(2);
+      const keyboardHeight = f.style("--chat-visual-height");
+      f.viewport.height = 800;
+      f.controller.apply();
+      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
+
+      // Zoom arrives with the keyboard, as iOS does on focus: 500 screen
+      // pixels are 250 at 2x, wherever the reader has panned to.
       f.viewport.scale = 2;
       f.viewport.height = 250;
+      f.viewport.offsetTop = 60;
       f.controller.apply();
       expect(f.root.hasAttribute("data-chat-keyboard")).toBe(true);
-      expect(f.requests()).toBe(2);
+      expect(f.style("--chat-visual-height")).toBe(keyboardHeight);
+      expect(f.style("--chat-visual-top")).toBe("0px");
+
+      // The keyboard leaves and the zoom stays: the full height returns.
+      f.viewport.height = 400;
+      f.controller.apply();
+      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
+      expect(f.style("--chat-visual-height")).toBe(normalHeight);
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("panning a zoomed page costs no pass and no correction", () => {
+    const f = harness();
+    try {
+      f.controller.start();
+      f.runFrames();
+      f.viewport.scale = 2;
+      f.viewport.height = 400;
+      f.viewportEvent("resize");
+      f.runFrames();
+      const settled = f.requests();
+      const height = f.style("--chat-visual-height");
+
+      for (const offsetTop of [40, 120, 300]) {
+        f.viewport.offsetTop = offsetTop;
+        f.viewportEvent("scroll");
+        expect(f.frames.size).toBe(0);
+      }
+      expect(f.requests()).toBe(settled);
+      expect(f.style("--chat-visual-height")).toBe(height);
+      expect(f.style("--chat-visual-top")).toBe("0px");
+
+      // Unzoomed, a pan is the keyboard moving the page and is measured.
+      f.viewport.scale = 1;
+      f.viewport.height = 500;
+      f.viewport.offsetTop = 0;
+      f.viewportEvent("resize");
+      f.runFrames();
+      f.viewport.offsetTop = 80;
+      f.viewportEvent("scroll");
+      f.runFrames();
+      expect(f.style("--chat-visual-top")).toBe("80px");
     } finally {
       f.restore();
     }

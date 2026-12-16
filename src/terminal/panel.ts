@@ -50,7 +50,7 @@ import {
   type TerminalPaneRecord,
 } from "./pane-state";
 import { composeStickyCtrl, createStickyCtrl } from "./sticky-ctrl";
-import { createVisualViewportSizer } from "../shared/visual-viewport";
+import { createScreenViewportSizer, layoutViewportSize } from "../shared/visual-viewport";
 import { presentationLocalStorage, presentationSessionStorage } from "../shell/presentation-storage";
 import { persistPersonalWorkspaceState } from "../shell/personal-state";
 import { onUiModeChange, uiMode } from "../shell/ui-mode";
@@ -503,21 +503,22 @@ export function setupTerminalPanel(
   // bar's still-visible portion: keyboard down, the panel ends at the bar's
   // top edge; keyboard up (covering the bar), the panel takes the whole
   // space above it. The CSS fallbacks (100dvh − bar, top: 0) apply whenever
-  // the override custom properties are absent.
-  const viewportSizer = createVisualViewportSizer({
+  // the override custom properties are absent. The metrics are the screen's
+  // with any page zoom taken out, so a zoomed page keeps the unzoomed panel.
+  const viewportSizer = createScreenViewportSizer({
     viewport: window.visualViewport ?? null,
+    layout: () => layoutViewportSize(),
     onMetrics(metrics) {
       if (metrics === null) {
         panel!.style.removeProperty("--terminal-visual-height");
         panel!.style.removeProperty("--terminal-visual-top");
       } else {
-        const occluded = Math.max(0, window.innerHeight - metrics.height - metrics.offsetTop);
-        const barInset = Math.max(0, tabBarBottomInset() - occluded);
+        const barInset = Math.max(0, tabBarBottomInset() - metrics.occludedBottom);
         panel!.style.setProperty(
           "--terminal-visual-height",
           `${Math.max(0, Math.round(metrics.height - barInset - mediaDockHeight()))}px`,
         );
-        panel!.style.setProperty("--terminal-visual-top", `${Math.round(metrics.offsetTop)}px`);
+        panel!.style.setProperty("--terminal-visual-top", `${Math.round(metrics.top)}px`);
       }
       requestAnimationFrame(() => fitAll());
     },

@@ -1,4 +1,5 @@
 import { onUiModeChange, uiMode, type UiMode } from "../shell/ui-mode";
+import { layoutViewportSize, mayBeTyping, pageMagnification, screenViewportFrom } from "../shared/visual-viewport";
 import { loginActionElement, type LoginAction } from "./login-action";
 import type {
   ChatAgent,
@@ -74,6 +75,10 @@ type Rect = Pick<DOMRect, "top" | "right" | "bottom" | "left" | "width" | "heigh
 export type PickerGeometryInput = {
   mode: UiMode;
   surface: Rect;
+  /** The surface's own padding: the device insets it keeps its content
+   *  clear of. The touch sheet takes the content box, so its controls stay
+   *  out from under a status column as the surface's do. */
+  surfacePadding?: { top: number; right: number; left: number };
   trigger: Rect;
   layoutHeight: number;
   visualTop: number;
@@ -96,13 +101,16 @@ export function chatConfigurationPickerGeometry(input: PickerGeometryInput): Pic
   const surfaceLeft = Math.max(0, input.surface.left);
   const surfaceRight = Math.max(surfaceLeft, input.surface.right);
   if (input.mode === "touch") {
+    const padding = input.surfacePadding ?? { top: 0, right: 0, left: 0 };
+    const contentLeft = surfaceLeft + Math.max(0, padding.left);
+    const contentRight = Math.max(contentLeft, surfaceRight - Math.max(0, padding.right));
     const visualBottom = input.visualTop + input.visualHeight;
-    const usableTop = Math.max(input.visualTop, input.surface.top);
+    const usableTop = Math.max(input.visualTop, input.surface.top + Math.max(0, padding.top));
     const usableBottom = Math.max(usableTop, Math.min(visualBottom, input.surface.bottom));
     return {
       presentation: "touch",
-      left: surfaceLeft,
-      width: Math.max(0, surfaceRight - surfaceLeft),
+      left: contentLeft,
+      width: contentRight - contentLeft,
       bottom: Math.max(0, input.layoutHeight - usableBottom),
       maxHeight: Math.max(0, usableBottom - usableTop),
     };
@@ -157,7 +165,10 @@ export type ChatConfigurationPickerCallbacks = {
 type PickerEnvironment = {
   mode: () => UiMode;
   onModeChange: (listener: (mode: UiMode) => void) => () => void;
-  visualViewport: () => Pick<VisualViewport, "height" | "offsetTop" | "addEventListener" | "removeEventListener"> | null;
+  visualViewport: () => (Pick<VisualViewport, "height" | "offsetTop" | "addEventListener" | "removeEventListener"> & { scale?: number }) | null;
+  /** How far the page is magnified past its resting scale. Absent, the viewport's own scale is read. */
+  magnification?: () => number;
+  typing?: () => boolean | undefined;
   layoutHeight: () => number;
   addResizeListener: (listener: () => void) => void;
   removeResizeListener: (listener: () => void) => void;
@@ -215,7 +226,13 @@ export function createChatConfigurationPicker(
     mode: options.environment?.mode ?? uiMode,
     onModeChange: options.environment?.onModeChange ?? onUiModeChange,
     visualViewport: options.environment?.visualViewport ?? (() => browser?.visualViewport ?? null),
-    layoutHeight: options.environment?.layoutHeight ?? (() => browser?.innerHeight ?? 0),
+    layoutHeight: options.environment?.layoutHeight ?? (() => browser ? layoutViewportSize(browser).height : 0),
+    // A supplied viewport is read by its own scale unless it says otherwise.
+    magnification: options.environment?.magnification
+      ?? (options.environment?.visualViewport || !browser ? undefined : () => pageMagnification(browser)),
+    // Whether a keyboard can be up at all; a supplied viewport is read as given.
+    typing: options.environment?.typing
+      ?? (options.environment?.visualViewport || !browser ? undefined : () => mayBeTyping(browser)),
     addResizeListener: options.environment?.addResizeListener ?? (listener => browser?.addEventListener("resize", listener)),
     removeResizeListener: options.environment?.removeResizeListener ?? (listener => browser?.removeEventListener("resize", listener)),
     defer: options.environment?.defer ?? (callback => requestAnimationFrame(callback)),
@@ -493,17 +510,25 @@ export function createChatConfigurationPicker(
 
   const applyGeometry = (): void => {
     if (!open) return;
+    // The visible band with any page zoom taken out, as the Chat surface it
+    // is clamped to reads it. Only the vertical band is used here.
     const viewport = environment.visualViewport();
+    const layoutHeight = environment.layoutHeight();
+    const screen = screenViewportFrom(viewport ? { height: viewport.height, offsetTop: viewport.offsetTop, scale: viewport.scale } : null,
+      { width: 0, height: layoutHeight, magnification: environment.magnification?.(), typing: environment.typing?.() });
     // ChatViewportController already sizes the touch surface above the visible
     // tab bar and its safe area, reclaiming that space when the keyboard covers
     // it. Clamp to that surface instead of subtracting the inset a second time.
+    const surfaceStyle = typeof getComputedStyle === "function" ? getComputedStyle(elements.surface) : null;
+    const px = (value: string | undefined) => Number.parseFloat(value ?? "") || 0;
     const geometry = chatConfigurationPickerGeometry({
       mode: environment.mode(),
       surface: elements.surface.getBoundingClientRect(),
+      surfacePadding: { top: px(surfaceStyle?.paddingTop), right: px(surfaceStyle?.paddingRight), left: px(surfaceStyle?.paddingLeft) },
       trigger: elements.trigger.getBoundingClientRect(),
-      layoutHeight: environment.layoutHeight(),
-      visualTop: viewport?.offsetTop ?? 0,
-      visualHeight: viewport?.height ?? environment.layoutHeight(),
+      layoutHeight,
+      visualTop: screen.top,
+      visualHeight: screen.height,
     });
     elements.dialog.dataset.presentation = geometry.presentation;
     elements.dialog.style.setProperty("--chat-configuration-left", `${geometry.left}px`);

@@ -1,6 +1,7 @@
 import { tabBarBottomInset } from "../shell/tab-bar";
 import { onUiModeChange } from "../shell/ui-mode";
 import { MEDIA_LAYOUT_EVENT, mediaDockHeight } from "../media/layout";
+import { isPageZoomed, screenViewport } from "../shared/visual-viewport";
 import { EMERGENCY_READING } from "./work-budget";
 
 /** A restored page reports its final metrics a moment after the transition. */
@@ -32,6 +33,14 @@ export class ChatViewportController {
     this.frame = requestAnimationFrame(() => { this.frame = null; this.apply(); });
   };
 
+  // Panning a zoomed page moves the reader's window over an unchanged
+  // screen: nothing here depends on where it is, so it costs no pass at all.
+  // Unzoomed, a pan is the keyboard moving the page, and that is measured.
+  private readonly viewportScrolled = () => {
+    if (isPageZoomed()) return;
+    this.schedule();
+  };
+
   // A page can be restored with the keyboard already dismissed and no viewport
   // event at all, and the metrics reported at the transition are not yet the
   // ones the platform settles on — hence three passes rather than one.
@@ -55,7 +64,7 @@ export class ChatViewportController {
   start(): void {
     this.unsubscribeMode ??= onUiModeChange(this.schedule);
     window.visualViewport?.addEventListener("resize", this.schedule);
-    window.visualViewport?.addEventListener("scroll", this.schedule);
+    window.visualViewport?.addEventListener("scroll", this.viewportScrolled);
     window.addEventListener("resize", this.schedule);
     document.addEventListener("visibilitychange", this.resync);
     document.addEventListener(MEDIA_LAYOUT_EVENT, this.schedule);
@@ -88,7 +97,7 @@ export class ChatViewportController {
     this.unsubscribeMode?.();
     this.unsubscribeMode = null;
     window.visualViewport?.removeEventListener("resize", this.schedule);
-    window.visualViewport?.removeEventListener("scroll", this.schedule);
+    window.visualViewport?.removeEventListener("scroll", this.viewportScrolled);
     window.removeEventListener("resize", this.schedule);
     document.removeEventListener("visibilitychange", this.resync);
     document.removeEventListener(MEDIA_LAYOUT_EVENT, this.schedule);
@@ -105,31 +114,32 @@ export class ChatViewportController {
   }
 
   apply(): void {
-    const viewport = window.visualViewport;
-    // Pinch zoom is browser-owned, as in the desktop viewport controller.
-    // Retain normal-scale geometry/state instead of mistaking magnification
-    // for a software keyboard or fighting its pan with a scroll correction.
-    if (viewport && Math.abs((viewport.scale ?? 1) - 1) > 0.01) return;
-    const height = viewport?.height ?? window.innerHeight;
-    const top = viewport?.offsetTop ?? 0;
-    const metrics = chatViewportMetrics(height, top, window.innerHeight, tabBarBottomInset(), mediaDockHeight());
+    // The screen with any page zoom taken out (shared/visual-viewport): a
+    // zoomed page is laid out as an unzoomed one, so magnification is never
+    // mistaken for a software keyboard and a keyboard that opens or closes
+    // while zoomed is still seen.
+    const screen = screenViewport();
+    const height = screen.height;
+    const top = screen.top;
+    const layoutHeight = screen.layoutHeight;
+    const metrics = chatViewportMetrics(height, top, layoutHeight, tabBarBottomInset(), mediaDockHeight());
     const root = document.documentElement;
     root.toggleAttribute("data-chat-keyboard", metrics.keyboardVisible);
     const touch = root.getAttribute("data-ui-mode") === "touch";
     root.toggleAttribute("data-chat-compact", touch && metrics.keyboardVisible && height <= 450);
     root.toggleAttribute("data-chat-short", touch && height <= 450);
-    root.toggleAttribute("data-chat-wide-short", touch && height <= 390 && window.innerWidth >= 600);
+    root.toggleAttribute("data-chat-wide-short", touch && height <= 390 && screen.layoutWidth >= 600);
     // While a request is being answered the keyboard covers the chrome rather
     // than removing it: the surface keeps its LAYOUT height, so the composer
     // and the pinned tracks slide down underneath the keyboard, still there
     // and back the moment it is dismissed. No tab-bar inset is netted off —
     // the bar is already hidden while a text control has focus.
     const answering = touch && root.hasAttribute("data-chat-answering");
-    const surfaceHeight = answering ? Math.max(0, window.innerHeight - mediaDockHeight()) : metrics.height;
+    const surfaceHeight = answering ? Math.max(0, layoutHeight - mediaDockHeight()) : metrics.height;
     // What the keyboard covers, so the transcript can reserve it: the part of
     // the surface that lies below the visible band. Independent of the pan,
     // because the surface's top tracks it.
-    const covered = answering ? Math.max(0, window.innerHeight - height) : 0;
+    const covered = answering ? Math.max(0, layoutHeight - height) : 0;
     // The answering surface keeps its layout height even when the visible
     // band shrinks. Only suppress a pan if that band is unchanged too.
     const pannedOnly = touch && this.lastTop !== null && this.lastTop !== top

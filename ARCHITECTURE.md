@@ -272,6 +272,68 @@ header/composer bounds in Chromium and WebKit. They do not reproduce iPadOS's
 native glass or Magic Keyboard accessory UI. Those platform behaviors require
 physical-device acceptance in addition to the browser checks.
 
+## Touch layout: insets, screen edges and the split
+
+Touch mode lays out from what the platform reports, never from a device name.
+Four pieces own it.
+
+**Insets.** `env(safe-area-inset-*)` appears in two places only, the `:root`
+definitions of `--device-safe-*` in `src/styles.css` and in the Hub's page
+styles (`shared/inset-discipline.test.ts`). A page can rest below scale 1 (the
+iPhone Duo rests at 0.75), where the platform's insets and its 16 point
+zoom-on-focus threshold are in screen points and CSS pixels are not.
+`shared/zoom-free-text.ts` measures the resting scale and writes
+`--rest-scale` and `--zoom-free-text` on the root. The insets are divided by
+the first, and every text control's size floor reads the second. Rules read
+`--usable-top/right/bottom/left`, which are the device insets plus what
+`screen-edges` adds.
+
+**Screen edges.** `shell/screen-edges.ts` is one pure function from viewport,
+insets, resting scale and whether the page is an installed app to three
+answers, and `shell/screen-edges-stamp.ts` is its one writer:
+
+- Where the tab bar goes (`data-tab-bar` on `<html>`): `bottom`, or a rail
+  inside a side inset 72 points or wider. `index.html` stamps the same answer
+  before first paint, from a script at the top of `<body>`, because the bundler
+  links the stylesheet after the head's script. As a rail the bar takes no
+  bottom strip: `tabBarBottomInset()` reports only the bottom inset.
+- The corner allowance (`--corner-top`, part of `--usable-top`): 18 points
+  where a rounded top corner has no inset over it. iOS reports no radius, so
+  the rule in `shared/corner-allowance.ts` is a constant with conditions. It is
+  self-contained because the Hub's pages embed its source.
+- The status corner (`data-status-corner`, `--surface-top`,
+  `--status-corner-width/height`): where a tall top inset holds only a status
+  cluster in its right corner, the four surfaces start at `--surface-top`
+  and their headers keep the cluster's box free. Overlays keep
+  `--usable-top`.
+
+**The visible viewport.** `shared/visual-viewport.ts` turns
+`window.visualViewport` into screen terms for every consumer (Chat, the
+terminal panel, the desktop shell, the media dock, the sheets):
+`screenViewport()` gives the visible rectangle, the keyboard's height and
+whether the page is magnified, judged from widths so a page resting at 0.75 is
+at rest. Two WebKit faults are absorbed there. A reading that is not a positive
+finite size is ignored (`isUsableReading`), and after the layout width changes
+a keyboard is believed only while a text field has focus (`mayBeTyping`).
+`shell/scroll-clamp.ts` puts back a window the platform left scrolled past its
+document, and the installed app's root is `100lvh` tall so the layout reaches
+the screen's bottom edge.
+
+**The split.** `shell/split-layout.ts` is the pure layout: from the usable
+area, the tab bar's placement, the stored choice and ratios, the visible
+height and the active tab, it returns `off`, `side` or `stacked` and the two
+pane rectangles. `shell/split.ts` writes them to `<html>` (`data-split`, the
+pane properties), owns the control in the tab bar, the divider and the
+reading-position carry, and announces changes through
+`onSplitLayoutChange`. A viewport is roomy enough for a split by its size in
+points. Preview-bound navigation leaves the active tab alone while Preview is
+showing in a pane (`previewShowsBesideActiveTab()`).
+
+The e2e stand-ins for the iPhone Duo's displays are in
+`tests/e2e/foldable-helpers.ts`. Emulation does not reproduce the phone's
+resting scale handling, its status cluster or its rotation, so those need the
+device.
+
 ## Folder tour
 
 `src/` is organized by feature. Three entrypoint files live at the root; everything else is in a folder named after its concern. Files are listed in each folder's `ls` — open the folder when you need a specific name.

@@ -1,5 +1,6 @@
 import type { TimelineAnchorController, AnchorGeometry, TimelinePosition } from "./anchor";
 import { consumedByZoom } from "../zoom/gestures";
+import { screenViewport } from "../shared/visual-viewport";
 
 /** Shell line anchors can supply the same operations without depending on DOM rows. */
 export type CoordinatedScrollAnchor = Pick<TimelineAnchorController,
@@ -434,9 +435,10 @@ export class CoordinatedScrollOwner {
     // of this scroller rather than shortening it, so its client box is not the
     // band the reader can see. Revealing into the box alone would park the
     // control under the keyboard — exactly where it must not be.
-    const visual = typeof window !== "undefined" ? window.visualViewport : null;
-    const visualBottom = visual ? visual.offsetTop + visual.height : Infinity;
-    const top = Math.max(box.top, visual?.offsetTop ?? -Infinity) + padTop;
+    // Zoom taken out, like the surface whose band this is (screenViewport).
+    const visual = typeof window !== "undefined" && window.visualViewport ? screenViewport() : null;
+    const visualBottom = visual ? visual.top + visual.height : Infinity;
+    const top = Math.max(box.top, visual?.top ?? -Infinity) + padTop;
     const bottom = Math.min(box.top + this.scroller.clientHeight, visualBottom) - padBottom;
     if (bottom <= top) return 0;
     // A target taller than the band aligns to its top rather than scrolling

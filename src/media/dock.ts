@@ -2,6 +2,7 @@ import { mediaPlayer, type MediaSnapshot } from "./controller";
 import { MEDIA_LAYOUT_EVENT, mediaLayoutGeometry } from "./layout";
 import { onUiModeChange } from "../shell/ui-mode";
 import { onActiveTabChange, tabBarBottomInset } from "../shell/tab-bar";
+import { screenViewport } from "../shared/visual-viewport";
 
 export function mediaTime(seconds: number | null): string {
   if (seconds === null || !Number.isFinite(seconds)) return "--:--";
@@ -107,13 +108,13 @@ export function initMediaDock(player = mediaPlayer): () => void {
   let lastInset = -1;
   const measure = () => {
     frame = null;
-    const viewport = window.visualViewport;
-    if (viewport && Math.abs(viewport.scale - 1) > 0.01) return;
-    const visualHeight = viewport?.height ?? window.innerHeight;
-    const visualTop = viewport?.offsetTop ?? 0;
+    // The screen with any page zoom taken out, as Chat and the terminal read it.
+    const screen = screenViewport();
+    const visualHeight = screen.height;
+    const visualTop = screen.top;
     if (state.element && (expanded || (root.getAttribute("data-ui-mode") === "touch" && root.getAttribute("data-active-tab") !== "preview"))
       && state.element.parentElement !== host) park();
-    const geometry = mediaLayoutGeometry(window.innerHeight, visualHeight, visualTop, tabBarBottomInset(), 0);
+    const geometry = mediaLayoutGeometry(screen.layoutHeight, visualHeight, visualTop, tabBarBottomInset(), 0);
     dock.style.bottom = `${geometry.dockBottom}px`;
     dock.style.setProperty("--media-available-height", `${visualHeight}px`);
     dock.toggleAttribute("data-safe-bottom", geometry.tabInset === 0 && geometry.occluded < 1);

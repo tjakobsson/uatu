@@ -24,7 +24,8 @@
 // modal <dialog> over it; the switcher stays open behind it.
 
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
-import { createVisualViewportSizer, type VisualViewportSizer } from "../shared/visual-viewport";
+import { createScreenViewportSizer, layoutViewportSize, type ScreenViewportSizer } from "../shared/visual-viewport";
+import { BUILD, formatBuildIdentifier, formatBuildTime } from "../shared/version";
 import { START_WORDS, middleTruncate, nextListSelection, switcherSpokenName, type StartState, type SwitcherBadge } from "./switcher-model";
 import { uiMode } from "./ui-mode";
 
@@ -235,7 +236,7 @@ function paintBadge(badge: HTMLElement | null, value: SwitcherHubFacts["badge"])
 // region too short for the status card, search, footer and rows together (a
 // phone in landscape with the keyboard up) marks the sheet `data-short`:
 // the status card and footer fold away so the list keeps the room.
-let visualSizer: VisualViewportSizer | null = null;
+let visualSizer: ScreenViewportSizer | null = null;
 const SHORT_SHEET_HEIGHT = 280;
 
 function fitSheetToVisualViewport(panel: HTMLElement, fit: boolean): void {
@@ -243,8 +244,11 @@ function fitSheetToVisualViewport(panel: HTMLElement, fit: boolean): void {
     visualSizer?.detach();
     return;
   }
-  visualSizer ??= createVisualViewportSizer({
+  // The screen with any page zoom taken out: a zoomed page keeps the sheet
+  // it has unzoomed.
+  visualSizer ??= createScreenViewportSizer({
     viewport: window.visualViewport ?? null,
+    layout: () => layoutViewportSize(),
     onMetrics(metrics) {
       if (metrics === null) {
         panel.style.removeProperty("--switcher-visual-top");
@@ -253,9 +257,8 @@ function fitSheetToVisualViewport(panel: HTMLElement, fit: boolean): void {
         return;
       }
       panel.toggleAttribute("data-short", metrics.height < SHORT_SHEET_HEIGHT);
-      const below = Math.max(0, window.innerHeight - metrics.offsetTop - metrics.height);
-      panel.style.setProperty("--switcher-visual-top", `${Math.round(metrics.offsetTop)}px`);
-      panel.style.setProperty("--switcher-visual-bottom", `${Math.round(below)}px`);
+      panel.style.setProperty("--switcher-visual-top", `${Math.round(metrics.top)}px`);
+      panel.style.setProperty("--switcher-visual-bottom", `${Math.round(metrics.occludedBottom)}px`);
     },
   });
   visualSizer.attach();
@@ -566,7 +569,9 @@ function renderFooter(panel: HTMLElement, current: SwitcherHub): void {
   if (!footer) return;
   const links = current.footerLinks();
   footer.hidden = links.length === 0;
-  const html = links.map(link => `<a class="switcher-footer-link" href="${escapeHtmlAttribute(link.href)}">${escapeHtml(link.label)}</a>`).join("");
+  const built = formatBuildTime(BUILD.buildTime);
+  const build = `<span class="switcher-build" title="Build identifier">${escapeHtml(formatBuildIdentifier(BUILD))}${built ? ` · built ${escapeHtml(built)}` : ""}</span>`;
+  const html = links.map(link => `<a class="switcher-footer-link" href="${escapeHtmlAttribute(link.href)}">${escapeHtml(link.label)}</a>`).join("") + build;
   if (footer.dataset.html === html) return;
   footer.dataset.html = html;
   footer.innerHTML = html;

@@ -41,6 +41,18 @@ async function boot(page: Page, request: APIRequestContext, mode: "touch" | "des
   return credential;
 }
 
+/**
+ * Seek and wait for it to land. The dock moves the media element between its
+ * preview and docked homes, and WebKit drops a seek that is still in flight
+ * when the element moves, leaving the position of the seek before it.
+ */
+async function seekTo(page: Page, time: number) {
+  const media = page.locator("audio, video");
+  await expect.poll(() => media.evaluate((node: HTMLMediaElement) => node.seeking)).toBe(false);
+  await media.evaluate((node: HTMLMediaElement, time) => { node.currentTime = time; }, time);
+  await expect.poll(() => media.evaluate((node: HTMLMediaElement, time) => !node.seeking && Math.abs(node.currentTime - time) < 0.05, time)).toBe(true);
+}
+
 async function sameMedia(page: Page) {
   await expect(page.locator("audio, video")).toHaveCount(1);
   expect(await page.locator("audio, video").evaluate(node => node === (window as any).__layoutMedia)).toBe(true);
@@ -66,6 +78,17 @@ async function viewport(page: Page, height: number, top = 0) {
     window.visualViewport!.dispatchEvent(new Event("resize"));
     window.visualViewport!.dispatchEvent(new Event("scroll"));
   }, { height, top });
+}
+
+/** What iOS reports for a screen with `keyboard` pixels covered at `scale`,
+ *  panned to `top`: the visible rectangle in magnified pixels. */
+async function zoomedViewport(page: Page, scale: number, keyboard: number, top: number) {
+  await page.evaluate(({ scale, keyboard, top }) => {
+    Object.assign(window.visualViewport!, { scale, width: innerWidth / scale, height: (innerHeight - keyboard) / scale, offsetTop: top });
+    window.visualViewport!.dispatchEvent(new Event("resize"));
+    window.visualViewport!.dispatchEvent(new Event("scroll"));
+  }, { scale, keyboard, top });
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 }
 
 async function dockFits(page: Page) {
@@ -120,7 +143,7 @@ for (const engine of ["chromium", "webkit"] as const) {
         await slider.press("ArrowRight");
         await expect.poll(() => page.locator("video").evaluate((node: HTMLVideoElement) => node.currentTime)).toBeGreaterThan(1.25);
         await slider.blur();
-        await page.locator("video").evaluate((node: HTMLVideoElement) => { node.currentTime = 1.25; });
+        await seekTo(page, 1.25);
         if (shape.name === "390 phone") await page.locator("#touch-tab-files").click();
         if (shape.mode === "desktop") {
           await expect.poll(async () => {
@@ -142,7 +165,7 @@ for (const engine of ["chromium", "webkit"] as const) {
           await expect(page.locator("#media-dock video")).toHaveCount(1);
           await expect.poll(() => page.locator("video").evaluate((node: HTMLVideoElement) => !node.paused && node.currentTime > 1.4)).toBe(true);
           await page.locator("#media-dock").getByRole("button", { name: "Pause", exact: true }).click();
-          await page.locator("video").evaluate((node: HTMLVideoElement) => { node.currentTime = 1.25; });
+          await seekTo(page, 1.25);
         }
         if (shape.name === "390 phone") await capturePhoneVideo(page, testInfo, `${engine}-phone-video-compact`);
         await page.locator("#files-pane-filter-recent").click();
@@ -208,6 +231,23 @@ for (const engine of ["chromium", "webkit"] as const) {
         return composer.y >= 30 && composer.y + composer.height <= dock.y + 1;
       }).toBe(true);
       await expect(page.locator("#chat-input")).toHaveValue("A draft while auditioning");
+      await sameMedia(page);
+      // The same keyboard under a zoomed, panned page: the dock sits where it
+      // does unzoomed, above the keyboard, and returns when the keyboard
+      // leaves with the zoom still in place.
+      await viewport(page, 500, 0);
+      await expect.poll(async () => (await metrics(page)).dock.bottom).toBeLessThanOrEqual(500);
+      const aboveKeyboard = (await metrics(page)).dock;
+      // With the composer still focused and nothing covered (the tab bar
+      // stays away while a draft is edited).
+      await viewport(page, 844);
+      await expect.poll(async () => (await metrics(page)).dock.bottom).toBeGreaterThan(500);
+      const uncovered = (await metrics(page)).dock;
+      await zoomedViewport(page, 1.25, 344, 60);
+      await expect.poll(async () => (await metrics(page)).dock).toEqual(aboveKeyboard);
+      await zoomedViewport(page, 1.25, 0, 60);
+      await expect.poll(async () => (await metrics(page)).dock).toEqual(uncovered);
+      await page.evaluate(() => Object.assign(window.visualViewport!, { scale: 1 }));
       await sameMedia(page);
       await page.locator("#chat-input").blur(); await viewport(page, 844);
       await page.locator("#touch-tab-files").click();

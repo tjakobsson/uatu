@@ -93,3 +93,320 @@ export function createVisualViewportSizer(options: {
     isAttached: () => stop !== null,
   };
 }
+
+// --- The visible screen, whatever the page zoom -----------------------------------
+//
+// `visualViewport` reports CSS pixels of the *magnified* page: zoomed to 2x,
+// a 678px screen is 339 of them, and its offsets are where the reader panned
+// to. Read raw, magnification looks like a software keyboard and a pan looks
+// like the keyboard moving the page. Skipping the measurement while zoomed is
+// no answer either: iOS zooms on its own when a field takes focus and never
+// zooms back, so a keyboard that opens or closes meanwhile goes unseen and
+// the surface keeps the size of a keyboard that left.
+//
+// Visual height times scale is the height the screen shows at any zoom. A
+// zoomed page is therefore laid out exactly as an unzoomed one: against the
+// layout viewport, with what the keyboard covers taken off the bottom. The
+// reader pans the magnified page to see the rest, and a pan changes nothing
+// here, so it costs no layout.
+
+export type LayoutSize = {
+  width: number;
+  height: number;
+  /**
+   * How far the page is magnified past its resting scale, when the caller
+   * measured it (`layoutViewportSize` does, and every caller that reads the
+   * window goes through it). Without it the reader has only the viewport's
+   * reported scale, which is right for a page that rests at scale 1.
+   */
+  magnification?: number;
+  /**
+   * Whether a software keyboard can be up, when the caller has reason to ask
+   * (`mayBeTyping`, which `layoutViewportSize` carries). `false` means none
+   * can: the reading's height and vertical offset are not used, and the
+   * layout viewport is the screen.
+   */
+  typing?: boolean;
+};
+
+export type ScreenViewport = {
+  /** The visible rectangle in layout pixels, as the page would have it unzoomed. */
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+  /** The layout viewport that rectangle sits in. */
+  layoutWidth: number;
+  layoutHeight: number;
+  /** What is hidden below the rectangle: a software keyboard's height. */
+  occludedBottom: number;
+  zoomed: boolean;
+};
+
+type ViewportReading = Pick<VisualViewportMetrics, "height" | "offsetTop"> & Partial<Pick<VisualViewportMetrics, "width" | "offsetLeft" | "scale">>;
+
+/** Magnification within a hundredth of 1 is rounding, not zoom. */
+export function isMagnified(magnification: number | undefined): boolean {
+  return Math.abs((magnification ?? 1) - 1) > 0.01;
+}
+
+type ViewportWindow = {
+  innerWidth: number;
+  innerHeight: number;
+  visualViewport?: ViewportReading | null;
+  document?: { documentElement?: { clientWidth: number; clientHeight: number } | null; activeElement?: unknown };
+};
+
+/**
+ * How far the page is magnified past its resting scale: 1 at rest, 1.33
+ * after iOS zooms a page that rests at 0.75 up to 1. It is the width the
+ * page shows at rest over the width the reader sees now, and never the
+ * reported scale on its own, because a page does not have to rest at scale
+ * 1. An iPhone Duo reports 0.75 for a page nobody has zoomed, with a layout
+ * viewport a third larger than the screen.
+ *
+ * The width at rest is the larger of two numbers, because neither holds on
+ * every engine. WebKit's `innerWidth` follows the zoom, so there the root
+ * element's client width is the one that stays. Chromium on a phone shows a
+ * page whose content overflows at a smaller scale, the whole content width
+ * visible: there `innerWidth` is the width at rest and the root's box is
+ * narrower.
+ */
+export function pageMagnification(win: ViewportWindow = window): number {
+  const viewport = win.visualViewport;
+  if (!viewport) return 1;
+  const restWidth = Math.max(win.innerWidth || 0, win.document?.documentElement?.clientWidth || 0);
+  if (viewport.width && viewport.width > 0 && restWidth > 0) return restWidth / viewport.width;
+  return viewport.scale ?? 1;
+}
+
+/** Whether the page is zoomed away from the scale it rests at. */
+export function isPageZoomed(win: ViewportWindow = window): boolean {
+  return isMagnified(pageMagnification(win));
+}
+
+/**
+ * Whether a reading can be a screen. After a fold or an unfold WebKit can
+ * report a visual viewport 0 px tall, or tens of millions of pixels below
+ * zero, and keep reporting it until the display changes again. Nothing the
+ * page does clears it. Read as given, it is a keyboard covering the whole
+ * screen with nothing focused: the tab bar hides and every surface sized by
+ * the visible height collapses to nothing.
+ */
+export function isUsableReading(viewport: ViewportReading | null | undefined): viewport is ViewportReading {
+  if (!viewport) return false;
+  const positive = (value: number | undefined) => value === undefined || (Number.isFinite(value) && value > 0);
+  return Number.isFinite(viewport.height) && viewport.height > 0 && positive(viewport.width) && positive(viewport.scale);
+}
+
+// --- Whether a keyboard can be up ---------------------------------------------------
+
+/** Inputs that bring up no keyboard. */
+const KEYLESS_INPUTS = new Set(["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"]);
+
+/**
+ * Whether focus on this element can bring up a software keyboard: a text
+ * area, a select, an input that is not a button or a toggle, an element
+ * edited in place, or a frame, whose own focus the page cannot see.
+ */
+export function takesText(element: unknown): boolean {
+  let focused = element as (Partial<HTMLInputElement> & { shadowRoot?: { activeElement?: unknown } | null }) | null | undefined;
+  // Focus inside a shadow tree shows as its host.
+  for (let depth = 0; focused?.shadowRoot?.activeElement && depth < 8; depth += 1) focused = focused.shadowRoot.activeElement as typeof focused;
+  if (!focused || typeof focused.tagName !== "string") return false;
+  const tag = focused.tagName.toUpperCase();
+  if (tag === "TEXTAREA" || tag === "SELECT" || tag === "IFRAME") return true;
+  if (tag === "INPUT") return !KEYLESS_INPUTS.has(String(focused.type ?? "text").toLowerCase());
+  return focused.isContentEditable === true;
+}
+
+/**
+ * How long the visual viewport is still used after text focus is lost. The
+ * keyboard takes a moment to leave, and the page stays panned until it has.
+ */
+export const KEYBOARD_LEAVES_MS = 600;
+
+type FocusWatch = {
+  /** The layout viewport's width when last read: a change is a fold, an unfold or a rotation. */
+  width: number | null;
+  /** The display has changed shape and no keyboard has reported itself since. */
+  doubted: boolean;
+  /** A field has taken focus on this shape: the viewport's next report is its keyboard. */
+  awaiting: boolean;
+  /** The report being sent is this module's own, not the platform's. */
+  telling: boolean;
+  seenAt: number;
+  timer: ReturnType<typeof setTimeout> | null;
+};
+const focusWatches = new WeakMap<object, FocusWatch>();
+const clock = () => (typeof performance === "undefined" ? Date.now() : performance.now());
+// The root's client width is the layout viewport's on every engine: WebKit's
+// inner width follows a pinch, and Chromium's on a phone grows with content
+// that overflows. Neither is a new shape.
+const shapeWidth = (win: ViewportWindow) => win.document?.documentElement?.clientWidth || win.innerWidth || 0;
+
+/**
+ * Whether a software keyboard can be up in this window. After a fold, an
+ * unfold or a rotation WebKit can go on reporting the visual viewport a
+ * keyboard left behind, short and panned, and draw neither. So once the
+ * display has changed shape, a keyboard is believed only while something
+ * that takes text has focus, or had it within `KEYBOARD_LEAVES_MS`: `false`
+ * otherwise. The doubt ends with the viewport's first `resize` after a field
+ * next takes focus, which is a keyboard reporting itself afresh. Focus alone
+ * does not end it: a field focused by script brings no keyboard.
+ *
+ * Undefined is "nothing to doubt", which reads as it always did: before any
+ * change of shape, and where the window cannot say (a stand-in with no
+ * active element).
+ *
+ * The first call for a real document starts watching its focus, so that
+ * when the wait after a blur is over and the visual viewport still differs
+ * from the layout viewport, every surface is told to measure again. They all
+ * listen for the visual viewport's `resize`, so that is the event sent.
+ */
+export function mayBeTyping(win: ViewportWindow = window): boolean | undefined {
+  const doc = win.document;
+  if (!doc || !("activeElement" in doc)) return undefined;
+  let watch = focusWatches.get(doc);
+  if (!watch) {
+    watch = { width: null, doubted: false, awaiting: false, telling: false, seenAt: -Infinity, timer: null };
+    focusWatches.set(doc, watch);
+    watchTextFocus(win, watch);
+  }
+  noteShape(win, watch);
+  if (takesText(doc.activeElement)) {
+    watch.seenAt = clock();
+    return true;
+  }
+  if (!watch.doubted) return undefined;
+  return clock() - watch.seenAt < KEYBOARD_LEAVES_MS;
+}
+
+/** A new layout width is a new shape: from here a keyboard is doubted. */
+function noteShape(win: ViewportWindow, watch: FocusWatch): void {
+  const width = shapeWidth(win);
+  if (watch.width !== null && width !== watch.width) {
+    watch.doubted = true;
+    watch.awaiting = false;
+  }
+  watch.width = width;
+}
+
+function watchTextFocus(win: ViewportWindow, watch: FocusWatch): void {
+  const doc = win.document as (ViewportWindow["document"] & Partial<Pick<Document, "addEventListener">>) | undefined;
+  if (typeof doc?.addEventListener !== "function") return;
+  // Noted as it happens and not at the next reading, which may come a frame
+  // later, after a field has already taken focus on the new shape.
+  const resizing = win as ViewportWindow & Partial<Pick<Window, "addEventListener">>;
+  if (typeof resizing.addEventListener === "function") resizing.addEventListener("resize", () => noteShape(win, watch));
+  const settle = () => {
+    watch.timer = null;
+    if (mayBeTyping(win) !== false) return;
+    const viewport = win.visualViewport as (ViewportReading & Partial<Pick<EventTarget, "dispatchEvent">>) | null | undefined;
+    if (typeof viewport?.dispatchEvent !== "function") return;
+    // Only where the answer changes now that the reading is no longer used.
+    const layout = layoutViewportSize(win);
+    const used = screenViewportFrom(viewport, { ...layout, typing: true });
+    const now = screenViewportFrom(viewport, { ...layout, typing: false });
+    if (used.top === now.top && used.height === now.height) return;
+    watch.telling = true;
+    try { viewport.dispatchEvent(new Event("resize")); } finally { watch.telling = false; }
+  };
+  // A field takes focus, and then the viewport reports: that is its keyboard.
+  doc.addEventListener("focusin", event => {
+    if (takesText(event.target)) watch.awaiting = true;
+  }, true);
+  const reporting = win.visualViewport as Partial<Pick<VisualViewportLike, "addEventListener">> | null | undefined;
+  if (typeof reporting?.addEventListener === "function") {
+    reporting.addEventListener("resize", () => {
+      if (!watch.awaiting || watch.telling) return;
+      watch.awaiting = false;
+      watch.doubted = false;
+    });
+  }
+  doc.addEventListener("focusout", event => {
+    if (!takesText(event.target)) return;
+    watch.seenAt = clock();
+    if (watch.timer !== null) clearTimeout(watch.timer);
+    // A little past the wait, so the reading made then is already past it.
+    watch.timer = setTimeout(settle, KEYBOARD_LEAVES_MS + 20);
+  }, true);
+}
+
+export function screenViewportFrom(reading: ViewportReading | null | undefined, layout: LayoutSize): ScreenViewport {
+  // An unusable reading is no reading: the layout viewport stands in, as it
+  // does where the platform has no visual viewport at all.
+  const viewport = isUsableReading(reading) ? reading : null;
+  const magnification = !viewport ? 1 : layout.magnification ?? viewport.scale ?? 1;
+  const zoomed = isMagnified(magnification);
+  // A software keyboard needs something to type into. Once the display has
+  // changed shape and nothing takes text, a shorter or panned viewport is
+  // the platform's leftover, reported and not drawn.
+  const whole = layout.typing === false;
+  if (!viewport || !zoomed) {
+    // At rest: the viewport's own numbers, as every consumer read them
+    // before, including the pan iOS makes when the keyboard opens.
+    const top = whole ? 0 : viewport?.offsetTop ?? 0;
+    const left = viewport?.offsetLeft ?? 0;
+    const width = viewport?.width ?? layout.width;
+    const height = whole ? layout.height : viewport?.height ?? layout.height;
+    return { top, left, width, height, layoutWidth: layout.width, layoutHeight: layout.height,
+      occludedBottom: Math.max(0, layout.height - top - height), zoomed: false };
+  }
+  // Whole pixels: the product carries the measurement's rounding, and a
+  // layout that moved by a fraction on every zoom step would never settle.
+  const height = whole ? layout.height : Math.min(layout.height, Math.round(viewport.height * magnification));
+  const width = viewport.width === undefined ? layout.width : Math.min(layout.width, Math.round(viewport.width * magnification));
+  return { top: 0, left: 0, width, height, layoutWidth: layout.width, layoutHeight: layout.height,
+    occludedBottom: Math.max(0, layout.height - height), zoomed: true };
+}
+
+/**
+ * The layout viewport's size, with how far the page is magnified. At rest it
+ * is `innerWidth`/`innerHeight`, as it always was. Magnified, WebKit reports
+ * those as the magnified window and Chromium leaves them alone, so the root
+ * element's client box (the layout viewport at any zoom) stands in wherever
+ * it is the larger.
+ */
+export function layoutViewportSize(win: ViewportWindow = window): LayoutSize {
+  const magnification = pageMagnification(win);
+  const typing = mayBeTyping(win);
+  const size = { width: win.innerWidth, height: win.innerHeight, magnification, typing };
+  if (!isMagnified(magnification)) return size;
+  const root = win.document?.documentElement;
+  const rootWidth = root?.clientWidth || 0;
+  const rootHeight = root?.clientHeight || 0;
+  return { width: Math.max(size.width, rootWidth), height: Math.max(size.height, rootHeight), magnification, typing };
+}
+
+/** The visible screen right now, zoom removed. */
+export function screenViewport(win: ViewportWindow = window): ScreenViewport {
+  return screenViewportFrom(win.visualViewport, layoutViewportSize(win));
+}
+
+export type ScreenViewportSizer = VisualViewportSizer;
+
+/**
+ * `createVisualViewportSizer` for a consumer that lays itself out on the
+ * screen: it reports the zoom-free rectangle, and while the page is zoomed it
+ * reports only when that rectangle changes, so panning a magnified page does
+ * not re-run the consumer's layout on every frame.
+ */
+export function createScreenViewportSizer(options: {
+  viewport: VisualViewportLike | null;
+  layout: () => LayoutSize;
+  onMetrics(metrics: ScreenViewport | null): void;
+}): ScreenViewportSizer {
+  let last: ScreenViewport | null = null;
+  return createVisualViewportSizer({
+    viewport: options.viewport,
+    onMetrics(metrics) {
+      if (metrics === null) { last = null; options.onMetrics(null); return; }
+      const next = screenViewportFrom(metrics, options.layout());
+      const same = last !== null && last.zoomed && next.zoomed && last.width === next.width && last.height === next.height
+        && last.layoutWidth === next.layoutWidth && last.layoutHeight === next.layoutHeight;
+      last = next;
+      if (!same) options.onMetrics(next);
+    },
+  });
+}

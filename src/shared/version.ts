@@ -203,3 +203,20 @@ export function formatBuildIdentifier(build: BuildInfo): string {
 
   return `${build.branch}@${build.commitShort}`;
 }
+
+// When the build was made, in the viewer's time zone: "15 Dec 2026, 17:02".
+// Two hubs can run one version and commit from different working trees, and
+// the identifier alone cannot tell them apart. Empty for a time that does
+// not parse.
+export function formatBuildTime(buildTime: string, locale?: string): string {
+  const built = new Date(buildTime);
+  if (Number.isNaN(built.getTime())) return "";
+  return built.toLocaleString(locale, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}

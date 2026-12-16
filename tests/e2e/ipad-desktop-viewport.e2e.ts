@@ -131,7 +131,9 @@ for (const engine of ["chromium", "webkit"] as const) {
       await page.locator("#rail-ui-mode-toggle").click();
       await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
       expect(await page.locator("html").evaluate(element => element.style.getPropertyValue("--desktop-visual-height"))).toBe("");
-      await expect(page.locator(".app-shell")).toHaveCSS("padding-top", "0px");
+      // Desktop geometry is gone. What is left is touch mode's own padding:
+      // Preview clears the device's status area, 24 px here.
+      await expect(page.locator(".app-shell")).toHaveCSS("padding-top", "24px");
       await page.locator("#touch-tab-chat").click();
       await expect(page.locator("#chat-input")).toHaveValue("Keep this iPad draft");
       await viewport(page, { height: 650, offsetTop: 30 });
@@ -180,6 +182,44 @@ for (const engine of ["chromium", "webkit"] as const) {
       await assertTerminal();
       await viewport(page, { ...LANDSCAPE, offsetTop: 0 });
       await page.locator("#terminal-close").click();
+    } finally { await browser.close(); }
+  });
+
+  test(`${engine} a keyboard that opens and closes while the page is zoomed still resizes the iPad workspace`, async ({ launchBrowser, request, baseURL }) => {
+    const browser = await launchBrowser(engine);
+    const page = await browser.newPage({ baseURL, viewport: LANDSCAPE, hasTouch: true, isMobile: true });
+    try {
+      await boot(page, request);
+      const shell = page.locator(".app-shell");
+      const boxOf = async (selector: string) => (await geometry(page))[selector as "shell" | "composer" | "send" | "chat"];
+      // The reference: a 390px keyboard at normal zoom.
+      await page.locator("#chat-input").focus();
+      await viewport(page, { height: LANDSCAPE.height - 390 });
+      await expect(shell).toHaveCSS("height", `${LANDSCAPE.height - 390}px`);
+      await expect(page.locator("html")).toHaveAttribute("data-desktop-occluded", "");
+      const reference = { shell: await boxOf("shell"), composer: await boxOf("composer"), send: await boxOf("send") };
+      await viewport(page, { height: LANDSCAPE.height });
+      await expect(shell).toHaveCSS("height", `${LANDSCAPE.height}px`);
+      const rest = { shell: await boxOf("shell"), composer: await boxOf("composer"), send: await boxOf("send") };
+
+      // Zoomed to 2x with no keyboard, panned: the workspace it had.
+      await viewport(page, { height: LANDSCAPE.height / 2, width: LANDSCAPE.width / 2, offsetTop: 120, offsetLeft: 60, scale: 2 });
+      await expect(shell).toHaveCSS("height", `${LANDSCAPE.height}px`);
+      await expect(page.locator("html")).not.toHaveAttribute("data-desktop-occluded", "");
+      expect({ shell: await boxOf("shell"), composer: await boxOf("composer"), send: await boxOf("send") }).toEqual(rest);
+
+      // The keyboard opens under the zoomed page: the workspace ends above it.
+      await viewport(page, { height: (LANDSCAPE.height - 390) / 2, width: LANDSCAPE.width / 2, offsetTop: 200, offsetLeft: 0, scale: 2 });
+      await expect(shell).toHaveCSS("height", `${LANDSCAPE.height - 390}px`);
+      await expect(page.locator("html")).toHaveAttribute("data-desktop-occluded", "");
+      expect({ shell: await boxOf("shell"), composer: await boxOf("composer"), send: await boxOf("send") }).toEqual(reference);
+
+      // It closes and the zoom stays: the full workspace returns.
+      await viewport(page, { height: LANDSCAPE.height / 2, width: LANDSCAPE.width / 2, offsetTop: 200, offsetLeft: 0, scale: 2 });
+      await expect(shell).toHaveCSS("height", `${LANDSCAPE.height}px`);
+      await expect(page.locator("html")).not.toHaveAttribute("data-desktop-occluded", "");
+      expect({ shell: await boxOf("shell"), composer: await boxOf("composer"), send: await boxOf("send") }).toEqual(rest);
+      await expect(page.locator("#chat-input")).toHaveValue("Keep this iPad draft");
     } finally { await browser.close(); }
   });
 

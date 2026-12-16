@@ -48,10 +48,10 @@ export const hubReturnBar = `<div class="hub-return-slot" data-hub-return hidden
 // scroll-padding keeps anchor targets clear of it. Below the started-session
 // overlay (z-index 10) and the dialogs.
 export const hubReturnStyle = `
-  :root { --hub-return-height: 2.75rem; scroll-padding-top: calc(var(--titlebar-inset, 0px) + var(--hub-return-height) + 0.5rem); }
+  :root { --hub-return-height: 2.75rem; scroll-padding-top: calc(var(--titlebar-inset, 0px) + var(--usable-top, 0px) + var(--hub-return-height) + 0.5rem); }
   .hub-return-slot {
     position: sticky;
-    top: var(--titlebar-inset, 0px);
+    top: calc(var(--titlebar-inset, 0px) + var(--usable-top, 0px));
     z-index: 5;
     display: flex;
     justify-content: center;

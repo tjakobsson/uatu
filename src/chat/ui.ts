@@ -1,6 +1,7 @@
 import { boundedSet } from "../shared/bounded-map";
 import { Composer, steersWhileBusy, type PendingQueueAction } from "./composer";
 import { escapeHtml } from "../shared/html";
+import { screenViewport } from "../shared/visual-viewport";
 import { createLoadingSignal } from "../preview/loading-signal";
 import { appState } from "../shell/state";
 import { presentationLocalStorage } from "../shell/presentation-storage";
@@ -5080,11 +5081,12 @@ export function initChat(api = new ChatApiClient()): void {
     { renderer, rerender: () => scheduleRender(false), beforeFileNavigation: () => minimiseAside("file") }, parentScroll);
   const syncAsideViewport = () => {
     if (!asideDialog?.open) return;
-    const viewport = window.visualViewport;
-    asideDialog.style.setProperty("--chat-aside-top", `${(viewport?.offsetTop ?? 0) + 12}px`);
-    asideDialog.style.setProperty("--chat-aside-height", `${Math.max(0, (viewport?.height ?? window.innerHeight) - 24)}px`);
-    asideDialog.style.setProperty("--chat-aside-window-height", `${Math.max(0, (viewport?.height ?? window.innerHeight) - 72)}px`);
-    asideDialog.style.setProperty("--chat-aside-bottom", `${(viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight) - 12}px`);
+    // The screen with any page zoom taken out, as the Chat surface reads it.
+    const screen = screenViewport();
+    asideDialog.style.setProperty("--chat-aside-top", `${screen.top + 12}px`);
+    asideDialog.style.setProperty("--chat-aside-height", `${Math.max(0, screen.height - 24)}px`);
+    asideDialog.style.setProperty("--chat-aside-window-height", `${Math.max(0, screen.height - 72)}px`);
+    asideDialog.style.setProperty("--chat-aside-bottom", `${screen.top + screen.height - 12}px`);
   };
   window.visualViewport?.addEventListener("resize", syncAsideViewport);
   window.visualViewport?.addEventListener("scroll", syncAsideViewport);
@@ -5310,7 +5312,7 @@ export function initChat(api = new ChatApiClient()): void {
     if (workDock && document.documentElement.dataset.uiMode === "touch" && !workDock.hasAttribute("data-work-content-expanded")) {
       // Text enlargement can make fixed chrome taller than its percentage
       // budget. Secondary work yields before the primary composer does.
-      const visualHeight = window.visualViewport?.height ?? window.innerHeight;
+      const visualHeight = screenViewport().height;
       const readingBudget = visualHeight * (surface.clientWidth >= 768 && !document.documentElement.hasAttribute("data-chat-wide-short") ? 0.35 : 0.4);
       // clientHeight includes safe-area padding. Count all in-flow chrome, not
       // just header/composer, so removing a sheet cannot spend the reading floor.

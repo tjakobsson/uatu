@@ -1,7 +1,19 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  createScreenViewportSizer,
   createVisualViewportSizer,
+  isMagnified,
+  isPageZoomed,
+  isUsableReading,
+  KEYBOARD_LEAVES_MS,
+  layoutViewportSize,
+  mayBeTyping,
+  pageMagnification,
+  screenViewport,
+  screenViewportFrom,
+  takesText,
+  type ScreenViewport,
   type VisualViewportLike,
   type VisualViewportMetrics,
 } from "./visual-viewport";
@@ -118,5 +130,340 @@ describe("createVisualViewportSizer", () => {
     sizer.detach();
     expect(seen).toEqual([]);
     expect(sizer.isAttached()).toBe(false);
+  });
+});
+
+describe("the screen with page zoom taken out", () => {
+  const layout = { width: 466, height: 678 };
+
+  test("at normal zoom it is the viewport's own numbers, pan included", () => {
+    expect(screenViewportFrom({ height: 348, offsetTop: 40, width: 466, offsetLeft: 0, scale: 1 }, layout))
+      .toEqual({ top: 40, left: 0, width: 466, height: 348, layoutWidth: 466, layoutHeight: 678, occludedBottom: 290, zoomed: false });
+    // No scale and no width (an older or stubbed viewport) is normal zoom.
+    expect(screenViewportFrom({ height: 678, offsetTop: 0 }, layout))
+      .toEqual({ top: 0, left: 0, width: 466, height: 678, layoutWidth: 466, layoutHeight: 678, occludedBottom: 0, zoomed: false });
+    expect(screenViewportFrom(null, layout).height).toBe(678);
+  });
+
+  test("a reading that cannot be a screen is no reading", () => {
+    // What WebKit reported in the iPhone Duo simulator after an unfold and
+    // after a fold, with nothing focused and the page at rest.
+    const whole = { top: 0, left: 0, width: 951, height: 669, layoutWidth: 951, layoutHeight: 669, occludedBottom: 0, zoomed: false };
+    const unfolded = { width: 951, height: 669 };
+    expect(screenViewportFrom({ height: 0, offsetTop: 0, width: 951, offsetLeft: 0, scale: 1 }, unfolded)).toEqual(whole);
+    expect(screenViewportFrom({ height: -33554432, offsetTop: 0, width: 951, offsetLeft: 0, scale: 1 }, unfolded)).toEqual(whole);
+    expect(screenViewportFrom({ height: Number.NaN, offsetTop: 0 }, unfolded)).toEqual(whole);
+    expect(screenViewportFrom({ height: 669, offsetTop: 0, width: 0, offsetLeft: 0, scale: 1 }, unfolded)).toEqual(whole);
+    // With the measured magnification as well: the layout stands in unzoomed.
+    expect(screenViewportFrom({ height: 0, offsetTop: 0, width: 951, offsetLeft: 0, scale: 1 }, { ...unfolded, magnification: 1 })).toEqual(whole);
+    expect(isUsableReading({ height: 0, offsetTop: 0 })).toBe(false);
+    expect(isUsableReading({ height: 1, offsetTop: 0 })).toBe(true);
+    expect(isUsableReading(null)).toBe(false);
+    // A short viewport is a keyboard, not a fault.
+    expect(screenViewportFrom({ height: 280, offsetTop: 0, width: 951, offsetLeft: 0, scale: 1 }, unfolded).occludedBottom).toBe(389);
+  });
+
+  test("where no keyboard can be up the layout viewport is the screen", () => {
+    // The simulator after a fold with the Chat keyboard up: no keyboard on
+    // screen, and the viewport still 321 px tall and 27 px down.
+    const stale = { height: 321, offsetTop: 27, width: 466, offsetLeft: 0, scale: 1 };
+    const folded = { width: 466, height: 678 };
+    expect(screenViewportFrom(stale, { ...folded, typing: false }))
+      .toEqual({ top: 0, left: 0, width: 466, height: 678, layoutWidth: 466, layoutHeight: 678, occludedBottom: 0, zoomed: false });
+    // The phone in a rotation: 892 by 892 inside a layout viewport of 892 by 1159.
+    expect(screenViewportFrom({ height: 892, offsetTop: 0, width: 892, offsetLeft: 0, scale: 1 }, { width: 892, height: 1159, typing: false }).occludedBottom).toBe(0);
+    // A field has focus: the same reading is a keyboard.
+    expect(screenViewportFrom(stale, { ...folded, typing: true })).toMatchObject({ top: 27, height: 321, occludedBottom: 330 });
+    // A caller that cannot say reads as before.
+    expect(screenViewportFrom(stale, folded)).toMatchObject({ top: 27, height: 321, occludedBottom: 330 });
+    // Width and the horizontal offset are not the keyboard's and stay as reported.
+    expect(screenViewportFrom({ height: 321, offsetTop: 27, width: 450, offsetLeft: 8, scale: 1 }, { ...folded, typing: false }))
+      .toMatchObject({ left: 8, width: 450, top: 0, height: 678 });
+    // Magnified with nothing focused: still the whole layout height, and still zoomed.
+    expect(screenViewportFrom({ height: 160, offsetTop: 40, width: 233, offsetLeft: 0, scale: 2 }, { ...folded, magnification: 2, typing: false }))
+      .toMatchObject({ top: 0, height: 678, occludedBottom: 0, zoomed: true });
+  });
+
+  test("what takes text", () => {
+    const element = (tagName: string, more: Record<string, unknown> = {}) => ({ tagName, ...more });
+    expect(takesText(element("TEXTAREA"))).toBe(true);
+    expect(takesText(element("SELECT"))).toBe(true);
+    expect(takesText(element("INPUT", { type: "text" }))).toBe(true);
+    expect(takesText(element("INPUT", { type: "search" }))).toBe(true);
+    expect(takesText(element("INPUT"))).toBe(true);
+    expect(takesText(element("DIV", { isContentEditable: true }))).toBe(true);
+    // The page cannot see what has focus inside a frame.
+    expect(takesText(element("IFRAME"))).toBe(true);
+    for (const type of ["button", "checkbox", "radio", "range", "color", "file", "submit"]) expect(takesText(element("INPUT", { type }))).toBe(false);
+    expect(takesText(element("BUTTON"))).toBe(false);
+    expect(takesText(element("BODY"))).toBe(false);
+    expect(takesText(element("DIV", { isContentEditable: false }))).toBe(false);
+    expect(takesText(null)).toBe(false);
+    // Focus inside a shadow tree shows as its host.
+    expect(takesText(element("X-FIELD", { shadowRoot: { activeElement: element("INPUT", { type: "text" }) } }))).toBe(true);
+    expect(takesText(element("X-FIELD", { shadowRoot: { activeElement: element("BUTTON") } }))).toBe(false);
+  });
+
+  test("a keyboard is doubted once the display changes shape, until a field takes focus", () => {
+    type Listener = (event: { target: unknown }) => void;
+    const listeners: Record<string, Listener> = {};
+    const body = { tagName: "BODY" };
+    const field = { tagName: "TEXTAREA" };
+    const doc = {
+      documentElement: { clientWidth: 951, clientHeight: 669 },
+      activeElement: body as unknown,
+      addEventListener: (type: string, listener: Listener) => { listeners[type] = listener; },
+    };
+    // A keyboard-sized reading with a button focused, as a tap on Send leaves it on some platforms.
+    const viewport = Object.assign(new EventTarget(), { height: 333, offsetTop: 0, width: 951, offsetLeft: 0, scale: 1 });
+    const win = { innerWidth: 951, innerHeight: 669, visualViewport: viewport, document: doc };
+    // Nothing has happened to doubt it.
+    expect(mayBeTyping(win)).toBeUndefined();
+    expect(screenViewport(win)).toMatchObject({ height: 333, occludedBottom: 336 });
+    // The fold: the simulator's reading afterwards, with nothing focused.
+    Object.assign(win, { innerWidth: 466, innerHeight: 678 });
+    Object.assign(viewport, { height: 321, offsetTop: 27, width: 466 });
+    doc.documentElement.clientWidth = 466;
+    expect(mayBeTyping(win)).toBe(false);
+    expect(layoutViewportSize(win).typing).toBe(false);
+    expect(screenViewport(win)).toMatchObject({ top: 0, height: 678, occludedBottom: 0 });
+    // A field has focus without having taken it since: the reading is a keyboard, and still doubted after.
+    doc.activeElement = field;
+    expect(mayBeTyping(win)).toBe(true);
+    expect(screenViewport(win)).toMatchObject({ top: 27, height: 321, occludedBottom: 330 });
+    // Just after it loses focus the keyboard is still leaving.
+    doc.activeElement = body;
+    expect(mayBeTyping(win)).toBe(true);
+    // The viewport reports with no field having taken focus on this shape: still doubted.
+    viewport.dispatchEvent(new Event("resize"));
+    expect(mayBeTyping(win)).toBe(true);
+    // A button takes focus, then a field by script, which brings no keyboard and no report: still doubted.
+    listeners.focusin!({ target: { tagName: "BUTTON" } });
+    listeners.focusin!({ target: field });
+    doc.activeElement = field;
+    expect(mayBeTyping(win)).toBe(true);
+    // Its keyboard reports: the doubt is over, also once focus moves to a button.
+    viewport.dispatchEvent(new Event("resize"));
+    doc.activeElement = body;
+    expect(mayBeTyping(win)).toBeUndefined();
+    expect(screenViewport(win)).toMatchObject({ top: 27, height: 321 });
+    // Not a change of shape: WebKit's inner width follows a pinch, and
+    // Chromium's on a phone grows with overflowing content. The root's stays.
+    win.innerWidth = 233;
+    expect(mayBeTyping(win)).toBeUndefined();
+    win.innerWidth = 520;
+    expect(mayBeTyping(win)).toBeUndefined();
+    // A stand-in window with no active element cannot say.
+    const bare = { innerWidth: 466, innerHeight: 678, visualViewport: win.visualViewport, document: { documentElement: doc.documentElement } };
+    expect(mayBeTyping(bare)).toBeUndefined();
+    expect(screenViewport(bare)).toMatchObject({ top: 27, height: 321, occludedBottom: 330 });
+  });
+
+  test("when the keyboard's time to leave is up, the surfaces are told to measure again", async () => {
+    type Listener = (event: { target: unknown }) => void;
+    const listeners: Record<string, Listener> = {};
+    const body = { tagName: "BODY" };
+    const field = { tagName: "INPUT", type: "text" };
+    const viewport = Object.assign(new EventTarget(), { height: 333, offsetTop: 0, width: 951, offsetLeft: 0, scale: 1 });
+    let resizes = 0;
+    let told = () => {};
+    viewport.addEventListener("resize", () => { resizes += 1; told(); });
+    const doc = {
+      documentElement: { clientWidth: 951, clientHeight: 669 },
+      activeElement: field as unknown,
+      addEventListener: (type: string, listener: Listener) => { listeners[type] = listener; },
+    };
+    const win = { innerWidth: 951, innerHeight: 669, visualViewport: viewport, document: doc };
+    expect(mayBeTyping(win)).toBe(true);
+    // The fold with the keyboard up: the field keeps focus and the reading is left behind.
+    Object.assign(win, { innerWidth: 466, innerHeight: 678 });
+    doc.documentElement.clientWidth = 466;
+    Object.assign(viewport, { height: 321, offsetTop: 27, width: 466 });
+    expect(screenViewport(win).height).toBe(321);
+    // Focus leaves a button: nothing to wait for.
+    listeners.focusout!({ target: { tagName: "BUTTON" } });
+    // Focus leaves the field and the viewport never recovers.
+    doc.activeElement = body;
+    listeners.focusout!({ target: field });
+    expect(screenViewport(win).height).toBe(321);
+    await new Promise<void>(resolve => { told = resolve; });
+    expect(resizes).toBe(1);
+    expect(screenViewport(win)).toMatchObject({ top: 0, height: 678, occludedBottom: 0 });
+    // That report is the reader's own. A field focused before it does not make it a keyboard's.
+    listeners.focusin!({ target: field });
+    doc.activeElement = body;
+    listeners.focusout!({ target: field });
+    await new Promise<void>(resolve => { told = resolve; });
+    expect(resizes).toBe(2);
+    expect(mayBeTyping(win)).toBe(false);
+    // A viewport that did recover needs no second measurement.
+    doc.activeElement = field;
+    expect(mayBeTyping(win)).toBe(true);
+    doc.activeElement = body;
+    listeners.focusout!({ target: field });
+    viewport.height = 678;
+    viewport.offsetTop = 0;
+    // Nothing to wait on when nothing is sent: a later timer on the same
+    // loop runs after the one that would have sent it.
+    await new Promise(resolve => setTimeout(resolve, KEYBOARD_LEAVES_MS + 80));
+    expect(resizes).toBe(2);
+  });
+
+  test("magnification within a hundredth of 1 is rounding, not zoom", () => {
+    expect(isMagnified(1.005)).toBe(false);
+    expect(isMagnified(0.995)).toBe(false);
+    expect(isMagnified(undefined)).toBe(false);
+    expect(isMagnified(1.14)).toBe(true);
+    expect(isMagnified(0.9)).toBe(true);
+  });
+
+  test("a measured magnification wins over the reported scale", () => {
+    // A caller that read the window passes what it measured there.
+    const screen = screenViewportFrom({ height: 435, offsetTop: 17, width: 669, offsetLeft: 0, scale: 1 }, { width: 892, height: 1159, magnification: 892 / 669 });
+    expect(screen).toMatchObject({ top: 0, height: 580, occludedBottom: 579, zoomed: true });
+    // With nothing measured, the reported scale is all there is.
+    expect(screenViewportFrom({ height: 339, offsetTop: 0, scale: 2 }, layout)).toMatchObject({ height: 678, zoomed: true });
+    expect(screenViewportFrom({ height: 339, offsetTop: 0, scale: 2 }, { ...layout, magnification: 1 })).toMatchObject({ height: 339, zoomed: false });
+  });
+
+  test("zoom alone is not a keyboard", () => {
+    // 1.5x with nothing open: 452 of the magnified pixels are the whole screen.
+    const screen = screenViewportFrom({ height: 452, offsetTop: 100, width: 310.67, offsetLeft: 70, scale: 1.5 }, layout);
+    expect(screen).toEqual({ top: 0, left: 0, width: 466, height: 678, layoutWidth: 466, layoutHeight: 678, occludedBottom: 0, zoomed: true });
+  });
+
+  test("a keyboard under a zoomed page has the height it has unzoomed", () => {
+    // A 330px keyboard on the folded Duo at 1.14x, as iOS leaves it after a focus zoom.
+    const screen = screenViewportFrom({ height: (678 - 330) / 1.14, offsetTop: 40, width: 466 / 1.14, offsetLeft: 12, scale: 1.14 }, layout);
+    expect(screen.height).toBe(348);
+    expect(screen.occludedBottom).toBe(330);
+    expect(screen.top).toBe(0);
+    expect(screen.width).toBe(466);
+  });
+
+  test("a pan while zoomed changes nothing", () => {
+    const at = (offsetTop: number, offsetLeft: number) => screenViewportFrom({ height: 339, offsetTop, width: 233, offsetLeft, scale: 2 }, layout);
+    expect(at(0, 0)).toEqual(at(339, 233));
+  });
+
+  test("the zoomed rectangle never exceeds the layout viewport", () => {
+    // Zoomed out below 1, or a product that rounds a pixel over.
+    const screen = screenViewportFrom({ height: 760, offsetTop: 0, width: 520, offsetLeft: 0, scale: 0.9 }, layout);
+    expect(screen.height).toBe(678);
+    expect(screen.width).toBe(466);
+  });
+
+  test("zoomed, the layout size falls back on the root's box where the window reports the magnified one", () => {
+    const root = { clientWidth: 466, clientHeight: 678 };
+    // Unzoomed: the window's numbers, whatever the root says.
+    expect(layoutViewportSize({ innerWidth: 466, innerHeight: 700, visualViewport: { height: 700, offsetTop: 0, scale: 1 }, document: { documentElement: root } }))
+      .toEqual({ width: 466, height: 700, magnification: 1 });
+    // Zoomed, a window that reports the magnified size.
+    expect(layoutViewportSize({ innerWidth: 233, innerHeight: 339, visualViewport: { height: 339, offsetTop: 0, scale: 2 }, document: { documentElement: root } }))
+      .toEqual({ width: 466, height: 678, magnification: 2 });
+    // Zoomed, a window that reports the layout viewport already.
+    expect(layoutViewportSize({ innerWidth: 466, innerHeight: 700, visualViewport: { height: 350, offsetTop: 0, scale: 2 }, document: { documentElement: root } }))
+      .toEqual({ width: 466, height: 700, magnification: 2 });
+  });
+
+  test("reading the window gives the same answer either way the window reports", () => {
+    const root = { clientWidth: 466, clientHeight: 678 };
+    const viewport = { height: 174, offsetTop: 90, width: 233, offsetLeft: 0, scale: 2 };
+    const magnified = screenViewport({ innerWidth: 233, innerHeight: 174, visualViewport: viewport, document: { documentElement: root } });
+    const layoutSized = screenViewport({ innerWidth: 466, innerHeight: 678, visualViewport: viewport, document: { documentElement: root } });
+    expect(magnified).toEqual(layoutSized);
+    expect(magnified.occludedBottom).toBe(330);
+  });
+});
+
+// What an iPhone Duo reported on the probe page, installed and in Safari. Its
+// pages rest at scale 0.75 with a layout viewport a third larger than the
+// screen, so the reported scale says nothing about zoom on its own.
+describe("a page that rests below scale 1", () => {
+  const root = { clientWidth: 892, clientHeight: 1159 };
+  const read = (inner: [number, number], viewport: { width: number; height: number; offsetTop: number; scale: number }, box = root) =>
+    ({ innerWidth: inner[0], innerHeight: inner[1], visualViewport: { ...viewport, offsetLeft: 0 }, document: { documentElement: box } });
+
+  test("at rest it is not zoomed, whatever scale it reports", () => {
+    const win = read([892, 1159], { width: 892, height: 1159, offsetTop: 0, scale: 0.75 });
+    expect(pageMagnification(win)).toBe(1);
+    expect(isPageZoomed(win)).toBe(false);
+    expect(screenViewport(win)).toEqual({ top: 0, left: 0, width: 892, height: 1159, layoutWidth: 892, layoutHeight: 1159, occludedBottom: 0, zoomed: false });
+  });
+
+  test("a keyboard at rest is read from the viewport's own numbers", () => {
+    const safari = { clientWidth: 892, clientHeight: 1092 };
+    const screen = screenViewport(read([892, 1092], { width: 892, height: 513, offsetTop: 0, scale: 0.75 }, safari));
+    expect(screen).toMatchObject({ height: 513, occludedBottom: 579, zoomed: false });
+  });
+
+  test("the zoom iOS makes on focus, up to scale 1, is a zoom and the keyboard keeps its height", () => {
+    // Focusing a 16px field: scale 1, the window shrunk to what is visible.
+    const win = read([669, 869], { width: 669, height: 435, offsetTop: 17, scale: 1 });
+    expect(pageMagnification(win)).toBeCloseTo(4 / 3, 3);
+    expect(isPageZoomed(win)).toBe(true);
+    expect(layoutViewportSize(win)).toMatchObject({ width: 892, height: 1159 });
+    expect(screenViewport(win)).toMatchObject({ top: 0, left: 0, width: 892, height: 580, layoutHeight: 1159, occludedBottom: 579, zoomed: true });
+  });
+
+  test("pulled out past the resting scale for a moment, it is not a zoom", () => {
+    // Mid-pinch rubber band: the window overshoots the layout viewport.
+    const win = read([925, 1233], { width: 925, height: 617, offsetTop: -47, scale: 0.75 });
+    expect(isPageZoomed(win)).toBe(false);
+  });
+
+  test("a phone page whose content overflows rests with the whole content width visible", () => {
+    // Chromium on a phone: a 390px layout viewport, 404px of content, all of it shown.
+    const narrow = { clientWidth: 390, clientHeight: 844 };
+    const win = read([404, 873], { width: 404, height: 873, offsetTop: 0, scale: 0.965 }, narrow);
+    expect(pageMagnification(win)).toBe(1);
+    expect(screenViewport(win)).toMatchObject({ height: 873, layoutHeight: 873, occludedBottom: 0, zoomed: false });
+    // Pinched to twice that, the window keeps its size and the rectangle halves.
+    const pinched = read([404, 873], { width: 202, height: 436.5, offsetTop: 200, scale: 1.93 }, narrow);
+    expect(screenViewport(pinched)).toMatchObject({ top: 0, height: 873, occludedBottom: 0, zoomed: true });
+  });
+});
+
+describe("createScreenViewportSizer", () => {
+  const layout = { width: 466, height: 678 };
+
+  test("unzoomed it reports every change, pans included", () => {
+    const viewport = stubViewport(678, 0, { width: 466, offsetLeft: 0, scale: 1 });
+    const seen: Array<ScreenViewport | null> = [];
+    const sizer = createScreenViewportSizer({ viewport, layout: () => layout, onMetrics: m => seen.push(m) });
+    sizer.attach();
+    viewport.setHeight(348);
+    viewport.pan(60);
+    expect(seen.map(m => m && [m.top, m.height, m.occludedBottom])).toEqual([[0, 678, 0], [0, 348, 330], [60, 348, 270]]);
+    sizer.detach();
+    expect(seen.at(-1)).toBeNull();
+  });
+
+  test("zoomed it reports the keyboard and stays quiet on pans", () => {
+    const viewport = stubViewport(339, 0, { width: 233, offsetLeft: 0, scale: 2 });
+    const seen: Array<ScreenViewport | null> = [];
+    const sizer = createScreenViewportSizer({ viewport, layout: () => layout, onMetrics: m => seen.push(m) });
+    sizer.attach();
+    viewport.pan(100);
+    viewport.pan(200);
+    expect(seen.length).toBe(1);
+    expect(seen[0]).toMatchObject({ top: 0, height: 678, zoomed: true });
+    viewport.setHeight(174);
+    expect(seen.length).toBe(2);
+    expect(seen[1]).toMatchObject({ height: 348, occludedBottom: 330 });
+    viewport.pan(40);
+    expect(seen.length).toBe(2);
+    viewport.setHeight(339);
+    expect(seen[2]).toMatchObject({ height: 678, occludedBottom: 0 });
+  });
+
+  test("a re-attach reports again even when nothing moved", () => {
+    const viewport = stubViewport(339, 0, { width: 233, offsetLeft: 0, scale: 2 });
+    const seen: Array<ScreenViewport | null> = [];
+    const sizer = createScreenViewportSizer({ viewport, layout: () => layout, onMetrics: m => seen.push(m) });
+    sizer.attach();
+    sizer.detach();
+    sizer.attach();
+    expect(seen.map(m => m?.height ?? null)).toEqual([678, null, 678]);
   });
 });

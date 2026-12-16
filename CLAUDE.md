@@ -106,7 +106,17 @@ src/
 │                   touch/desktop mode on <html>; narrow-layout-offer offers touch
 │                   layout to a desktop window narrowed over a preview), desktop-viewport (desktop
 │                   visible rectangle and device safe areas), tab-bar (touch mode's
-│                   bottom Files/Preview/Chat/Terminal tabs), switcher (the
+│                   Files/Preview/Chat/Terminal tabs: a bar along the bottom,
+│                   or a rail inside a wide side inset), screen-edges (the
+│                   pure rule for what the screen's edges ask of touch mode:
+│                   where the tab bar goes, the top allowance under a bare
+│                   rounded corner, the status cluster's corner; screen-edges-stamp
+│                   writes it to <html>), split (touch
+│                   mode's split view: Preview beside the active tab on a
+│                   roomy viewport, with its control, divider and
+│                   reading-position carry; split-layout holds its pure
+│                   rules), scroll-clamp (puts back a window the platform
+│                   left scrolled past its document), switcher (the
 │                   workspace switcher: the tab bar's fifth button, the
 │                   desktop chip, one dialog saying where you work;
 │                   switcher-model holds its own pure rules) + hub-nav (the
@@ -265,7 +275,15 @@ src/
                     srcset (a srcset's candidates by the HTML parsing rules,
                     shared by the preview's pick and render/'s sanitizer),
                     link-click (whether a link click carries a modifier,
-                    shared by inline zoom and the preview's anchors)
+                    shared by inline zoom and the preview's anchors),
+                    zoom-free-text (the text size that keeps a touch text
+                    control from zooming on focus, and the page's resting
+                    scale on the root, which the device insets are divided
+                    by; inset-discipline.test.ts keeps `env()` insets to the
+                    two `--device-safe-*` definitions),
+                    corner-allowance (the top allowance under a rounded
+                    corner no inset covers, self-contained so the Hub's
+                    pages embed its source)
 ```
 
 Outside `src/`: `desktop/macos/` is **UatuCode Desktop**, the SwiftUI macOS

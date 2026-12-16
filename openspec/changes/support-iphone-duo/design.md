@@ -1,0 +1,524 @@
+## Context
+
+See proposal.md for the motivation. This section holds the facts the design rests on.
+
+### What the device reports
+
+Safari, from the Xcode 27.1 simulator and the WebKit post:
+
+| Display | Viewport, CSS px | Insets |
+| --- | --- | --- |
+| Outer, portrait | 382 by 580, screen 466 by 678 at 3x | all 0, measured |
+| Outer, landscape | 594 by 368 | not measured |
+| Inner, portrait | 669 by 867 small, 902 large | not measured |
+| Inner, landscape | 951 by 585 small, 620 large | not measured |
+| Inner, two windows | 385 by 571 each | not measured |
+
+Installed app, read off four screenshots from a real device. Every number here comes from pixel positions in a screenshot, not from the page.
+
+| Display | Viewport | Where iOS draws status | Insets implied by the layout |
+| --- | --- | --- | --- |
+| Outer, portrait | 466 by 678 | a column on the right edge, about 84 px wide, cluster in its top 233 px | right 84, bottom 34 |
+| Inner, portrait | 669 by 951 | a row at the top right, about 180 px wide, ending 68 px down | top about 73, bottom about 33, sides 0 |
+| Inner, landscape | 951 by 669 | a column on the right edge, cluster in its top 190 px | right 84, bottom 33, top 73 to 83 |
+
+Measured on the real device with the probe page, 15 December, iOS 27.3. These come from the page, not from pictures.
+
+| Where | Layout viewport, CSS px | Screen, points | Insets the page reads |
+| --- | --- | --- | --- |
+| Installed, folded, portrait | 621 by 794 | 466 by 678 | bottom 34, others 0 |
+| Installed, folded, landscape | 904 by 512 | 678 by 466 | right 84, bottom 34 |
+| Installed, unfolded, portrait | 892 by 1159 | 669 by 951 | bottom 34, others 0 |
+| Installed, unfolded, landscape | 1268 by 892 | 951 by 669 | right 84, bottom 34 |
+| Safari, folded, portrait | 509 by 786 | 466 by 678 | bottom 34 |
+| Safari, unfolded, portrait | 892 by 1092 | 669 by 951 | bottom 34 |
+| Safari, unfolded, landscape | 1268 by 716 | 951 by 669 | bottom 34 |
+
+- Every page on this phone rests at scale 0.75. `visualViewport.scale` is 0.75 for a page nobody has zoomed, in Safari and installed, folded and unfolded, and the layout viewport is a third larger than the screen. The simulator reported 382 px for Safari's folded viewport. The phone reports 509, which is 382 divided by 0.75. The sizes in the two tables above are screen points. In CSS px they are a third larger on this phone.
+- In portrait the installed app's viewport stops short of the screen: 794 of 904 px folded and 1159 of 1268 unfolded. The page reads no top or side inset there. In landscape it covers the screen and reads 84 px on the right.
+- `navigator.devicePosture`, `window.viewport.segments` and the posture and segment media queries are all absent, installed and in Safari.
+- Not known: whether 0.75 is how this device shows every page or a setting on this one phone, such as Safari's page zoom. Not known either: whether the 84 px inset is in CSS px or in screen points. The status column is about 84 points wide in the screenshots, which is 112 CSS px at this scale.
+
+Six screenshots of the installed app on the same phone, 15 December, with the probe's numbers beside them:
+
+- The insets are in screen points, not in CSS px. The page reads 34 at the bottom, the value every iPhone reports in points, and 84 on the right. In the unfolded landscape screenshot the tab bar pads its right side by those 84 px and that padding is 63 points on the glass. The status cluster reaches about 70 points in from the edge. On a page that rests at 0.75 an inset of 84 points is 112 CSS px.
+- The empty band is the status bar iOS gives an installed app whose status bar style is the default. In that style the web view starts below the status bar. The app's pages name no style. In portrait the web view is 109 px shorter than the screen, which is 82 points, and reads no top inset. In landscape it covers the screen.
+- The band goes stale. The probe was launched in portrait with the band, kept it folded in landscape (904 by 512 on a 621 px tall screen) and folded in portrait (621 by 794 of 904), and lost it only unfolded in landscape. After a later rotation it had the band in landscape for two seconds, and a later folded portrait reading had no band and an 84 right inset. The screenshots show the band staying in landscape after a rotation from portrait. So the same display and orientation give two different viewports depending on how the app got there.
+- Preview pads for no inset at all in touch mode. In landscape with no band its header buttons are under the status cluster.
+- The switcher sheet pads for a side inset only on a screen 500 px tall or less. Folded in portrait it runs under the status column.
+
+Two things in the screenshot table need a direct measurement.
+
+- The top inset in landscape. The chat header starts about 83 px down although the status cluster is in the side column and nothing is drawn in that band. Either iOS reports a top inset there, or the app is carrying a stale one.
+- Whether iOS draws or reacts to anything in that empty top band, such as a window handle.
+
+### The keyboard
+
+Read off the same screenshots, with the keyboard open in Chat.
+
+| Display | Keyboard top | Composer bottom | Bar above the keyboard |
+| --- | --- | --- | --- |
+| Inner, portrait | 584 | 516 | floats between them, 528 to 574 |
+| Inner, landscape, split keyboard | 391 | 389 | floats over the composer, 333 to 381 |
+
+- iOS shows a floating bar with previous, next and done above the keyboard. In portrait the visible area ends above it. In landscape the visible area ends at the keyboard and the bar covers the bottom 58 px of the composer, including an attached image's chip.
+- In portrait the composer has a 40 px blank strip under its buttons. That is `0.45rem` plus the bottom inset, which one CSS rule adds only when a text control has focus and no keyboard was detected. The app detects a keyboard from the difference between layout height and visual height. An emulation that shrinks only the visual viewport does not show the strip. So on this display iOS most likely shrinks the layout viewport too, and the app never learns the keyboard is open. This is an inference from one screenshot.
+- In landscape the transcript is left with about 66 px. The empty top band takes 73, the header 50, the finished-work row 28 and the composer 150 of the 389 visible.
+
+The hinge direction is an inference from the screen sizes. The closed device is about half the inner screen cut across its long side, which puts the fold across the middle of the inner display in portrait and down the middle in landscape.
+
+The Device Posture and Viewport Segments APIs were absent in the simulator's Safari with default flags. The WebKit post calls them a developer preview and does not mention Home Screen web apps.
+
+### Zoom
+
+Reported from a real Duo, folded and unfolded: typing zooms the page into the text field, and afterwards parts of the app have the wrong size, sometimes badly. Checked against main at `b8315c6a`.
+
+What the code does while `visualViewport.scale` is not 1:
+
+- `ChatViewportController.apply()`, `desktopViewportGeometry()` and the media dock return early. They keep the last size they measured at normal zoom and ignore every viewport event, including the keyboard opening and closing.
+- The terminal panel, the chat configuration sheet and the workspace switcher have no such guard. They size themselves from the zoomed viewport, which is smaller by the zoom factor.
+
+So a zoomed page has two groups of surfaces working from different sizes. Reproduced in an emulated 466 by 678 viewport that reports a scale of 1.14. The pictures are `mockups/zoom-1` to `zoom-3`.
+
+On the Duo the scale is never 1, because the page rests at 0.75. There the first group never measures at all, from the first frame, and the second group follows every change. That is the mismatch the report describes, and it needs no zoom to happen.
+
+| Sequence | Result |
+| --- | --- |
+| Keyboard opens while zoomed | Chat stays at 678 px with no keyboard state. The composer is at 558 to 678, under the keyboard. |
+| Keyboard open, then zoomed, then keyboard closes | Chat stays 348 px tall, the lower half of the screen is blank, and the tab bar stays hidden because `data-chat-keyboard` is never cleared. No surface can be switched until the zoom ends. |
+| Zoomed, terminal active, no keyboard | The terminal is 595 px tall and the tab bar still starts at 622, so a 27 px gap opens. It grows with the zoom. |
+
+iOS does not zoom back out when a field loses focus, so one zoom lasts until the user pinches out. On the folded display that pinch is hard to do.
+
+Why the page zooms in the first place:
+
+- iOS zooms on focus when a text control's text is under 16 px. In touch mode the chat composer, the model search and its dropdowns, the files filter, the switcher search and the free-form answer field are at 16 px. The composer has been since #415.
+- Seven controls are under 16 px: the find bar at 13.6, project search at 13.12, the conversation rename field at 14.4, the outline filter at 12.48, the terminal login field at 13.6, the media type dropdown at 12.48 and the commit history dropdown at 11.52. In desktop mode on a tablet almost every control is under 16 px.
+- The Hub's pages set 14 px on the body and 0.78 to 0.85 rem on their fields, so login, Add workspace and Settings zoom too.
+- The terminal types into a hidden field that xterm.js places off screen. It inherits the terminal's text size. Whether iOS zooms for it is not known.
+- The viewport meta allows zoom: `width=device-width, initial-scale=1, viewport-fit=cover`. No touch-mode surface is wider than the viewport at 466 or 382 px, so iOS has no reason to shrink the page to fit.
+
+The report says the chat field itself zooms, at 16 px. The probe explains it. iOS zooms a focused field until its text is 16 points on the glass, and this phone's pages rest at 0.75, so a 16 px field is 12 points. Measured after focus, from a resting scale of 0.75:
+
+| Field | Scale after focus | Text on the glass |
+| --- | --- | --- |
+| 13 px | 1.23 | 16 points |
+| 16 px | 1.00 | 16 points |
+| 17 px | 0.94 | 16 points |
+| 13 px dropdown | 0.75 | no zoom, it opens a picker |
+
+The size that stays put is 16 divided by the resting scale: 21.34 px on this phone, and 16 px on a device that rests at 1.
+
+In Safari the zoom is not consistent. Folded, the first fields zoomed as in the table. After the phone had been unfolded, no field zoomed in that Safari tab, folded or unfolded, with or without `maximum-scale=1`. The installed app zoomed every time, folded and unfolded. So the Safari runs cannot tell `maximum-scale=1` apart from Safari's own behaviour, and the installed app never ran with `maximum-scale=1`: the Home Screen icon opens the manifest's start URL and drops the `?max=1` query. The probe now has a switch on the page that remembers the setting.
+
+#695 measured a 41 px blank band under the composer whenever a field has focus and no keyboard is detected, and could not reproduce #554 from it. The first row of the table above is one way to reach that state. The portrait screenshot from the Duo shows the same band.
+
+### How touch mode is built today
+
+- `data-ui-mode` and `data-active-tab` on `<html>` drive the layout. Each surface is a fixed box pinned to the whole viewport, shown when its tab is active.
+- The tab bar is a `<nav>` holding the four tabs and, outside the tablist, the workspace switcher button. On a screen 500 px tall or less it is a 40 px row of icons. Both came with #696.
+- Files is an accordion in touch mode, with one pane expanded and the others folded to slim headers. Also #696.
+- Each surface pads itself with raw `env(safe-area-inset-*)`. About 40 rules in `styles.css` do this, each on its own. The configuration sheet takes the chat surface's border box, padding included, so it spans the full width and runs under the status column.
+- `:root` already defines `--device-safe-top/right/bottom/left` from `env()`, and a hidden probe element resolves them to pixels. Only desktop mode uses them. `tests/e2e/ipad-desktop-viewport.e2e.ts` overrides them to emulate an iPad.
+- Preview scrolls the page in touch mode. Files, Chat and Terminal are fixed overlays with their own scrolling.
+- `ChatViewportController` sizes Chat from the visual viewport and `tabBarBottomInset()`. `chatViewportMetrics` reports a keyboard when layout height minus visual height exceeds 80 px, or the tab bar's height if that is more. Since #695 the same controller also publishes the composer input's height cap and its one-line fallback, measured against the visible band.
+
+## Goals / Non-Goals
+
+**Goals:**
+
+- One place decides where touch content may go, so a new sheet cannot repeat this bug.
+- The same code path on every device. An iPhone with no side inset and a narrow viewport renders as it does today, except where the keyboard rules below apply to it too.
+- Duo layouts that tests can reproduce without the device. The mockups in this change already reproduce the three reported states from a viewport size, four insets and a visual height.
+
+**Non-Goals:**
+
+- Desktop mode. It already pads all four edges from `--device-safe-*`.
+- Pairs without Preview, such as Chat beside Terminal.
+- A side rail for ordinary iPhones in landscape. Their 59 px insets hold the Dynamic Island on one side.
+- A redesign of the Hub's pages. They get the text size floor from decision 12, the insets from decision 15, and a visual check.
+- Turning page zoom off. A pinch stays available for people who need larger text. Decision 13 makes it harmless.
+- Anything that needs the posture or segment APIs to work.
+- Removing the bar above the keyboard. A web page cannot hide it.
+
+## Decisions
+
+### 1. Usable-area properties, and a test that forbids raw insets
+
+Touch rules stop reading `env(safe-area-inset-*)`. They read four properties, `--usable-top`, `--usable-right`, `--usable-bottom`, `--usable-left`, derived from the existing `--device-safe-*`. A discipline test in the style of `shared/app-url-discipline.test.ts` fails the build when `env(safe-area-inset-` appears anywhere but the `:root` definition.
+
+The alternative is to patch the rules we know are wrong. That fixes the screenshots and leaves the cause in place. Forty hand-written copies of the same padding is how the sheet ended up under the clock on two displays.
+
+A second gain is testability. Playwright cannot set `env()` values, and it can set custom properties.
+
+The properties also carry one correction. The device reports insets in screen points and the page lays out in CSS px. Where the page rests at scale 1 the two are equal. Where it rests lower, the properties divide each inset by the resting scale, which `shared/zoom-free-text.ts` already measures and now also writes to the root as `--rest-scale`. The division is made once, in the `:root` definition of `--device-safe-*`, so desktop mode gets it too. On the Duo the 84 point column becomes 112 px and the 34 point strip 45 px.
+
+### 2. Stamp the tab bar placement from measured insets
+
+A small module resolves the insets through the existing probe and stamps `data-tab-bar="bottom"`, `"rail-right"` or `"rail-left"` on `<html>`. CSS keys the bar's direction and each surface's bottom padding on it. The pre-paint boot script in `index.html` stamps the same value so the first frame is right, and `boot-stamp.test.ts` keeps the two in step. The module re-measures on `resize`, `orientationchange`, and visual viewport resize.
+
+CSS alone cannot do this. A selector cannot compare an `env()` value with 72 px and flip a flex direction.
+
+Sniffing the user agent would be shorter. The spec rules it out, and WebKit's post asks for feature detection.
+
+The threshold is 72 points on the screen. It sits between the 59 a landscape iPhone reports on both sides and the 84 the Duo reports on one. The rule catches both Duo cases with a status column, folded and unfolded in landscape. Unfolded in portrait has no side inset and keeps the bottom bar.
+
+The inset is judged as the device reports it, in points, not in CSS px. On a page that rests at 0.75 a landscape iPhone's 59 points would be 79 px and pass a threshold written in px. The pre-paint script reads `env()` through an element it adds to the root and removes again, which gives points with no correction. The module reads the corrected inset and multiplies by the resting scale.
+
+The placement, the corner allowance in decision 22 and the status corner in decision 23 are one pure function of the viewport, the four insets, the resting scale and whether the page is an installed app. One writer stamps all three before the split is laid out, since the split's panes start where they say.
+
+### 3. Anchor the rail to the bottom
+
+The system grows its status cluster down from the top of the column. It ends about 233 px down on the outer display and 190 px on the inner. Safari starts its own buttons at about 193 px on the outer display. Folded, four 56 px tabs and the switcher button anchored above the bottom inset start at about 364 px. Unfolded in landscape the rail also holds the Split control and starts at about 300 px. Both leave room and put the tabs under the thumb.
+
+The screenshots of 15 December put the cluster higher than that: it ends 157 points down folded and 100 points down unfolded in landscape. A rail cell is 56 CSS px, which is 42 points on a page that rests at 0.75. Five cells folded start 434 points down and six unfolded start 383 points down, so the rail has more room above it than the first numbers gave.
+
+The rail has no background of its own. The surface beside it already paints under the column, and the status cluster above the rail sits on the same colour.
+
+While the composer has focus the bottom bar hides, and the rail hides with it. The keyboard covers the lower part of the column, which is where the rail is.
+
+There is no API for the cluster's height. If a real device shows the cluster reaching the tabs, the fallback is one attribute: stamp `bottom` and the bar returns to where it is today.
+
+### 4. One layout function, two pane boxes
+
+A pure function takes the viewport size, insets, bar placement, split choice, stored ratio, keyboard-visible height and reported segments. It returns the arrangement and two rectangles. A thin writer puts them on `<html>` as `data-split="off" | "side" | "stacked"` and custom properties for the primary pane and the Preview pane. Surface rules position themselves from the pane they are in. This is the shape `chatConfigurationPickerGeometry` and `desktop-viewport.ts` already have.
+
+Media queries cannot do this job. They see the viewport, not the insets, the stored ratio, or the keyboard.
+
+Whether a viewport is roomy is judged in screen points: the usable area in CSS px times the resting scale from decision 12. The Duo's installed app rests at 0.75, so its folded display is 621 by 904 CSS px. In CSS px that passes the stacked shape, and a folded phone would get two panes. In points it is 466 by 678 and stays single. Pane rectangles, the minimums and the snap distance stay in CSS px, because they are written into CSS.
+
+The writer also says when the Preview pane is 640 px wide or narrower (`data-split-preview="narrow"`). Preview's header and metadata card have a phone layout behind a `max-width: 640px` media query, and a media query reads the window, not the pane. The same rules are repeated under the attribute.
+
+Segments are read in the same function when `window.viewport?.segments` exists and has two entries. Then each pane takes a segment. Otherwise the stored ratio applies. The default puts the divider on the viewport's centre line, not at half of the usable area. In landscape that gives Chat 475 px and Preview 391 px beside the 84 px status column. In portrait the tab bar sits under the bottom pane, and halving what is left would put the divider off the fold. The `change` event on `navigator.devicePosture`, where present, triggers a recompute. Nothing else touches these APIs, so a change to the preview APIs is a change to one function.
+
+### 5. Split on by default side by side, off by default stacked
+
+Side by side on the unfolded display gives two panes that are each wider than the folded phone's usable 382 px. Stacked in portrait gives two panes about 390 px tall, and each surface's header takes a third of that. The mockup shows Chat with two and a half lines of transcript and Files with its list cut off. So the stacked arrangement is available from the Split control and is the natural fit for a half-open laptop posture, and it is off until the user turns it on. The two arrangements keep separate choices.
+
+### 6. Preview scrolls in its pane only when split
+
+Alone, Preview keeps scrolling the page. That is today's behaviour on every phone, and it keeps the status-bar tap and Safari's collapsing chrome. In a split, Preview becomes a contained scroller, as it is in desktop mode. On the change between the two, the layout module carries the first visible block across so the reader stays put.
+
+Making Preview a contained scroller everywhere would give one scroll model. It would also change how the app feels on every iPhone, which is outside this change.
+
+The block the reader is on is noted when Preview's scroll comes to rest, not at the moment the arrangement changes. A fold has already resized the window by the time the change is seen, and the pane's old box no longer holds the document, so a reading taken then lands a section or more off. A scroll that has not come to rest yet is read at the change only when the window kept its size, which covers the split control, a tab switch and the keyboard. A hidden pane forgets its scroll position, so the note is also what brings Preview back after a stacked split hides it for typing.
+
+The pane is `position: fixed` with its own overflow. That makes it a stacking context, so the outline, which is a sibling of Preview and not a child, is lifted above the pane in a split and starts below an open find bar. Code that scrolls Preview asks for its scroll root on each call, so find, outline navigation and history restore follow the pane or the page, whichever scrolls at that moment.
+
+### 7. Consumers read the pane, not the viewport
+
+`ChatViewportController`, the terminal panel's visual-viewport sizer, the media dock and the configuration sheet take their box from the pane their surface is in. `tabBarBottomInset()` returns 0 when the bar is a rail. The sheet uses the pane's content box, which fixes the reported bug on both displays. Modal dialogs clamp their position and size to the usable area through the same properties.
+
+The first render of a document waits while Preview is hidden, which in touch mode used to mean any tab but Preview. Beside another tab in a split, Preview is on screen, so that wait reads the split's state too. Without it a reload on Files, Chat or Terminal left the pane saying no document was selected until Preview had once been the active tab, which the simulator showed after every restart.
+
+### 8. Detect the keyboard without relying on layout height
+
+Today a keyboard is "layout height minus visual height over 80 px". Where the platform shrinks both, that difference is zero. The controller instead remembers the tallest visual height it has seen for the current viewport width with no text control focused, and reports a keyboard when a text control has focus and the visual height is more than 80 px below that. The baseline resets when the width changes, which covers rotation and folding.
+
+The first task confirms with the probe page that the layout height does shrink on this display. If it does not, the blank strip has another cause and this decision is revisited before it is built.
+
+The comparison is made in screen terms, through the reader in decision 13, so a zoomed page gives the same answer as an unzoomed one.
+
+### 9. While typing, the transcript gets the room
+
+When a text control in Chat has focus, the keyboard is open, and the transcript would be left with less than 240 px, the conversation header hides and the transcript extends to the top of the visible area, scrolling under the top inset with a fade where the system draws. The header returns when the keyboard dismisses. The composer drops its home-indicator padding in every keyboard-open state.
+
+This rule is about height, not about the Duo. It will also apply to an ordinary iPhone whose transcript falls under 240 px while typing. That is intended, and it is a visible change on those phones.
+
+Scrolling content under an inset is what native iOS apps do with the status bar. Controls stay out of it.
+
+### 10. Keep the composer clear of the bar above the keyboard
+
+In landscape the bar covers the bottom 58 px of the visible area and nothing in the page's geometry says so. The first task looks for a signal, starting with whether `visualViewport` differs between the two orientations in a way that separates them. If there is none, the fallback is a fixed allowance under the composer while the keyboard is open and the visible area ends at the keyboard. A wrong allowance costs 58 px of blank space, and no allowance hides the Send row's neighbours and attachment chips, so the allowance is the safer error.
+
+### 11. Split state
+
+`⌘F` keeps main's rule: find acts on the surface the user works in, which is tracked from interaction. A split adds no rule of its own. From Files, find searches Preview in its pane and Files stays the tab. Beside Chat or Terminal, a tap in the Preview pane makes Preview the working surface, and `⌘F` then opens there. Without that tap it opens Chat's or the terminal's find, as it does when they are alone.
+
+`appState` gains a split choice and a ratio for each arrangement. They persist per device through the presentation storage `ui-mode.ts` uses. The active tab stays the single source of which surface is primary, so its persistence, its ARIA state and the mode-switch normalization are untouched.
+
+### 12. No text control zooms on focus
+
+Every text input, text area, dropdown and editable region has text of at least 16 points on the glass wherever the device has a touch screen. That is 16 px on a page that rests at scale 1 and 16 px divided by the resting scale where it rests lower: 21.34 px on the Duo. The condition is `any-pointer: coarse`, not touch mode, so an iPad in desktop mode and an iPad with a trackpad are covered. A computer with no touch screen keeps today's sizes.
+
+The stylesheets write the line as `var(--zoom-free-text, 16px)`. `shared/zoom-free-text.ts` sets the property on the root when the page rests below 1. The resting scale is the scale the viewport reports while the whole layout width is visible. It is read at rest and held through a zoom, because the reported scale lags the rectangle while iOS animates and a line that moved during a pinch would resize every field under the fingers. The Hub's pages embed the same function in their head.
+
+The rules are built in two parts. A default at the line on the element types, written with zero specificity, covers every control whose own rule sets no size, so a control added later is covered without anyone remembering. Each existing rule that sets a smaller size gets a raise beside it with the same selector, the larger of the line and its own size. Touch mode's own rules that fix a control at 16 px are raised the same way, since 16 px is under the line on the Duo. The Hub's pages get both parts in `hub/pages.ts`, and a stylesheet that loads after `styles.css` holds the raise for its own controls.
+
+A single rule that overrode every other size was built first and dropped. It flattened sizes that are deliberate: with text enlarged to 200%, the composer is held at 16 px while the conversation dropdown grows with the text, and the override gave both the same size and pushed the chat header off the screen. A raise keeps a rule's own size whenever that size is 16 px or more.
+
+The cost is that a new rule which sets a small or fixed size on a text control needs its own raise. An e2e check catches a missed one. It walks every surface, dialog and Hub page in a touch context and fails on any text control under 16 px, and again on a page that rests at 0.75, where it fails on any control under 21.33 px.
+
+On the Duo the fields are then visibly larger than the text around them: 16 points in fields against 12 for a 16 px label. That is the size iOS zooms to today, without the zoom.
+
+The terminal's hidden field is in scope. If the device check shows iOS zooms for it, it gets the same 16 px. The field is invisible, so this changes nothing the user sees.
+
+`maximum-scale=1` in the viewport meta might also stop the focus zoom, and it would leave the fields at their own size. In an installed app it may turn pinch zoom off. Pinch zoom may go if it has to: it stays only as long as it is harmless. Whether `maximum-scale=1` works in the installed app is not measured yet, as the zoom section explains. If the device check shows it does, it can replace the larger fields or sit beside them. Until then the larger fields are the fix, because the rule they rest on is measured.
+
+Controls grow where they were smaller. The find bar, project search and the two dropdowns each gain a few pixels of height on touch devices. That is the cost, and it also makes them easier to hit.
+
+The find bar on a phone already hung off the left edge of the screen, and a larger field makes that worse. In touch mode the bar is held inside the screen, its field gives up width first, and at 360 px and under it wraps to two rows.
+
+### 13. One viewport reader that corrects for zoom
+
+`shared/visual-viewport.ts` gains a reader that returns what every consumer needs in screen terms: the visible height, the keyboard's height, and whether the page is zoomed.
+
+Zoom is measured from widths, never from the reported scale alone. The magnification is the width the page shows at rest divided by the width visible now. It is 1 on the Duo at rest, where the scale says 0.75, and 1.33 after iOS zooms that page to scale 1. Visible height times magnification is the height the screen shows, whatever the zoom. The width at rest is the larger of `window.innerWidth` and the root element's client width. WebKit's inner width follows the zoom, so the root's box is the one that holds there. Chromium on a phone shows an overflowing page with its whole content width visible, and there the inner width is the one that holds. The chat controller, the desktop shell, the media dock, the terminal panel, the configuration sheet, the switcher and the aside dialog all read it. The three early returns go.
+
+While zoomed, surfaces are laid out as they would be unzoomed, against the layout viewport, with the keyboard's height taken off the bottom. The user pans the magnified page to see the rest. Pans change only the viewport's offset, which the reader ignores while zoomed, so a pan costs no layout and no scroll correction. That keeps what the early returns were written for.
+
+At normal zoom the reader returns the numbers each consumer computes today, so nothing changes there, including the pan iOS makes when the keyboard opens.
+
+The early returns could stay if zoom never happened. Decision 12 removes the known causes, and a pinch is still allowed, so the layout has to be right when zoomed.
+
+The probe confirms that iOS reports `window.innerWidth` and `innerHeight` as the zoomed window: 669 by 869 for a layout viewport of 892 by 1159. While zoomed, the reader takes the larger of the window's inner size and `document.documentElement`'s client size.
+
+### 14. Testing
+
+- Unit tests run the layout function over every row of the tables above, plus an iPhone and an iPad in both orientations.
+- A new e2e file sets the viewport, the four `--device-safe-*` properties and the visual height to emulate each reported state, then resizes between them to cover fold, unfold and rotation.
+- The discipline test from decision 1.
+- The text control walk from decision 12, and e2e cases for each row of the zoom table, driven by a viewport that reports a scale. Emulation cannot zoom a page, so these assert the layout and not the magnification.
+- A device checklist for what emulation cannot show: the real insets, the status cluster with a Live Activity, the real keyboard and its bar, whether iOS reloads the page on a fold, and whether any field still zooms.
+
+Screenshots come from the e2e suite through `tests/e2e/evidence.ts`, and the change's `screenshots/` folder is assembled from them at PR time. The `mockups/` folder is design illustration and is removed before the PR.
+
+### 15. The installed app covers the whole screen
+
+The workspace page and the Hub's pages declare `apple-mobile-web-app-status-bar-style` as `black-translucent`. In that style the web view covers the screen in every orientation and iOS reports the status area as an inset, so there is no band for iOS to add, keep or drop. The page pads for the inset through the usable-area properties, as it does for the side column.
+
+Nothing else removes the band. In the default style iOS owns it, and the measurements above show it surviving rotations and folds it should not.
+
+This changes every installed iPhone and iPad, not only the Duo. In portrait the page now runs to the top of the screen and reads a top inset. Chat, Files and Terminal already pad for one. Preview does not, so it gains the top and side padding, a header that sticks below the inset, and a strip in the page's colour over the status area so text does not scroll through the clock.
+
+iOS reads the style when the app is added to the Home Screen. An app installed before this keeps the default style until it is removed and added again.
+
+The Hub's pages are the ones most people add to the Home Screen, so their head decides the style for the whole installed app. They get `viewport-fit=cover` and pad their body by the same corrected insets, with the same strip over the status area and the Back bar sticking below it. Leaving the fit to iOS would also work on paper, but then the Hub's layout under a full-screen web view is whatever iOS decides, and this way it is the page's own.
+
+### 16. Build time beside the build identifier
+
+The switcher's footer and the Hub dashboard's version line show when the build was made, in the viewer's time zone. A test hub and a production hub can run the same version and commit with different working trees, and the identifier alone cannot tell them apart. The time comes from the build information already compiled into the binary and the page's script. No API carries it.
+
+### 17. Put a stray pan back
+
+Four screenshots from the installed app on 15 December, measured in device pixels (3 per point):
+
+| Screenshot | What it shows |
+| --- | --- |
+| Portrait, Files with Preview stacked | Everything starts 246 px down, which is the 82 pt status band. |
+| Landscape, Files with Preview beside it | The same 246 px band at the top, though the clock is in the right column. Files has `top: 0` and its own white background, and the band is not white, so the page's origin is at 246. |
+| Portrait, Chat, after a rotation | The band, then another 244 px of empty page, then Chat. The composer is pushed under the tab bar by the same amount. |
+| Landscape, a field focused, keyboard open | The band, then nothing but the page's background down to the keyboard. |
+
+Two things follow. The web view still starts under the status band, in both orientations, so the status bar style from decision 15 is not in effect on that icon. And in the third screenshot Chat sits one band lower than the page's origin with nothing focused. Chat's top is `visualViewport.offsetTop`, so the platform reported a pan of 109 CSS px that it did not draw. Taps in that state miss the tab bar until a pinch, which is what a page hit-tested at one offset and drawn at another looks like.
+
+At rest, with no text control focused and the page not magnified, the visual viewport has no reason to be panned on a touch surface. When it is, the app asks the platform to put it back: it scrolls the window one pixel and back, and if the pan is still reported it writes the viewport declaration again. It tries twice and then leaves the page alone. It does nothing while a text control has focus or the page is magnified, because those pans are the keyboard's and the reader's.
+
+This is a workaround for a platform fault seen in screenshots, not measured. Which of the two steps clears it, if either, is for the device to say. The staging build carries a readout for that: a log of the viewport's numbers on every change and of where each tap landed. The readout is not part of the change and comes out before the pull request. The spec gains a requirement once the fix is seen to hold.
+
+#### What the readout showed with the icon added again
+
+The same evening the icon was removed and added, so `black-translucent` is in effect (`navigator.standalone` true, the page drawn from the top of the screen). No stray pan was reported in that session, so the correction above is still untested. The log and three screenshots show a different fault:
+
+| State | Layout viewport, CSS px | Insets, CSS px | Screen |
+| --- | --- | --- | --- |
+| Folded, portrait | not logged | right 112 by the screenshot, top 0 | Page from the top edge, status column on the right. |
+| Unfolded, landscape, angle 270 | 1268 by 892 | right 112, bottom 45.3 | Whole screen. |
+| Unfolded, portrait | 892 by 1159 | top 109.3, bottom 45.3 | 1268 tall. The page is 109 short. |
+| Unfolded, landscape, angle 90, after portrait | 1268 by 783 | right 112, bottom 45.3 | 892 tall. The page is 109 short for as long as it was watched, 5 s, and the screenshot shows the 109 px under the tab bar as bare background. Turning to angle 270 gave 892. |
+
+So with the page under the status band, the platform still lays it out for the screen less the band, and carries that height into the landscape it rotates to. `innerHeight`, the root's client height and the visual viewport all agree on the short number, so nothing the page reads says the screen is taller. Other things seen in the log:
+
+- `screen.width` and `screen.height` are 466 by 678 in every state, the folded display. They cannot be used.
+- During a rotation the visual viewport passes through 892 by 892 while the layout viewport is still 892 by 1159. That reads as a keyboard with nothing focused, and the tab bar hides for those frames. Decision 8's rule, a keyboard only while a text control has focus, removes it.
+- The insets are one event late: the first `resize` in landscape still has the portrait ones.
+
+A page whose document is taller than this short viewport is known to get the full height on other iPhones, which is where the `min-height: calc(100% + top inset)` rule seen in installed web apps comes from. That rule cannot fix the landscape case, where the top inset is zero and the page is still short. The readout now logs the four viewport units, the document height and where a box fixed to all edges lands, and has two switches to try on the device: A, the root at 100% plus the top inset, and B, the root at `100lvh`. The fix is decided from what those show.
+
+#### Withdrawn after the simulator ran it
+
+The correction was built and went to staging. It ran for the first time in the simulator, in the state decision 20 describes: a pan of 15 px reported after a fold, nothing focused. The one-pixel scroll did not clear the pan and did not come back either. The window stayed scrolled by one pixel, with the tab bar and Chat one pixel high. Writing the viewport declaration again had already been seen to change nothing for the faults in decisions 18 and 19.
+
+So the correction is removed. Decision 20 makes the layout independent of a pan reported after a change of shape with nothing focused, which is the state this one was built for, and it does so without asking the platform for anything. The readings above stay because the later decisions rest on them.
+
+### 18. In an installed app the root is as tall as the large viewport
+
+The iPhone Duo simulator in Xcode 27.1 shows the short layout too. A page with the touch shell's structure (root and body at 100%, body not scrolling, one box fixed to the top and one to the bottom) was added to the Home Screen with `black-translucent` and opened unfolded. Readings in points at scale 1, on the 951 by 669 inner display:
+
+| Root rule | `innerHeight`, visual viewport, a box fixed to all edges | `100lvh` | `100svh`, `100dvh` | Bottom box | Tap 10 pt above the screen's bottom edge |
+| --- | --- | --- | --- | --- | --- |
+| `height: 100%` | 648 | 669 | 648 | 558 to 648, with 21 pt of bare page background under it | Not delivered to the page |
+| plus `min-height: 100lvh` | 669 | 669 | 648, then 669 for `dvh` | 579 to 669, the screen's bottom edge | Lands on the bottom box at 659 |
+
+So the large viewport unit carries the screen's real height when nothing else the page reads does, and a root that tall makes the platform lay the page out for the whole screen. The page does not start scrolling: the document is exactly as tall as the new layout viewport. Two other attempts did nothing. Writing the viewport declaration again left 648. Sizing the fixed boxes in `lvh` moved their geometry but the platform still drew and hit-tested 648.
+
+The workspace page therefore gives the root `min-height: 100lvh` while `display-mode` is `standalone`. In a browser tab the rule must not apply: Safari's large viewport is the height with its toolbar minimized, 618 against 543 in the same simulator, and a root that tall would make the page scroll by the difference. In an installed app on a desktop or a tablet the large viewport is the window, so the rule changes nothing there.
+
+What the simulator could not show:
+
+- The size of the shortfall differs. The simulator is 21 pt short in the landscape it opens in, where the phone was right in that state and 82 pt short after a rotation. The mechanism is taken to be the same, a layout viewport shorter than the web view, but the phone decides.
+- The simulator's unfolded display does not rotate from the command line (`devicectl device orientation set` reports the change and the interface stays), so the portrait state and the landscape after it are not reproduced. On the phone the staging readout's switch B is this rule and its log line carries `lvh`.
+- Why the simulator is short by 21 pt is not known. The top inset is 0 there, the right 84 and the bottom 34.
+
+The spec gains its requirement, the installed app's layout reaching every edge of the screen in each orientation, once the phone shows the rule holding through a rotation. There is no e2e test for it: the browsers the suite drives lay an installed page out at the window's height, so the rule has nothing to correct there.
+
+The simulator session is driven without a pointer: a page that reports its viewport and runs scripts sent to it, a UI test that taps for it, and the hinge set from the host. Those tools are scratch files outside the repository.
+
+### 19. A visual viewport that cannot be a screen is ignored
+
+With the workspace page installed in the simulator and the hinge moved from the host, the visual viewport's height was read after each change of display:
+
+| Step | Layout viewport | `visualViewport` width by height |
+| --- | --- | --- |
+| Unfold | 951 by 669 | 951 by 669 for 100 ms, then 951 by 0, and still 0 half a minute later |
+| Fold | 466 by 678 | 466 by 0, then 466 by -33554432 |
+| Unfold again | 951 by 669 | 951 by 669 |
+
+The width, the offsets and the scale stay right. Nothing was focused and the page was at rest. A one-pixel scroll, writing the viewport declaration again and focusing a field all left the height as it was. It happened with and without decision 18's root rule, and not on every change.
+
+Every surface that sizes itself by the visible screen reads it through the one reader from decision 13. Given a height of 0 the reader said the whole screen was occluded, which downstream is a keyboard covering everything: the tab bar hid, Chat got a height of 0, and the split had nothing to show beside Preview. That is the white page after a fold or an unfold.
+
+The reader now treats a reading whose height, width or scale is not a positive finite number as no reading, and the layout viewport stands in, as it does on a platform with no visual viewport. A keyboard open during such a reading goes unseen until the next good one. That costs a composer under the keyboard for as long as the fault lasts, against a blank screen.
+
+This does not cover a reading that is wrong but plausible, like the 892 by 892 the phone reported for a few frames in a rotation. Decision 8's rule, a keyboard only while a text control has focus, is what removes that one.
+
+### 20. After the display changes shape, a keyboard needs a focused field
+
+Decision 19's guard was on, and the installed app was folded in the simulator with the Chat keyboard up:
+
+| Step | Layout viewport | Visual viewport | On screen |
+| --- | --- | --- | --- |
+| Composer focused, unfolded | 951 by 333 | 951 by 333, 315 px down | Keyboard up, composer above it. |
+| Folded | 466 by 678 | 466 by 321, 27 px down | No keyboard. Its toolbar sits at y 688, below the screen. Chat fills the top half, the rest is bare background, and there is no tab bar. |
+| Field blurred by script | 466 by 678 | 466 by 321, 27 px down | The same, for as long as it was watched. |
+
+The reading is plausible, so decision 19 lets it through. It is also wrong twice: nothing covers the bottom of the screen, and the 27 px pan is not drawn. The phone showed the second fault on its own in decision 17, a pan of 109 px reported and not drawn after a rotation with nothing focused, and a third kind during a rotation, where the visual viewport passed through 892 by 892 inside a layout viewport of 892 by 1159.
+
+All three follow a change in the display's shape, and a software keyboard needs something to type into. So the reader keeps one fact per page: whether the layout viewport's width has changed since a field last took focus. While it has, a keyboard is believed only if something that takes text has focus. Otherwise nothing the visual viewport says about height or vertical offset is used, and the answer is the layout viewport from its top edge. Width and horizontal offset are left as reported. They were right in every fault seen, and they are not the keyboard's. The doubt ends with the first `resize` the visual viewport sends after a field next takes focus: that is a keyboard reporting itself afresh. Focus alone is not enough. A field focused by script brings no keyboard and no report, and in the simulator it left the stale reading exactly as it was.
+
+The width is the root element's client width, which is the layout viewport's on every engine. The window's inner width is not used: WebKit's follows a pinch, and Chromium's on a phone grows when content overflows, and neither is a change of shape.
+
+What takes text is a text area, a select, an input that is not a button, checkbox, radio, range, colour, file or image input, an element being edited in place, and a frame, since the page cannot see what has focus inside one.
+
+A keyboard takes a moment to leave after focus does, and the page stays panned until it has. The reader therefore keeps using the visual viewport for 600 ms after text focus is lost. If the viewport still differs from the layout viewport when that time is up, the surfaces are told to measure again through a `resize` event on the visual viewport, which each of them already listens for. In the ordinary case the platform's own event came first and nothing more happens.
+
+#### Why not whenever nothing takes text
+
+The first build applied the rule at all times: no focused field, no keyboard. It fixed the same faults and was wrong for a state that exists. On a platform where a tap moves focus to the button tapped, Send with the keyboard up leaves a button focused and the keyboard on screen for a moment or for good, and the existing e2e suites model that state in a dozen places. Before any change of shape the visual viewport has given no reason to be doubted, so there it is read as it always was.
+
+This is the first half of decision 8 in a narrower form, and it is what removes the tab bar's blink in a rotation. The second half stays as written: the simulator's first row shows the installed app shrinking the layout viewport with the visual one, so a keyboard that is up is still not reported as one there, and task 6.1 builds the baseline for that.
+
+One state is left. A fold with the keyboard up leaves focus in the field, so the stale reading is still used until the reader taps the field, which brings the keyboard and a fresh reading, or taps the transcript or another control. A tap on bare background does not take focus from a field on iOS. Blurring the field on every change of width would fix it and would also dismiss a keyboard that is really up on every rotation. Whether the phone keeps its keyboard through a fold, as the simulator does not, is for the device check to say, and this is decided again then.
+
+An e2e test that resizes the window and then stands in a keyboard has to focus a field first, as a person would have.
+
+### 21. A window scrolled past its document is put back
+
+The same session, unfolding with the Chat keyboard up:
+
+| Step | `scrollY` | Document height | Layout viewport height | On screen |
+| --- | --- | --- | --- | --- |
+| Composer focused, folded | 357 | 678 | 321 | Keyboard up. The platform scrolled the page to show the field. |
+| Unfolded | 374 | 669 | 669 | No keyboard. The whole page is drawn 374 px up: the tab bar sits in the middle of the screen and the lower half is bare background. |
+| `window.scrollTo(0, 0)` by script | 0 | 669 | 669 | The page is back, and the visual viewport reports again a moment later. |
+
+The platform scrolls the window to bring a focused field above the keyboard, and after the change of display it leaves the window there. The document is exactly as tall as the viewport, so there is nothing to scroll and no gesture brings it back. A page drawn part of a screen too high, with bare background under it, is what the phone's screenshots of margins after a rotation look like, though that has not been measured there.
+
+A window cannot be scrolled further than its document is taller than the viewport. When it is, with no field focused and the page not magnified, the app scrolls it to the furthest position the document allows. It checks 300 ms after the last scroll, resize or loss of focus, so it never acts while the platform is still moving things. It leaves a focused field alone, because the scroll under a keyboard is the platform's and is within the document's range there, as the first row shows.
+
+This is unlike the correction withdrawn in decision 17. That one asked the platform to measure again in the hope a reported pan would go away. This one corrects a position the page can read to be impossible, with the request that was seen to fix it.
+
+No browser in the e2e suite can be left in this state, since each clamps its own scroll. A unit test covers the rule and the simulator covers the fix.
+
+### 22. A bare corner of the screen gets a top allowance
+
+iOS reports no corner radius to a page. The Xcode 27.1 simulator's device profile for the iPhone Duo does: 55 points on all four corners of the inner display, and on the cover display 59 points on the right and 8 points on the hinge side. Its mask for the inner display, measured row by row, cuts this far in from the side edge:
+
+| Points down from the top edge | 0 | 5 | 10 | 16 | 21 | 27 | 32 | 48 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Points cut from the side | 68 | 31 | 22 | 15 | 11 | 7 | 5 | 1 |
+
+An inset on either edge of a corner keeps content out of it. Unfolded in landscape the status column covers both right corners, and the 34 point bottom inset covers the bottom left one: 34 points up, the curve is 5 points in, and no surface has a gutter that narrow. The top left corner has no inset on either edge. Files starts its logo 15 points in and 10 down, and Chat starts its workspace label 9 points in and 7 down. Both are under the curve. The simulator's screenshots with the mask on show it, and it was reported from the phone.
+
+So where a top corner is bare, the usable top is 18 points. The narrowest gutter a surface has is 9 points, and its first line of text starts about 7 points below the surface's top edge. 25 points down the curve is 9 points in. The allowance is on the top edge and not the left one because a strip across the top costs 18 of 669 points once, while a wider left gutter would cost width on every row of the pane. Backgrounds still run to the edge.
+
+A top corner is bare when the top inset is under 18 points and the side inset at that corner is under 16. The allowance applies only where all of these hold:
+
+- The page is an installed app. In a browser tab the page's top edge is under the browser's toolbar, not at the screen's corner.
+- The device reports an inset somewhere. A window on a desktop reports none and has square corners.
+- The display is at least 600 points on its short side. That leaves the folded display alone, whose bare top corner is on the hinge side and 8 points round. This comes from the simulator's profile, not from the phone. If the phone clips there, the size condition goes and the folded display pays the 18 points too.
+
+The allowance is part of `--usable-top`, so every surface, sheet and notice gets it from the one place. The Hub's own pages have the same corner over them, so they apply the same rule: the function is self-contained and the Hub embeds its source in each page's head. An iPhone in landscape has side insets on both top corners, an iPhone in portrait and an iPad have a top inset, and none of them changes.
+
+The number is a constant and not a function of a radius, because no radius is reported. 18 points clears a 55 point corner. A display with rounder corners and no insets at its top corners would need more, and none is known.
+
+### 23. Unfolded in portrait, the surfaces use the band beside the status cluster
+
+In the installed app, unfolded in portrait, iOS reports a top inset of 82 points across the whole 669 point width. The screenshots of 15 December show what it draws there: the clock and the ring from 549 to 645 points across and from 28 to 70 points down. The other 549 points of the band are empty, and every surface starts below it.
+
+Where the top inset is 72 points or more on a display at least 600 points wide, the status area is taken to be a box in the top right corner and not a bar: 150 points wide and as tall as the inset. The four surfaces start at the corner allowance from decision 22, 18 points down, since the top left corner is then theirs to clear. Whatever a surface puts in its first rows keeps the box's width free on the right: the Files header, the Chat header and the header of a transcript opened from it, the Terminal header, the Preview header and the find bar. In a stacked split only the top pane is at the top, so only Preview does this.
+
+Sheets, dialogs, menus, viewers, notices and the switcher keep the whole inset. They open over a surface for a moment, a full-width title bar under the clock is how they are drawn, and each would need its own reserve.
+
+The two thresholds keep other devices out. An iPhone's top inset is 47 to 68 points with its island in the middle of a screen no wider than 440. An iPad's is 24 to 32. Neither meets both conditions.
+
+150 points is the cluster's 96, the 24 between it and the edge, and 30 beside it. No API gives the cluster's size, so this is a number read off a screenshot of one state.
+
+What is not known:
+
+- What iOS draws in the band during a call, a screen recording or a Live Activity. If the cluster grows to the left, the headers' right ends are under it.
+- Whether the inner display has a camera in the band away from the cluster. A screenshot does not show a cutout.
+
+If either turns out to matter, the fallback is the one attribute: without `data-status-corner` the surfaces start below the inset as before.
+
+Decision 9's typing layout ran the transcript under the status row with a fade. With the surfaces already in the band there is no row to run under: the header hides as decision 9 says and the transcript takes its place, with the same reserve on the right.
+
+## Risks / Trade-offs
+
+- [The root rule in decision 18 is seen to work in the simulator only, in one orientation] → The staging build carries it and the readout. If the phone's `lvh` is as short as its `innerHeight` after a rotation, the rule does nothing there and the fault needs another answer.
+
+- [Every installed-app number comes from screenshots] → The first task measures them with the probe page on the device. The specs are written against insets and heights, so different numbers move a threshold. If iOS reports no side inset in the installed app, neither the rail nor the overlap fix can be detected, and the work stops there for a new design.
+- [The band at the top of the unfolded landscape display] → Gone with decision 15: the page reads no top inset there and starts at the top of the screen. Decision 22 keeps 18 points of it clear for the corner.
+- [The corner allowance is a constant taken from the simulator's mask] → 18 points clears the 55 point corner the profile gives. The phone decides whether the glass matches the profile, on the inner display and on the cover display's hinge side.
+- [The status box in decision 23 is sized from one screenshot] → The headers keep 150 points clear for a 96 point cluster. A call, a recording or a Live Activity may widen it. The fallback is one attribute.
+- [No signal may exist for the bar above the keyboard] → The fixed allowance in decision 10.
+- [The keyboard inference may be wrong] → The probe page records layout and visual height with the keyboard open before decision 8 is built.
+- [The status cluster may grow taller than observed, for example during a call or screen recording] → Bottom anchoring, a device check with a Live Activity, and the one-attribute fallback to the bottom bar.
+- [Hiding the chat header while typing removes the conversation switcher until the keyboard closes] → It returns on dismissal, and it only hides when the transcript would be under 240 px.
+- [The split changes touch mode on iPad in landscape] → It is on by default there because that is the point of the change. The control turns it off and the choice persists.
+- [Files may be cramped in a stacked split] → Stacked is off by default. The mockup that showed Change Overview taking most of the pane predates #696's accordion, which gives the expanded pane the room. The mockup is redone before the split is built.
+- [The 21.34 px line is inferred from three field sizes, not yet seen to hold] → The probe now has a field at that size and one at 22 px. The device check focuses both in the installed app.
+- [Whether `maximum-scale=1` stops the zoom in the installed app is not measured] → The probe's switch. Decision 12 says what follows from either answer.
+- [The resting scale may be a setting on one phone] → The design does not depend on which. Any page that rests below 1 gets the same treatment, and one that rests at 1 is unchanged.
+- [Every layout number read off a screenshot is in screen points, and the page works in CSS px a third larger on this phone] → Groups 3 to 10 start from the measured table, not the screenshot tables. A 466 px wide folded screen is a 621 px wide page.
+- [Decision 20 assumes the layout viewport is right after a change of shape when no field has focus] → That held in every reading from the simulator and the phone. Where the layout viewport is itself short, as in decision 17's table, this neither helps nor hurts.
+- [`black-translucent` is not yet seen on the device] → It is the documented way to get a full-screen web view, and the landscape readings show iOS reporting its status column as an inset when the view is full screen. If a state reports no inset for a status area the page is under, that state needs its own answer. The app has to be removed and added again to test it.
+- [The inset unit is inferred from two numbers and a screenshot] → If the insets were CSS px after all, every padding on the Duo would be a third too wide: 28 px on the right and 11 at the bottom. Too wide costs room. Too narrow puts controls under the clock.
+- [The page reads no side inset folded in portrait, where the screenshots show a status column] → Task 1.6. The rail and the overlap fix need an inset to key on there, or a new design.
+- [Larger text in small controls changes dense desktop-mode layouts on tablets] → The e2e walk runs at iPad sizes in desktop mode, with evidence screenshots of the find bar, the sidebar panes and the chat header.
+- [Two scroll models for Preview] → The position carries across on every change, with an e2e test for fold and unfold while reading.
+- [Rewriting 40 inset rules could shift iPhone and iPad layouts] → With no rail, each new property resolves to the same value as the `env()` it replaces. `chat-mobile-layout`, `ipad-desktop-viewport` and `media-layout` e2e suites cover the existing layouts.
+- [The posture and segment APIs are a flagged preview and may change] → One function reads them, behind feature detection. Without them the default divider lands on the fold anyway.
+- [iOS may reload the page when the app moves between displays] → The active tab, split choice and selections already restore from storage. The device checklist records what happens.
+- [The hinge direction is inferred] → If it is wrong, the default split is still a sensible division, and segment reports correct the divider where they exist.
+
+## Migration Plan
+
+Four pull requests, each releasable alone.
+
+1. Zoom: the text size floor and the viewport reader. It is first because it affects every iPhone and iPad and the fault is in v0.8.0, so it is a visible `fix`.
+2. Usable-area properties, the overlay fixes, the discipline test and the side rail. This fixes the sheet on both displays.
+3. Keyboard detection and the typing layout.
+4. The split view.
+
+The `touch-navigation` delta is written on top of `add-workspace-switcher`'s delta. That change archives before this one, or its switcher scenarios are copied into this delta again at archive time.
+
+No stored data changes shape. New storage keys default as decision 5 describes. Rollback is a revert of any one pull request.
+
+## Open Questions
+
+- Do Home Screen web apps expose the posture and segment APIs once Apple ships them unflagged? The design works either way.
+- Does the rail threshold want to be 72 px or something closer to the measured inset? Decide after the first task's measurements.
+- Why does every page on the Duo rest at scale 0.75? If it is a setting, such as Safari's page zoom, other users have it too and the design holds. If it is the device, every Duo has it.
+- Are the safe-area insets on the Duo in CSS px or in screen points? The page reads 84 px for a column that is about 84 points wide.
+- Does the fullscreen media viewer follow the zoomed window or the unzoomed screen? It is built to follow the window the reader actually sees, and it still does. The zoomed-layout requirement says every overlay uses the one measurement, so either the viewer moves onto the reader or the requirement names it as the exception.

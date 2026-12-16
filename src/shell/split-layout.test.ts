@@ -1,0 +1,259 @@
+import { describe, expect, test } from "bun:test";
+
+import {
+  SPLIT_DEFAULT_CHOICE,
+  SPLIT_DEFAULT_RATIOS,
+  ratioForDivider,
+  readSplitChoice,
+  readSplitRatios,
+  roomyArrangement,
+  splitLayout,
+  usableArea,
+  type SplitInput,
+} from "./split-layout";
+
+const BAR = 56;
+
+/** A touch-mode page with a bottom tab bar, the default choices, and whatever the case changes. */
+function page(viewport: { width: number; height: number }, changes: Partial<SplitInput> = {}): SplitInput {
+  const insets = { top: 0, right: 0, bottom: 0, left: 0, ...changes.insets };
+  return {
+    mode: "touch",
+    activeTab: "chat",
+    viewport,
+    restScale: 1,
+    choice: { ...SPLIT_DEFAULT_CHOICE },
+    ratios: { ...SPLIT_DEFAULT_RATIOS },
+    ...changes,
+    insets,
+    tabBar: changes.tabBar ?? { placement: "bottom", size: BAR + insets.bottom },
+  };
+}
+
+// The iPhone Duo as the probe measured it in the installed app: CSS pixels on
+// a page that rests at 0.75, insets already divided by that scale.
+const DUO = {
+  unfoldedLandscape: page({ width: 1268, height: 892 }, { restScale: 0.75, insets: { top: 0, right: 112, bottom: 45.33, left: 0 } }),
+  unfoldedPortrait: page({ width: 892, height: 1268 }, { restScale: 0.75, insets: { top: 109.33, right: 0, bottom: 45.33, left: 0 } }),
+  folded: page({ width: 621, height: 904 }, { restScale: 0.75, insets: { top: 0, right: 112, bottom: 45.33, left: 0 } }),
+  foldedLandscape: page({ width: 904, height: 621 }, { restScale: 0.75, insets: { top: 0, right: 112, bottom: 45.33, left: 0 } }),
+};
+
+describe("the usable area", () => {
+  test("is the viewport minus the insets and a bottom tab bar", () => {
+    expect(usableArea(page({ width: 951, height: 669 }, { insets: { top: 0, right: 84, bottom: 34, left: 0 } }))).toEqual({ left: 0, top: 0, width: 867, height: 579 });
+  });
+
+  test("a rail sits inside the side inset and takes nothing from the height but the bottom inset", () => {
+    const rail = page({ width: 951, height: 669 }, { insets: { top: 0, right: 84, bottom: 34, left: 0 }, tabBar: { placement: "rail-right", size: 84 } });
+    expect(usableArea(rail)).toEqual({ left: 0, top: 0, width: 867, height: 635 });
+  });
+});
+
+describe("which viewports are roomy", () => {
+  const arrangement = (input: SplitInput) => splitLayout(input).roomy;
+
+  test("the unfolded iPhone Duo: side by side in landscape, stacked in portrait", () => {
+    expect(arrangement(page({ width: 951, height: 669 }, { insets: { top: 0, right: 84, bottom: 34, left: 0 } }))).toBe("side");
+    expect(arrangement(page({ width: 669, height: 951 }, { insets: { top: 73, right: 0, bottom: 34, left: 0 } }))).toBe("stacked");
+    expect(arrangement(DUO.unfoldedLandscape)).toBe("side");
+    expect(arrangement(DUO.unfoldedPortrait)).toBe("stacked");
+  });
+
+  test("the same display in a Safari tab", () => {
+    expect(arrangement(page({ width: 951, height: 585 }))).toBe("side");
+    expect(arrangement(page({ width: 669, height: 867 }, { insets: { top: 0, right: 0, bottom: 34, left: 0 } }))).toBe("stacked");
+  });
+
+  test("the folded iPhone Duo stays single, in points and in the pixels of a page resting at 0.75", () => {
+    expect(arrangement(page({ width: 466, height: 678 }, { insets: { top: 0, right: 84, bottom: 34, left: 0 } }))).toBeNull();
+    expect(arrangement(page({ width: 382, height: 580 }))).toBeNull();
+    expect(arrangement(DUO.folded)).toBeNull();
+    // 904 px wide, but 678 points of glass: a phone in landscape.
+    expect(arrangement(DUO.foldedLandscape)).toBeNull();
+  });
+
+  test("a phone in landscape, and two Safari windows on the inner display", () => {
+    expect(arrangement(page({ width: 956, height: 440 }, { insets: { top: 0, right: 59, bottom: 21, left: 59 } }))).toBeNull();
+    expect(arrangement(page({ width: 385, height: 571 }))).toBeNull();
+  });
+
+  test("an iPad in touch mode", () => {
+    expect(arrangement(page({ width: 1194, height: 834 }, { insets: { top: 24, right: 0, bottom: 20, left: 0 } }))).toBe("side");
+    expect(arrangement(page({ width: 834, height: 1194 }, { insets: { top: 24, right: 0, bottom: 20, left: 0 } }))).toBe("stacked");
+  });
+
+  test("desktop mode never splits this way", () => {
+    expect(splitLayout(page({ width: 1440, height: 900 }, { mode: "desktop" }))).toMatchObject({ roomy: null, arrangement: "off", preview: null });
+  });
+
+  test("the keyboard does not change whether a viewport is roomy", () => {
+    expect(arrangement(page({ width: 951, height: 669 }, { keyboardTop: 389 }))).toBe("side");
+    expect(arrangement(page({ width: 669, height: 951 }, { keyboardTop: 516 }))).toBe("stacked");
+  });
+
+  test("the thresholds are in screen points", () => {
+    expect(roomyArrangement({ left: 0, top: 0, width: 960, height: 640 }, 0.75)).toBe("side");
+    expect(roomyArrangement({ left: 0, top: 0, width: 959, height: 640 }, 0.75)).toBeNull();
+    expect(roomyArrangement({ left: 0, top: 0, width: 720, height: 480 }, 1)).toBe("side");
+    expect(roomyArrangement({ left: 0, top: 0, width: 600, height: 720 }, 1)).toBe("stacked");
+    expect(roomyArrangement({ left: 0, top: 0, width: 600, height: 719 }, 1)).toBeNull();
+  });
+});
+
+describe("side by side", () => {
+  test("the unfolded Duo in landscape: Chat to the centre line, Preview from there to the status column", () => {
+    const layout = splitLayout(page({ width: 951, height: 669 }, { insets: { top: 0, right: 84, bottom: 34, left: 0 } }));
+    expect(layout).toMatchObject({ roomy: "side", on: true, arrangement: "side", single: null });
+    expect(layout.primary).toEqual({ left: 0, top: 0, width: 475.5, height: 579 });
+    expect(layout.preview).toEqual({ left: 475.5, top: 0, width: 391.5, height: 579 });
+    expect(layout.divider).toEqual({ position: 475.5, min: 320, max: 547, centre: 475.5, onFold: false });
+  });
+
+  test("the measured Duo: the same halves in the pixels of a page resting at 0.75", () => {
+    const layout = splitLayout(DUO.unfoldedLandscape);
+    expect(layout.arrangement).toBe("side");
+    expect(layout.primary.width).toBe(634);
+    expect(layout.preview).toMatchObject({ left: 634, width: 522 });
+  });
+
+  test("tapping the Preview tab shows Preview alone, and the split stays on", () => {
+    const layout = splitLayout({ ...DUO.unfoldedLandscape, activeTab: "preview" });
+    expect(layout).toMatchObject({ roomy: "side", on: true, arrangement: "off", single: "preview-tab", preview: null });
+    expect(layout.primary).toEqual(layout.usable);
+  });
+
+  test("Files and Terminal take the same pane as Chat", () => {
+    const chat = splitLayout(DUO.unfoldedLandscape);
+    expect(splitLayout({ ...DUO.unfoldedLandscape, activeTab: "files" })).toEqual(chat);
+    expect(splitLayout({ ...DUO.unfoldedLandscape, activeTab: "terminal" })).toEqual(chat);
+  });
+
+  test("turned off, the active surface fills the usable area", () => {
+    const layout = splitLayout({ ...DUO.unfoldedLandscape, choice: { side: false, stacked: false } });
+    expect(layout).toMatchObject({ roomy: "side", on: false, arrangement: "off", single: null, preview: null, divider: null });
+    expect(layout.primary).toMatchObject({ left: 0, width: 1156 });
+  });
+
+  test("a stored ratio moves the divider, down to 320 px a pane and no further", () => {
+    const at = (side: number) => splitLayout(page({ width: 951, height: 669 }, { insets: { top: 0, right: 84, bottom: 34, left: 0 }, ratios: { side, stacked: 0.5 } })).divider!.position;
+    expect(at(0.4)).toBeCloseTo(380.4);
+    expect(at(0.1)).toBe(320);
+    expect(at(0.9)).toBe(547);
+  });
+
+  test("the keyboard shortens both panes to the visible height", () => {
+    const layout = splitLayout(page({ width: 951, height: 669 }, { insets: { top: 0, right: 84, bottom: 34, left: 0 }, keyboardTop: 389 }));
+    expect(layout.arrangement).toBe("side");
+    expect(layout.primary).toMatchObject({ top: 0, height: 389 });
+    expect(layout.preview).toMatchObject({ top: 0, height: 389 });
+  });
+});
+
+describe("stacked", () => {
+  const portrait = (changes: Partial<SplitInput> = {}) => page({ width: 669, height: 951 }, { insets: { top: 73, right: 0, bottom: 34, left: 0 }, activeTab: "files", ...changes });
+
+  test("portrait starts with one surface, and the control is not pressed", () => {
+    expect(splitLayout(portrait())).toMatchObject({ roomy: "stacked", on: false, arrangement: "off", preview: null });
+  });
+
+  test("turned on: Preview above the centre line, the active surface below it, next to the tab bar", () => {
+    const layout = splitLayout(portrait({ choice: { side: true, stacked: true } }));
+    expect(layout.arrangement).toBe("stacked");
+    expect(layout.preview).toEqual({ left: 0, top: 73, width: 669, height: 402.5 });
+    expect(layout.primary).toEqual({ left: 0, top: 475.5, width: 669, height: 385.5 });
+    expect(layout.divider).toMatchObject({ position: 475.5, centre: 475.5, min: 393, max: 541 });
+  });
+
+  test("each arrangement keeps its own choice and ratio across a rotation", () => {
+    const stored = { choice: { side: true, stacked: false }, ratios: { side: 0.4, stacked: 0.6 } };
+    expect(splitLayout(page({ width: 951, height: 669 }, stored))).toMatchObject({ arrangement: "side", divider: { position: 0.4 * 951 } });
+    expect(splitLayout(portrait(stored)).arrangement).toBe("off");
+    expect(splitLayout(portrait({ ...stored, choice: { side: false, stacked: true } })).divider!.position).toBeCloseTo(541);
+    expect(splitLayout(page({ width: 951, height: 669 }, { ...stored, choice: { side: false, stacked: true } })).arrangement).toBe("off");
+  });
+
+  test("typing: with under 300 px a pane, Preview hides and the surface takes the visible area", () => {
+    const layout = splitLayout(portrait({ activeTab: "chat", choice: { side: true, stacked: true }, keyboardTop: 560 }));
+    expect(layout).toMatchObject({ roomy: "stacked", on: true, arrangement: "off", single: "keyboard", preview: null });
+    expect(layout.primary).toEqual({ left: 0, top: 73, width: 669, height: 487 });
+  });
+
+  test("typing with room to spare keeps both panes above the keyboard", () => {
+    const tall = page({ width: 834, height: 1194 }, { insets: { top: 24, right: 0, bottom: 20, left: 0 }, choice: { side: true, stacked: true }, keyboardTop: 850 });
+    const layout = splitLayout(tall);
+    expect(layout.arrangement).toBe("stacked");
+    // The stored centre line (597) would leave Chat 253 px: the divider gives it 300.
+    expect(layout.divider!.position).toBe(550);
+    expect(layout.primary).toEqual({ left: 0, top: 550, width: 834, height: 300 });
+  });
+});
+
+describe("a reported fold", () => {
+  const landscape = (changes: Partial<SplitInput> = {}) => page({ width: 951, height: 669 }, { insets: { top: 0, right: 84, bottom: 34, left: 0 }, ...changes });
+
+  test("half-open like a book: each pane takes a segment, whatever ratio is stored", () => {
+    const layout = splitLayout(landscape({ ratios: { side: 0.3, stacked: 0.5 }, segments: [{ left: 0, top: 0, width: 470, height: 669 }, { left: 481, top: 0, width: 470, height: 669 }] }));
+    expect(layout.arrangement).toBe("side");
+    expect(layout.primary).toMatchObject({ left: 0, width: 470 });
+    expect(layout.preview).toMatchObject({ left: 481, width: 386 });
+    expect(layout.divider).toMatchObject({ position: 470, onFold: true });
+  });
+
+  test("half-open like a laptop: Preview in the top segment, the surface in the bottom one", () => {
+    const layout = splitLayout(landscape({ choice: { side: true, stacked: true }, segments: [{ left: 0, top: 0, width: 951, height: 330 }, { left: 0, top: 339, width: 951, height: 330 }] }));
+    expect(layout.roomy).toBe("stacked");
+    expect(layout.preview).toMatchObject({ top: 0, height: 330 });
+    expect(layout.primary).toMatchObject({ top: 339, height: 240 });
+  });
+
+  test("opened flat again, the stored ratio applies", () => {
+    expect(splitLayout(landscape({ ratios: { side: 0.4, stacked: 0.5 } })).divider).toMatchObject({ position: 0.4 * 951, onFold: false });
+    expect(splitLayout(landscape({ ratios: { side: 0.4, stacked: 0.5 }, segments: [{ left: 0, top: 0, width: 951, height: 669 }] })).divider).toMatchObject({ position: 0.4 * 951, onFold: false });
+  });
+
+  test("a single surface still fills the usable area across a fold", () => {
+    const layout = splitLayout(landscape({ choice: { side: false, stacked: false }, segments: [{ left: 0, top: 0, width: 470, height: 669 }, { left: 481, top: 0, width: 470, height: 669 }] }));
+    expect(layout.arrangement).toBe("off");
+    expect(layout.primary).toEqual({ left: 0, top: 0, width: 867, height: 579 });
+  });
+
+  test("segments do not make a phone-sized viewport split", () => {
+    expect(splitLayout(page({ width: 466, height: 678 }, { segments: [{ left: 0, top: 0, width: 466, height: 339 }, { left: 0, top: 339, width: 466, height: 339 }] })).roomy).toBeNull();
+  });
+});
+
+describe("the divider's stored ratio", () => {
+  const divider = { min: 320, max: 547, centre: 475.5 };
+
+  test("a release near the centre line snaps to it", () => {
+    expect(ratioForDivider(470, divider, 951)).toBe(0.5);
+    expect(ratioForDivider(491, divider, 951)).toBe(0.5);
+    expect(ratioForDivider(440, divider, 951)).toBeCloseTo(440 / 951);
+  });
+
+  test("a release past a minimum pane is held at it", () => {
+    expect(ratioForDivider(100, divider, 951)).toBeCloseTo(320 / 951);
+    expect(ratioForDivider(900, divider, 951)).toBeCloseTo(547 / 951);
+  });
+});
+
+describe("stored choices and ratios", () => {
+  test("defaults: on side by side, off stacked, the divider on the centre line", () => {
+    expect(readSplitChoice(null)).toEqual({ side: true, stacked: false });
+    expect(readSplitRatios(null)).toEqual({ side: 0.5, stacked: 0.5 });
+  });
+
+  test("a round trip", () => {
+    expect(readSplitChoice(JSON.stringify({ side: false, stacked: true }))).toEqual({ side: false, stacked: true });
+    expect(readSplitRatios(JSON.stringify({ side: 0.4, stacked: 0.62 }))).toEqual({ side: 0.4, stacked: 0.62 });
+  });
+
+  test("anything unusable falls back to the default, field by field", () => {
+    expect(readSplitChoice("not json")).toEqual({ side: true, stacked: false });
+    expect(readSplitChoice(JSON.stringify({ side: "yes", stacked: true }))).toEqual({ side: true, stacked: true });
+    expect(readSplitChoice("null")).toEqual({ side: true, stacked: false });
+    expect(readSplitRatios(JSON.stringify({ side: 4, stacked: "0.3" }))).toEqual({ side: 0.5, stacked: 0.5 });
+    expect(readSplitRatios(JSON.stringify({ side: 0, stacked: 0.7 }))).toEqual({ side: 0.5, stacked: 0.7 });
+  });
+});
