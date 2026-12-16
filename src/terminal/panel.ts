@@ -513,7 +513,11 @@ export function setupTerminalPanel(
         panel!.style.removeProperty("--terminal-visual-height");
         panel!.style.removeProperty("--terminal-visual-top");
       } else {
-        const barInset = Math.max(0, tabBarBottomInset() - metrics.occludedBottom);
+        // A keyboard covers the bar however the platform reports it: as a
+        // visible height shorter than the layout viewport, or, where the
+        // platform shrinks both, as a drop from the height with no keyboard.
+        const covered = Math.max(metrics.occludedBottom, metrics.keyboard > 80 ? metrics.keyboard : 0);
+        const barInset = Math.max(0, tabBarBottomInset() - covered);
         panel!.style.setProperty(
           "--terminal-visual-height",
           `${Math.max(0, Math.round(metrics.height - barInset - mediaDockHeight()))}px`,

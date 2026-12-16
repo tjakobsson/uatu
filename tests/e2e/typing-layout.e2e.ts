@@ -1,0 +1,274 @@
+// Typing in touch mode (touch-navigation: "An open keyboard is recognised
+// however the platform reports it" and "Typing gives the transcript the
+// room"). Two kinds of platform are stood in for. One overlays its keyboard:
+// the layout viewport keeps its height and only the visible height drops.
+// The other, the iPhone Duo's installed app, shrinks both, which a smaller
+// window reproduces exactly.
+
+import type { APIRequestContext, Page, TestInfo } from "@playwright/test";
+
+import { captureScreenshot } from "./evidence";
+import { expect, test as base } from "./fixtures";
+import { cssInsets, DUO, onDisplay, PHONE, surfaceArea, underInsets, type Display } from "./foldable-helpers";
+import { attachPageDiagnosticsOnFailure, withEngineBrowsers } from "./page-diagnostics";
+import { waitForShell, waitForTerminalReady } from "./terminal-helpers";
+
+const test = withEngineBrowsers(base);
+attachPageDiagnosticsOnFailure(test);
+
+/** The unfolded display in landscape as the spec's scenario gives it: a page at scale 1 with a band along the top. */
+const LANDSCAPE_WITH_BAND: Display = { viewport: { width: 951, height: 669 }, points: { top: 73, right: 0, bottom: 33, left: 0 }, rest: 1 };
+
+async function boot(page: Page, request: APIRequestContext, display: Display): Promise<void> {
+  await request.post("/__e2e/reset");
+  const items = Array.from({ length: 24 }, (_, index) => index % 2 === 0
+    ? { id: `message:${index}`, type: "user_message", createdAt: index + 1, text: `Question ${index / 2 + 1}` }
+    : { id: `message:${index}`, type: "assistant_message", createdAt: index + 1, markdown: `Answer ${(index + 1) / 2}: a reply long enough to wrap, so the transcript has more to show than its box holds.` });
+  const seeded = await request.post("/__e2e/chat", { data: { action: "seed", title: "Typing", items, older: [] } });
+  expect(seeded.ok()).toBe(true);
+  const { token } = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string };
+  await onDisplay(page, display);
+  await page.goto(`/?t=${encodeURIComponent(token)}`);
+  await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+  await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
+}
+
+async function openChat(page: Page): Promise<void> {
+  await page.locator("#touch-tab-chat").click();
+  await expect(page.locator("#chat-send")).toBeVisible();
+  await expect(page.locator("#chat-items")).toContainText("Answer 12");
+}
+
+const box = (page: Page, selector: string) => page.locator(selector).first().evaluate(element => {
+  const rect = element.getBoundingClientRect();
+  return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height };
+});
+
+/** A keyboard that overlays the page: the visible area ends `visibleHeight` px down and the layout viewport stays. */
+async function overlayKeyboard(page: Page, visibleHeight: number | null): Promise<void> {
+  await page.evaluate(height => {
+    const viewport = window.visualViewport!;
+    if (height === null) Object.defineProperty(viewport, "height", { configurable: true, get: () => window.innerHeight });
+    else Object.defineProperty(viewport, "height", { configurable: true, get: () => height });
+    viewport.dispatchEvent(new Event("resize"));
+  }, visibleHeight);
+}
+
+/** A keyboard on a platform that shrinks the layout viewport with it: the window itself gets shorter. */
+async function shrinkingKeyboard(page: Page, display: Display, visibleHeight: number | null): Promise<void> {
+  await page.setViewportSize({ width: display.viewport.width, height: visibleHeight ?? display.viewport.height });
+}
+
+/** The blank strip under the composer's last row of controls. */
+const gapUnderControls = (page: Page) => page.evaluate(() => {
+  const composer = document.querySelector("#chat-composer")!.getBoundingClientRect();
+  const controls = document.querySelector(".chat-composer-actions")!.getBoundingClientRect();
+  return composer.bottom - controls.bottom;
+});
+
+/** How far the last message ends above the bottom of the transcript's box: 0 or less when the reader is at the latest. */
+const lastMessageFromBottom = (page: Page) => page.evaluate(() => {
+  const area = document.querySelector(".chat-transcript-area")!.getBoundingClientRect();
+  const messages = document.querySelectorAll("#chat-items [data-item-id], #chat-items .chat-item");
+  const last = messages[messages.length - 1]!.getBoundingClientRect();
+  return Math.round(area.bottom - last.bottom);
+});
+
+for (const engine of ["chromium", "webkit"] as const) test.describe(`typing ${engine}`, () => {
+test.use({ page: async ({ launchBrowser, baseURL }, use) => {
+  const browser = await launchBrowser(engine);
+  const page = await browser.newPage({ baseURL, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
+  await use(page);
+  await browser.close();
+} });
+// One set of evidence shots is enough: the two engines lay these out alike.
+const shot = (page: Page, testInfo: TestInfo, name: string) => engine === "chromium" ? captureScreenshot(page, testInfo, name) : Promise.resolve();
+
+test.describe("a keyboard, however the platform reports it", () => {
+  test("the platform shrinks the layout viewport: Chat is in its keyboard state and the composer has no blank strip", async ({ page, request }, testInfo) => {
+    const display = DUO.unfoldedPortrait;
+    await boot(page, request, display);
+    await openChat(page);
+    const resting = await gapUnderControls(page);
+    await page.locator("#chat-input").click();
+    await expect(page.locator("html")).toHaveAttribute("data-chat-editing", "");
+    // 516 points of 951 stay visible, and the layout viewport is that tall too.
+    const visible = Math.round(516 / display.rest);
+    await shrinkingKeyboard(page, display, visible);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    await expect(page.locator("#touch-tab-bar")).toBeHidden();
+    await expect.poll(async () => (await box(page, "#chat-composer")).bottom).toBeCloseTo(visible, 0);
+    // No room kept for the home indicator, which the keyboard covers.
+    const inset = cssInsets(display).bottom;
+    expect(await gapUnderControls(page)).toBeLessThan(inset / 2);
+    expect(await gapUnderControls(page)).toBeLessThanOrEqual(resting + 1);
+    await shot(page, testInfo, "typing-portrait-layout-shrinks");
+    // The keyboard goes: both heights return, and so does the bar.
+    await page.locator("#chat-input").blur();
+    await shrinkingKeyboard(page, display, null);
+    await expect(page.locator("html")).not.toHaveAttribute("data-chat-keyboard");
+    await expect(page.locator("#touch-tab-bar")).toBeVisible();
+  });
+
+  test("the platform shrinks only the visual viewport: the keyboard state as before", async ({ page, request }) => {
+    await boot(page, request, PHONE);
+    await openChat(page);
+    await page.locator("#chat-input").click();
+    await overlayKeyboard(page, 508);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    await expect.poll(async () => (await box(page, "#chat-composer")).bottom).toBeLessThanOrEqual(508.5);
+    expect(await gapUnderControls(page)).toBeLessThan(cssInsets(PHONE).bottom / 2);
+    await overlayKeyboard(page, null);
+    await expect(page.locator("html")).not.toHaveAttribute("data-chat-keyboard");
+  });
+
+  test("a hardware keyboard is not a keyboard: the composer keeps its one inset", async ({ page, request }) => {
+    const display = DUO.unfoldedPortrait;
+    await boot(page, request, display);
+    await openChat(page);
+    await page.locator("#chat-input").click();
+    await expect(page.locator("html")).toHaveAttribute("data-chat-editing", "");
+    // The visible height never drops.
+    await page.evaluate(() => window.visualViewport!.dispatchEvent(new Event("resize")));
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(page.locator("html")).not.toHaveAttribute("data-chat-keyboard");
+    expect(await gapUnderControls(page)).toBeGreaterThanOrEqual(cssInsets(display).bottom);
+  });
+
+  test("a rotation with the keyboard open is judged against the new viewport", async ({ page, request }) => {
+    const display = DUO.unfoldedPortrait;
+    const turned = DUO.unfoldedLandscape;
+    await boot(page, request, display);
+    await openChat(page);
+    await page.locator("#chat-input").click();
+    await shrinkingKeyboard(page, display, Math.round(516 / display.rest));
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    // Turned to landscape with the field still focused: 333 points visible.
+    // Against the portrait height this would be a keyboard 618 points tall.
+    const visible = Math.round(333 / turned.rest);
+    await page.setViewportSize({ width: turned.viewport.width, height: visible });
+    await expect.poll(async () => (await box(page, "#chat-surface")).bottom).toBeLessThanOrEqual(visible + 0.5);
+    await expect.poll(async () => (await box(page, "#chat-send")).bottom).toBeLessThanOrEqual(visible + 0.5);
+    // The keyboard goes and comes back on the new shape: now it is known.
+    await page.locator("#chat-input").blur();
+    await page.setViewportSize(turned.viewport);
+    await expect(page.locator("html")).not.toHaveAttribute("data-chat-keyboard");
+    await page.locator("#chat-input").click();
+    await page.setViewportSize({ width: turned.viewport.width, height: visible });
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+  });
+
+  test("the terminal's prompt line stays above a keyboard that shrinks both heights", async ({ page, request }) => {
+    const display = DUO.folded;
+    await boot(page, request, display);
+    await page.locator("#touch-tab-terminal").click();
+    await waitForTerminalReady(page);
+    await waitForShell(page);
+    await page.locator(".terminal-panel .xterm-helper-textarea").first().focus();
+    const visible = Math.round(321 / display.rest);
+    await shrinkingKeyboard(page, display, visible);
+    await expect.poll(async () => (await box(page, ".terminal-panel")).bottom).toBeLessThanOrEqual(visible + 0.5);
+    // The rows the shell writes into end above the keyboard too.
+    await expect.poll(async () => (await box(page, ".terminal-panel .xterm-screen")).bottom).toBeLessThanOrEqual(visible + 0.5);
+    await expect(page.locator("#touch-tab-bar")).toBeHidden();
+    await shrinkingKeyboard(page, display, null);
+  });
+});
+
+test.describe("typing gives the transcript the room", () => {
+  test("unfolded in landscape with 389 px visible: the header hides and the transcript runs to the top", async ({ page, request }, testInfo) => {
+    const display = LANDSCAPE_WITH_BAND;
+    await boot(page, request, display);
+    await openChat(page);
+    const conversation = await page.locator("#chat-conversation-select").inputValue();
+    const atLatest = await lastMessageFromBottom(page);
+    await page.locator("#chat-input").click();
+    await page.locator("#chat-input").fill("A draft kept through the keyboard");
+    await overlayKeyboard(page, 389);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-typing-room", "");
+    await expect(page.locator(".chat-header")).toBeHidden();
+    const transcript = await box(page, ".chat-transcript-area");
+    expect(transcript.height).toBeGreaterThanOrEqual(240);
+    // A band this tall on a display this wide holds only a status cluster in
+    // its corner, so the surface already starts in the band: the transcript
+    // takes the header's place there and fades out in the cluster's corner.
+    expect(transcript.top).toBeCloseTo(surfaceArea(display).top, 0);
+    expect(transcript.top).toBeLessThan(cssInsets(display).top);
+    expect(await page.locator(".chat-transcript-area").evaluate(area => getComputedStyle(area).maskImage || getComputedStyle(area).webkitMaskImage)).toContain("linear-gradient");
+    // The composer, Send and the draft are all in the visible area.
+    expect((await box(page, "#chat-send")).bottom).toBeLessThanOrEqual(389.5);
+    await expect(page.locator("#chat-input")).toHaveValue("A draft kept through the keyboard");
+    // The input cap is still published, and the input keeps to it.
+    const cap = await page.locator("#chat-surface").evaluate(surface => parseFloat(surface.style.getPropertyValue("--chat-input-max")));
+    expect(cap).toBeGreaterThan(0);
+    expect((await box(page, "#chat-input")).height).toBeLessThanOrEqual(cap + 1);
+    await expect.poll(() => lastMessageFromBottom(page)).toBeLessThanOrEqual(Math.max(atLatest, 0) + 1);
+    await shot(page, testInfo, "typing-landscape-transcript-room");
+
+    // The keyboard dismisses: the header is back, the reader is where they were.
+    await page.locator("#chat-input").blur();
+    await overlayKeyboard(page, null);
+    await expect(page.locator("html")).not.toHaveAttribute("data-chat-typing-room");
+    await expect(page.locator(".chat-header")).toBeVisible();
+    await expect(page.locator("#chat-input")).toHaveValue("A draft kept through the keyboard");
+    expect(await page.locator("#chat-conversation-select").inputValue()).toBe(conversation);
+    await expect.poll(() => lastMessageFromBottom(page)).toBeLessThanOrEqual(Math.max(atLatest, 0) + 1);
+    expect((await box(page, ".chat-header")).top).toBeCloseTo(surfaceArea(display).top, 0);
+  });
+
+  test("unfolded in portrait with 516 points visible: room to spare, so the header stays", async ({ page, request }, testInfo) => {
+    const display = DUO.unfoldedPortrait;
+    await boot(page, request, display);
+    await openChat(page);
+    await page.locator("#chat-input").click();
+    await shrinkingKeyboard(page, display, Math.round(516 / display.rest));
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    await expect(page.locator("html")).not.toHaveAttribute("data-chat-typing-room");
+    await expect(page.locator(".chat-header")).toBeVisible();
+    expect((await box(page, ".chat-transcript-area")).height).toBeGreaterThanOrEqual(240);
+    await shot(page, testInfo, "typing-portrait-header-stays");
+
+    // A shorter visible area on the same display: the header gives way, and
+    // the transcript takes its place in the band, clear of the status cluster.
+    const short = 430;
+    await shrinkingKeyboard(page, display, short);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-typing-room", "");
+    await expect(page.locator(".chat-header")).toBeHidden();
+    const transcript = await box(page, ".chat-transcript-area");
+    expect(transcript.height).toBeGreaterThanOrEqual(240);
+    expect(transcript.top).toBeCloseTo(surfaceArea(display).top, 0);
+    expect(await page.locator(".chat-transcript-area").evaluate(area => getComputedStyle(area).maskImage || getComputedStyle(area).webkitMaskImage)).toContain("linear-gradient");
+    expect((await box(page, "#chat-send")).bottom).toBeLessThanOrEqual(short + 0.5);
+    await shot(page, testInfo, "typing-portrait-transcript-room");
+  });
+
+  test("an ordinary phone follows the same rule", async ({ page, request }, testInfo) => {
+    await boot(page, request, PHONE);
+    await openChat(page);
+    await page.locator("#chat-input").click();
+    await page.locator("#chat-input").fill("A draft on a phone");
+    // Plenty of room: the header stays.
+    await overlayKeyboard(page, 640);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    expect((await box(page, ".chat-transcript-area")).height).toBeGreaterThanOrEqual(240);
+    await expect(page.locator(".chat-header")).toBeVisible();
+    // A tall keyboard: the transcript would be under 240 px, so it takes the header's room.
+    await overlayKeyboard(page, 430);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-typing-room", "");
+    await expect(page.locator(".chat-header")).toBeHidden();
+    const transcript = await box(page, ".chat-transcript-area");
+    expect(transcript.height).toBeGreaterThanOrEqual(240);
+    // To the top of the visible area, under the status bar, where the text fades out.
+    expect(transcript.top).toBeLessThanOrEqual(0.5);
+    expect(await page.locator(".chat-transcript-area").evaluate(area => getComputedStyle(area).maskImage || getComputedStyle(area).webkitMaskImage)).toContain("linear-gradient");
+    // Nothing the reader operates is under the status bar.
+    expect(await underInsets(page, PHONE, ["top"]).then(found => found.filter(item => item.startsWith("control")))).toEqual([]);
+    expect((await box(page, "#chat-send")).bottom).toBeLessThanOrEqual(430.5);
+    await shot(page, testInfo, "typing-phone-transcript-room");
+    await page.locator("#chat-input").blur();
+    await overlayKeyboard(page, null);
+    await expect(page.locator(".chat-header")).toBeVisible();
+    await expect(page.locator("#chat-input")).toHaveValue("A draft on a phone");
+  });
+});
+});

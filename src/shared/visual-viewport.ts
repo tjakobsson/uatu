@@ -127,6 +127,14 @@ export type LayoutSize = {
    * layout viewport is the screen.
    */
   typing?: boolean;
+  /** Whether something that takes text has focus now. */
+  focused?: boolean;
+  /**
+   * The tallest visible height seen at this layout width with nothing that
+   * takes text focused: the height this viewport has with no keyboard. Unset
+   * until one has been seen, and forgotten when the width changes.
+   */
+  restHeight?: number;
 };
 
 export type ScreenViewport = {
@@ -140,6 +148,15 @@ export type ScreenViewport = {
   layoutHeight: number;
   /** What is hidden below the rectangle: a software keyboard's height. */
   occludedBottom: number;
+  /**
+   * How much of the screen a software keyboard takes, however the platform
+   * reports it: the layout viewport's height less the visible height where
+   * the keyboard overlays the page, and the drop from `restHeight` where the
+   * platform shrinks the layout viewport along with the visible one, which
+   * leaves no difference between the two. The drop counts only while
+   * something that takes text has focus. Independent of any pan.
+   */
+  keyboard: number;
   zoomed: boolean;
 };
 
@@ -235,6 +252,8 @@ type FocusWatch = {
   awaiting: boolean;
   /** The report being sent is this module's own, not the platform's. */
   telling: boolean;
+  /** The tallest visible height seen on this shape with no text focus. */
+  rest: number | null;
   seenAt: number;
   timer: ReturnType<typeof setTimeout> | null;
 };
@@ -269,7 +288,7 @@ export function mayBeTyping(win: ViewportWindow = window): boolean | undefined {
   if (!doc || !("activeElement" in doc)) return undefined;
   let watch = focusWatches.get(doc);
   if (!watch) {
-    watch = { width: null, doubted: false, awaiting: false, telling: false, seenAt: -Infinity, timer: null };
+    watch = { width: null, doubted: false, awaiting: false, telling: false, rest: null, seenAt: -Infinity, timer: null };
     focusWatches.set(doc, watch);
     watchTextFocus(win, watch);
   }
@@ -288,6 +307,8 @@ function noteShape(win: ViewportWindow, watch: FocusWatch): void {
   if (watch.width !== null && width !== watch.width) {
     watch.doubted = true;
     watch.awaiting = false;
+    // The height with no keyboard belongs to the old shape.
+    watch.rest = null;
   }
   watch.width = width;
 }
@@ -351,14 +372,28 @@ export function screenViewportFrom(reading: ViewportReading | null | undefined, 
     const width = viewport?.width ?? layout.width;
     const height = whole ? layout.height : viewport?.height ?? layout.height;
     return { top, left, width, height, layoutWidth: layout.width, layoutHeight: layout.height,
-      occludedBottom: Math.max(0, layout.height - top - height), zoomed: false };
+      occludedBottom: Math.max(0, layout.height - top - height), keyboard: keyboardHeight(layout, height), zoomed: false };
   }
   // Whole pixels: the product carries the measurement's rounding, and a
   // layout that moved by a fraction on every zoom step would never settle.
   const height = whole ? layout.height : Math.min(layout.height, Math.round(viewport.height * magnification));
   const width = viewport.width === undefined ? layout.width : Math.min(layout.width, Math.round(viewport.width * magnification));
   return { top: 0, left: 0, width, height, layoutWidth: layout.width, layoutHeight: layout.height,
-    occludedBottom: Math.max(0, layout.height - height), zoomed: true };
+    occludedBottom: Math.max(0, layout.height - height), keyboard: keyboardHeight(layout, height), zoomed: true };
+}
+
+/**
+ * What a software keyboard takes of the screen, given the visible height.
+ * Two platforms, two signals. Where the keyboard overlays the page, the
+ * layout viewport keeps its height and the visible height drops. Where the
+ * platform shrinks both, as the iPhone Duo's installed app does, there is no
+ * difference left to read, so the visible height is compared with the height
+ * this viewport had with nothing focused. That second comparison needs a
+ * focused text control: a window that only got shorter is not a keyboard.
+ */
+function keyboardHeight(layout: LayoutSize, visibleHeight: number): number {
+  const drop = layout.focused && layout.restHeight !== undefined ? layout.restHeight - visibleHeight : 0;
+  return Math.max(0, layout.height - visibleHeight, drop);
 }
 
 /**
@@ -372,11 +407,30 @@ export function layoutViewportSize(win: ViewportWindow = window): LayoutSize {
   const magnification = pageMagnification(win);
   const typing = mayBeTyping(win);
   const size = { width: win.innerWidth, height: win.innerHeight, magnification, typing };
-  if (!isMagnified(magnification)) return size;
+  if (!isMagnified(magnification)) return withRestHeight(win, size);
   const root = win.document?.documentElement;
   const rootWidth = root?.clientWidth || 0;
   const rootHeight = root?.clientHeight || 0;
-  return { width: Math.max(size.width, rootWidth), height: Math.max(size.height, rootHeight), magnification, typing };
+  return withRestHeight(win, { width: Math.max(size.width, rootWidth), height: Math.max(size.height, rootHeight), magnification, typing });
+}
+
+/**
+ * Adds what the keyboard is judged against: whether a text control has focus,
+ * and the tallest visible height this shape has shown without one. Every
+ * reading made with nothing focused is a candidate for that height. The
+ * tallest is kept, because a keyboard can stay up for a moment, or for good,
+ * after focus has moved to a button. `noteShape` forgets it on a new width.
+ */
+function withRestHeight(win: ViewportWindow, layout: LayoutSize): LayoutSize {
+  const doc = win.document;
+  const watch = doc ? focusWatches.get(doc) : undefined;
+  if (!doc || !watch) return layout;
+  const focused = takesText(doc.activeElement);
+  if (!focused) {
+    const visible = screenViewportFrom(win.visualViewport, layout).height;
+    if (Number.isFinite(visible) && visible > 0) watch.rest = Math.max(watch.rest ?? 0, visible);
+  }
+  return { ...layout, focused, ...(watch.rest === null ? {} : { restHeight: watch.rest }) };
 }
 
 /** The visible screen right now, zoom removed. */

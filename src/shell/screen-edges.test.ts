@@ -106,6 +106,21 @@ describe("a status cluster in the corner of a band", () => {
 
   test("no band where the status is a column", () => {
     expect(screenEdges(duoFolded).statusCorner).toBeNull();
+    expect(screenEdges(duoFoldedLandscape).statusCorner).toBeNull();
     expect(screenEdges(duoUnfoldedLandscape).statusCorner).toBeNull();
+  });
+
+  test("a phone in landscape has its insets at the sides", () => {
+    expect(screenEdges(phoneLandscape).statusCorner).toBeNull();
+    expect(screenEdges(display(844, 390, { left: 59, right: 59, bottom: 21 }, { rest: 0.75 })).statusCorner).toBeNull();
+  });
+
+  test("a window on a desktop reports no inset", () => {
+    expect(screenEdges(desktopWindow).statusCorner).toBeNull();
+  });
+
+  test("a browser tab is under the browser's toolbar, which reports no top inset", () => {
+    // Safari on the same display, unfolded in portrait: only the home indicator's inset.
+    expect(screenEdges(display(669, 951, { bottom: 34 }, { rest: 0.75, installed: false })).statusCorner).toBeNull();
   });
 });

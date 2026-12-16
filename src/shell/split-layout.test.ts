@@ -83,6 +83,43 @@ describe("which viewports are roomy", () => {
     expect(arrangement(page({ width: 834, height: 1194 }, { insets: { top: 24, right: 0, bottom: 20, left: 0 } }))).toBe("stacked");
   });
 
+  test("an iPhone in both orientations stays single", () => {
+    expect(arrangement(page({ width: 390, height: 844 }, { insets: { top: 47, right: 0, bottom: 34, left: 0 } }))).toBeNull();
+    expect(arrangement(page({ width: 844, height: 390 }, { insets: { top: 0, right: 47, bottom: 21, left: 47 } }))).toBeNull();
+    expect(arrangement(page({ width: 440, height: 956 }, { insets: { top: 62, right: 0, bottom: 34, left: 0 } }))).toBeNull();
+  });
+
+  // Every viewport in design.md's three tables of what the device reports.
+  test("every viewport the iPhone Duo was seen to report", () => {
+    const safe = (top: number, right: number, bottom: number) => ({ insets: { top, right, bottom, left: 0 } });
+    const measured = (top: number, right: number, bottom: number) => ({ restScale: 0.75, insets: { top: top / 0.75, right: right / 0.75, bottom: bottom / 0.75, left: 0 } });
+    const rows: Array<[string, SplitInput, "side" | "stacked" | null]> = [
+      // Safari in the simulator, in points.
+      ["outer, portrait", page({ width: 382, height: 580 }), null],
+      ["outer, landscape", page({ width: 594, height: 368 }), null],
+      ["inner, portrait, small", page({ width: 669, height: 867 }), "stacked"],
+      ["inner, portrait, large", page({ width: 669, height: 902 }), "stacked"],
+      ["inner, landscape, small", page({ width: 951, height: 585 }), "side"],
+      ["inner, landscape, large", page({ width: 951, height: 620 }), "side"],
+      ["inner, two windows", page({ width: 385, height: 571 }), null],
+      // The installed app as the screenshots gave it, in points.
+      ["installed, outer, portrait", page({ width: 466, height: 678 }, safe(0, 84, 34)), null],
+      ["installed, inner, portrait", page({ width: 669, height: 951 }, safe(73, 0, 33)), "stacked"],
+      ["installed, inner, landscape", page({ width: 951, height: 669 }, safe(0, 84, 33)), "side"],
+      // The phone itself, in the pixels of a page that rests at 0.75.
+      ["phone, installed, folded, portrait", page({ width: 621, height: 794 }, measured(0, 0, 34)), null],
+      ["phone, installed, folded, landscape", page({ width: 904, height: 512 }, measured(0, 84, 34)), null],
+      ["phone, installed, unfolded, portrait", page({ width: 892, height: 1159 }, measured(0, 0, 34)), "stacked"],
+      ["phone, installed, unfolded, landscape", page({ width: 1268, height: 892 }, measured(0, 84, 34)), "side"],
+      ["phone, Safari, folded, portrait", page({ width: 509, height: 786 }, measured(0, 0, 34)), null],
+      ["phone, Safari, unfolded, portrait", page({ width: 892, height: 1092 }, measured(0, 0, 34)), "stacked"],
+      // 537 points tall under Safari's bars. The tab bar and the home
+      // indicator leave 461 of them, which is under the 480 a split asks for.
+      ["phone, Safari, unfolded, landscape", page({ width: 1268, height: 716 }, measured(0, 0, 34)), null],
+    ];
+    for (const [name, input, expected] of rows) expect(arrangement(input), name).toBe(expected);
+  });
+
   test("desktop mode never splits this way", () => {
     expect(splitLayout(page({ width: 1440, height: 900 }, { mode: "desktop" }))).toMatchObject({ roomy: null, arrangement: "off", preview: null });
   });

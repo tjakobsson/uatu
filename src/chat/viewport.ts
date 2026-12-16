@@ -24,6 +24,10 @@ export class ChatViewportController {
   private lastHeight: number | null = null;
   private lastVisualHeight: number | null = null;
   private lastCovered: number | null = null;
+  /** The keyboard state of the last pass, for the typing-room rule between passes. */
+  private keyboardVisible = false;
+  /** What hiding the header gave the transcript, while it is hidden. */
+  private typingRoomGained = 0;
   private lastInputMax: number | null = null;
 
   /** Every listener shares one frame: a pan must cost one write, not one per event. */
@@ -86,6 +90,7 @@ export class ChatViewportController {
         this.chromeFrame = requestAnimationFrame(() => {
           this.chromeFrame = null;
           if (this.lastHeight !== null && this.lastVisibleHeight !== null) this.syncInput(this.lastVisibleHeight, this.lastHeight);
+          this.syncTypingRoom();
         });
       });
       for (const child of this.surface.children) if (this.chromeCount(child) === "box") this.chromeObserver.observe(child);
@@ -122,9 +127,10 @@ export class ChatViewportController {
     const height = screen.height;
     const top = screen.top;
     const layoutHeight = screen.layoutHeight;
-    const metrics = chatViewportMetrics(height, top, layoutHeight, tabBarBottomInset(), mediaDockHeight());
+    const metrics = chatViewportMetrics(height, top, layoutHeight, tabBarBottomInset(), mediaDockHeight(), screen.keyboard);
     const root = document.documentElement;
     root.toggleAttribute("data-chat-keyboard", metrics.keyboardVisible);
+    this.keyboardVisible = metrics.keyboardVisible;
     const touch = root.getAttribute("data-ui-mode") === "touch";
     root.toggleAttribute("data-chat-compact", touch && metrics.keyboardVisible && height <= 450);
     root.toggleAttribute("data-chat-short", touch && height <= 450);
@@ -190,6 +196,7 @@ export class ChatViewportController {
       this.lastVisualHeight = null;
       this.lastCovered = null;
     }
+    this.syncTypingRoom();
     const visible = document.visibilityState !== "hidden" && (touch
       ? root.getAttribute("data-active-tab") === "chat" : root.getAttribute("data-chat-panel") === "open" || root.hasAttribute("data-notification-chat"));
     if (!visible) {
@@ -201,6 +208,35 @@ export class ChatViewportController {
     // reader did not ask for a new position. Height changes still correct.
     if (pannedOnly && root.hasAttribute("data-chat-editing") && !this.correctionPending) return;
     this.correctionPending = false;
+    this.requestCorrection();
+  }
+
+  /**
+   * While typing, the transcript gets the room (`data-chat-typing-room`): with
+   * the keyboard open and a Chat text control focused, a transcript that the
+   * header would leave under `CHAT_TYPING_TRANSCRIPT_MIN` takes the header's
+   * place, and gives it back when the keyboard goes or the room returns.
+   *
+   * The question is always asked of the transcript as it would be with the
+   * header showing, so hiding the header cannot answer it the other way: while
+   * hidden, what the header's leaving gave the transcript is taken off first.
+   */
+  private syncTypingRoom(): void {
+    const root = document.documentElement;
+    const hidden = root.hasAttribute("data-chat-typing-room");
+    const transcript = this.surface.querySelector<HTMLElement>(".chat-transcript-area");
+    const typing = root.getAttribute("data-ui-mode") === "touch" && this.keyboardVisible
+      && root.hasAttribute("data-chat-editing") && !root.hasAttribute("data-chat-answering");
+    const measurable = transcript && typeof transcript.getBoundingClientRect === "function";
+    const hide = typing && measurable
+      ? chatHeaderYields(transcript.getBoundingClientRect().height - (hidden ? this.typingRoomGained : 0))
+      : false;
+    if (hide === hidden) return;
+    const before = measurable ? transcript.getBoundingClientRect().height : 0;
+    root.toggleAttribute("data-chat-typing-room", hide);
+    // Read before anything else resizes: the input may claim part of it next.
+    this.typingRoomGained = hide && measurable ? Math.max(0, transcript.getBoundingClientRect().height - before) : 0;
+    // The transcript's box moved under the reader: hold them to its last message.
     this.requestCorrection();
   }
 
@@ -301,12 +337,29 @@ export class ChatViewportController {
   }
 }
 
-export function chatViewportMetrics(visualHeight: number, visualTop: number, layoutHeight: number, tabBarInset: number, playerHeight = 0): { height: number; tabInset: number; keyboardVisible: boolean } {
-  const occluded = Math.max(0, layoutHeight - visualTop - visualHeight);
-  const tabInset = Math.max(0, tabBarInset - occluded);
+/**
+ * `keyboard` is what the viewport reader says a software keyboard takes
+ * (`ScreenViewport.keyboard`). Left out, it is the layout/visual height
+ * difference, which is all a platform that overlays its keyboard needs.
+ */
+export function chatViewportMetrics(visualHeight: number, visualTop: number, layoutHeight: number, tabBarInset: number, playerHeight = 0, keyboard = Math.max(0, layoutHeight - visualHeight)): { height: number; tabInset: number; keyboardVisible: boolean } {
   // A platform that pans the page under the keyboard occludes less than the
   // keyboard takes; the layout/visual height difference sees it either way.
-  return { height: Math.max(0, visualHeight - tabInset - playerHeight), tabInset, keyboardVisible: layoutHeight - visualHeight > Math.max(80, tabBarInset) };
+  // A platform that shrinks the layout viewport with the keyboard leaves no
+  // difference at all, and the reader's drop from the resting height sees that.
+  const keyboardVisible = keyboard > Math.max(80, tabBarInset);
+  // An open keyboard covers the bar, whichever way the platform reports it.
+  const occluded = Math.max(0, layoutHeight - visualTop - visualHeight, keyboardVisible ? keyboard : 0);
+  const tabInset = Math.max(0, tabBarInset - occluded);
+  return { height: Math.max(0, visualHeight - tabInset - playerHeight), tabInset, keyboardVisible };
+}
+
+/** The transcript height below which, while typing, the conversation header gives up its room. */
+export const CHAT_TYPING_TRANSCRIPT_MIN = 240;
+
+/** Whether a transcript this tall, with the header showing, is short enough for the header to hide while typing. */
+export function chatHeaderYields(transcriptWithHeader: number): boolean {
+  return transcriptWithHeader < CHAT_TYPING_TRANSCRIPT_MIN;
 }
 
 /** The touch input cap: 40% of the visible Chat height, never below the line floor. */

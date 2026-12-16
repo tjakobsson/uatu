@@ -406,6 +406,16 @@ describe("chat visual viewport geometry", () => {
     expect(chatViewportMetrics(508, 266, 844, 0)).toEqual({ height: 508, tabInset: 0, keyboardVisible: true });
   });
 
+  test("a keyboard the platform reports by shrinking the layout viewport is a keyboard", () => {
+    // The iPhone Duo's installed app: layout and visible height both 516 of
+    // 951, so the two differ by nothing and the reader's drop says 435.
+    expect(chatViewportMetrics(516, 0, 516, 0, 0, 435)).toEqual({ height: 516, tabInset: 0, keyboardVisible: true });
+    // It covers the bar even on the pass before the bar is hidden.
+    expect(chatViewportMetrics(516, 0, 516, 70, 0, 435)).toEqual({ height: 516, tabInset: 0, keyboardVisible: true });
+    // A hardware keyboard's accessory bar is no keyboard.
+    expect(chatViewportMetrics(896, 0, 896, 70, 0, 55)).toEqual({ height: 826, tabInset: 70, keyboardVisible: false });
+  });
+
   test("viewport changes request the shared owner only while Chat is visible", () => {
     const { document, window } = parseHTML('<html data-ui-mode="desktop" data-chat-panel="open"><body><section></section><form></form></body></html>');
     const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");

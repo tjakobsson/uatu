@@ -13341,3 +13341,34 @@ html[data-ui-mode="touch"][data-tab-bar="rail-left"] .media-dock {
   left: var(--device-safe-left);
   --usable-left: 0px;
 }
+
+/* --- While typing, the transcript gets the room (data-chat-typing-room) ---
+   With the keyboard open and a Chat field focused, a transcript the header
+   would leave under 240 px takes the header's place (chat/viewport.ts). The
+   transcript then runs to the top of the visible area, under the top inset,
+   and fades out where the system draws its status. Controls stay out of the
+   inset: only transcript text goes there. */
+html[data-ui-mode="touch"][data-chat-typing-room] .chat-header {
+  display: none;
+}
+html[data-ui-mode="touch"][data-chat-typing-room][data-active-tab="chat"]:not([data-status-corner]) .chat-surface {
+  padding-top: 0;
+}
+html[data-ui-mode="touch"][data-chat-typing-room]:not([data-status-corner]) .chat-transcript-area {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--surface-top));
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--surface-top));
+}
+/* Beside a status cluster the surface already starts in the band, so there
+   is no row to run under: the transcript takes the header's place and fades
+   out in the cluster's corner, as the header kept clear of it. */
+html[data-ui-mode="touch"][data-chat-typing-room][data-status-corner] .chat-transcript-area {
+  --typing-fade: linear-gradient(to bottom, transparent calc(var(--status-corner-height) - 1rem), #000 var(--status-corner-height));
+  -webkit-mask-image: linear-gradient(#000, #000), var(--typing-fade);
+  mask-image: linear-gradient(#000, #000), var(--typing-fade);
+  -webkit-mask-size: calc(100% - var(--status-corner-width)) 100%, var(--status-corner-width) 100%;
+  mask-size: calc(100% - var(--status-corner-width)) 100%, var(--status-corner-width) 100%;
+  -webkit-mask-position: left top, right top;
+  mask-position: left top, right top;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}

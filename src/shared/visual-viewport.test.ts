@@ -138,17 +138,17 @@ describe("the screen with page zoom taken out", () => {
 
   test("at normal zoom it is the viewport's own numbers, pan included", () => {
     expect(screenViewportFrom({ height: 348, offsetTop: 40, width: 466, offsetLeft: 0, scale: 1 }, layout))
-      .toEqual({ top: 40, left: 0, width: 466, height: 348, layoutWidth: 466, layoutHeight: 678, occludedBottom: 290, zoomed: false });
+      .toEqual({ top: 40, left: 0, width: 466, height: 348, layoutWidth: 466, layoutHeight: 678, occludedBottom: 290, keyboard: 330, zoomed: false });
     // No scale and no width (an older or stubbed viewport) is normal zoom.
     expect(screenViewportFrom({ height: 678, offsetTop: 0 }, layout))
-      .toEqual({ top: 0, left: 0, width: 466, height: 678, layoutWidth: 466, layoutHeight: 678, occludedBottom: 0, zoomed: false });
+      .toEqual({ top: 0, left: 0, width: 466, height: 678, layoutWidth: 466, layoutHeight: 678, occludedBottom: 0, keyboard: 0, zoomed: false });
     expect(screenViewportFrom(null, layout).height).toBe(678);
   });
 
   test("a reading that cannot be a screen is no reading", () => {
     // What WebKit reported in the iPhone Duo simulator after an unfold and
     // after a fold, with nothing focused and the page at rest.
-    const whole = { top: 0, left: 0, width: 951, height: 669, layoutWidth: 951, layoutHeight: 669, occludedBottom: 0, zoomed: false };
+    const whole = { top: 0, left: 0, width: 951, height: 669, layoutWidth: 951, layoutHeight: 669, occludedBottom: 0, keyboard: 0, zoomed: false };
     const unfolded = { width: 951, height: 669 };
     expect(screenViewportFrom({ height: 0, offsetTop: 0, width: 951, offsetLeft: 0, scale: 1 }, unfolded)).toEqual(whole);
     expect(screenViewportFrom({ height: -33554432, offsetTop: 0, width: 951, offsetLeft: 0, scale: 1 }, unfolded)).toEqual(whole);
@@ -169,7 +169,7 @@ describe("the screen with page zoom taken out", () => {
     const stale = { height: 321, offsetTop: 27, width: 466, offsetLeft: 0, scale: 1 };
     const folded = { width: 466, height: 678 };
     expect(screenViewportFrom(stale, { ...folded, typing: false }))
-      .toEqual({ top: 0, left: 0, width: 466, height: 678, layoutWidth: 466, layoutHeight: 678, occludedBottom: 0, zoomed: false });
+      .toEqual({ top: 0, left: 0, width: 466, height: 678, layoutWidth: 466, layoutHeight: 678, occludedBottom: 0, keyboard: 0, zoomed: false });
     // The phone in a rotation: 892 by 892 inside a layout viewport of 892 by 1159.
     expect(screenViewportFrom({ height: 892, offsetTop: 0, width: 892, offsetLeft: 0, scale: 1 }, { width: 892, height: 1159, typing: false }).occludedBottom).toBe(0);
     // A field has focus: the same reading is a keyboard.
@@ -181,7 +181,7 @@ describe("the screen with page zoom taken out", () => {
       .toMatchObject({ left: 8, width: 450, top: 0, height: 678 });
     // Magnified with nothing focused: still the whole layout height, and still zoomed.
     expect(screenViewportFrom({ height: 160, offsetTop: 40, width: 233, offsetLeft: 0, scale: 2 }, { ...folded, magnification: 2, typing: false }))
-      .toMatchObject({ top: 0, height: 678, occludedBottom: 0, zoomed: true });
+      .toMatchObject({ top: 0, height: 678, occludedBottom: 0, keyboard: 0, zoomed: true });
   });
 
   test("what takes text", () => {
@@ -329,7 +329,7 @@ describe("the screen with page zoom taken out", () => {
   test("zoom alone is not a keyboard", () => {
     // 1.5x with nothing open: 452 of the magnified pixels are the whole screen.
     const screen = screenViewportFrom({ height: 452, offsetTop: 100, width: 310.67, offsetLeft: 70, scale: 1.5 }, layout);
-    expect(screen).toEqual({ top: 0, left: 0, width: 466, height: 678, layoutWidth: 466, layoutHeight: 678, occludedBottom: 0, zoomed: true });
+    expect(screen).toEqual({ top: 0, left: 0, width: 466, height: 678, layoutWidth: 466, layoutHeight: 678, occludedBottom: 0, keyboard: 0, zoomed: true });
   });
 
   test("a keyboard under a zoomed page has the height it has unzoomed", () => {
@@ -388,7 +388,7 @@ describe("a page that rests below scale 1", () => {
     const win = read([892, 1159], { width: 892, height: 1159, offsetTop: 0, scale: 0.75 });
     expect(pageMagnification(win)).toBe(1);
     expect(isPageZoomed(win)).toBe(false);
-    expect(screenViewport(win)).toEqual({ top: 0, left: 0, width: 892, height: 1159, layoutWidth: 892, layoutHeight: 1159, occludedBottom: 0, zoomed: false });
+    expect(screenViewport(win)).toEqual({ top: 0, left: 0, width: 892, height: 1159, layoutWidth: 892, layoutHeight: 1159, occludedBottom: 0, keyboard: 0, zoomed: false });
   });
 
   test("a keyboard at rest is read from the viewport's own numbers", () => {
@@ -417,10 +417,107 @@ describe("a page that rests below scale 1", () => {
     const narrow = { clientWidth: 390, clientHeight: 844 };
     const win = read([404, 873], { width: 404, height: 873, offsetTop: 0, scale: 0.965 }, narrow);
     expect(pageMagnification(win)).toBe(1);
-    expect(screenViewport(win)).toMatchObject({ height: 873, layoutHeight: 873, occludedBottom: 0, zoomed: false });
+    expect(screenViewport(win)).toMatchObject({ height: 873, layoutHeight: 873, occludedBottom: 0, keyboard: 0, zoomed: false });
     // Pinched to twice that, the window keeps its size and the rectangle halves.
     const pinched = read([404, 873], { width: 202, height: 436.5, offsetTop: 200, scale: 1.93 }, narrow);
-    expect(screenViewport(pinched)).toMatchObject({ top: 0, height: 873, occludedBottom: 0, zoomed: true });
+    expect(screenViewport(pinched)).toMatchObject({ top: 0, height: 873, occludedBottom: 0, keyboard: 0, zoomed: true });
+  });
+});
+
+// Decision 8 of support-iphone-duo. Where the keyboard overlays the page, the
+// layout viewport keeps its height and the difference is the keyboard. The
+// iPhone Duo's installed app shrinks the layout viewport along with the
+// visible one, so there the keyboard is the drop from the height the same
+// shape had with nothing focused.
+describe("a software keyboard, however the platform reports it", () => {
+  const body = { tagName: "BODY" };
+  const field = { tagName: "TEXTAREA" };
+  // A device whose layout viewport starts at `layout`.
+  function device(layout: [number, number]) {
+    const doc = {
+      documentElement: { clientWidth: layout[0], clientHeight: layout[1] },
+      activeElement: body as unknown,
+      addEventListener: () => {},
+    };
+    const viewport = Object.assign(new EventTarget(), { width: layout[0], height: layout[1], offsetTop: 0, offsetLeft: 0, scale: 1 });
+    const win = { innerWidth: layout[0], innerHeight: layout[1], visualViewport: viewport, document: doc };
+    return {
+      win,
+      /** What the page reads: the layout viewport's size, the visible height, and how far it is magnified. */
+      show(next: { layout?: [number, number]; visible: number; zoom?: number; focus?: unknown }) {
+        const zoom = next.zoom ?? 1;
+        const [width, height] = next.layout ?? [doc.documentElement.clientWidth, doc.documentElement.clientHeight];
+        doc.documentElement.clientWidth = width;
+        doc.documentElement.clientHeight = height;
+        // At rest the inner size is the layout viewport. Magnified, WebKit
+        // reports the window the reader sees instead.
+        Object.assign(win, { innerWidth: width / zoom, innerHeight: zoom === 1 ? height : Math.min(height, next.visible) / zoom });
+        Object.assign(viewport, { width: width / zoom, height: next.visible / zoom, scale: zoom });
+        if ("focus" in next) doc.activeElement = next.focus;
+        return screenViewport(win);
+      },
+    };
+  }
+
+  for (const zoom of [1, 1.5]) {
+    const state = zoom === 1 ? "at rest" : "zoomed";
+
+    test(`the platform shrinks only the visual viewport, ${state}`, () => {
+      const phone = device([390, 844]);
+      expect(phone.show({ visible: 844 })).toMatchObject({ height: 844, keyboard: 0 });
+      expect(phone.show({ visible: 508, zoom, focus: field })).toMatchObject({ height: 508, layoutHeight: 844, occludedBottom: 336, keyboard: 336 });
+      // Send was tapped and a button has focus: the keyboard is still what the layout viewport says.
+      expect(phone.show({ visible: 508, zoom, focus: body })).toMatchObject({ keyboard: 336 });
+    });
+
+    test(`the platform shrinks the layout viewport too, ${state}`, () => {
+      const duo = device([669, 951]);
+      expect(duo.show({ visible: 951 })).toMatchObject({ height: 951, keyboard: 0 });
+      const typing = duo.show({ layout: [669, 516], visible: 516, zoom, focus: field });
+      expect(typing).toMatchObject({ height: 516, layoutHeight: 516, occludedBottom: 0, keyboard: 435 });
+      // The keyboard closes: both heights return.
+      expect(duo.show({ layout: [669, 951], visible: 951, zoom, focus: body })).toMatchObject({ height: 951, keyboard: 0 });
+    });
+
+    test(`a rotation with the keyboard open is judged against the new shape, ${state}`, () => {
+      const duo = device([669, 951]);
+      duo.show({ visible: 951 });
+      expect(duo.show({ layout: [669, 516], visible: 516, zoom, focus: field }).keyboard).toBe(435);
+      // Turned to landscape with the field still focused. Against the old
+      // shape's 951 this would read as a 618 px keyboard.
+      expect(duo.show({ layout: [951, 333], visible: 333, zoom }).keyboard).toBe(0);
+      // Once the new shape has been seen with nothing focused, its keyboard is known.
+      expect(duo.show({ layout: [951, 669], visible: 669, zoom, focus: body }).keyboard).toBe(0);
+      expect(duo.show({ layout: [951, 333], visible: 333, zoom, focus: field }).keyboard).toBe(336);
+      // A platform that overlays its keyboard needs no such memory.
+      const phone = device([390, 844]);
+      phone.show({ visible: 844 });
+      phone.show({ visible: 508, zoom, focus: field });
+      expect(phone.show({ layout: [844, 390], visible: 190, zoom })).toMatchObject({ layoutHeight: 390, keyboard: 200 });
+    });
+
+    test(`a hardware keyboard is no keyboard, ${state}`, () => {
+      const duo = device([669, 951]);
+      duo.show({ visible: 951 });
+      expect(duo.show({ visible: 951, zoom, focus: field })).toMatchObject({ height: 951, keyboard: 0 });
+      // Its small accessory bar is under the 80 px every consumer asks for.
+      expect(duo.show({ layout: [669, 896], visible: 896, zoom }).keyboard).toBe(55);
+    });
+  }
+
+  test("a window that only got shorter is not a keyboard", () => {
+    const tablet = device([820, 1180]);
+    tablet.show({ visible: 1180 });
+    // Nothing that takes text has focus: the drop from the taller height counts for nothing.
+    expect(tablet.show({ layout: [820, 700], visible: 700 }).keyboard).toBe(0);
+  });
+
+  test("a window with no active element reads as it always did", () => {
+    const bare = { innerWidth: 390, innerHeight: 844, visualViewport: { height: 508, offsetTop: 0, width: 390, offsetLeft: 0, scale: 1 }, document: { documentElement: { clientWidth: 390, clientHeight: 844 } } };
+    expect(screenViewport(bare)).toMatchObject({ height: 508, keyboard: 336 });
+    expect(screenViewportFrom({ height: 516, offsetTop: 0 }, { width: 669, height: 516 }).keyboard).toBe(0);
+    expect(screenViewportFrom({ height: 516, offsetTop: 0 }, { width: 669, height: 516, focused: true, restHeight: 951 }).keyboard).toBe(435);
+    expect(screenViewportFrom({ height: 516, offsetTop: 0 }, { width: 669, height: 516, focused: false, restHeight: 951 }).keyboard).toBe(0);
   });
 });
 
