@@ -255,6 +255,15 @@ In touch mode, every control and every line of content the user must read or ope
 - **THEN** its status card and footer fold away, however tall the visible area above the keyboard is
 - **AND** a row of the list shows whole above the keyboard
 
+#### Scenario: A long build identifier in the switcher's footer
+- **WHEN** the switcher's footer names a build whose branch name has no place to break and is wider than the sheet
+- **THEN** the identifier wraps inside the footer and its commit is on screen
+
+#### Scenario: Preview alone with Source and Rendered both open
+- **WHEN** Preview is the only surface showing in touch mode and its own layout shows Source and Rendered together, side by side or stacked
+- **THEN** the two panes fill the room between Preview's header and the tab bar, each scrolls its own text, and the page behind does not scroll
+- **AND** the layout chooser under the header is not covered and a tap reaches it
+
 ### Requirement: The installed app covers the whole screen
 A page added to the Home Screen SHALL declare a status bar style that lets the web view cover the screen in every orientation, on the workspace page and on the Hub's pages. The page SHALL keep its content clear of the status area through the insets the device then reports. A rotation or a fold SHALL NOT leave an empty band beside the content.
 
@@ -551,6 +560,12 @@ When the viewport changes because the device folds, unfolds, rotates, or moves b
 #### Scenario: The platform reloads the page on a display change
 - **WHEN** the platform reloads the app during a fold or unfold
 - **THEN** the app restores the active tab, split choice, selected document and conversation from stored state
+
+#### Scenario: Leaving the split with Source and Rendered both open
+- **WHEN** the reader has scrolled the Rendered pane beside Source in a split and taps the Preview tab
+- **THEN** Preview alone shows both panes with the document in them
+- **AND** the Rendered pane is at the section the reader was on
+
 
 ### Requirement: Scrolling a document moves nothing that is fixed
 In touch mode, scrolling Preview or the terminal's transcript SHALL leave the tab bar, Preview's header and every other fixed control where they are, on the display the app opened on and after any fold, unfold or rotation. In an installed app the window SHALL NOT scroll for either: the document scrolls inside the page. In a browser tab the window SHALL scroll the document as it did.

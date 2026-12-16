@@ -1404,6 +1404,9 @@ html[data-ui-mode="touch"] .switcher-row-more {
 .switcher-footer { flex-wrap: wrap; align-items: center; }
 .switcher-build {
   margin-left: auto;
+  /* A branch name has no place to break: on its own row it still wraps. */
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--text-subtle);
   font-family: var(--mono-font-family);
   font-size: 0.72rem;
@@ -10131,6 +10134,21 @@ html[data-ui-mode="touch"] .preview-shell {
   height: auto;
 }
 
+/* Preview alone with Source and Rendered both open: the two panes scroll and
+   the page does not, so the shell takes the height the page leaves it, as its
+   pane does in a split. At its content's height it had none to give them, and
+   the document did not show. */
+html[data-ui-mode="touch"]:not([data-split="side"], [data-split="stacked"]) .preview-shell:has(> .preview.is-split) {
+  height: calc(100dvh - var(--surface-top) - max(var(--tab-bar-total), var(--media-bottom-inset, 0px)));
+}
+
+/* The shell clips there and does not scroll, so its header has nothing to
+   stick against: the offset that keeps it under the top inset while the page
+   scrolls would push it that far down, over the layout chooser. */
+html[data-ui-mode="touch"]:not([data-split="side"], [data-split="stacked"]) .preview-shell:has(> .preview.is-split) :is(.preview-header, #preview-find-slot) {
+  top: 0;
+}
+
 html[data-ui-mode="touch"]:not([data-active-tab="chat"]) .chat-surface {
   display: none;
 }
@@ -10341,7 +10359,7 @@ html[data-ui-mode="touch"] .chat-command-menu {
   left: 0;
   right: 0;
   bottom: calc(100% + 0.35rem);
-  max-height: min(19rem, calc(var(--chat-visual-height, 45rem) * 0.42));
+  max-height: min(19rem, calc(var(--chat-pane-height, var(--chat-visual-height, 45rem)) * 0.42));
 }
 
 html[data-ui-mode="touch"] .chat-composer textarea {
@@ -10845,7 +10863,7 @@ body.terminal-transcript-open::after {
   padding: 0.5rem max(1rem, calc((100% - 52rem) / 2)) 0;
   border-top: 1px solid var(--border-soft);
   background: var(--surface-raised);
-  max-height: min(calc(var(--chat-panel-height, var(--chat-visual-height, 0px)) * 0.4), 25rem);
+  max-height: min(calc(var(--chat-panel-height, var(--chat-pane-height, var(--chat-visual-height, 0px))) * 0.4), 25rem);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -10857,7 +10875,7 @@ html[data-ui-mode="touch"] .chat-work-dock {
   grid-auto-rows: max-content;
   flex: 0 1 auto;
   min-height: 0;
-  max-height: calc(var(--chat-visual-height) * 0.4);
+  max-height: calc(var(--chat-pane-height, var(--chat-visual-height)) * 0.4);
   overflow: auto;
   overscroll-behavior: contain;
 }
@@ -12386,17 +12404,17 @@ html[data-ui-mode="touch"][data-chat-editing]:not([data-chat-keyboard]) .chat-co
   padding-bottom: calc(0.45rem + var(--usable-bottom));
 }
 html[data-ui-mode="touch"][data-chat-editing]:not([data-chat-keyboard]) .chat-work-dock:not([data-work-content-expanded]) {
-  --chat-work-budget: min(calc(var(--chat-visual-height) * 0.24), var(--chat-work-available, 100vh));
+  --chat-work-budget: min(calc(var(--chat-pane-height, var(--chat-visual-height)) * 0.24), var(--chat-work-available, 100vh));
   max-height: var(--chat-work-budget);
 }
 html[data-ui-mode="touch"] .chat-work-dock {
   flex-shrink: 0;
-  --chat-work-budget: min(calc(var(--chat-visual-height) * 0.35), var(--chat-work-available, 100vh));
+  --chat-work-budget: min(calc(var(--chat-pane-height, var(--chat-visual-height)) * 0.35), var(--chat-work-available, 100vh));
   max-height: var(--chat-work-budget);
 }
 @media (min-width: 48rem) {
   html[data-ui-mode="touch"] .chat-work-dock {
-    --chat-work-budget: min(calc(var(--chat-visual-height) * 0.25), var(--chat-work-available, 100vh));
+    --chat-work-budget: min(calc(var(--chat-pane-height, var(--chat-visual-height)) * 0.25), var(--chat-work-available, 100vh));
   }
 }
 
@@ -12703,8 +12721,8 @@ html[data-ui-mode="touch"][data-chat-keyboard] .chat-composer-chips:not(:has(> .
 /* The readout hangs below the header line in the header (its containing
    block), or above the composer from there; either way it may use only the
    visible band, scrolling inside beyond that. */
-html[data-ui-mode="touch"] .chat-composer-actions .chat-plan-readout { bottom: 100%; max-height: min(60vh, 32rem, calc(var(--chat-visual-height, 100dvh) - 100% - 0.5rem)); }
-html[data-ui-mode="touch"] .chat-identity .chat-plan-readout { top: 100%; bottom: auto; right: 0.5rem; max-height: min(60vh, 32rem, calc(var(--chat-visual-height, 100dvh) - 100% - 0.5rem)); }
+html[data-ui-mode="touch"] .chat-composer-actions .chat-plan-readout { bottom: 100%; max-height: min(60vh, 32rem, calc(var(--chat-pane-height, var(--chat-visual-height, 100dvh)) - 100% - 0.5rem)); }
+html[data-ui-mode="touch"] .chat-identity .chat-plan-readout { top: 100%; bottom: auto; right: 0.5rem; max-height: min(60vh, 32rem, calc(var(--chat-pane-height, var(--chat-visual-height, 100dvh)) - 100% - 0.5rem)); }
 /* Staged images collapse to a count while the software keyboard is open on a
    phone, at any band height (an iPhone 13's 460px band sits just over the
    compact line), and in the compact state on any device. A phone is a
@@ -13225,11 +13243,12 @@ html[data-ui-mode="touch"][data-split="stacked"] :is(.chat-surface, .chat-drilld
   height: calc(var(--chat-visual-top, 0px) + var(--chat-visual-height, 100%) - max(var(--chat-visual-top, 0px), var(--split-primary-top)));
 }
 
-/* The slash-command list opens above the composer and is cut at the pane's
-   top, where no scroll reaches: its share is of the pane's height, which is
-   the surface's height above, and not of the screen's. */
-html[data-ui-mode="touch"][data-split="stacked"] .chat-command-menu {
-  max-height: min(19rem, calc((var(--chat-visual-top, 0px) + var(--chat-visual-height, 45rem) - max(var(--chat-visual-top, 0px), var(--split-primary-top))) * 0.42));
+/* What sizes itself by Chat's visible height sizes by the pane's here, which
+   is the surface's height above and not the screen's: the slash-command
+   list and the Plan usage readout, cut at the pane's edge where no scroll
+   reaches, and the shares the question panel and the work dock take. */
+html[data-ui-mode="touch"][data-split="stacked"] .chat-surface {
+  --chat-pane-height: calc(var(--chat-visual-top, 0px) + var(--chat-visual-height, 100dvh) - max(var(--chat-visual-top, 0px), var(--split-primary-top)));
 }
 
 html[data-ui-mode="touch"][data-split="stacked"] .terminal-panel[data-display="fullscreen"] {

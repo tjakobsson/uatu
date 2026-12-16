@@ -173,6 +173,24 @@ test("the switcher's footer says when a build was made", async ({ hub, hubContex
   await captureScreenshot(page, testInfo, "switcher-build-time");
 });
 
+test("a build identifier with a long branch name wraps inside the switcher's footer", async ({ hub, hubContext }) => {
+  const page = await hubContext.newPage();
+  await openSession(page, hub, DUO.folded);
+  await openWorkspaceSwitcher(page);
+  const line = page.locator("#switcher-footer .switcher-build");
+  await expect(line).toHaveText(/\S/);
+  // What a source build on a long branch reports: one word, wider than the sheet.
+  await line.evaluate(node => { node.textContent = `${"a_branch_name_with_no_place_to_break_".repeat(5)}@0123abc`; });
+  const boxes = await page.locator("#switcher-footer").evaluate(footer => {
+    const build = footer.querySelector(".switcher-build")!.getBoundingClientRect();
+    const own = footer.getBoundingClientRect();
+    return { left: build.left, right: build.right, footerLeft: own.left, footerRight: own.right, rows: build.height };
+  });
+  expect(boxes.left).toBeGreaterThanOrEqual(boxes.footerLeft - 0.5);
+  expect(boxes.right).toBeLessThanOrEqual(boxes.footerRight + 0.5);
+  expect(boxes.rows).toBeGreaterThan(20);
+});
+
 for (const name of ["unfoldedLandscape", "unfoldedPortrait"] as const) {
   const display = DUO[name];
 

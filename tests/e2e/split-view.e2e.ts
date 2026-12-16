@@ -23,11 +23,12 @@ const LONG = `# Long\n\n${Array.from({ length: 80 }, (_, index) => `## Section $
 /** The same document in AsciiDoc, whose sections have ids a link can name. */
 const LINKED = `= Linked\n\n<<_section_60,Jump to section 60>>\n\n${Array.from({ length: 80 }, (_, index) => `== Section ${index}\n\nParagraph ${index} of a document long enough to scroll in any pane.`).join("\n\n")}\n`;
 
-async function boot(page: Page, request: APIRequestContext, display: Display, reset: Record<string, unknown> = {}): Promise<void> {
+async function boot(page: Page, request: APIRequestContext, display: Display, reset: Record<string, unknown> = {}, more: Record<string, unknown>[] = []): Promise<void> {
   await request.post("/__e2e/reset", { data: { extras: { "long.md": LONG }, ...reset } });
   const seeded = await request.post("/__e2e/chat", { data: { action: "seed", title: "Split", items: [
     { id: "message:first", type: "user_message", createdAt: 1, text: "A conversation" },
     { id: "message:reply", type: "assistant_message", createdAt: 2, markdown: "A reply long enough to wrap across the whole width of the transcript, so the text reaches the right edge of its pane." },
+    ...more,
   ], older: [] } });
   expect(seeded.ok()).toBe(true);
   const { token } = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string };
@@ -1800,6 +1801,40 @@ test.describe("unfolded iPhone Duo in portrait: working in the stacked split", (
     await captureScreenshot(page, testInfo, "split-portrait-chat-commands");
   });
 
+  test("the Plan usage readout stays inside a Chat pane at its smallest, and scrolls to its last row", async ({ page, request }, testInfo) => {
+    const resetsAt = Date.now() + 3_600_000;
+    // A full report: five windows plus extra usage, the readout at its tallest.
+    const plan = {
+      fiveHour: { utilization: 9, resetsAt }, sevenDay: { utilization: 25, resetsAt }, sevenDayOpus: { utilization: 40, resetsAt },
+      sevenDaySonnet: { utilization: 12, resetsAt }, sevenDayOauthApps: { utilization: 3, resetsAt },
+      extraUsage: { enabled: true, usedCredits: 12, monthlyLimit: 100, utilization: 12, currency: "USD" },
+    };
+    await boot(page, request, display, {}, [{ id: "context:report:1", type: "context_report", createdAt: 3, total: 24_000, max: 200_000, plan }]);
+    await page.locator("#touch-tab-chat").click();
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    // The divider as low as it goes: Chat has its least.
+    await page.locator("#split-divider").focus();
+    await page.keyboard.press("End");
+    const pane = await box(page, "#chat-surface");
+    expect(pane.height).toBeLessThan(440);
+    // Its lower edge: the divider's strip for a finger lies over the pane's first 14 px, and over the chip's top.
+    const chip = await box(page, "#chat-plan-usage-summary");
+    await page.locator("#chat-plan-usage-summary").click({ position: { x: chip.width / 2, y: chip.height - 2 } });
+    const readout = page.locator("#chat-plan-readout");
+    await expect(readout).toBeVisible();
+    // Taller than the room under its trigger: it scrolls, and its box ends in the pane.
+    expect(await readout.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
+    expect((await box(page, "#chat-plan-readout")).bottom).toBeLessThanOrEqual(pane.bottom + 0.5);
+    await readout.evaluate(element => { element.scrollTop = element.scrollHeight; });
+    const last = await readout.evaluate(element => {
+      const rows = Array.from(element.querySelectorAll<HTMLElement>("*")).filter(row => row.getClientRects().length > 0 && row.children.length === 0);
+      return Math.max(...rows.map(row => row.getBoundingClientRect().bottom));
+    });
+    expect(last).toBeLessThanOrEqual(pane.bottom + 0.5);
+    await captureScreenshot(page, testInfo, "split-portrait-chat-plan-usage");
+  });
+
   test("the terminal's new-pane shortcut, pressed while Preview's find has the screen, brings Terminal back before it acts", async ({ page, request }) => {
     await boot(page, request, display);
     await openLong(page);
@@ -2178,6 +2213,72 @@ test.describe("a band beside a status cluster on a window wider than it is tall 
     expect((await box(page, ".preview-shell")).top).toBeLessThan(90);
     expect((await box(page, ".preview-shell")).width).toBeCloseTo(740, 0);
   });
+});
+
+test.describe("Preview alone with Source and Rendered both open", () => {
+  /** The document shows in two panes that scroll, under a layout chooser a tap reaches, and the page behind does not scroll. */
+  const shows = async (page: Page) => {
+    const tabBar = await box(page, "#touch-tab-bar");
+    const preview = await box(page, "#preview");
+    const rendered = await page.locator("#preview .preview-pane-rendered").evaluate(pane => ({ height: pane.clientHeight, scrolls: pane.scrollHeight > pane.clientHeight }));
+    expect(preview.height).toBeGreaterThan(300);
+    expect(rendered.height).toBeGreaterThan(140);
+    expect(rendered.scrolls).toBe(true);
+    await expect(page.locator("#preview .preview-pane-rendered h1")).toBeVisible();
+    await expect(page.locator("#preview .preview-pane-source pre")).toBeVisible();
+    // Nothing of the header is over the chooser.
+    expect(await page.locator(".uatu-layout-toolbar [data-layout-value='single']").evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+    })).toBe(true);
+    expect(await page.evaluate(() => Math.max(document.documentElement.scrollHeight - document.documentElement.clientHeight, document.body.scrollHeight - document.body.clientHeight))).toBeLessThanOrEqual(1);
+    return { preview, tabBar };
+  };
+
+  test("leaving the split for the Preview tab keeps the document on screen and the section read", async ({ page, request }, testInfo) => {
+    const display = DUO.unfoldedLandscape;
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    await page.locator(".uatu-layout-toolbar [data-layout-value='split-h']").click();
+    await expect(page.locator("#preview.is-split-h")).toBeVisible();
+    await page.locator("#preview .preview-pane-rendered").evaluate(pane => { pane.scrollTop = 2000; });
+    // The first section heading at or below the Rendered pane's top.
+    const reading = () => page.locator("#preview .preview-pane-rendered").evaluate(pane => {
+      const line = pane.getBoundingClientRect().top;
+      for (const heading of pane.querySelectorAll("h2")) if (heading.getBoundingClientRect().bottom > line) return heading.textContent;
+      return null;
+    });
+    const section = await reading();
+    expect(section).not.toBe("Section 0");
+    // At rest there: the position is noted.
+    await page.waitForTimeout(300);
+    await page.locator("#touch-tab-preview").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "off");
+    await shows(page);
+    await expect.poll(reading).toBe(section);
+    await captureScreenshot(page, testInfo, "preview-alone-source-and-rendered");
+  });
+
+  for (const [name, display, layout] of [["folded", DUO.folded, "split-v"], ["unfolded in portrait", DUO.unfoldedPortrait, "split-v"], ["folded", DUO.folded, "split-h"]] as const) {
+    test(`iPhone Duo, ${name}, ${layout}: the panes fill the room down to the tab bar`, async ({ page, request }) => {
+      await boot(page, request, display);
+      await openLong(page);
+      await page.locator("#touch-tab-preview").click();
+      await page.locator(`.uatu-layout-toolbar [data-layout-value='${layout}']`).click();
+      await expect(page.locator("#preview.is-split")).toBeVisible();
+      const { preview, tabBar } = await shows(page);
+      // Down to a bottom bar, or to the bottom inset beside a rail.
+      const floor = tabBar.width > tabBar.height ? tabBar.top : display.viewport.height - cssInsets(display).bottom;
+      expect(preview.bottom).toBeLessThanOrEqual(floor + 0.5);
+      expect(preview.bottom).toBeGreaterThan(floor - 40);
+      // Back to one pane, the page scrolls again.
+      await page.locator(".uatu-layout-toolbar [data-layout-value='single']").click();
+      await expect(page.locator("#preview.is-split")).toHaveCount(0);
+      expect(await page.evaluate(() => Math.max(document.documentElement.scrollHeight - document.documentElement.clientHeight, document.body.scrollHeight - document.body.clientHeight))).toBeGreaterThan(1000);
+    });
+  }
 });
 
 test.describe("folded iPhone Duo", () => {

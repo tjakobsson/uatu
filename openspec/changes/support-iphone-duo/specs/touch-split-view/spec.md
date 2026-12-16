@@ -279,6 +279,11 @@ While the software keyboard is open, the surface holding focus SHALL keep its in
 - **WHEN** Chat is 320 px wide beside Preview and the keyboard leaves 380 px visible
 - **THEN** the send button stays inside Chat's pane
 
+#### Scenario: The Plan usage readout in a short Chat pane
+- **WHEN** Chat is at its smallest under Preview in a stacked split and the user opens the Plan usage readout from Chat's header with a report longer than the pane
+- **THEN** the readout ends inside Chat's pane
+- **AND** scrolling it to its end shows its last row
+
 #### Scenario: Preview's own divider in a short pane
 - **WHEN** Preview shows Source over Rendered in a pane 320 px tall, which leaves less than the 160 px each of them needs
 - **THEN** dragging the divider between them moves nothing and stores no ratio
