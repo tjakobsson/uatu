@@ -128,7 +128,12 @@ test("the switcher's footer says when a build was made", async ({ hub, hubContex
   await page.addInitScript(injected => { (window as unknown as { __UATU_BUILD__: unknown }).__UATU_BUILD__ = injected; }, build);
   await openSession(page, hub, DUO.folded);
   await openWorkspaceSwitcher(page);
-  await expect(page.locator("#switcher-footer .switcher-build")).toHaveText(/^main@unknown · built .*2026.* \d{2}:\d{2}$/);
+  // A script with no commit of its own names the build as the server does, and as the build badge does.
+  const served = await page.evaluate(() => document.getElementById("build-badge")!.textContent!.trim());
+  expect(served).toMatch(/^\S+@[0-9a-f]{7}$/);
+  const line = page.locator("#switcher-footer .switcher-build");
+  await expect(line).toHaveText(/ · built .*2026.* \d{2}:\d{2}$/);
+  expect((await line.textContent())!.split(" · built ")[0]).toBe(served);
   await captureScreenshot(page, testInfo, "switcher-build-time");
 });
 

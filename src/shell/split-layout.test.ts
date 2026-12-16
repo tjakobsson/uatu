@@ -359,6 +359,15 @@ describe("a reported fold", () => {
     expect(stacked.divider).toMatchObject({ position: 400, min: 400, max: 400, held: true });
   });
 
+  test("a keyboard that leaves exactly two typing panes holds the divider where it is", () => {
+    // 600 px above the keyboard and 300 for each pane: one place, and nothing to drag it to.
+    const layout = splitLayout(page({ width: 800, height: 1000 }, { choice: { side: true, stacked: true }, keyboardTop: 600 }));
+    expect(layout.arrangement).toBe("stacked");
+    expect(layout.divider).toMatchObject({ position: 300, min: 300, max: 300, held: true });
+    // One pixel more is a range, and the divider moves in it.
+    expect(splitLayout(page({ width: 800, height: 1000 }, { choice: { side: true, stacked: true }, keyboardTop: 601 })).divider).toMatchObject({ min: 300, max: 301, held: false });
+  });
+
   test("segments do not make a phone-sized viewport split", () => {
     expect(splitLayout(page({ width: 466, height: 678 }, { segments: [{ left: 0, top: 0, width: 466, height: 339 }, { left: 0, top: 339, width: 466, height: 339 }] })).roomy).toBeNull();
   });

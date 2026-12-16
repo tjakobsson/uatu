@@ -58,6 +58,7 @@ import { shortcutsHeld } from "../shared/shortcut-hold";
 import {
   activeTab,
   onActiveTabChange,
+  revealTerminalSurface,
   setActiveTab,
   setTerminalTabAvailable,
   setTerminalTabBadge,
@@ -1233,7 +1234,7 @@ export function setupTerminalPanel(
     return switcherOpen;
   }
 
-  function dismissSwitcher(): boolean {
+  function dismissSwitcher(refocus = true): boolean {
     if (!switcherEl || !switcherOpen) return false;
     switcherOpen = false;
     switcherEl.setAttribute("hidden", "");
@@ -1242,6 +1243,8 @@ export function setupTerminalPanel(
     // (backdrop, Escape, a chosen row, panel hide) has to announce itself or
     // `aria-expanded` goes stale.
     document.dispatchEvent(new Event("uatu:terminal-switcher-change"));
+    // The user went to work somewhere else: focus is theirs to place.
+    if (!refocus) return true;
     // Focus goes back where the user left it: the visible terminal. Without
     // this the software keyboard stays down after a dismissal that changed
     // nothing.
@@ -1816,6 +1819,20 @@ export function setupTerminalPanel(
 
   // ------------- Wiring -------------
 
+  // The session sheet is modal over the terminal and no further: its backdrop
+  // ends where the panel does. Beside it in a split, Preview and the divider
+  // are still in reach, as the tabs always were. A press or focus that lands
+  // outside the panel has left the dialog, so it closes, as it does when its
+  // tab is left, and what was pressed gets the press.
+  const leaveSwitcher = (event: Event) => {
+    if (!switcherOpen) return;
+    const target = event.target;
+    if (target instanceof Node && panel!.contains(target)) return;
+    dismissSwitcher(false);
+  };
+  document.addEventListener("pointerdown", leaveSwitcher, true);
+  document.addEventListener("focusin", leaveSwitcher);
+
   toggle.addEventListener("click", toggleVisible);
   railTerminalToggle?.addEventListener("click", toggleVisible);
 
@@ -1898,6 +1915,9 @@ export function setupTerminalPanel(
           if (panel!.hasAttribute("hidden")) return;
           event.preventDefault();
           event.stopPropagation();
+          // In touch mode the panel can be shown and out of sight: another
+          // tab in front, or under Preview while its find has the keyboard.
+          revealTerminalSurface();
           splitActive();
           return;
         }

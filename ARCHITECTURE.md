@@ -354,7 +354,8 @@ points, with the tab bar counted whether or not Chat has hidden it for a
 focused input. Preview-bound navigation leaves the active tab alone while
 Preview is showing in a pane (`previewShowsBesideActiveTab()`). A navigation
 and Find both need Preview on screen at once (`revealPreviewSurface()`), as
-Project Search needs Files (`revealFilesSurface()`): where the keyboard, open
+Project Search needs Files (`revealFilesSurface()`) and the terminal's new-pane
+shortcut needs Terminal (`revealTerminalSurface()`): where the keyboard, open
 for the other pane, has hidden the one asked for, that field gives up focus so
 the pane is there for the new one, and a change to another tab in that state
 shows it the same way. A drag of the divider ends, storing nothing, when the

@@ -118,6 +118,17 @@ export function revealFilesSurface(): void {
   showSplitPane("primary");
 }
 
+/** The Terminal counterpart: a shortcut is about to act in the terminal, a new
+ *  pane or the session picker, so the terminal has to be on screen. It becomes
+ *  the active tab where it is not, and comes back from under Preview where a
+ *  stacked split has given Preview the room above the keyboard. A no-op in
+ *  desktop mode, where the panel shows wherever it is docked. */
+export function revealTerminalSurface(): void {
+  if (uiMode() !== "touch") return;
+  setActiveTab("terminal");
+  showSplitPane("primary");
+}
+
 /** The vertical space the tab bar occupies at the bottom of the layout
  *  viewport (bar height + safe-area padding), 0 whenever the bar isn't
  *  rendered. The terminal panel subtracts the bar's still-visible portion

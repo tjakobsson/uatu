@@ -227,8 +227,9 @@ export function splitLayout(input: SplitInput): SplitLayout {
   const min = visible.top + floor;
   const max = bottom(visible) - floor;
   // Under two floors, as under an expanded player, the middle is the only
-  // place for it: there is nowhere to move it to.
-  const held = hinge !== null || max < min;
+  // place for it, and at exactly two floors the one place is where it is:
+  // there is nowhere to move it to, so a drag must not begin and store it.
+  const held = hinge !== null || max <= min;
   const previewEnd = hinge ? hinge.start : clampDivider(input.ratios.stacked * input.viewport.height, min, max);
   const primaryStart = hinge ? hinge.end : previewEnd;
   return {

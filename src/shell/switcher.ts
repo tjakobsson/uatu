@@ -25,7 +25,8 @@
 
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
 import { createScreenViewportSizer, layoutViewportSize, type ScreenViewportSizer } from "../shared/visual-viewport";
-import { BUILD, formatBuildIdentifier, formatBuildTime } from "../shared/version";
+import { BUILD, formatBuildTime, shownBuildIdentifier } from "../shared/version";
+import { serverBuildIdentifier } from "./freshness";
 import { START_WORDS, middleTruncate, nextListSelection, switcherSpokenName, type StartState, type SwitcherBadge } from "./switcher-model";
 import { uiMode } from "./ui-mode";
 
@@ -570,7 +571,7 @@ function renderFooter(panel: HTMLElement, current: SwitcherHub): void {
   const links = current.footerLinks();
   footer.hidden = links.length === 0;
   const built = formatBuildTime(BUILD.buildTime);
-  const build = `<span class="switcher-build" title="Build identifier">${escapeHtml(formatBuildIdentifier(BUILD))}${built ? ` · built ${escapeHtml(built)}` : ""}</span>`;
+  const build = `<span class="switcher-build" title="Build identifier">${escapeHtml(shownBuildIdentifier(BUILD, serverBuildIdentifier()))}${built ? ` · built ${escapeHtml(built)}` : ""}</span>`;
   const html = links.map(link => `<a class="switcher-footer-link" href="${escapeHtmlAttribute(link.href)}">${escapeHtml(link.label)}</a>`).join("") + build;
   if (footer.dataset.html === html) return;
   footer.dataset.html = html;

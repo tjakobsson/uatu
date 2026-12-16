@@ -207,6 +207,13 @@ export function formatBuildIdentifier(build: BuildInfo): string {
   return `${build.branch}@${build.commitShort}`;
 }
 
+// The identifier a page shows for the build it runs. A run from source has no
+// identity in its bundle and the browser cannot ask Git, so there it is the
+// one the server gave, as the build badge shows.
+export function shownBuildIdentifier(build: BuildInfo, serverIdentifier: string | null): string {
+  return build.commitSha === "unknown" && serverIdentifier ? serverIdentifier : formatBuildIdentifier(build);
+}
+
 // When the build was made, in the viewer's time zone: "15 Dec 2026, 17:02".
 // Two hubs can run one version and commit from different working trees, and
 // the identifier alone cannot tell them apart. Empty for a run from source,

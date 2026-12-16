@@ -105,6 +105,10 @@ The two panes SHALL be separated by a divider the user can drag with a finger an
 - **THEN** the divider sits between the two panes and reads as disabled
 - **AND** a drag or a key on it changes nothing, so the divider returns to where the user left it when the player is made smaller
 
+#### Scenario: A keyboard that leaves exactly two panes
+- **WHEN** the keyboard leaves exactly 600 CSS px for a stacked split, 300 for each pane
+- **THEN** the divider reads as disabled and a drag on it stores nothing, so the divider returns to where the user left it when the keyboard closes
+
 #### Scenario: Chat's prompt rail beside the divider
 - **WHEN** Chat shows beside Preview with its prompt rail and the user holds a finger on a dot
 - **THEN** the dot answers and the divider does not move
@@ -335,6 +339,10 @@ In a split, Preview SHALL scroll inside its own pane and the other pane SHALL NO
 #### Scenario: Find in a pane with large text
 - **WHEN** Preview's find bar is open in a pane 416 px wide and the text is twice its usual size
 - **THEN** the bar wraps and its field, its count and its buttons are all inside the pane
+
+#### Scenario: The terminal's session sheet beside Preview
+- **WHEN** the terminal's session sheet is open beside Preview and the user presses a control in Preview, or moves focus to the divider
+- **THEN** the sheet closes, the control acts, and focus stays where the user put it
 
 #### Scenario: Outline navigation
 - **WHEN** the user picks a heading from the outline in a split

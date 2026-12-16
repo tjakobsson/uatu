@@ -10,6 +10,7 @@ import {
   formatBuildTime,
   HUB_API_REVISION,
   readGitHeadFromFiles,
+  shownBuildIdentifier,
   type BuildInfo,
   WORKSPACE_API_REVISION,
 } from "./version";
@@ -40,6 +41,22 @@ describe("formatBuildIdentifier", () => {
   test("dev build without git falls back to branch@unknown", () => {
     const build = makeBuild({ commitSha: "unknown", commitShort: "unknown" });
     expect(formatBuildIdentifier(build)).toBe("main@unknown");
+  });
+});
+
+describe("shownBuildIdentifier", () => {
+  test("a bundle with no identity of its own shows the one the server gave", () => {
+    const build = makeBuild({ commitSha: "unknown", commitShort: "unknown" });
+    expect(shownBuildIdentifier(build, "iphone-duo-support@87016fb")).toBe("iphone-duo-support@87016fb");
+  });
+
+  test("before the server has said, it shows what the bundle knows", () => {
+    const build = makeBuild({ commitSha: "unknown", commitShort: "unknown" });
+    expect(shownBuildIdentifier(build, null)).toBe("main@unknown");
+  });
+
+  test("a built bundle shows its own identity, whatever the server runs", () => {
+    expect(shownBuildIdentifier(makeBuild({ release: true }), "v0.2.0 · 1234567")).toBe("v0.1.0 · 6fa9c10");
   });
 });
 

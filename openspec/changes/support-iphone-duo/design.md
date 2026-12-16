@@ -221,6 +221,8 @@ A twelfth round found focus on a slider read as typing. The split asked whether 
 
 A thirteenth round found Escape leaving the Terminal tab with Preview's find bar still open beside it. The terminal lets an Escape typed in Preview's pane go to Preview, but focus can move on from the find field to the divider, which is in neither pane, and there the terminal took the key and changed tabs before find saw it. While Preview's find bar shows beside the terminal, the Escape that would leave the tab closes the bar. The terminal's own sheets and dialogs still take Escape first.
 
+A fifteenth round found two more. The terminal's shortcut for a new pane asked only whether the panel had been closed, and in touch mode a panel can be shown and out of sight: with another tab in front, or under Preview while its find field has the keyboard in a stacked split. There the shortcut made a terminal, or opened the session sheet, where nobody could see it. It asks for its surface first through `revealTerminalSurface()`, as Project Search asks for Files. And a keyboard that leaves exactly two typing panes, 600 px, gave the divider a range of one place and still let a drag begin, so a release stored that forced place as the reader's ratio and the split came back off centre when the keyboard closed. A divider whose range is one place is held, the same as one with less room than that.
+
 ### 5. Split on by default side by side, off by default stacked
 
 Side by side on the unfolded display gives two panes that are each wider than the folded phone's usable 382 px.
@@ -292,6 +294,8 @@ A pane of a split had the same fault with the same text. The rules that tighten 
 The configuration sheet takes the Chat surface's content box. Unfolded in portrait the surface pads 24 px at its top, not the 109 px of the inset, because its header shares the band with the status cluster (decision 23), and a sheet as wide as the surface cannot share it. With two models the sheet is short and never reached the band. With the keyboard up for its search field, or a long list, it grew to the surface's padding and put Done under the cluster. Its top limit is the surface's padding and the height the cluster takes below that, which is 0 in a pane under Preview.
 
 The terminal's session sheet is placed on the panel's padding box, so the room the panel's padding keeps for its content was not kept for the sheet. Folded, with the tabs in the right rail, each row's Kill button was under the rail, and the rail is stacked above Terminal: a tap there changed tabs. The sheet keeps to the panel's content at the sides and ends at the rail.
+
+Keeping to its panel left the sheet modal over the terminal and no further. Beside it in a split, Preview and the divider are outside its backdrop, as the tabs always were, and a press there worked while a dialog marked modal stayed open behind the focus. Leaving the Terminal tab already closed the sheet. A press or focus that lands outside the panel now closes it the same way, the pressed control gets the press, and focus stays where it went. Making Preview inert was the other answer: it would leave a pane in full view that does nothing when touched, on a screen where the reader has two panes to work in.
 
 Two smaller things came from the same round. On a screen 500 px tall or less the bottom bar drops its labels to become a slim row of icons, and that rule reached the rail, whose 44 px cells still hold an icon and a name: the rail keeps the names, set a little closer to the icons. And the label the prompt rail shows under a finger was up to 352 px wide in a Chat pane of 320, hung from the pane's right edge, so the surface clipped the start of the prompt it names. Its width is capped by the pane, so the end is what the ellipsis takes. The test for that label found the rail itself under the divider: the divider's strip takes touches 14 px into each pane, and the dots sat in those 14 px, so a touch on a dot moved the divider. In a side-by-side split the rail, its label and the strip the transcript keeps clear for them stand 14 px further in.
 
@@ -414,6 +418,8 @@ The Hub's pages are the ones most people add to the Home Screen, so their head d
 The switcher's footer and the Hub dashboard's version line show when the build was made, in the viewer's time zone. A test hub and a production hub can run the same version and commit with different working trees, and the identifier alone cannot tell them apart. The time comes from the build information already compiled into the binary and the page's script. No API carries it.
 
 A run from source has no build, so it shows no time. Its build information is read when the module loads, and a time taken then would be the hub's start on the dashboard and the page's last load in the switcher, each reading as a newer build after a restart or a reload of the same code. The build script sets the time, and without it the line is the identifier alone.
+
+The identifier has the same gap in a run from source: the page's script has none compiled in and a browser cannot ask Git, so the footer said `main@unknown` beside a build badge that named the branch and commit. The server sends its identifier with every state payload, which is where the badge gets it, and the footer shows that one when the script has none of its own.
 
 ### 17. Put a stray pan back
 

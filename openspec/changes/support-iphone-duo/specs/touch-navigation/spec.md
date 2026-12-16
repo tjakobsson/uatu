@@ -67,6 +67,10 @@ A keyboard shortcut that acts on a specific surface SHALL make that surface visi
 - **WHEN** a surface-directed shortcut is pressed
 - **THEN** `⌘F` SHALL target the preview and make Preview visible, and `⇧⌘F` SHALL target the Search pane in the sidebar stack and make Files visible
 
+#### Scenario: The terminal's new-pane shortcut while Terminal is out of sight
+- **WHEN** the terminal's new-pane shortcut is pressed in touch mode while another tab is in front, or while Terminal is hidden under Preview in a stacked split with the keyboard up for Preview's find
+- **THEN** Terminal becomes the active tab if it was not, shows on screen, and the new terminal or the session sheet opens there
+
 #### Scenario: Background activity never promotes a surface
 - **WHEN** programmatic activity occurs, including follow-mode Rules C/D or file events, whether or not a user shortcut also occurs
 - **THEN** it MUST NOT promote a surface; a shortcut the user presses is an act of intent, like explicit preview-bound navigation, so it may promote its surface

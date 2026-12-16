@@ -616,6 +616,33 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await expect.poll(() => reading(page)).toBe(section);
   });
 
+  test("a press in Preview beside the terminal's session sheet closes the sheet and reaches what was pressed", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-terminal").click();
+    await waitForTerminalReady(page);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    const sheet = page.locator("#terminal-switcher");
+    const key = page.locator("#terminal-keybar .terminal-keybar-switch");
+    await key.click();
+    await expect(sheet).toBeVisible();
+    await expect(sheet.locator(".terminal-switcher-row")).toHaveCount(1);
+    // Preview is beside the sheet, outside its backdrop.
+    await page.locator("#outline-toggle").click();
+    await expect(sheet).toBeHidden();
+    await expect(key).toHaveAttribute("aria-expanded", "false");
+    await expect(page.locator(".uatu-outline")).toBeVisible();
+    // Focus stays where the press put it, not back in the terminal.
+    expect(await page.evaluate(() => document.querySelector(".terminal-panel")!.contains(document.activeElement))).toBe(false);
+    await page.locator(".uatu-outline-close").click();
+    // Focus that leaves the pane by the keyboard closes it too: the divider is next to both panes.
+    await key.click();
+    await expect(sheet).toBeVisible();
+    await page.locator("#split-divider").focus();
+    await expect(sheet).toBeHidden();
+    await expect(page.locator("#split-divider")).toBeFocused();
+  });
+
   test("Find opened over the outline shows its field and buttons, with the document at the top and scrolled", async ({ page, request }, testInfo) => {
     await boot(page, request, display);
     await openLong(page);
@@ -1594,6 +1621,30 @@ test.describe("unfolded iPhone Duo in portrait", () => {
 
 test.describe("unfolded iPhone Duo in portrait: working in the stacked split", () => {
   const display = DUO.unfoldedPortrait;
+
+  test("the terminal's new-pane shortcut, pressed while Preview's find has the screen, brings Terminal back before it acts", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-terminal").click();
+    await waitForTerminalReady(page);
+    await expect(page.locator(".terminal-pane")).toHaveCount(1);
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    await page.locator("#preview h1").click();
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(page.locator("#preview-find-slot #find-query")).toBeFocused();
+    // The keyboard leaves room for one pane, and the field is Preview's.
+    await keyboard(page, 560, 300);
+    await expect(page.locator("html")).toHaveAttribute("data-split-primary", "hidden");
+    await expect(page.locator(".terminal-panel")).toBeHidden();
+    await page.keyboard.press("Control+Shift+`");
+    // Terminal is on screen for what the shortcut does: a second terminal.
+    await expect(page.locator("html")).not.toHaveAttribute("data-split-primary", "hidden");
+    await expect(page.locator(".terminal-panel")).toBeVisible();
+    await expect(page.locator(".terminal-pane")).toHaveCount(2);
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "terminal");
+    await keyboard(page, null);
+  });
 
   test("Escape with focus on the divider closes Preview's find and stays on Terminal", async ({ page, request }) => {
     await boot(page, request, display);
