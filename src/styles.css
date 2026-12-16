@@ -16152,4 +16152,3 @@ html[data-preview-kind="pull-request"] .preview-shell[data-pr-narrow] .preview-h
 .preview-shell[data-pr-narrow] #pr-view-control .pr-tab-long { display: none; }
 
 .preview-shell[data-pr-narrow] .pr-file-bar:not(.is-expanded) .pr-file-threads-show { min-height: 2rem; }
-
