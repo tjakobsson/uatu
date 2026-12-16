@@ -63,6 +63,7 @@ import {
   setTerminalTabAvailable,
   setTerminalTabBadge,
   tabBarBottomInset,
+  tabBarRestingInset,
 } from "../shell/tab-bar";
 
 const TERMINAL_TOKEN_KEY_LOCAL = "uatu:terminal-token";
@@ -518,7 +519,11 @@ export function setupTerminalPanel(
         // visible height shorter than the layout viewport, or, where the
         // platform shrinks both, as a drop from the height with no keyboard.
         const covered = Math.max(metrics.occludedBottom, metrics.keyboard > 80 ? metrics.keyboard : 0);
-        const barInset = Math.max(0, tabBarBottomInset() - covered);
+        // With no keyboard the bar counts whole, though it may still be
+        // hidden for the one that has just gone: sized by what shows, the
+        // terminal would take the bar's rows for a frame and hand them back,
+        // two resizes for whatever program is running.
+        const barInset = Math.max(0, (covered > 0 ? tabBarBottomInset() : tabBarRestingInset()) - covered);
         panel!.style.setProperty(
           "--terminal-visual-height",
           `${Math.max(0, Math.round(metrics.height - barInset - mediaDockHeight()))}px`,
@@ -1912,7 +1917,15 @@ export function setupTerminalPanel(
         if (!event.ctrlKey && !event.metaKey) return;
         if (event.shiftKey) {
           // Cmd/Ctrl+Shift+` → split.
-          if (panel!.hasAttribute("hidden")) return;
+          if (panel!.hasAttribute("hidden")) {
+            // Never opened in touch mode: the tab's first terminal is the
+            // new one. A desktop's hidden panel stays hidden, as it did.
+            if (!touchModeNow()) return;
+            event.preventDefault();
+            event.stopPropagation();
+            setActiveTab("terminal");
+            return;
+          }
           event.preventDefault();
           event.stopPropagation();
           // In touch mode the panel can be shown and out of sight: another

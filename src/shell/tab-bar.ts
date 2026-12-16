@@ -142,8 +142,26 @@ export function revealTerminalSurface(): void {
 export function tabBarBottomInset(): number {
   if (uiMode() !== "touch" || !barElement) return 0;
   const height = barElement.offsetHeight;
-  if (height === 0 || syncScreenEdges().tabBar === "bottom") return height;
+  const bottom = syncScreenEdges().tabBar === "bottom";
+  if (bottom && height > 0) shownBarHeight = height;
+  if (height === 0 || bottom) return height;
   return Number.parseFloat(getComputedStyle(barElement).paddingBottom) || 0;
+}
+
+/** The bottom bar's height when it last showed. */
+let shownBarHeight = 0;
+
+/**
+ * The same inset as the bar has while it shows, whether it shows now or not.
+ * A keyboard hides the bar, and Chat's controller shows it again a frame
+ * after the keyboard has gone. A surface that sizes itself in between, on the
+ * keyboard's own event, reads this: by `tabBarBottomInset()` it would take
+ * the bar's room for that frame and give it back in the next.
+ */
+export function tabBarRestingInset(): number {
+  if (uiMode() !== "touch" || !barElement) return 0;
+  if (syncScreenEdges().tabBar !== "bottom") return Number.parseFloat(getComputedStyle(barElement).paddingBottom) || 0;
+  return tabBarBottomInset() || shownBarHeight;
 }
 
 /** Backend-off sessions keep the four-surface navigation stable but disable

@@ -417,7 +417,10 @@ export function updateSplit(): void {
   const key = JSON.stringify([attributes, properties, layout.on, layout.divider, currentScreenEdges()]);
   current = layout;
   if (key === written) {
-    // Nothing to write, but a tab change may have just shown Preview.
+    // Nothing to write, but the window may have a new size all the same: a
+    // stack made wider keeps every value. What is written is for this size.
+    lastViewport = input.viewport;
+    // And a tab change may have just shown Preview.
     if (readingOwed) restoreReading();
     return;
   }

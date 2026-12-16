@@ -1439,10 +1439,12 @@ test.describe("unfolded iPhone Duo in portrait", () => {
     await waitForShell(page);
     const host = page.locator(".terminal-pane-host").first();
     // A program that prints its terminal's rows whenever they change, and
-    // counts its turns on one line. The typed line holds neither marker.
-    await typeInTerminal(page, "n=0; p=; while :; do s=$(stty size); [ \"$s\" = \"$p\" ] || { echo; echo \"grid-${s% *}x\"; p=$s; }; sleep 0.1; n=$((n+1)); printf '\\rturn-%s ' $n; done");
+    // counts its turns on one line. The typed line holds neither marker. It
+    // looks every 20 ms, so a size the terminal had for two frames is seen.
+    await typeInTerminal(page, "n=0; p=; while :; do s=$(stty size); [ \"$s\" = \"$p\" ] || { echo; echo \"grid-${s% *}x\"; p=$s; }; sleep 0.02; n=$((n+1)); printf '\\rturn-%s ' $n; done");
     const shown = async () => await host.locator(".xterm").textContent() ?? "";
-    const turn = async () => Number(/turn-(\d+)/.exec(await shown())?.[1] ?? -1);
+    // The last count: a size that changed leaves an older one on a line above.
+    const turn = async () => Number((await shown()).match(/turn-(\d+)/g)?.at(-1)?.slice(5) ?? -1);
     const grids = async () => (await shown()).match(/grid-\d+x/g) ?? [];
     /** The program has been round its loop twice more, so it has seen the size its terminal has now. */
     const twoTurns = async () => {
@@ -1647,6 +1649,78 @@ test.describe("unfolded iPhone Duo in portrait", () => {
 
 test.describe("unfolded iPhone Duo in portrait: working in the stacked split", () => {
   const display = DUO.unfoldedPortrait;
+
+  test("the terminal's new-pane shortcut, pressed before Terminal was ever opened, opens it with one terminal", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await expect(page.locator(".terminal-panel")).toBeHidden();
+    await page.keyboard.press("Control+Shift+`");
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "terminal");
+    await expect(page.locator(".terminal-panel")).toBeVisible();
+    await waitForTerminalReady(page);
+    // The first terminal is the new one: no second beside it.
+    await expect(page.locator(".terminal-pane")).toHaveCount(1);
+  });
+
+  test("a scroll that goes on after the window widened is still followed when the split is left", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-chat").click();
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    expect(await scrollsPreview(page)).toBe("pane");
+    await page.locator(".preview-shell").evaluate(shell => { shell.scrollTop = 1200; });
+    const before = await reading(page);
+    // At rest there: the position is noted.
+    await page.waitForTimeout(300);
+    // Wider by 40 px and no taller: nothing of the stack's layout changes.
+    await page.setViewportSize({ width: display.viewport.width + 40, height: display.viewport.height });
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(display.viewport.width + 40);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    await page.waitForTimeout(300);
+    // A scroll that goes on, as one with momentum does, reaches another section.
+    await page.locator(".preview-shell").evaluate(shell => {
+      let step = 0;
+      (window as unknown as { __scrolling: number }).__scrolling = window.setInterval(() => { shell.scrollTop = 3600 + (step++ % 2); }, 40);
+    });
+    await expect.poll(() => reading(page)).not.toBe(before);
+    const section = await reading(page);
+    await page.waitForTimeout(300);
+    // Folded while it runs: Preview is gone, and comes back on its own tab.
+    await page.setViewportSize(DUO.folded.viewport);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "off");
+    await page.evaluate(() => window.clearInterval((window as unknown as { __scrolling: number }).__scrolling));
+    await page.locator("#touch-tab-preview").click();
+    await expect(page.locator(".preview-shell")).toBeVisible();
+    await expect.poll(() => reading(page)).toBe(section);
+  });
+
+  test("the slash-command list stays inside a Chat pane at its smallest, and scrolls to its first command", async ({ page, request }, testInfo) => {
+    await boot(page, request, display);
+    const commands = Array.from({ length: 16 }, (_, index) => ({ name: `command-${index + 1}`, kind: "skill", argumentHint: "[path]", description: `What command ${index + 1} does.` }));
+    expect((await request.post("/__e2e/chat", { data: { action: "commands", commands } })).ok()).toBe(true);
+    await page.reload();
+    await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+    await page.locator("#touch-tab-chat").click();
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    // The divider as low as it goes: Chat has its least.
+    await page.locator("#split-divider").focus();
+    await page.keyboard.press("End");
+    const pane = await box(page, "#chat-surface");
+    expect(pane.height).toBeLessThan(440);
+    await page.locator("#chat-input").fill("/command");
+    const menu = page.locator("#chat-command-menu");
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole("option")).toHaveCount(16);
+    // More commands than the list shows at once, and its box is in the pane.
+    expect(await menu.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
+    expect((await box(page, "#chat-command-menu")).top).toBeGreaterThanOrEqual(pane.top - 0.5);
+    await menu.evaluate(element => { element.scrollTop = 0; });
+    const first = await menu.getByRole("option").first().evaluate(element => element.getBoundingClientRect().top);
+    expect(first).toBeGreaterThanOrEqual(pane.top - 0.5);
+    await captureScreenshot(page, testInfo, "split-portrait-chat-commands");
+  });
 
   test("the terminal's new-pane shortcut, pressed while Preview's find has the screen, brings Terminal back before it acts", async ({ page, request }) => {
     await boot(page, request, display);

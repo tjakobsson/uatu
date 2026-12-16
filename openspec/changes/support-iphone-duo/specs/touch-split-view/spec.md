@@ -271,6 +271,11 @@ While the software keyboard is open, the surface holding focus SHALL keep its in
 - **WHEN** Chat is 320 px wide beside Preview and the keyboard leaves 380 px visible
 - **THEN** the send button stays inside Chat's pane
 
+#### Scenario: Slash commands in a short Chat pane
+- **WHEN** Chat is at its smallest under Preview in a stacked split and the user types a slash with more commands than the list shows at once
+- **THEN** the list opens above the composer inside Chat's pane
+- **AND** scrolling it to its start shows the first command
+
 #### Scenario: Terminal input
 - **WHEN** the user types in the terminal in either arrangement
 - **THEN** the prompt line stays above the keyboard
@@ -289,10 +294,15 @@ Showing a surface in a pane, showing it alone, and hiding it SHALL use the same 
 #### Scenario: A terminal hidden for Preview's find
 - **WHEN** a program runs in Terminal in a stacked split and Preview takes the visible area for its find field
 - **THEN** the program's terminal keeps its columns and rows until Terminal shows again
+- **AND** when the keyboard closes and Terminal shows again, the program sees no other size on the way: not the rows the tab bar's room would add
 
 #### Scenario: A fold in the middle of a scroll
 - **WHEN** Preview is still scrolling in its pane and the device is folded
 - **THEN** Preview next shows the part of the document the scroll had reached, not where it began
+
+#### Scenario: A scroll after the window widened
+- **WHEN** a stacked split's window has become wider with nothing else of its layout changed, Preview is still scrolling in its pane, and the split is then left
+- **THEN** Preview next shows the part of the document the scroll had reached, not where it was before the window widened
 
 #### Scenario: Reading a diff
 - **WHEN** the reader has scrolled a rendered diff in the Preview pane and Preview then moves to its own tab

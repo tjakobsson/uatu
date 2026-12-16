@@ -13217,6 +13217,13 @@ html[data-ui-mode="touch"][data-split="stacked"] :is(.chat-surface, .chat-drilld
   height: calc(var(--chat-visual-top, 0px) + var(--chat-visual-height, 100%) - max(var(--chat-visual-top, 0px), var(--split-primary-top)));
 }
 
+/* The slash-command list opens above the composer and is cut at the pane's
+   top, where no scroll reaches: its share is of the pane's height, which is
+   the surface's height above, and not of the screen's. */
+html[data-ui-mode="touch"][data-split="stacked"] .chat-command-menu {
+  max-height: min(19rem, calc((var(--chat-visual-top, 0px) + var(--chat-visual-height, 45rem) - max(var(--chat-visual-top, 0px), var(--split-primary-top))) * 0.42));
+}
+
 html[data-ui-mode="touch"][data-split="stacked"] .terminal-panel[data-display="fullscreen"] {
   top: max(var(--terminal-visual-top, 0px), var(--split-primary-top));
   height: calc(var(--terminal-visual-top, 0px) + var(--terminal-visual-height, calc(100dvh - var(--tab-bar-total))) - max(var(--terminal-visual-top, 0px), var(--split-primary-top))) !important;

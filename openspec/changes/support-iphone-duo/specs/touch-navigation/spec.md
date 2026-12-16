@@ -71,6 +71,10 @@ A keyboard shortcut that acts on a specific surface SHALL make that surface visi
 - **WHEN** the terminal's new-pane shortcut is pressed in touch mode while another tab is in front, or while Terminal is hidden under Preview in a stacked split with the keyboard up for Preview's find
 - **THEN** Terminal becomes the active tab if it was not, shows on screen, and the new terminal or the session sheet opens there
 
+#### Scenario: The terminal's new-pane shortcut before Terminal was opened
+- **WHEN** the terminal's new-pane shortcut is pressed in touch mode in a session where the Terminal tab has not been opened
+- **THEN** Terminal becomes the active tab and opens with one terminal, not two
+
 #### Scenario: Background activity never promotes a surface
 - **WHEN** programmatic activity occurs, including follow-mode Rules C/D or file events, whether or not a user shortcut also occurs
 - **THEN** it MUST NOT promote a surface; a shortcut the user presses is an act of intent, like explicit preview-bound navigation, so it may promote its surface
