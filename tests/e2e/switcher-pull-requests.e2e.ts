@@ -277,6 +277,25 @@ test.describe("desktop", () => {
     await expect(page.locator("#preview")).toContainText("atlas source notes");
   });
 
+  test("View here on a second pull request while viewing one: Back still returns to where viewing began", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page, "NOTES.md");
+    await expect(page.locator("#preview")).toContainText("atlas source notes");
+    for (const [number, title] of [[639, "fix(terminal): keep OSC 8 links across reflow"], [631, "fix(chat): queue order after steering"]] as const) {
+      await openSwitcher(page);
+      await choosePullRequest(page, number);
+      await step(page).getByRole("button", { name: `View #${number} here` }).click();
+      await expect.poll(() => new URL(page.url()).searchParams.get("pr")).toBe(String(number));
+      await expect(page.locator("#preview-title")).toHaveText(title);
+    }
+    const viewing = page.locator("#switcher-chip-viewing");
+    await expect(viewing).toContainText("Viewing #631");
+    await viewing.getByRole("button", { name: "Back to main" }).click();
+    await expect.poll(() => new URL(page.url()).pathname).toBe("/s/atlas/NOTES.md");
+    expect(new URL(page.url()).searchParams.get("pr")).toBeNull();
+    await expect(page.locator("#preview")).toContainText("atlas source notes");
+  });
+
   test("a pull request already checked out offers Go to its worktree first", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);

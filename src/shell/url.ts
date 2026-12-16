@@ -185,10 +185,16 @@ export function activatePullRequestPreview(params: PullRequestPreviewParams, opt
   // Starting to view (not moving within a viewed pull request, nor opening
   // the branch's own): this location is the one Back returns to.
   // Ids are unique past a reload, whose entries keep theirs.
+  // Viewing another pull request from a viewed one carries on the same
+  // viewing, so its Back still returns to where viewing began.
   let viewing: string | undefined;
-  if (options.pushHistory && pullRequestStore.scopedNumber() === null && params.number !== pullRequestStore.branchNumber()) {
-    viewing = `${Date.now().toString(36)}-${(viewings += 1)}`;
-    viewReturns.set(viewing, { url: `${window.location.pathname}${window.location.search}${window.location.hash}`, state: window.history.state });
+  if (options.pushHistory && params.number !== pullRequestStore.branchNumber()) {
+    if (pullRequestStore.scopedNumber() === null) {
+      viewing = `${Date.now().toString(36)}-${(viewings += 1)}`;
+      viewReturns.set(viewing, { url: `${window.location.pathname}${window.location.search}${window.location.hash}`, state: window.history.state });
+    } else {
+      viewing = currentViewing() ?? undefined;
+    }
   }
   setFollowEnabled(false);
   setSelectedId(null);
