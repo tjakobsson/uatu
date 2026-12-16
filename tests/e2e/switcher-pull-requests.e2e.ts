@@ -428,6 +428,33 @@ test.describe("another repository's pull requests", () => {
     await expect(page.locator("#hub-toggle")).toHaveAccessibleName("Switch. Working in beacon, main. Viewing pull request 208.");
   });
 
+  test("another repository's checkout that can't ask GitHub answers its last list: shown as stale, with Retry", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const scenario = (name: string) => page.evaluate(async name => {
+      const response = await fetch("/s/beacon/api/github/dev/scenario", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(name === "reset" ? { reset: true } : { scenario: name }) });
+      return response.ok;
+    }, name);
+    try {
+      expect(await scenario("rate-limited")).toBe(true);
+      await openWorkspaceSwitcher(page);
+      await expander(page, "beacon").click();
+      await expect(prRows(page, "beacon")).toHaveCount(3);
+      const note = block(page, "beacon").locator(".switcher-pr-notes");
+      await expect(note).toHaveText(/^Rate-limited · as of \d{1,2}:\d{2}/);
+      await expect(expander(page, "beacon")).toHaveAccessibleDescription(/^Rate-limited · as of/);
+      const retry = block(page, "beacon").locator('[data-pr-action="retry"]');
+      await expect(retry).toHaveAccessibleName("Retry reading pull requests in beacon");
+      // GitHub answers again: Retry reads a fresh list, and the note goes.
+      expect(await scenario("ready")).toBe(true);
+      await retry.click();
+      await expect(note).toHaveCount(0);
+      await expect(prRows(page, "beacon")).toHaveCount(3);
+    } finally {
+      await scenario("reset");
+    }
+  });
+
   test("a repository with no running checkout says so and offers Start; once it runs, its pull requests are listed", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);

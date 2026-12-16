@@ -229,6 +229,9 @@ export type PullRequestList = {
   pullRequests: PullRequestListItem[];
   // How many are open on GitHub (the list shows at most 100).
   totalCount?: number;
+  // Set when GitHub couldn't be asked (rate-limited or unreachable) and this
+  // is the last list read, as of `checkedAt` (epoch ms).
+  stale?: { status: "rate-limited" | "unavailable"; checkedAt: number };
 };
 
 // A pull request's file at its head or its base commit (the file view).

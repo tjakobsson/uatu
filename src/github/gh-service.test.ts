@@ -264,6 +264,27 @@ describe("detail", () => {
     expect(fake.operations()).toEqual(["UatuOpenPullRequests", "UatuOpenPullRequests"]);
   });
 
+  test("a rate limit or an outage answers the last list read, marked stale as of when it was read", async () => {
+    const { fake, service, clock } = harness(await repository());
+    const readAt = clock.now();
+    expect((await service.pullRequests("repo")).stale).toBeUndefined();
+    clock.advance(31_000);
+    fake.setFailure("unavailable");
+    expect(await service.pullRequests("repo")).toMatchObject({ totalCount: 1, stale: { status: "unavailable", checkedAt: readAt } });
+    fake.setFailure(null);
+    fake.setRateLimit({ kind: "primary", resetAt: clock.now() + 60 * 60_000 });
+    clock.advance(31_000);
+    // Refused by GitHub, then held back until the reset without asking.
+    expect(await service.pullRequests("repo")).toMatchObject({ stale: { status: "rate-limited", checkedAt: readAt } });
+    const calls = fake.calls.length;
+    expect(await service.pullRequests("repo")).toMatchObject({ stale: { status: "rate-limited", checkedAt: readAt } });
+    expect(fake.calls.length).toBe(calls);
+    // Nothing read before: the refusal itself.
+    const fresh = harness(await repository());
+    fresh.fake.setRateLimit({ kind: "primary", resetAt: fresh.clock.now() + 60_000 });
+    await expect(fresh.service.pullRequests("repo")).rejects.toMatchObject({ httpStatus: 429 });
+  });
+
   test("the open list names the base repository's local remote, which a check-out fetches from", async () => {
     // A fork layout: `origin` is the fork, `upstream` the base repository.
     const { fake, service } = harness(await repository({ remotes: { origin: "git@github.com:me/widgets.git", upstream: "https://github.com/acme/widgets.git" } }));

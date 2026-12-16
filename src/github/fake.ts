@@ -152,9 +152,13 @@ export class FakeGithubService implements GithubService {
     const { repo } = await this.target(repositoryId);
     const open = [...repo.records.values()].filter(record => record.state === "OPEN");
     open.sort((a, b) => b.updatedAt - a.updatedAt);
+    // Rate-limited or unreachable: the last list read, as the real service
+    // answers it.
+    const stale = this.scenario === "rate-limited" || this.scenario === "unavailable" ? { status: this.scenario, checkedAt: this.lastGoodAt } : undefined;
     return {
       mock: true,
       repository: { ...repo.seed.repository },
+      ...(stale ? { stale } : {}),
       viewer: FAKE_VIEWER,
       pullRequests: open.map(record => {
         const summary = this.toSummary(record);

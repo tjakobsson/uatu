@@ -444,7 +444,7 @@ export class GhGithubService implements GithubService {
     if (state.list && now - state.list.at < LIST_CACHE_MS) return state.list.value;
     const gate = this.readGate(state, context);
     if (gate) {
-      if (state.list) return state.list.value;
+      if (state.list) return staleList(state.list, "rate-limited");
       throw gate;
     }
     try {
@@ -467,7 +467,9 @@ export class GhGithubService implements GithubService {
       if (error instanceof GithubError) throw error;
       const failure = this.asFailure(error, "list");
       this.noteFailure(state, context, failure);
-      if (state.list && (failure.kind === "rate-limited" || failure.kind === "unavailable" || failure.kind === "timeout")) return state.list.value;
+      if (state.list && (failure.kind === "rate-limited" || failure.kind === "unavailable" || failure.kind === "timeout")) {
+        return staleList(state.list, failure.kind === "rate-limited" ? "rate-limited" : "unavailable");
+      }
       throw this.githubError(failure, context);
     }
   }
@@ -803,4 +805,11 @@ function checkedBody(body: string): string {
   if (typeof body !== "string" || body.trim() === "") throw new GithubError(422, "The comment is empty.");
   if (body.length > GITHUB_BODY_MAX_LENGTH) throw new GithubError(422, `Comments are limited to ${GITHUB_BODY_MAX_LENGTH} characters.`);
   return body;
+}
+
+// The last list read, said to be stale: GitHub couldn't be asked now. A
+// caller without the session's summary (another workspace's switcher group)
+// learns it from the list itself.
+function staleList(list: { at: number; value: PullRequestList }, status: "rate-limited" | "unavailable"): PullRequestList {
+  return { ...list.value, stale: { status, checkedAt: list.at } };
 }

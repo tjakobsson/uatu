@@ -1590,6 +1590,9 @@ function otherListModel(repository: RepositoryPullRequests, expanded: boolean): 
     return { ...noteOnly([{ html: "Reading pull requests…" }]), reading: true };
   }
   const notes: ListNote[] = failure ? [failureNote()] : [];
+  // That checkout couldn't ask GitHub and answered its last list: said as
+  // stale, with Retry, as the session's own list says it.
+  if (!failure && list.stale) notes.push({ html: `${list.stale.status === "rate-limited" ? "Rate-limited" : "GitHub unreachable"} · as of ${escapeHtml(clockTime(list.stale.checkedAt))}`, kind: "status", retry: "dot" });
   const items = sortPullRequests(filterPullRequests(list.pullRequests, state.filter, list.viewer), number => list.pullRequests.find(item => item.number === number)?.viewerPendingComments ?? 0);
   const { wanted, other, visible } = searchList(list, items, state.query);
   const showAll = state.showAllRepositories.has(repository.key);
