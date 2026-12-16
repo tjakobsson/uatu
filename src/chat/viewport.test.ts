@@ -313,6 +313,37 @@ describe("chat visual viewport geometry", () => {
     }
   });
 
+  test("chrome that changes height under Preview in a stack re-caps the input by Chat's pane, not the window", () => {
+    // The same banner in the same 380px, which here is Chat's pane: the
+    // lower half of a 760px window with Preview above it.
+    const sizes = { header: 44, dock: 72, floor: 72, above: 0, input: 152, actions: 46 };
+    const observed = new Map<Element, () => void>();
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+    Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, writable: true, value: class {
+      constructor(private readonly callback: () => void) {}
+      observe(target: Element) { observed.set(target, this.callback); }
+      disconnect() {}
+    } });
+    const f = stackedHarness(sizes);
+    const root = f.surface.ownerDocument.documentElement;
+    try {
+      root.setAttribute("data-split", "stacked");
+      root.style.setProperty("--split-primary-top", "380px");
+      f.viewport.height = 760;
+      f.controller.start();
+      expect(f.style("--chat-input-max")).toBe("144px");
+      sizes.header = 120;
+      observed.get(f.surface.querySelector("header")!)!();
+      f.runFrames();
+      // 380 - 120 - 72 - 46 = 142, as in a 380px window. By the window it would be 40% of 760.
+      expect(f.style("--chat-input-max")).toBe("142px");
+    } finally {
+      f.restoreAll();
+      if (previous) Object.defineProperty(globalThis, "ResizeObserver", previous);
+      else Reflect.deleteProperty(globalThis, "ResizeObserver");
+    }
+  });
+
   test("under the one-line fallback the 40% cap is floored at one line, not two", () => {
     // Band 100, chrome 50: room 50 is above 40% (40) but below two lines
     // (60), so one line applies, and growth stops at 40%, not the room.

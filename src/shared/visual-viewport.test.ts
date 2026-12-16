@@ -294,6 +294,33 @@ describe("the screen with page zoom taken out", () => {
     expect(mayBeTyping(win)).toBe(true);
   });
 
+  test("a computer's window made shorter with a field in focus has no keyboard", () => {
+    const resized = (device: { navigator?: { maxTouchPoints?: number }; matchMedia?: (query: string) => { matches: boolean } }) => {
+      const doc = { documentElement: { clientWidth: 1200, clientHeight: 900 }, activeElement: null as unknown, addEventListener: () => {} };
+      const viewport = Object.assign(new EventTarget(), { height: 900, offsetTop: 0, width: 1200, offsetLeft: 0, scale: 1 });
+      const win = { innerWidth: 1200, innerHeight: 900, visualViewport: viewport, document: doc, ...device };
+      // Seen with nothing focused, then the composer takes focus and the
+      // window loses 200 px. The layout and the visible viewport still agree.
+      expect(screenViewport(win).keyboard).toBe(0);
+      doc.activeElement = { tagName: "TEXTAREA" };
+      win.innerHeight = 700;
+      doc.documentElement.clientHeight = 700;
+      viewport.height = 700;
+      return screenViewport(win);
+    };
+    const fine = (query: string) => ({ matches: query !== "(any-pointer: coarse)" });
+    const coarse = (query: string) => ({ matches: query === "(any-pointer: coarse)" });
+    // A mouse and no touch screen: the edge of the window did it.
+    expect(resized({ navigator: { maxTouchPoints: 0 }, matchMedia: fine })).toMatchObject({ height: 700, keyboard: 0, restLayoutHeight: 700 });
+    expect(resized({ navigator: { maxTouchPoints: 0 } })).toMatchObject({ keyboard: 0 });
+    // A touch screen: the platform that shortens the window for its keyboard looks like this.
+    expect(resized({ navigator: { maxTouchPoints: 5 }, matchMedia: coarse })).toMatchObject({ height: 700, keyboard: 200, restLayoutHeight: 900 });
+    // WebKit reports touch points only on iOS: a coarse pointer says the same.
+    expect(resized({ navigator: { maxTouchPoints: 0 }, matchMedia: coarse })).toMatchObject({ keyboard: 200 });
+    // A window that says nothing about its device is read as before.
+    expect(resized({})).toMatchObject({ keyboard: 200 });
+  });
+
   test("a keyboard that overlays the page is believed through a change of shape while a field has focus", () => {
     const field = { tagName: "TEXTAREA" };
     const doc = { documentElement: { clientWidth: 390, clientHeight: 844 }, activeElement: field as unknown, addEventListener: () => {} };

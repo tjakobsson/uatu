@@ -96,6 +96,16 @@ for (const name of ["folded", "unfoldedPortrait"] as const) {
       // The image may run under an inset. What is read and pressed may not.
       await expectInside(page, display, [".media-viewer-caption", ".media-viewer-toolbar", ".media-viewer-close"]);
       expect(await clear(page, display)).toEqual([]);
+      // The chrome is laid out in screen points and so are its margins: centred
+      // in the usable area, 0.75rem of points under its top and 1rem above its
+      // bottom. An inset counted in CSS pixels pushes it a third further in.
+      const area = usableArea(display);
+      const toolbar = await box(page, ".media-viewer-toolbar");
+      const caption = await box(page, ".media-viewer-caption");
+      expect(Math.abs((toolbar.left + toolbar.right) / 2 - (area.left + area.right) / 2), "toolbar centre").toBeLessThanOrEqual(1);
+      expect(Math.abs((caption.left + caption.right) / 2 - (area.left + area.right) / 2), "caption centre").toBeLessThanOrEqual(1);
+      expect(Math.abs(caption.top - (area.top + 12 / display.rest)), "caption top").toBeLessThanOrEqual(1);
+      expect(Math.abs(toolbar.bottom - (area.bottom - 16 / display.rest)), "toolbar bottom").toBeLessThanOrEqual(1);
       await captureScreenshot(page, testInfo, `overlay-${name}-image-viewer`);
     });
 
@@ -280,6 +290,16 @@ for (const name of ["folded", "unfoldedPortrait"] as const) {
       await expect.poll(() => page.evaluate(() => Math.abs(document.documentElement.scrollHeight - window.innerHeight - window.scrollY) <= 2)).toBe(true);
       await expectInside(page, display, [".terminal-transcript-return"]);
       expect(await clear(page, display), "at its end").toEqual([]);
+      // Done's footer is fixed over the end of the page: the last line stops
+      // above it, under a bar and beside a rail alike.
+      const end = await page.evaluate(() => {
+        const lines = document.querySelectorAll(".terminal-transcript-line");
+        return {
+          lastLine: lines[lines.length - 1]!.getBoundingClientRect().bottom,
+          footer: document.querySelector(".terminal-transcript-nav")!.getBoundingClientRect().top,
+        };
+      });
+      expect(end.lastLine).toBeLessThanOrEqual(end.footer + 0.5);
       await captureScreenshot(page, testInfo, `overlay-${name}-terminal-transcript`);
       // At its start the header is at the top, and the text runs on under
       // the bottom inset as any page's does.

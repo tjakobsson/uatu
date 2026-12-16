@@ -181,6 +181,8 @@ type ViewportWindow = {
   innerHeight: number;
   visualViewport?: ViewportReading | null;
   document?: { documentElement?: { clientWidth: number; clientHeight: number } | null; activeElement?: unknown };
+  navigator?: { maxTouchPoints?: number };
+  matchMedia?: (query: string) => { matches: boolean };
 };
 
 /**
@@ -430,7 +432,9 @@ export function screenViewportFrom(reading: ViewportReading | null | undefined, 
  * platform shrinks both, as the iPhone Duo's installed app does, there is no
  * difference left to read, so the visible height is compared with the height
  * this viewport had with nothing focused. That second comparison needs a
- * focused text control: a window that only got shorter is not a keyboard.
+ * focused text control on a device with a touch screen: a window that only
+ * got shorter is not a keyboard, and neither is one a computer's user
+ * resized while typing (`mayRaiseKeyboard`).
  */
 function keyboardHeight(layout: LayoutSize, visibleHeight: number): number {
   const drop = layout.focused && layout.restHeight !== undefined ? layout.restHeight - visibleHeight : 0;
@@ -460,6 +464,26 @@ export function layoutViewportSize(win: ViewportWindow = window): LayoutSize {
   return withRestHeight(win, { width: Math.max(size.width, rootWidth), height: Math.max(size.height, rootHeight), magnification, typing });
 }
 
+const coarsePointers = new WeakMap<object, { matches: boolean }>();
+
+/**
+ * Whether a software keyboard can be what made this window shorter: the
+ * device has a touch screen. WebKit reports no touch points outside iOS, so
+ * a coarse pointer counts too. A window that can say neither is taken to
+ * have one.
+ */
+function mayRaiseKeyboard(win: ViewportWindow): boolean {
+  const points = win.navigator?.maxTouchPoints;
+  if (typeof points === "number" && points > 0) return true;
+  if (typeof win.matchMedia !== "function") return typeof points !== "number";
+  let coarse = coarsePointers.get(win);
+  if (!coarse) {
+    coarse = win.matchMedia("(any-pointer: coarse)");
+    coarsePointers.set(win, coarse);
+  }
+  return coarse.matches;
+}
+
 /**
  * Adds what the keyboard is judged against: whether a text control has focus,
  * and the visible height this shape has with no keyboard up. A reading made
@@ -477,6 +501,9 @@ function withRestHeight(win: ViewportWindow, layout: LayoutSize): LayoutSize {
   const watch = doc ? focusWatches.get(doc) : undefined;
   if (!doc || !watch) return layout;
   const focused = takesText(doc.activeElement);
+  // No touch screen, no software keyboard: a window made shorter with a field
+  // in focus is a shorter window, and there is no height to judge it against.
+  if (!mayRaiseKeyboard(win)) return { ...layout, focused };
   const visible = screenViewportFrom(win.visualViewport, layout).height;
   // Where the keyboard shortens the window, the root's client height does
   // not follow: the block the page is laid out in keeps the height it had.

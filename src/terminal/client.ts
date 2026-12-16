@@ -471,6 +471,7 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
   let selectionSheet: HTMLElement | null = null;
   let transcriptPreviousScrollY = 0;
   let transcriptParkedElements: HTMLElement[] = [];
+  let transcriptFooterObserver: ResizeObserver | null = null;
   // Connect-scoped fit-and-publish (it closes over that connection's
   // lastCols/lastRows and socket); the font-size setter calls it so a grid
   // change without a container resize still reaches the PTY.
@@ -490,6 +491,8 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
     if (!selectionSheet) return false;
     selectionSheet.remove();
     selectionSheet = null;
+    transcriptFooterObserver?.disconnect();
+    transcriptFooterObserver = null;
     document.body.classList.remove("terminal-transcript-open");
     for (const element of transcriptParkedElements) {
       element.inert = false;
@@ -590,6 +593,15 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
     }
     document.body.classList.add("terminal-transcript-open");
     document.body.append(sheet);
+    // Done's footer is fixed over the end of the page. The text keeps clear
+    // of it by the footer's own height, which the tab bar's does not give:
+    // a rail takes none, and the footer is as tall beside one.
+    const reserveFooter = () => sheet.style.setProperty("--terminal-transcript-nav-height", `${navigation.getBoundingClientRect().height}px`);
+    reserveFooter();
+    if (typeof ResizeObserver === "function") {
+      transcriptFooterObserver = new ResizeObserver(reserveFooter);
+      transcriptFooterObserver.observe(navigation);
+    }
     document.dispatchEvent(new Event("uatu:terminal-selection-change"));
     const revealLiveEnd = () => {
       if (selectionSheet !== sheet) return;

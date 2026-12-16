@@ -3,9 +3,12 @@
 // unfolded iPhone Duo's as the installed app sees them; see
 // foldable-helpers.ts for how they are stood in for.
 
+import { promises as fs } from "node:fs";
+
 import type { APIRequestContext, Page } from "@playwright/test";
 
 import { openChatConfiguration } from "./chat-helpers";
+import { workspacePath } from "./config";
 import { captureScreenshot } from "./evidence";
 import { expect, test } from "./fixtures";
 import { DUO, onDisplay, surfaceArea, underInsets, usableArea, type Display } from "./foldable-helpers";
@@ -379,6 +382,28 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     expect((await box(page, ".preview-shell")).width).toBeCloseTo(320, 0);
     await page.keyboard.press("Enter");
     expect((await box(page, ".sidebar")).right).toBeCloseTo(centre, 0);
+  });
+
+  test("a live reload of the document being read keeps the section when Preview moves to its own tab", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-chat").click();
+    expect(await scrollsPreview(page)).toBe("pane");
+    await page.locator(".preview-shell").evaluate(shell => { shell.scrollTop = 2400; });
+    const section = await reading(page);
+    expect(section).toMatch(/Section \d+/);
+    // At rest there: the position is noted.
+    await page.waitForTimeout(300);
+    // The file is saved again, as an agent's edit does: the same document, new blocks.
+    await fs.writeFile(workspacePath("long.md"), `${LONG}\nSaved again.\n`);
+    await expect(page.locator("#preview")).toContainText("Saved again.");
+    expect(await reading(page)).toBe(section);
+    // The reader does not scroll again. The reload has settled.
+    await page.waitForTimeout(300);
+    // Alone, Preview scrolls the page: the same section is under the header.
+    await page.locator("#touch-tab-preview").click();
+    expect(await scrollsPreview(page)).toBe("page");
+    await expect.poll(() => reading(page)).toBe(section);
   });
 
   test("a fold in the middle of a scroll keeps the section the reader had reached", async ({ page, request }) => {

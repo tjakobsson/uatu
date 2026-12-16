@@ -89,8 +89,8 @@ export type SplitLayout = {
   on: boolean;
   /** What shows now. "off" is one surface filling the usable area. */
   arrangement: SplitArrangement | "off";
-  /** Why a split that is on shows one surface. */
-  single: "preview-tab" | "keyboard" | "dock" | null;
+  /** Why a split that is on shows one surface. "fold": a hinge the panes may not cross leaves one of them less than its minimum. */
+  single: "preview-tab" | "keyboard" | "fold" | null;
   /** The layout viewport minus insets and the tab bar, and minus the keyboard while it is open. */
   usable: SplitRect;
   /** Where Files, Chat or Terminal goes. The usable area when there is no split. */
@@ -185,13 +185,18 @@ export function splitLayout(input: SplitInput): SplitLayout {
     const centre = input.viewport.width / 2;
     const min = usable.left + SPLIT_MIN_PANE;
     const max = right(usable) - SPLIT_MIN_PANE;
-    const primaryEnd = fold?.arrangement === "side" ? fold.start : clampDivider(input.ratios.side * input.viewport.width, min, max);
-    const previewStart = fold?.arrangement === "side" ? fold.end : primaryEnd;
+    const hinge = fold?.arrangement === "side" ? fold : null;
+    // The panes never cross a hinge, so a hinge with less than a pane's
+    // minimum on either side of it leaves one surface, as a narrow window does.
+    if (hinge !== null && (hinge.start - usable.left < SPLIT_MIN_PANE || right(usable) - hinge.end < SPLIT_MIN_PANE)) return single(roomy, true, "fold");
+    const primaryEnd = hinge ? hinge.start : clampDivider(input.ratios.side * input.viewport.width, min, max);
+    const previewStart = hinge ? hinge.end : primaryEnd;
     return {
       roomy, on, arrangement: "side", single: null, usable: visible,
       primary: { left: visible.left, top: visible.top, width: Math.max(0, primaryEnd - visible.left), height: visible.height },
       preview: { left: previewStart, top: visible.top, width: Math.max(0, right(visible) - previewStart), height: visible.height },
-      divider: { position: primaryEnd, min, max, centre, held: fold?.arrangement === "side" },
+      // A held divider has one place to be: its range is that place.
+      divider: { position: primaryEnd, min: hinge ? primaryEnd : min, max: hinge ? primaryEnd : max, centre, held: hinge !== null },
     };
   }
 
@@ -203,7 +208,7 @@ export function splitLayout(input: SplitInput): SplitLayout {
   // enough to leave the pane under the hinge less than its floor leaves no
   // room for a pane in each segment, and the panes never cross the hinge: the
   // active surface takes what there is until the player is smaller or gone.
-  if (keyboardTop === undefined && dock > 0 && hinge !== null && bottom(visible) - hinge.end < floor) return single(roomy, true, "dock");
+  if (keyboardTop === undefined && dock > 0 && hinge !== null && bottom(visible) - hinge.end < floor) return single(roomy, true, "fold");
   // A reported fold holds the divider while typing too, as long as each pane
   // keeps its floor on its own side of the hinge.
   const cramped = keyboardTop !== undefined
@@ -230,7 +235,7 @@ export function splitLayout(input: SplitInput): SplitLayout {
     roomy, on, arrangement: "stacked", single: null, usable: visible,
     primary: { left: visible.left, top: primaryStart, width: visible.width, height: Math.max(0, bottom(visible) - primaryStart) },
     preview: { left: visible.left, top: visible.top, width: visible.width, height: Math.max(0, previewEnd - visible.top) },
-    divider: { position: previewEnd, min: max < min ? previewEnd : min, max: max < min ? previewEnd : max, centre, held },
+    divider: { position: previewEnd, min: held ? previewEnd : min, max: held ? previewEnd : max, centre, held },
   };
 }
 

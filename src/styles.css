@@ -2595,9 +2595,11 @@ html:not([data-ui-mode="touch"]) .app-shell:has(.terminal-panel[data-dock="right
   font-size: 0.72rem;
 }
 
+/* The bottom padding clears Done's fixed footer by its measured height
+   (terminal/client.ts). The tab bar's room stands in until it is measured. */
 .terminal-transcript-text {
-  padding: 1rem max(1rem, var(--usable-right)) calc(var(--tab-bar-total) + 1.5rem)
-    max(1rem, var(--usable-left));
+  padding: 1rem max(1rem, var(--usable-right))
+    calc(var(--terminal-transcript-nav-height, var(--tab-bar-total)) + 1.5rem) max(1rem, var(--usable-left));
   color: inherit;
   font-family: var(--terminal-font-family);
   line-height: 1.35;
@@ -4984,8 +4986,8 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
   position: absolute;
   left: 50%;
   transform: translateX(-50%) scale(calc(1 / var(--page-zoom)));
-  max-width: calc(100% * var(--page-zoom) - var(--usable-left) - var(--usable-right) - 2rem);
-  margin-left: calc((var(--usable-left) - var(--usable-right)) / 2 / var(--page-zoom));
+  max-width: calc(100% * var(--page-zoom) - var(--media-viewer-safe-left) - var(--media-viewer-safe-right) - 2rem);
+  margin-left: calc((var(--media-viewer-safe-left) - var(--media-viewer-safe-right)) / 2 / var(--page-zoom));
   box-sizing: border-box;
   background: var(--surface-raised);
   border: 1px solid var(--border-soft);
@@ -5000,9 +5002,14 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
      gives way first, down to nothing; past that the toolbar comes first:
      it stays in view, over the caption. The room is the dialog's height
      less the margins, scaled back by the page zoom as the element is. */
-  /* The device's safe-area insets, through properties of their own. */
-  --media-viewer-safe-top: var(--usable-top);
-  --media-viewer-safe-bottom: var(--usable-bottom);
+  /* The usable area's insets, through properties of their own, in the
+     points this chrome is laid out in. `--usable-*` are CSS pixels, a third
+     larger on a page that rests at 0.75, and every length here is on the
+     far side of the scale above: an 84-point inset is 84 here, not 112. */
+  --media-viewer-safe-top: calc(var(--usable-top) * var(--rest-scale, 1));
+  --media-viewer-safe-right: calc(var(--usable-right) * var(--rest-scale, 1));
+  --media-viewer-safe-bottom: calc(var(--usable-bottom) * var(--rest-scale, 1));
+  --media-viewer-safe-left: calc(var(--usable-left) * var(--rest-scale, 1));
   /* One budget for the dialog's height, shared by every band in it: the
      safe areas, which never give way; a caption's band, while one shows (its
      top margin, its one line at least, and the gap below it); and a row of

@@ -313,6 +313,30 @@ describe("a reported fold", () => {
     expect(layout.primary).toEqual({ left: 0, top: 0, width: 867, height: 579 });
   });
 
+  test("a side hinge with less than a pane's minimum on one side leaves one surface", () => {
+    const wide = (segments: SplitInput["segments"]) => splitLayout(page({ width: 1000, height: 650 }, { segments }));
+    // 240 px left of the hinge: not a pane, and the divider never leaves the hinge.
+    const narrowLeft = wide([{ left: 0, top: 0, width: 240, height: 650 }, { left: 280, top: 0, width: 720, height: 650 }]);
+    expect(narrowLeft).toMatchObject({ roomy: "side", on: true, arrangement: "off", single: "fold", preview: null, divider: null });
+    expect(narrowLeft.primary).toEqual({ left: 0, top: 0, width: 1000, height: 650 - BAR });
+    // The same on the other side, where an inset takes part of the far segment.
+    const narrowRight = splitLayout(page({ width: 1000, height: 650 }, {
+      insets: { top: 0, right: 84, bottom: 0, left: 0 },
+      segments: [{ left: 0, top: 0, width: 580, height: 650 }, { left: 620, top: 0, width: 380, height: 650 }],
+    }));
+    expect(narrowRight).toMatchObject({ arrangement: "off", single: "fold" });
+    // Exactly the minimum on the short side is a pane.
+    expect(wide([{ left: 0, top: 0, width: 320, height: 650 }, { left: 360, top: 0, width: 640, height: 650 }])).toMatchObject({ arrangement: "side", single: null, primary: { width: 320 }, preview: { left: 360, width: 640 } });
+  });
+
+  test("a held divider's range is the one place it can be", () => {
+    const side = splitLayout(landscape({ segments: [{ left: 0, top: 0, width: 470, height: 669 }, { left: 481, top: 0, width: 470, height: 669 }] }));
+    expect(side.divider).toMatchObject({ position: 470, min: 470, max: 470, held: true });
+    // A laptop-posture hinge can sit above the stacked minimum: the range follows it.
+    const stacked = splitLayout(landscape({ choice: { side: true, stacked: true }, segments: [{ left: 0, top: 0, width: 951, height: 240 }, { left: 0, top: 249, width: 951, height: 420 }] }));
+    expect(stacked.divider).toMatchObject({ position: 240, min: 240, max: 240, held: true });
+  });
+
   test("segments do not make a phone-sized viewport split", () => {
     expect(splitLayout(page({ width: 466, height: 678 }, { segments: [{ left: 0, top: 0, width: 466, height: 339 }, { left: 0, top: 339, width: 466, height: 339 }] })).roomy).toBeNull();
   });
@@ -382,10 +406,10 @@ describe("a docked media player", () => {
     // A 250 px dock starts at 868 and leaves 243 px under the hinge. No pane
     // crosses a hinge, so there is one surface, from 24 to the dock.
     const expanded = hinged(250);
-    expect(expanded).toMatchObject({ roomy: "stacked", on: true, arrangement: "off", single: "dock", preview: null, divider: null });
+    expect(expanded).toMatchObject({ roomy: "stacked", on: true, arrangement: "off", single: "fold", preview: null, divider: null });
     expect(expanded.primary).toEqual({ left: 0, top: 24, width: 834, height: 844 });
     // A dock taller than the lower screen: the same, in what is left above it.
-    expect(hinged(500)).toMatchObject({ arrangement: "off", single: "dock", primary: { top: 24, height: 594 } });
+    expect(hinged(500)).toMatchObject({ arrangement: "off", single: "fold", primary: { top: 24, height: 594 } });
     // Typing is the keyboard's rule, dock or no dock.
     const typing = splitLayout(page({ width: 834, height: 1194 }, { insets: { top: 24, right: 0, bottom: 20, left: 0 }, choice: { side: true, stacked: true }, segments, dock: 100, keyboardTop: 990 }));
     expect(typing).toMatchObject({ arrangement: "off", single: "keyboard" });

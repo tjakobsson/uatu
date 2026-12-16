@@ -34,6 +34,8 @@ export class ChatViewportController {
   private chromeObserver: ResizeObserver | null = null;
   private chromeFrame: number | null = null;
   private lastVisibleHeight: number | null = null;
+  /** The two heights the input's caps were last set from: Chat's pane, not the window, under Preview in a stack. */
+  private lastInputBand: readonly [visible: number, band: number] | null = null;
   /** A refit owed to an input that was not rendered (Chat behind another tab). */
   private refitPending = false;
   private lastInputWidth: number | null = null;
@@ -108,7 +110,7 @@ export class ChatViewportController {
         if (this.chromeFrame !== null || typeof requestAnimationFrame !== "function") return;
         this.chromeFrame = requestAnimationFrame(() => {
           this.chromeFrame = null;
-          if (this.lastHeight !== null && this.lastVisibleHeight !== null) this.syncInput(this.lastVisibleHeight, this.lastHeight);
+          if (this.lastInputBand !== null) this.syncInput(this.lastInputBand[0], this.lastInputBand[1]);
           this.syncTypingRoom();
         });
       });
@@ -187,7 +189,8 @@ export class ChatViewportController {
       // Under Preview in a stack, the caps follow the pane: a long draft
       // scrolls in the input and leaves the transcript its room.
       const cut = chatPaneTopCut(root, top);
-      this.syncInput(Math.max(0, metrics.height - cut), Math.max(0, surfaceHeight - cut));
+      this.lastInputBand = [Math.max(0, metrics.height - cut), Math.max(0, surfaceHeight - cut)];
+      this.syncInput(this.lastInputBand[0], this.lastInputBand[1]);
       this.lastVisibleHeight = metrics.height;
       this.lastTop = top;
       this.lastHeight = surfaceHeight;
@@ -214,6 +217,7 @@ export class ChatViewportController {
       }
       this.lastInputMax = null;
       this.lastInputWidth = null;
+      this.lastInputBand = null;
       this.lastVisibleHeight = null;
       this.lastTop = null;
       this.lastHeight = null;

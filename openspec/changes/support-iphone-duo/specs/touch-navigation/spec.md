@@ -183,6 +183,15 @@ In touch mode, every control and every line of content the user must read or ope
 - **WHEN** the same viewport shows the image viewer, the aside dialog, the action confirmation, the diagram viewer, the worktree dialog, the files options popover, the outline panel, the workspace switcher, or the stale-client notice
 - **THEN** the overlay's controls and text sit inside the usable area
 
+#### Scenario: The end of the terminal transcript beside a rail
+- **WHEN** the terminal's transcript is scrolled to its end on a display whose tabs are in a side rail
+- **THEN** its last line is above the Done footer
+
+#### Scenario: The viewer's controls on a page that rests below scale 1
+- **WHEN** the image viewer opens on a 621 by 904 viewport that rests at 0.75 with an 84 point right inset
+- **THEN** its toolbar and its caption are centred in the usable area
+- **AND** they keep the margins from its top and bottom that they have on a page at scale 1
+
 #### Scenario: A dialog opened from a pane in a split
 - **WHEN** Chat is in a split and the aside dialog or the action confirmation opens
 - **THEN** it clears the screen's insets as it does with Chat alone: below the top inset in a stacked split, and centred left of the status column side by side
@@ -331,7 +340,7 @@ As a rail, each tab SHALL keep a touch target of at least 44 by 44 CSS px, its l
 - **AND** every tab and the switcher button sit above the bottom inset
 
 ### Requirement: An open keyboard is recognised however the platform reports it
-Chat and Terminal SHALL treat the software keyboard as open whenever a text control has focus and the visible height is more than 80 CSS px below the height the same viewport has with no keyboard, whether the platform shrinks only the visual viewport or the layout viewport as well, and at any page zoom. While the keyboard is open the composer SHALL NOT keep padding for the home indicator or leave a blank band above the keyboard beyond what the platform's own bar there needs.
+On a touch-screen device, Chat and Terminal SHALL treat the software keyboard as open whenever a text control has focus and the visible height is more than 80 CSS px below the height the same viewport has with no keyboard, whether the platform shrinks only the visual viewport or the layout viewport too, and at any page zoom. While the keyboard is open the composer SHALL NOT keep padding for the home indicator or leave a blank band above the keyboard beyond what the platform's bar needs.
 
 #### Scenario: The platform shrinks the layout viewport
 - **WHEN** the chat composer has focus on a 669 by 951 viewport and both the layout height and the visible height drop to 516
@@ -349,6 +358,11 @@ Chat and Terminal SHALL treat the software keyboard as open whenever a text cont
 #### Scenario: A hardware keyboard
 - **WHEN** a text control has focus and the visible height does not drop
 - **THEN** Chat is not in its keyboard-open state
+
+#### Scenario: A computer's window made shorter
+- **WHEN** the chat composer has focus on a computer with no touch screen and its window is made 200 px shorter
+- **THEN** Chat is not in its keyboard-open state
+- **AND** its task, subagent and wakeup lists stay showing
 
 ### Requirement: Focusing a text control never zooms the page
 On any device with a touch screen, in touch mode and in desktop mode, focusing a text control SHALL NOT change the page's zoom. This covers every text input, search field, text area, dropdown and editable region: in the workspace page, in everything that opens over it, in the terminal, and on the Hub's pages. A control that no rule names SHALL be covered too. Zoom the user sets by pinching SHALL stay available.

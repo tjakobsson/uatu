@@ -7,6 +7,7 @@
 
 import type { APIRequestContext, Page, TestInfo } from "@playwright/test";
 
+import { openChatPanel } from "./chat-helpers";
 import { captureScreenshot } from "./evidence";
 import { expect, test as base } from "./fixtures";
 import { cssInsets, DUO, onDisplay, PHONE, surfaceArea, underInsets, type Display } from "./foldable-helpers";
@@ -283,4 +284,32 @@ test.describe("typing gives the transcript the room", () => {
     await expect(page.locator("#chat-input")).toHaveValue("A draft on a phone");
   });
 });
+});
+
+// No touch screen, no software keyboard: the edge of the window is the only
+// thing that makes it shorter.
+for (const engine of ["chromium", "webkit"] as const) test(`${engine}: a computer's window made shorter with the composer in focus is not a keyboard`, async ({ launchBrowser, baseURL, request }) => {
+  const browser = await launchBrowser(engine);
+  const page = await browser.newPage({ baseURL, viewport: { width: 1200, height: 900 } });
+  await request.post("/__e2e/reset");
+  const seeded = await request.post("/__e2e/chat", { data: { action: "seed", title: "Typing", items: [
+    { id: "message:first", type: "user_message", createdAt: 1, text: "A conversation" },
+  ], older: [] } });
+  expect(seeded.ok()).toBe(true);
+  const { token } = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string };
+  await page.goto(`/?t=${encodeURIComponent(token)}`);
+  await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+  await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+  await openChatPanel(page);
+  await expect(page.locator("#chat-items")).toContainText("A conversation");
+  // Chat reads the screen at rest, then the composer takes focus.
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await page.locator("#chat-input").click();
+  await expect(page.locator("#chat-input")).toBeFocused();
+  await page.setViewportSize({ width: 1200, height: 700 });
+  await expect.poll(() => page.evaluate(() => window.innerHeight)).toBe(700);
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(page.locator("html")).not.toHaveAttribute("data-chat-keyboard");
+  await expect(page.locator("#chat-input")).toBeFocused();
+  await browser.close();
 });

@@ -310,6 +310,9 @@ answers, and `shell/screen-edges-stamp.ts` is its one writer:
   is a child of a pane and which opens over the screen: a pane in a split
   sets `--usable-*` to 0 on the sides another pane clears, and Chat's side
   answer and action confirmation take the screen's back.
+- Points again (`--media-viewer-safe-*`), for the media viewer's toolbar and
+  caption: they are scaled back by the page's scale, so their rules are in
+  points, and `--usable-*` times `--rest-scale` is the inset in points.
 
 **The visible viewport.** `shared/visual-viewport.ts` turns
 `window.visualViewport` into screen terms for every consumer (Chat, the
@@ -330,7 +333,9 @@ Two WebKit faults are absorbed there. A reading that is not a positive
 finite size is ignored (`isUsableReading`), and after the layout width changes
 a keyboard is believed only while a text field has focus (`mayBeTyping`), and
 where the keyboard is known to shorten the window, only while the window is
-shortened.
+shortened. The height a viewport has with no keyboard is compared only on a
+device with a touch screen (`mayRaiseKeyboard`): a computer's window made
+shorter with a field in focus is a shorter window.
 `visibleBand()` is for scrolling a control into view: the screen at rest, and
 on a zoomed page the part the reader zoomed to, which is where Chat's reveal
 puts a question's field.
@@ -359,8 +364,9 @@ pane shows it: the dock holds it while the pane is gone, and
 `media/preview.ts` takes it back when the pane returns. Where the platform
 reports two segments, the panes take one each and the lower pane of a stack
 starts after the hinge (`--split-primary-top`). A docked player that leaves
-that pane under its floor leaves one surface (`single: "dock"`): no pane
-crosses a hinge. With a keyboard up the panes
+that pane under its floor, or a side hinge with less than a pane's minimum on
+one side of it, leaves one surface (`single: "fold"`): no pane crosses a
+hinge. With a keyboard up the panes
 are laid out in the visible area and follow it down the page
 (`--split-visual-top`), and Files, which has no viewport controller, ends at
 the keyboard with them (`--split-primary-bottom`). A surface hidden under

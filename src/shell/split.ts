@@ -61,12 +61,13 @@ export function previewPaneShown(): boolean {
 /**
  * Whether a navigation that changes what Preview shows can leave the active
  * tab alone: the split is on for this viewport, so Preview is beside the
- * active surface (or is hidden only until the keyboard closes). Not under a
- * docked player that has taken Preview's room across a fold: that lasts
- * until the reader makes the player smaller, so the pick goes to Preview's tab.
+ * active surface (or is hidden only until the keyboard closes). Not where a
+ * fold leaves no room for a second pane, under a docked player or beside a
+ * narrow segment: that lasts until the player is smaller or the device moves,
+ * so the pick goes to Preview's tab.
  */
 export function previewShowsBesideActiveTab(): boolean {
-  return current !== null && current.on && current.single !== "preview-tab" && current.single !== "dock";
+  return current !== null && current.on && current.single !== "preview-tab" && current.single !== "fold";
 }
 
 /**
@@ -191,6 +192,8 @@ let readingTimer: ReturnType<typeof setTimeout> | null = null;
 let readingNotedAt = 0;
 /** A scroll that goes on is noted this often, so a fold in the middle of one finds a position this fresh. */
 const READING_NOTE_INTERVAL_MS = 100;
+/** Preview has come to rest when nothing has moved it for this long. */
+const READING_REST_MS = 120;
 /** The scroller changed while Preview was hidden: the position is put back when Preview next shows. */
 let readingOwed = false;
 
@@ -240,7 +243,8 @@ function restoreReading(): void {
     root.scrollTop = 0;
     return;
   }
-  // A re-render replaced the document: leave the new one where it is.
+  // A re-render replaced the document and nothing has noted the new one yet,
+  // as while Preview is hidden: leave it where it is.
   if (!reading.block.isConnected) return;
   root.scrollTop += reading.block.getBoundingClientRect().top - readingLine(root) - reading.offset;
 }
@@ -262,7 +266,7 @@ function onPreviewScroll(event: Event): void {
   readingTimer = setTimeout(() => {
     readingTimer = null;
     captureReading();
-  }, 120);
+  }, READING_REST_MS);
 }
 
 // --- Writing the layout ------------------------------------------------------
@@ -516,6 +520,21 @@ export function initSplit(): () => void {
     readingTimer = null;
     captureReading();
   });
+  // A live reload of the shown document replaces its blocks and leaves the
+  // scroll offset alone. The noted block is no longer in the document, so the
+  // position is noted again from the new one, once the reload has settled.
+  const shown = document.getElementById("preview");
+  if (shown && typeof MutationObserver === "function") {
+    const observer = new MutationObserver(() => {
+      if (reading === null || reading.block.isConnected || readingTimer !== null) return;
+      readingTimer = setTimeout(() => {
+        readingTimer = null;
+        captureReading();
+      }, READING_REST_MS);
+    });
+    observer.observe(shown, { childList: true, subtree: true });
+    cleanups.push(() => observer.disconnect());
+  }
   // Scroll events do not bubble, but a capturing listener on the document
   // hears the pane's as well as the page's.
   document.addEventListener("scroll", onPreviewScroll, { capture: true, passive: true });

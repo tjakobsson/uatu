@@ -146,6 +146,10 @@ When the platform reports that the viewport spans two segments, each pane SHALL 
 - **THEN** the active surface has the room above the player to itself, and no pane crosses the fold
 - **AND** when the player is made smaller, each pane is back in its segment
 
+#### Scenario: A segment too narrow for a pane
+- **WHEN** the platform reports two side-by-side segments and the usable area on one side of the fold is less than 320 CSS px wide
+- **THEN** one surface shows, and no pane crosses the fold
+
 #### Scenario: Opened flat again
 - **WHEN** the device stops reporting two segments
 - **THEN** the panes return to the stored ratio
@@ -188,6 +192,10 @@ While the software keyboard is open, the surface holding focus SHALL keep its in
 - **WHEN** Chat is the lower pane of a stacked split at 320 px tall and the draft has 40 lines
 - **THEN** the draft scrolls inside the input, and the transcript and the send button stay in the pane
 
+#### Scenario: Chat's own chrome changes height in a short pane
+- **WHEN** Chat is the lower pane of a stacked split with a long draft and a notice or the work dock changes height
+- **THEN** the draft still scrolls inside the input, and the transcript and the send button stay in the pane
+
 #### Scenario: A reply lands while Preview's find has the screen
 - **WHEN** Chat is hidden under Preview for its find field and the agent finishes a reply
 - **THEN** the reply counts as unseen until Chat shows again
@@ -222,6 +230,10 @@ Showing a surface in a pane, showing it alone, and hiding it SHALL use the same 
 #### Scenario: A fold in the middle of a scroll
 - **WHEN** Preview is still scrolling in its pane and the device is folded
 - **THEN** Preview next shows the part of the document the scroll had reached, not where it began
+
+#### Scenario: A file saved again while it is read
+- **WHEN** the document in the Preview pane is saved again, the reader does not scroll, and Preview then moves to its own tab
+- **THEN** Preview shows the section the reader was on
 
 #### Scenario: A playing video across a fold
 - **WHEN** a video plays in the Preview pane, the device is folded, and it is unfolded again
