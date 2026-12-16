@@ -84,6 +84,11 @@ const SHARED_STYLE = `
     --device-safe-bottom: calc(env(safe-area-inset-bottom, 0px) / var(--rest-scale, 1));
     --device-safe-left: calc(env(safe-area-inset-left, 0px) / var(--rest-scale, 1));
     --usable-top: max(var(--device-safe-top), var(--corner-top, 0px));
+    /* The other three, under the names the workspace page's stylesheet gives
+       them: the worktree dialog reads them on both. */
+    --usable-right: var(--device-safe-right);
+    --usable-bottom: var(--device-safe-bottom);
+    --usable-left: var(--device-safe-left);
   }
   body {
     margin: 0; font-size: 14px; line-height: 1.5; min-height: 100vh;

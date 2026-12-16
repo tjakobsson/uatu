@@ -26,6 +26,7 @@ import {
 } from "../shell/preview-scroll-root";
 import { coarsePointer, onUiModeChange } from "../shell/ui-mode";
 import { presentationLocalStorage } from "../shell/presentation-storage";
+import { tabBarBottomInset } from "../shell/tab-bar";
 import { copySourceButton, outlineToggleButton } from "./header";
 import { collectHeadings, spyTriggerOffset, type OutlineHeading } from "./outline-headings";
 import {
@@ -249,11 +250,11 @@ function currentPresentation(): OutlinePresentation {
 // The touch tab bar is `position: fixed` over the layout viewport, so
 // `documentElement.clientHeight` still counts the strip underneath it — a
 // full-height rail measured from the scrollport alone would run below the bar.
-// Measured from the element so a hidden bar contributes nothing without this
-// having to ask which mode is live.
+// The strip is the bar's own answer: its whole height along the bottom, only
+// the bottom safe edge when it is a rail in a side inset (a rail's height is
+// its column of tabs, not a strip), and nothing when it is not rendered.
 function bottomChromeInset(): number {
-  const bar = document.querySelector<HTMLElement>(".touch-tab-bar");
-  return bar ? bar.getBoundingClientRect().height : 0;
+  return tabBarBottomInset();
 }
 
 // Position and size the panel against the preview's SCROLLPORT — the box the

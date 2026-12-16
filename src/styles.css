@@ -5923,7 +5923,10 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
   border-radius: 0;
   box-shadow: none;
   background: var(--surface);
-  padding: var(--usable-top) var(--usable-right) 0 var(--usable-left);
+  /* The surface box is already between the side insets: the shell it is
+     measured from pads for them. The top is the scrollport's, which in touch
+     mode starts at the screen's edge. */
+  padding: var(--usable-top) 0 0;
 }
 
 /* No resize handle in the sheet: it is sized to the surface rather than to the
@@ -6074,7 +6077,8 @@ html[data-ui-mode="touch"]:not([data-active-tab="preview"], [data-split="side"],
 /* Stale-client notice — the client-freshness handshake's terminal state:
    this bundle mismatches the server and one automatic reload didn't fix it.
    Fixed to the viewport bottom so it survives any pane layout, and never
-   auto-dismisses. Created by shell/freshness.ts. */
+   auto-dismisses. Created by shell/freshness.ts. Its background runs to the
+   screen's edges; the message and Reload stay inside the usable area. */
 .stale-client-notice {
   position: fixed;
   bottom: 0;
@@ -6085,7 +6089,8 @@ html[data-ui-mode="touch"]:not([data-active-tab="preview"], [data-split="side"],
   align-items: center;
   justify-content: center;
   gap: 0.75rem;
-  padding: 0.5rem 1.5rem;
+  padding: 0.5rem calc(1.5rem + var(--usable-right)) calc(0.5rem + var(--usable-bottom))
+    calc(1.5rem + var(--usable-left));
   background: var(--notice-warn-bg);
   border-top: 1px solid var(--notice-warn-border);
   color: light-dark(#6f4e00, #eac54f);
@@ -10659,6 +10664,19 @@ body.terminal-transcript-open .touch-tab-bar {
   pointer-events: none !important;
 }
 
+/* The transcript scrolls the page, so a strip in its colour covers the top
+   inset, where its lines would otherwise scroll through the clock. */
+body.terminal-transcript-open::after {
+  content: "";
+  position: fixed;
+  z-index: 105;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--usable-top);
+  background: var(--terminal-bg, #0b1220);
+}
+
 /* The provider's hidden suffix stays reachable while a boundary is staged.
    Like the queue, this dock sits beside the composer rather than pretending
    reverted turns are still part of the active transcript. */
@@ -11456,8 +11474,10 @@ html[data-ui-mode="touch"][data-chat-answering] #chat-drilldown-timeline {
   text-decoration-color: var(--accent);
 }
 
+/* A modal dialog is centred in its inset box, which is the usable area. */
 .chat-action-confirm {
-  width: min(28rem, calc(100vw - 2rem));
+  inset: var(--usable-top) var(--usable-right) var(--usable-bottom) var(--usable-left);
+  width: min(28rem, calc(100vw - 2rem - var(--usable-left) - var(--usable-right)));
   padding: 1.25rem;
   border: 1px solid var(--border-medium);
   border-radius: 0.75rem;
@@ -12739,6 +12759,8 @@ html[data-ui-mode="touch"] .chat-surface:has(#chat-work-dock > details[open]:not
 .chat-aside-dialog { position: fixed; top: var(--chat-aside-top, 12px); left: 50%; bottom: auto; margin: 0; transform: translateX(-50%); box-sizing: border-box; width: min(42rem, calc(100vw - 24px)); max-width: calc(100vw - 24px); max-height: var(--chat-aside-height, calc(100dvh - 24px)); overflow: auto; overscroll-behavior: contain; color: var(--text); background: var(--surface-raised); border: 1px solid var(--border-soft); border-radius: 12px; padding: 16px; overflow-wrap: anywhere; }
 .chat-aside-dialog::backdrop { background: #0006; }
 .chat-aside-dialog { top: max(var(--chat-aside-top, 12px), var(--usable-top)); max-height: max(0px, min(var(--chat-aside-height, calc(100dvh - 24px)), calc(var(--chat-aside-bottom, calc(100dvh - 12px)) - max(var(--chat-aside-top, 12px), var(--usable-top)) - var(--usable-bottom)))); }
+/* Centred between the side insets, and no wider than the room between them. */
+.chat-aside-dialog { left: calc(50% + (var(--usable-left) - var(--usable-right)) / 2); width: min(42rem, calc(100vw - 24px - var(--usable-left) - var(--usable-right))); max-width: calc(100vw - 24px - var(--usable-left) - var(--usable-right)); }
 .chat-aside-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .chat-aside-header h2 { margin: 0; font-size: 1.125rem; }
 .chat-aside-header button { flex: 0 0 auto; }
@@ -13343,6 +13365,11 @@ html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-l
 
 html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-left"]) .terminal-panel[data-display="fullscreen"] {
   box-shadow: 0 var(--device-safe-bottom) 0 0 var(--terminal-bg, #0b1220);
+}
+
+/* The outline's sheet ends there too, over a page that scrolls on under it. */
+html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-left"]) .uatu-outline[data-presentation="sheet"] {
+  box-shadow: 0 var(--device-safe-bottom) 0 0 var(--surface);
 }
 
 /* The player ends where the surfaces do: beside the rail, not under it. */

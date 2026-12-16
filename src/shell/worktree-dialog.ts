@@ -665,7 +665,9 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     notice.dataset.worktreeConfirmation = "";
     notice.dataset.tone = "success";
     notice.setAttribute("role", "status");
-    notice.style.cssText = "position:fixed;z-index:2100;top:calc(16px + var(--titlebar-inset,0px));left:50%;transform:translateX(-50%);box-sizing:border-box;width:max-content;max-width:calc(100vw - 32px);display:flex;align-items:center;gap:12px;padding:10px 14px;border:1px solid var(--success,#2da44e);border-radius:8px;background:var(--success-soft,#dafbe1);color:var(--text-strong,#1f2328);box-shadow:0 4px 24px #0003;font:14px/20px system-ui";
+    // Below the top inset and centred between the side insets. Both
+    // stylesheets define --usable-*.
+    notice.style.cssText = "position:fixed;z-index:2100;top:calc(16px + var(--titlebar-inset,0px) + var(--usable-top,0px));left:calc(50% + (var(--usable-left,0px) - var(--usable-right,0px)) / 2);transform:translateX(-50%);box-sizing:border-box;width:max-content;max-width:calc(100vw - 32px - var(--usable-left,0px) - var(--usable-right,0px));display:flex;align-items:center;gap:12px;padding:10px 14px;border:1px solid var(--success,#2da44e);border-radius:8px;background:var(--success-soft,#dafbe1);color:var(--text-strong,#1f2328);box-shadow:0 4px 24px #0003;font:14px/20px system-ui";
     const check = document.createElement("span");
     check.textContent = "\u2713";
     check.setAttribute("aria-hidden", "true");
@@ -820,7 +822,10 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     if (!api) return;
     const dialog = document.createElement("dialog");
     dialog.setAttribute("aria-label", "Worktrees");
-    dialog.style.cssText = "width:min(420px,calc(100vw - 24px));max-height:calc(100dvh - 48px - var(--titlebar-inset,0px));margin:calc(24px + var(--titlebar-inset,0px)) auto 24px;padding:0;border:1px solid var(--border-medium);border-radius:12px;background:var(--surface);color:var(--text-strong);box-shadow:0 16px 64px #0004";
+    // A modal dialog is laid out in its inset box. That box is the usable
+    // area, so the dialog starts below the top inset and is centred between
+    // the side insets.
+    dialog.style.cssText = "inset:var(--usable-top,0px) var(--usable-right,0px) var(--usable-bottom,0px) var(--usable-left,0px);width:min(420px,calc(100vw - 24px - var(--usable-left,0px) - var(--usable-right,0px)));max-height:calc(100dvh - 48px - var(--titlebar-inset,0px) - var(--usable-top,0px) - var(--usable-bottom,0px));margin:calc(24px + var(--titlebar-inset,0px)) auto 24px;padding:0;border:1px solid var(--border-medium);border-radius:12px;background:var(--surface);color:var(--text-strong);box-shadow:0 16px 64px #0004";
     const host = document.createElement("div");
     dialog.append(host);
     const root = host.attachShadow({ mode: "open" });
