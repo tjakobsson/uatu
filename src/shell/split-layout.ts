@@ -50,6 +50,8 @@ export type SplitInput = {
   ratios: SplitRatios;
   /** The bottom edge of the visible area while the software keyboard is open, measured from the visible area's top. Absent with no keyboard. */
   keyboardTop?: number;
+  /** Which pane holds the field the keyboard is open for. Absent with no keyboard, and read as the active surface. */
+  typingIn?: "primary" | "preview";
   /** The viewport's segments where the platform reports a fold. */
   segments?: readonly SplitRect[];
 };
@@ -82,6 +84,12 @@ export type SplitLayout = {
   /** Where Preview goes in a split. */
   preview: SplitRect | null;
   divider: SplitDivider | null;
+  /**
+   * A stacked split with the keyboard open for a field in Preview and no room
+   * for two panes: Preview has the visible area and the surface under it
+   * waits, out of sight, for the keyboard to close.
+   */
+  primaryHidden?: boolean;
 };
 
 const right = (rect: SplitRect) => rect.left + rect.width;
@@ -157,12 +165,27 @@ export function splitLayout(input: SplitInput): SplitLayout {
   // Stacked: Preview on top, the active surface under it, next to the tab bar and the keyboard.
   const centre = input.viewport.height / 2;
   const floor = keyboardTop === undefined ? SPLIT_MIN_PANE : SPLIT_MIN_TYPING_PANE;
-  if (keyboardTop !== undefined && visible.height < floor * 2) return single(roomy, true, "keyboard");
+  const hinge = fold?.arrangement === "stacked" ? fold : null;
+  // A reported fold holds the divider while typing too, as long as each pane
+  // keeps its floor on its own side of the hinge.
+  const cramped = keyboardTop !== undefined
+    && (visible.height < floor * 2 || (hinge !== null && (hinge.start - visible.top < floor || bottom(visible) - hinge.end < floor)));
+  if (cramped && input.typingIn === "preview") {
+    // The field is Preview's own, its find bar: Preview is the surface to keep.
+    const edge = bottom(visible);
+    return {
+      roomy, on, arrangement: "stacked", single: null, usable: visible, primaryHidden: true,
+      primary: { left: visible.left, top: edge, width: visible.width, height: 0 },
+      preview: visible,
+      divider: { position: edge, min: edge, max: edge, centre, onFold: true },
+    };
+  }
+  if (cramped) return single(roomy, true, "keyboard");
   const min = visible.top + floor;
   const max = bottom(visible) - floor;
-  const onFold = fold?.arrangement === "stacked" && keyboardTop === undefined;
-  const previewEnd = onFold ? fold.start : clampDivider(input.ratios.stacked * input.viewport.height, min, max);
-  const primaryStart = onFold ? fold.end : previewEnd;
+  const onFold = hinge !== null;
+  const previewEnd = hinge ? hinge.start : clampDivider(input.ratios.stacked * input.viewport.height, min, max);
+  const primaryStart = hinge ? hinge.end : previewEnd;
   return {
     roomy, on, arrangement: "stacked", single: null, usable: visible,
     primary: { left: visible.left, top: primaryStart, width: visible.width, height: Math.max(0, bottom(visible) - primaryStart) },

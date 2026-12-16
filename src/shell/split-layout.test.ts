@@ -216,6 +216,19 @@ describe("stacked", () => {
     expect(layout.primary).toEqual({ left: 0, top: 73, width: 669, height: 487 });
   });
 
+  test("typing in Preview's own field with no room for two panes: Preview takes the visible area", () => {
+    const layout = splitLayout(portrait({ activeTab: "chat", choice: { side: true, stacked: true }, keyboardTop: 560, typingIn: "preview" }));
+    expect(layout).toMatchObject({ roomy: "stacked", on: true, arrangement: "stacked", single: null, primaryHidden: true });
+    expect(layout.preview).toEqual({ left: 0, top: 73, width: 669, height: 487 });
+    // The surface under it has no height, and the divider is not there to move.
+    expect(layout.primary).toEqual({ left: 0, top: 560, width: 669, height: 0 });
+    expect(layout.divider).toMatchObject({ position: 560, min: 560, max: 560, onFold: true });
+    // With room for both, the field's pane changes nothing.
+    const tall = page({ width: 834, height: 1194 }, { insets: { top: 24, right: 0, bottom: 20, left: 0 }, choice: { side: true, stacked: true }, keyboardTop: 850 });
+    expect(splitLayout({ ...tall, typingIn: "preview" })).toEqual(splitLayout({ ...tall, typingIn: "primary" }));
+    expect(splitLayout(tall).primaryHidden).toBeUndefined();
+  });
+
   test("typing with room to spare keeps both panes above the keyboard", () => {
     const tall = page({ width: 834, height: 1194 }, { insets: { top: 24, right: 0, bottom: 20, left: 0 }, choice: { side: true, stacked: true }, keyboardTop: 850 });
     const layout = splitLayout(tall);
@@ -242,6 +255,21 @@ describe("a reported fold", () => {
     expect(layout.roomy).toBe("stacked");
     expect(layout.preview).toMatchObject({ top: 0, height: 330 });
     expect(layout.primary).toMatchObject({ top: 339, height: 240 });
+  });
+
+  test("typing keeps the divider on the hinge while each pane has 300 px on its own side", () => {
+    // Two screens one above the other with a 50 px hinge, and the keyboard on the lower one.
+    const segments = [{ left: 0, top: 0, width: 834, height: 575 }, { left: 0, top: 625, width: 834, height: 569 }];
+    const hinged = (keyboardTop: number, typingIn?: "primary" | "preview") =>
+      splitLayout(page({ width: 834, height: 1194 }, { insets: { top: 24, right: 0, bottom: 20, left: 0 }, choice: { side: true, stacked: true }, segments, keyboardTop, typingIn }));
+    const roomy = hinged(990);
+    expect(roomy.arrangement).toBe("stacked");
+    expect(roomy.preview).toMatchObject({ top: 24, height: 551 });
+    expect(roomy.primary).toMatchObject({ top: 625, height: 365 });
+    expect(roomy.divider).toMatchObject({ position: 575, onFold: true });
+    // 250 px left under the hinge: the surface takes the visible area, and no pane is drawn across the hinge.
+    expect(hinged(875)).toMatchObject({ arrangement: "off", single: "keyboard", preview: null });
+    expect(hinged(875, "preview")).toMatchObject({ arrangement: "stacked", primaryHidden: true });
   });
 
   test("opened flat again, the stored ratio applies", () => {

@@ -106,6 +106,10 @@ When the platform reports that the viewport spans two segments, each pane SHALL 
 - **WHEN** the device reports two side-by-side segments while Files and Preview are showing
 - **THEN** Files fills the left segment and Preview fills the right segment
 
+#### Scenario: Typing over a reported fold
+- **WHEN** the device reports two vertically stacked segments and the keyboard opens with at least 300 px left in each
+- **THEN** the divider stays on the boundary between the segments
+
 #### Scenario: Opened flat again
 - **WHEN** the device stops reporting two segments
 - **THEN** the panes return to the stored ratio
@@ -115,12 +119,17 @@ When the platform reports that the viewport spans two segments, each pane SHALL 
 - **THEN** that surface still fills the usable area
 
 ### Requirement: Text entry keeps the focused surface usable
-While the software keyboard is open, the surface holding focus SHALL keep its input and send controls inside the visible area. In a side-by-side split both panes SHALL shrink to the visible height. In a stacked split, if the visible area cannot give each pane at least 300 CSS px of height, Preview SHALL hide and the focused surface SHALL take the visible area. When the keyboard dismisses, Preview SHALL return with the document and scroll position it had.
+While the software keyboard is open, the surface holding focus SHALL keep its input and send controls inside the visible area. In a side-by-side split both panes SHALL shrink to the visible height. In a stacked split, if the visible area cannot give each pane at least 300 CSS px of height, the pane without the focused field SHALL hide and the other SHALL take the visible area. When the keyboard dismisses, both panes SHALL return, Preview with the document and scroll position it had.
 
 #### Scenario: Typing in a stacked split
 - **WHEN** the user focuses the chat composer on a 669 by 951 viewport and the keyboard leaves 560 px visible
 - **THEN** Chat takes the visible area with its composer and send button showing
 - **AND** dismissing the keyboard brings Preview back in the top pane at its earlier scroll position
+
+#### Scenario: Finding in Preview in a stacked split
+- **WHEN** the find field in the Preview pane has focus on a 669 by 951 viewport and the keyboard leaves 450 px visible
+- **THEN** Preview takes the visible area with the find field showing
+- **AND** dismissing the keyboard brings the surface under it back
 
 #### Scenario: Typing in a side-by-side split
 - **WHEN** the user focuses the chat composer on a 951 by 669 viewport and the keyboard opens

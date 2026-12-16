@@ -73,7 +73,9 @@ export function keepClearOfCorners(doc: CornerDocument, win: CornerWindow, allow
     const inset = (value: string) => points(Number.parseFloat(value));
     const input = {
       width: points(Math.max(root.clientWidth || 0, win.innerWidth || 0)),
-      height: points(win.innerHeight || 0),
+      // The root's client height where it is the larger: WebKit's inner
+      // height follows a pinch, and a keyboard that shortens the window.
+      height: points(Math.max(root.clientHeight || 0, win.innerHeight || 0)),
       top: inset(style.paddingTop),
       right: inset(style.paddingRight),
       bottom: inset(style.paddingBottom),

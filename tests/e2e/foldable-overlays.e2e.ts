@@ -10,6 +10,7 @@
 
 import type { APIRequestContext, Page } from "@playwright/test";
 
+import { log, openShellRow, shell } from "./chat-shell-helpers";
 import { captureScreenshot } from "./evidence";
 import { expect, test } from "./fixtures";
 import { DUO, edgesOf, onDisplay, underInsets, usableArea, type Display } from "./foldable-helpers";
@@ -19,7 +20,12 @@ import { treeRow } from "./tree-helpers";
 
 const LONG = `# Long\n\n${Array.from({ length: 60 }, (_, index) => `## Section ${index} with a heading long enough to reach the right edge of a narrow panel\n\nLine ${index} of a paragraph that is long enough to reach the right edge of the page on the widest display.`).join("\n\n")}\n`;
 
-type Boot = { /** Chat on the OpenCode 2.x fake, which answers a side question and runs workers. */ workers?: boolean };
+type Boot = {
+  /** Chat on the OpenCode 2.x fake, which answers a side question and runs workers. */
+  workers?: boolean;
+  /** A finished shell command with wide output in the seeded conversation. */
+  shellOutput?: boolean;
+};
 
 async function boot(page: Page, request: APIRequestContext, display: Display, options: Boot = {}): Promise<void> {
   await request.post("/__e2e/reset", { data: { follow: false, extras: { "long.md": LONG } } });
@@ -27,6 +33,7 @@ async function boot(page: Page, request: APIRequestContext, display: Display, op
     ? await request.post("/__e2e/chat", { data: { action: "agents", stack: "opencode-v2", backgroundPreview: true } })
     : await request.post("/__e2e/chat", { data: { action: "seed", title: "Overlays", items: [
       { id: "message:first", type: "user_message", createdAt: 1, text: "A conversation" },
+      ...(options.shellOutput ? [shell("command", log(60, true), "completed")] : []),
     ], older: [] } });
   expect(chat.ok()).toBe(true);
   const { token } = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string };
@@ -139,6 +146,40 @@ for (const name of ["folded", "unfoldedPortrait"] as const) {
       await captureScreenshot(page, testInfo, `overlay-${name}-action-confirmation`);
       await dialog.getByRole("button", { name: "Cancel", exact: true }).tap();
       await expect(dialog).toBeHidden();
+    });
+
+    test("the shell output window keeps its text and Return to chat inside the usable area, and leaves the tabs showing", async ({ page, request }, testInfo) => {
+      await boot(page, request, display, { shellOutput: true });
+      await page.locator("#touch-tab-chat").click();
+      await openShellRow(page.locator("#chat-timeline"), "shell:a");
+      await page.locator('.chat-shell-output[data-shell-item-id="shell:a"]').getByRole("button", { name: "Pop out", exact: true }).tap();
+      const output = page.getByRole("region", { name: "Shell output window" });
+      // Touch mode gives the output the whole area the tabs leave.
+      await expect(output).toHaveClass(/is-full-area/);
+      await expect(output.getByRole("button", { name: "Return to chat" })).toBeFocused();
+      const bar = edgesOf(display).tabBar;
+      await expect(page.locator("html")).toHaveAttribute("data-tab-bar", bar);
+      const shown = await box(page, ".chat-shell-window");
+      const tabs = await box(page, "#touch-tab-bar");
+      if (bar === "bottom") expect(shown.bottom).toBeLessThanOrEqual(tabs.top + 0.5);
+      // Beside a rail, not over it.
+      else {
+        expect(shown.right).toBeLessThanOrEqual(tabs.left + 0.5);
+        // And it does not pad for the inset the rail is in: the output runs to the window's edge.
+        expect((await box(page, ".chat-shell-window .chat-shell-viewport")).right).toBeGreaterThanOrEqual(shown.right - 24);
+      }
+      // Every tab is still the element under its own middle.
+      const buttons = page.locator("#touch-tab-files, #touch-tab-preview, #touch-tab-chat, #touch-tab-terminal");
+      await expect(buttons).toHaveCount(4);
+      const covered = await buttons.evaluateAll(tabs => tabs.filter(tab => {
+        const box = tab.getBoundingClientRect();
+        return !(box.width > 0 && tab.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)));
+      }).map(tab => tab.id));
+      expect(covered).toEqual([]);
+      // The window's own box runs under the insets and pads for them: what is read and pressed is inside.
+      await expectInside(page, display, [".chat-shell-window-title", ".chat-shell-window-header button:last-child", ".chat-shell-window .chat-shell-viewport"]);
+      expect(await clear(page, display)).toEqual([]);
+      await captureScreenshot(page, testInfo, `overlay-${name}-shell-output`);
     });
 
     test("the Files options popover keeps its controls inside the usable area", async ({ page, request }, testInfo) => {

@@ -9,6 +9,8 @@ import { openChatConfiguration } from "./chat-helpers";
 import { captureScreenshot } from "./evidence";
 import { expect, test } from "./fixtures";
 import { DUO, onDisplay, surfaceArea, underInsets, usableArea, type Display } from "./foldable-helpers";
+import { checkerboardPng, expectViewerClosed, expectViewerOpen } from "./media-viewer-helpers";
+import { afterAnimationFrames } from "./sync-helpers";
 import { typeInTerminal, waitForShell, waitForTerminalReady } from "./terminal-helpers";
 import { treeRow } from "./tree-helpers";
 
@@ -188,6 +190,25 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     expect(await reading(page)).toBe(section);
   });
 
+  test("Preview opens on the same section after the split was turned off beside Chat", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    await page.locator(".preview-shell").evaluate(shell => { shell.scrollTop = 1800; });
+    const section = await reading(page);
+    expect(section).toMatch(/Section \d+/);
+    // Off beside Chat: Preview is hidden, and a hidden pane forgets its scroll position.
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "off");
+    await expect(page.locator(".preview-shell")).toBeHidden();
+    // Its own tab shows it again, alone, where the reader was.
+    await page.locator("#touch-tab-preview").click();
+    await expect(page.locator(".preview-shell")).toBeVisible();
+    expect(await scrollsPreview(page)).toBe("page");
+    await expect.poll(() => reading(page)).toBe(section);
+  });
+
   test("the split control gives the terminal the whole width and back, on the same session, and the choice survives a reload", async ({ page, request }) => {
     await boot(page, request, display);
     await page.locator("#touch-tab-terminal").click();
@@ -360,6 +381,77 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     expect((await box(page, ".sidebar")).right).toBeCloseTo(centre, 0);
   });
 
+  test("the find bar keeps its field, its count and its buttons inside a Preview pane 320 px wide", async ({ page, request }, testInfo) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    // The divider as far right as it goes: Preview is the narrow pane.
+    await page.locator("#split-divider").focus();
+    await page.keyboard.press("End");
+    await expect.poll(async () => (await box(page, ".preview-shell")).width).toBeCloseTo(320, 0);
+    // Find follows where the user works: the Preview pane after a tap in it.
+    await page.locator("#preview h1").click();
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(page.locator("#preview-find-slot #find-query")).toBeFocused();
+    // A count at its widest.
+    await page.locator("#find-query").fill("Section");
+    await expect(page.locator("#find-status")).toHaveText(/1 of \d+/);
+    const pane = await box(page, ".preview-shell");
+    const bar = await box(page, ".find-bar-inner");
+    expect(bar.left).toBeGreaterThanOrEqual(pane.left - 0.5);
+    expect(bar.right).toBeLessThanOrEqual(pane.right + 0.5);
+    const controls = await page.locator(".find-bar-inner").evaluate(inner => Array.from(inner.querySelectorAll<HTMLElement>("#find-query, #find-status, button"))
+      .filter(control => control.getClientRects().length > 0 && getComputedStyle(control).visibility === "visible")
+      .map(control => {
+        const rect = control.getBoundingClientRect();
+        return { name: control.id || control.getAttribute("aria-label") || control.className, left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+      }));
+    // The field, the count, three match options, two arrows and Close.
+    expect(controls.length).toBe(8);
+    for (const control of controls) {
+      expect(control.left, `${control.name} left, in the pane`).toBeGreaterThanOrEqual(pane.left - 0.5);
+      expect(control.right, `${control.name} right, in the pane`).toBeLessThanOrEqual(pane.right + 0.5);
+      expect(control.left, `${control.name} left, in the bar`).toBeGreaterThanOrEqual(bar.left - 0.5);
+      expect(control.right, `${control.name} right, in the bar`).toBeLessThanOrEqual(bar.right + 0.5);
+      expect(control.top, `${control.name} top, in the bar`).toBeGreaterThanOrEqual(bar.top - 0.5);
+      expect(control.bottom, `${control.name} bottom, in the bar`).toBeLessThanOrEqual(bar.bottom + 0.5);
+    }
+    await captureScreenshot(page, testInfo, "split-landscape-find-narrow-pane");
+  });
+
+  test("a picture tapped in the Preview pane before its source is picked opens the viewer once it is, with Chat still the tab", async ({ page, request }) => {
+    const png = (width: number, height: number) => checkerboardPng(width, height).toString("base64");
+    await boot(page, request, display, {
+      extras: { "slow-pick.md": '# Slow\n\nIntro.\n\n<picture><source srcset="./slow.png" media="(min-width: 1px)"><img src="./photo.png" alt="slow pick" width="300" height="200"></picture>\n\nAfter the picture.\n' },
+      binaryExtras: { "photo.png": png(640, 480), "slow.png": png(300, 200) },
+    });
+    // The picked source is held until the picture has been tapped.
+    let release = () => {};
+    const released = new Promise<void>(resolve => (release = resolve));
+    await page.route(/\/slow\.png/, async route => {
+      await released;
+      await route.continue();
+    });
+    await page.locator("#touch-tab-files").click();
+    await treeRow(page, "slow-pick.md").click();
+    await expect(page.locator("#preview-title")).toHaveText("Slow");
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    const frame = page.locator('#preview .media-zoom-frame:has(img[alt="slow pick"])');
+    await expect(frame).toHaveCount(1);
+    // Held, the picture has picked nothing yet as far as the page can tell.
+    expect(await frame.locator("img").evaluate(image => (image as HTMLImageElement).currentSrc)).toBe("");
+    await frame.tap();
+    // The viewer waits for the pick rather than guessing.
+    await afterAnimationFrames(page);
+    await expectViewerClosed(page);
+    release();
+    await expectViewerOpen(page);
+    await expect(page.locator(".media-viewer-stage img")).toHaveAttribute("src", /\/slow\.png/);
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "chat");
+  });
+
   test("typing keeps both panes, each as tall as the visible area", async ({ page, request }) => {
     await boot(page, request, display);
     await page.locator("#touch-tab-chat").click();
@@ -380,22 +472,24 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await page.locator("#chat-input").click();
     // The installed app with its keyboard up: the visible area is the lower
     // part of the block the page is laid out in. Positions here are measured
-    // from that block's top, so the visible area runs from 160 to 680.
-    await keyboard(page, 520, 160);
+    // from that block's top, so the visible area runs from 310 to 830. That
+    // leaves 62 px covered below it, less than a tab bar: the keyboard is told
+    // by its height, not by what is left under the visible area.
+    await keyboard(page, 520, 310);
     await expect(page.locator("html")).toHaveAttribute("data-split", "side");
-    await expect.poll(async () => (await box(page, ".preview-shell")).top).toBeCloseTo(160 + resting.top, 0);
+    await expect.poll(async () => (await box(page, ".preview-shell")).top).toBeCloseTo(310 + resting.top, 0);
     const preview = await box(page, ".preview-shell");
-    expect(preview.bottom).toBeCloseTo(680, 0);
+    expect(preview.bottom).toBeCloseTo(830, 0);
     expect(preview.left).toBeCloseTo(resting.left, 0);
     // Preview's header is inside the visible area, not above it.
-    expect((await box(page, ".preview-header")).top).toBeGreaterThanOrEqual(160);
+    expect((await box(page, ".preview-header")).top).toBeGreaterThanOrEqual(310);
     const divider = await box(page, ".split-divider");
     expect(divider.top).toBeCloseTo(preview.top, 0);
-    expect(divider.bottom).toBeCloseTo(680, 0);
+    expect(divider.bottom).toBeCloseTo(830, 0);
     const chat = await box(page, "#chat-surface");
-    expect(chat.top).toBeGreaterThanOrEqual(159.5);
-    expect(chat.bottom).toBeLessThanOrEqual(680.5);
-    expect((await box(page, "#chat-send")).bottom).toBeLessThanOrEqual(680.5);
+    expect(chat.top).toBeGreaterThanOrEqual(309.5);
+    expect(chat.bottom).toBeLessThanOrEqual(830.5);
+    expect((await box(page, "#chat-send")).bottom).toBeLessThanOrEqual(830.5);
     // The keyboard goes and the page is back where it was.
     await keyboard(page, null);
     await expect.poll(async () => (await box(page, ".preview-shell")).top).toBeCloseTo(resting.top, 0);
@@ -526,6 +620,44 @@ test.describe("unfolded iPhone Duo in portrait", () => {
     await keyboard(page, null);
     await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
     expect(await reading(page)).toBe(section);
+  });
+
+  test("typing in Preview's find field keeps Preview and hides the surface under it when the panes would be under 300 px", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-chat").click();
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    // Find follows where the user works: the Preview pane after a tap in it.
+    await page.locator("#preview h1").click();
+    await page.keyboard.press("ControlOrMeta+f");
+    const field = page.locator("#preview-find-slot #find-query");
+    await expect(field).toBeFocused();
+    // 600 px of visible height leaves 576, under two panes of 300.
+    await keyboard(page, 600);
+    await expect(page.locator("html")).toHaveAttribute("data-split-primary", "hidden");
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    // Preview has the visible area, down to the keyboard, with its field showing.
+    await expect(page.locator(".preview-shell")).toBeVisible();
+    await expect.poll(async () => (await box(page, ".preview-shell")).bottom).toBeCloseTo(600, 0);
+    expect((await box(page, ".preview-shell")).top).toBeCloseTo(surfaceArea(display).top, 0);
+    await expect(field).toBeInViewport();
+    const typed = await box(page, "#find-query");
+    expect(typed.top).toBeGreaterThanOrEqual(surfaceArea(display).top - 0.5);
+    expect(typed.bottom).toBeLessThanOrEqual(600.5);
+    await expect(field).toBeFocused();
+    // Chat waits out of sight, and there is no divider to move.
+    await expect(page.locator("#chat-surface")).toBeHidden();
+    await expect(page.locator("#split-divider")).toBeHidden();
+    await expect(page.locator("#split-toggle")).toHaveAttribute("aria-pressed", "true");
+    // The keyboard goes and the stack is back.
+    await keyboard(page, null);
+    await expect(page.locator("html")).not.toHaveAttribute("data-split-primary", /.*/);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    await expect(page.locator("#chat-surface")).toBeVisible();
+    await expect(page.locator("#split-divider")).toBeVisible();
+    await expect.poll(async () => (await box(page, ".preview-shell")).bottom).toBeCloseTo(display.viewport.height / 2, 0);
+    expect((await box(page, "#chat-surface")).top).toBeCloseTo(display.viewport.height / 2, 0);
   });
 
   test("a keyboard that moves the visible area down the page takes the stack with it", async ({ page, request }) => {

@@ -11,6 +11,7 @@
 //   --split-preview-left                    Preview's left edge
 //   --split-preview-bottom                  from Preview's bottom to the viewport's
 //   --split-visual-top                      how far the keyboard has moved the visible area down the page (absent at rest)
+//   data-split-primary="hidden"             stacked, typing in Preview with no room for two panes: Preview has the visible area
 //
 // It also owns the split control in the tab bar, the divider between the
 // panes, and carrying Preview's reading position when Preview moves between
@@ -102,9 +103,9 @@ function readSegments(): SplitRect[] | undefined {
   return Array.from(segments, segment => ({ left: segment.left, top: segment.top, width: segment.width, height: segment.height }));
 }
 
-function textEntryFocused(): boolean {
+function textEntryFocused(): HTMLElement | null {
   const active = document.activeElement as HTMLElement | null;
-  return active !== null && (active.matches("input, textarea, select") || active.isContentEditable);
+  return active !== null && (active.matches("input, textarea, select") || active.isContentEditable) ? active : null;
 }
 
 function measure(): SplitInput & { windowHeight: number; visualTop: number } {
@@ -112,13 +113,15 @@ function measure(): SplitInput & { windowHeight: number; visualTop: number } {
   const edges = syncScreenEdges();
   const screen = screenViewport();
   const bar = tabBarBottomInset();
-  // A software keyboard, while a text control has focus: the bottom of the
-  // layout viewport is covered by more than the tab bar could be, or the
-  // platform shortened the layout viewport itself by that much. Either way
-  // the arrangement is judged on the display's height with no keyboard up,
-  // and the panes end where the visible area does.
-  const shortened = screen.restLayoutHeight - screen.layoutHeight;
-  const keyboard = textEntryFocused() && Math.max(screen.occludedBottom, shortened) > Math.max(80, bar);
+  // A software keyboard, while a text control has focus: it takes more of
+  // the screen than the tab bar could, whether it overlays the page or the
+  // platform shortened the layout viewport for it. The reader's one height
+  // says so wherever the visible area has been panned to: what is covered
+  // below the visible area shrinks as the pan grows. Either way the
+  // arrangement is judged on the display's height with no keyboard up, and
+  // the panes end where the visible area does.
+  const field = textEntryFocused();
+  const keyboard = field !== null && screen.keyboard > Math.max(80, bar);
   const ratios = dragPosition === null || !current?.roomy
     ? appState.touchSplitRatios
     : { ...appState.touchSplitRatios, [current.roomy]: dragPosition / (current.roomy === "side" ? screen.layoutWidth : screen.restLayoutHeight) };
@@ -139,6 +142,7 @@ function measure(): SplitInput & { windowHeight: number; visualTop: number } {
     choice: appState.touchSplitChoice,
     ratios,
     keyboardTop: keyboard ? screen.height : undefined,
+    typingIn: keyboard ? (field.closest(".preview-shell") ? "preview" : "primary") : undefined,
     segments: readSegments(),
   };
 }
@@ -155,6 +159,8 @@ function measure(): SplitInput & { windowHeight: number; visualTop: number } {
 type ReadingPosition = { block: Element; offset: number };
 let reading: ReadingPosition | null = null;
 let readingTimer: ReturnType<typeof setTimeout> | null = null;
+/** The scroller changed while Preview was hidden: the position is put back when Preview next shows. */
+let readingOwed = false;
 
 const READING_BLOCKS = "h1, h2, h3, h4, h5, h6, p, li, pre, tr, blockquote, figure, img, svg, hr, [data-line], .diff-line";
 
@@ -193,7 +199,10 @@ function captureReading(): void {
 
 /** Put the noted block back where it was, in whichever element scrolls Preview now. */
 function restoreReading(): void {
-  if (!previewElement()) return;
+  // Hidden, as after the split is turned off beside another tab: nothing can
+  // be scrolled now, so it waits for Preview's tab.
+  readingOwed = !previewElement();
+  if (readingOwed) return;
   const root = previewScrollRoot();
   if (!reading) {
     root.scrollTop = 0;
@@ -229,6 +238,7 @@ function describe(layout: SplitLayout, viewport: { width: number; height: number
       "data-split-roomy": layout.roomy,
       // Preview's header and card follow the pane's width, not the window's.
       "data-split-preview": split && layout.preview!.width <= NARROW_PREVIEW ? "narrow" : null,
+      "data-split-primary": split && layout.primaryHidden ? "hidden" : null,
     },
     properties: split ? {
       "--split-divider": px(layout.divider!.position + (layout.arrangement === "stacked" ? visualTop : 0)),
@@ -251,7 +261,7 @@ function syncControls(layout: SplitLayout, viewport: { width: number; height: nu
     toggle.title = label;
   }
   if (divider) {
-    const shown = layout.arrangement !== "off" && layout.divider !== null;
+    const shown = layout.arrangement !== "off" && layout.divider !== null && !layout.primaryHidden;
     divider.hidden = !shown;
     if (shown && layout.divider) {
       const extent = layout.arrangement === "side" ? viewport.width : viewport.height;
@@ -279,7 +289,11 @@ export function updateSplit(): void {
   // top that moved, changes every surface's box with the split off.
   const key = JSON.stringify([attributes, properties, layout.on, layout.divider, currentScreenEdges()]);
   current = layout;
-  if (key === written) return;
+  if (key === written) {
+    // Nothing to write, but a tab change may have just shown Preview.
+    if (readingOwed) restoreReading();
+    return;
+  }
   const root = document.documentElement;
   // Preview scrolls the page alone and its own pane in a split: when the
   // arrangement changes, the reader stays on the same block.
@@ -303,7 +317,7 @@ export function updateSplit(): void {
     else root.style.setProperty(name, value);
   }
   syncControls(layout, input.viewport);
-  if (moves) restoreReading();
+  if (moves || readingOwed) restoreReading();
   for (const listener of listeners) listener(layout);
   // Every surface's box may have changed with no change to the window. The
   // terminal's fit, the outline's scroll spy and the chat geometry already

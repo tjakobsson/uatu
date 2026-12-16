@@ -191,6 +191,8 @@ The writer also says when the Preview pane is 640 px wide or narrower (`data-spl
 
 Segments are read in the same function when `window.viewport?.segments` exists and has two entries. Then each pane takes a segment, and a hinge with width lies between the panes: the writer gives the lower pane of a stacked split its own top (`--split-primary-top`), as Preview's left edge is its own in a side split. Otherwise the stored ratio applies. The default puts the divider on the viewport's centre line, not at half of the usable area. In landscape that gives Chat 475 px and Preview 391 px beside the 84 px status column. In portrait the tab bar sits under the bottom pane, and halving what is left would put the divider off the fold. The `change` event on `navigator.devicePosture`, where present, triggers a recompute. Nothing else touches these APIs, so a change to the preview APIs is a change to one function.
 
+Two cases came out of review. The keyboard's field can be Preview's own, its find bar. When a stacked split has no room for two panes of 300 px above the keyboard, the function then keeps Preview and gives the surface under it no height, and the writer hides that surface (`data-split-primary="hidden"`). Hiding Preview there, as for a field in Chat, would have taken the field the reader is typing in. And a reported hinge keeps the divider while typing as long as each pane has its 300 px on its own side. When one does not, the split shows one surface, since the stored ratio would put the divider inside the hinge.
+
 ### 5. Split on by default side by side, off by default stacked
 
 Side by side on the unfolded display gives two panes that are each wider than the folded phone's usable 382 px.
@@ -206,6 +208,8 @@ Alone, Preview keeps scrolling the page. That is today's behaviour on every phon
 Making Preview a contained scroller everywhere would give one scroll model. It would also change how the app feels on every iPhone, which is outside this change.
 
 The block the reader is on is noted when Preview's scroll comes to rest, not at the moment the arrangement changes. A fold has already resized the window by the time the change is seen, and the pane's old box no longer holds the document, so a reading taken then lands a section or more off. A scroll that has not come to rest yet is read at the change only when the window kept its size, which covers the split control, a tab switch and the keyboard. A hidden pane forgets its scroll position, so the note is also what brings Preview back after a stacked split hides it for typing.
+
+A position cannot be put back into a hidden Preview. Turning the split off beside Chat hides the pane, so the position is owed and is put back when Preview next shows, on its own tab or in a pane again. A document rendered in the meantime starts at its top, as it always did.
 
 The pane is `position: fixed` with its own overflow. That makes it a stacking context, so the outline, which is a sibling of Preview and not a child, is lifted above the pane in a split and starts below an open find bar. Code that scrolls Preview asks for its scroll root on each call, so find, outline navigation and history restore follow the pane or the page, whichever scrolls at that moment.
 
@@ -226,6 +230,10 @@ The panes also follow the visible area down the page. The installed app in the s
 | Keyboard up, as built | 951 by 337 | 648 | 337 tall, 311 px down | 18 to 337 of the visible area |
 
 A fixed box is placed in the block the page is laid out in, which keeps its 648 px, and the keyboard shows the lower 337 of them. Chat already took its top from the visual viewport's offset. The split now does the same: with a keyboard up it lays the panes out in the visible area and adds the offset to every top it writes, Preview's, the divider's and the lower pane's in a stack. It listens for the visual viewport's `scroll` as well as its `resize`, since the pan is a scroll. With no keyboard the offset is not used.
+
+The split tells a keyboard by the reader's one keyboard height, which a pan does not change. It first compared what is covered below the visible area with 80 px, and on a platform where the keyboard overlays the page that shrinks as the pan grows: 520 px visible, panned 310 px down a layout viewport of 892, leaves 62.
+
+Three more consumers read the window where they needed the pane or the rail, found in review. The preview's deferred image viewer asks whether Preview is the surface in front, and in touch mode that was only its tab: it now counts a pane too. Chat's full-area shell output took its work area from a bottom bar or a left rail and ran over a right one. The find bar's compact and wrapping rules were media queries on the window's width, so a 320 px pane in a 1268 px window got the wide layout: in a split the find slots are size containers and the same rules go by their width.
 
 Desktop mode's chat panel has a guard that collapses the panel when the work row is too narrow. Touch mode hides the work row behind Chat and shows it again beside Chat in a split, so the guard flipped on every rotation and split change and announced a surface change after the layout had moved. Chat notes its reading position on that announcement, so it took the position from the new layout and a reader scrolled back in a conversation lost their place about every other rotation. The guard is not judged in touch mode. It is judged again on the switch to desktop mode.
 
@@ -488,7 +496,7 @@ A top corner is bare when the top inset is under 18 points and the side inset at
 - The device reports an inset somewhere. A window on a desktop reports none and has square corners.
 - The display is at least 600 points on its short side. That leaves the folded display alone, whose bare top corner is on the hinge side and 8 points round. This comes from the simulator's profile, not from the phone. If the phone clips there, the size condition goes and the folded display pays the 18 points too.
 
-The allowance is part of `--usable-top`, so every surface, sheet and notice gets it from the one place. The Hub's own pages have the same corner over them, so they apply the same rule: the function is self-contained and the Hub embeds its source in each page's head. An iPhone in landscape has side insets on both top corners, an iPhone in portrait and an iPad have a top inset, and none of them changes.
+The allowance is part of `--usable-top`, so every surface, sheet and notice gets it from the one place. The Hub's own pages have the same corner over them, so they apply the same rule: the function is self-contained and the Hub embeds its source in each page's head. There the display's height is the larger of the window's inner height and the root's client height, because WebKit shortens the first for a pinch and for the installed app's keyboard, and judged by it the display fell under 600 points and the allowance went while typing. An iPhone in landscape has side insets on both top corners, an iPhone in portrait and an iPad have a top inset, and none of them changes.
 
 The number is a constant and not a function of a radius, because no radius is reported. 18 points clears a 55 point corner. A display with rounder corners and no insets at its top corners would need more, and none is known.
 

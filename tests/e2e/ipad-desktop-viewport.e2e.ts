@@ -3,6 +3,7 @@ import { expect, test as baseTest } from "./fixtures";
 import { attachPageDiagnosticsOnFailure, withEngineBrowsers } from "./page-diagnostics";
 import { openChatPanel } from "./chat-helpers";
 import { captureScreenshot, saveEvidence } from "./evidence";
+import { focusOnNewShape } from "./keyboard-helpers";
 
 const test = withEngineBrowsers(baseTest);
 
@@ -136,8 +137,12 @@ for (const engine of ["chromium", "webkit"] as const) {
       await expect(page.locator(".app-shell")).toHaveCSS("padding-top", "24px");
       await page.locator("#touch-tab-chat").click();
       await expect(page.locator("#chat-input")).toHaveValue("Keep this iPad draft");
+      // A keyboard needs a field: the display changed shape, so one is
+      // believed only while something that takes text has focus.
+      await focusOnNewShape(page);
       await viewport(page, { height: 650, offsetTop: 30 });
       await expect(page.locator("#chat-surface")).toHaveCSS("--chat-visual-height", "650px");
+      await page.locator("#chat-input").blur();
       await page.setViewportSize(LANDSCAPE);
       await viewport(page, { ...LANDSCAPE, offsetTop: 0 });
       await page.locator("#touch-tab-files").click();

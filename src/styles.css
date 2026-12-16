@@ -2111,6 +2111,23 @@ html[data-ui-mode="touch"] #terminal-find-slot .find-bar-inner {
   html[data-ui-mode="touch"] .find-query { flex: 1 1 8rem; }
 }
 
+/* In a split a surface is a pane, which can be 320 px wide in a window of
+   1268: there the two rules above go by the pane's width. */
+html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .find-slot {
+  container-type: inline-size;
+}
+
+@container (max-width: 480px) {
+  html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .find-bar-inner { gap: 0.2rem; }
+  html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .find-status { flex: 0 0 auto; min-width: 0; white-space: nowrap; }
+  html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) :is(.find-toggle, .find-nav-button) { flex: 0 0 auto; }
+}
+
+@container (max-width: 360px) {
+  html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .find-bar-inner { flex-wrap: wrap; justify-content: flex-end; row-gap: 0.25rem; }
+  html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .find-query { flex: 1 1 8rem; }
+}
+
 .find-status[data-state="invalid"],
 .find-status[data-state="empty"] {
   color: light-dark(#cf222e, #f85149);
@@ -13120,6 +13137,13 @@ html[data-ui-mode="touch"][data-split="stacked"] :is(.chat-surface, .chat-drilld
 html[data-ui-mode="touch"][data-split="stacked"] .terminal-panel[data-display="fullscreen"] {
   top: max(var(--terminal-visual-top, 0px), var(--split-primary-top));
   height: calc(var(--terminal-visual-top, 0px) + var(--terminal-visual-height, calc(100dvh - var(--tab-bar-total))) - max(var(--terminal-visual-top, 0px), var(--split-primary-top))) !important;
+}
+
+/* Typing in Preview's own field, its find bar, with no room above the
+   keyboard for two panes: Preview has the visible area, and the surface
+   under it waits out of sight for the keyboard to close. */
+html[data-ui-mode="touch"][data-split="stacked"][data-split-primary="hidden"] :is(.sidebar, .chat-surface, .chat-drilldown, .terminal-panel[data-display="fullscreen"]) {
+  visibility: hidden;
 }
 
 /* Preview's pane. It clears the insets on its outer edges by its position,
