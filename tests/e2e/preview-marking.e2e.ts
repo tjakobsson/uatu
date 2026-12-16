@@ -606,6 +606,9 @@ for (const size of SIZES) {
       if (!touch) {
         await plans.hover();
         await expect(frame(page).locator("uatu-picker-overlay .label")).toHaveText("h2#plans");
+        // The hint stays until the first mark; the hovered element's name is
+        // the frame's own label.
+        await expect(pickLabel(page)).toHaveText("Click elements or drag a box");
         await captureScreenshot(page, testInfo, `preview-marking-html-picker-hover-${size.name}`);
       }
       await press(page, plans);

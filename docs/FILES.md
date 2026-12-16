@@ -143,7 +143,8 @@ recovers from an expired token on its own. An expired link in a tab shows
 
 Find (⌘F) cannot search inside the sandboxed page. In rendered HTML the find
 bar says **Find is unavailable in rendered HTML** and offers **Show Source**,
-which switches to Source and keeps your query.
+which switches to Source and keeps your query. The shortcut works with the
+keyboard focus inside the page too.
 
 ## Audio and video
 

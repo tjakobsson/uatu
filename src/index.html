@@ -570,8 +570,9 @@
                    were blocked, with the control that allows them. -->
               <span id="html-view-modes" class="preview-type html-view-modes" hidden></span>
               <span id="html-blocked-notice" class="preview-reload-notice" role="status" hidden>
-                <span class="preview-reload-message">External resources blocked</span>
-                <button type="button" class="preview-reload-retry" id="html-blocked-allow">Allow external resources</button>
+                <span class="preview-reload-message"><span class="sr-only">External resources blocked</span><span aria-hidden="true">External blocked</span></span>
+                <span aria-hidden="true">·</span>
+                <button type="button" class="preview-reload-retry" id="html-blocked-allow" aria-label="Allow external resources">Allow</button>
               </span>
               <!-- A link followed inside the page shows another page than
                    the opened file: which one, and Back to the opened file. -->

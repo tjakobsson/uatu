@@ -68,6 +68,7 @@ describe("connectFrameBridge", () => {
       onCspViolation: violation => seen.push(["csp", violation.directive]),
       onMarks: (elements, limited) => seen.push(["marks", elements.map(element => element.elementPath), limited]),
       onPickCancel: () => seen.push("pick-cancel"),
+      onFind: keys => seen.push(["find", keys.ctrl, keys.shift]),
     }, { window: target });
     frameSays({ kind: "ready" });
     deliver(scroll);
@@ -75,6 +76,7 @@ describe("connectFrameBridge", () => {
     frameSays({ kind: "csp-violation", violation: { directive: "img-src", blockedUrl: "https://x/" } });
     frameSays({ kind: "marks", elements: [{ text: "Plans", truncated: false, elementPath: "h2", lines: { start: 6, end: 6 } }, { text: "Lede", truncated: false, elementPath: "p", lines: null }], limited: false });
     frameSays({ kind: "pick-cancel" });
+    frameSays({ kind: "find", ctrl: true, meta: false, shift: false });
     deliver(scroll, { other: true });
     deliver({ ...scroll, y: -5 });
     deliver(envelope({ kind: "marks", elements: [{ text: 1 }], limited: false } as never, LOAD_A));
@@ -82,7 +84,7 @@ describe("connectFrameBridge", () => {
     // No load id, or another document's.
     deliver({ channel: BRIDGE_CHANNEL, v: BRIDGE_VERSION, kind: "scroll", y: 1 });
     frameSays({ kind: "scroll", y: 2 }, LOAD_B);
-    expect(seen).toEqual(["ready", ["scroll", 40], ["selection", "hi"], ["csp", "img-src"], ["marks", ["h2", "p"], false], "pick-cancel"]);
+    expect(seen).toEqual(["ready", ["scroll", 40], ["selection", "hi"], ["csp", "img-src"], ["marks", ["h2", "p"], false], "pick-cancel", ["find", true, false]]);
   });
 
   test("requestSelection matches the answer by request id and load, and times out to null", async () => {

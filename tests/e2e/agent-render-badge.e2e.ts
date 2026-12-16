@@ -8,8 +8,9 @@ import type { Page } from "@playwright/test";
 
 import { captureScreenshot } from "./evidence";
 import { expect, test } from "./fixtures";
-import { newConversation, openRenderTab, RENDER_FIXTURES, refFor, renderChip, renderTool, resultText, showChat } from "./agent-render-helpers";
+import { brokerWorkspaceCookie, newConversation, openRenderTab, RENDER_FIXTURES, refFor, renderChip, renderTool, resultText, showChat } from "./agent-render-helpers";
 import { openTreeFile } from "./tree-helpers";
+import { centreMiss } from "./touch-target-helpers";
 
 const badge = (page: Page) => page.locator("#preview-render-page");
 const badgeWatch = (page: Page) => page.locator("#preview-render-watch");
@@ -117,6 +118,74 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900, touch: fals
       if (viewport.touch) {
         await expect(viewingMark(page)).toBeHidden();
         await expect(page.locator("#touch-tab-chat")).toHaveAccessibleName("Chat");
+      }
+    });
+
+    test(`${viewport.name}: a freshly loaded tab shows the viewing state before Chat is ever opened`, async ({ page, request, browser, baseURL }) => {
+      test.slow();
+      await openRenderTab(page, request);
+      const conversationId = await newConversation(page);
+      const opened = await renderTool(request, "render_open", { path: "docs/guide.md" }, conversationId);
+      expect(opened.isError, resultText(opened)).toBeUndefined();
+      await expect(renderChip(page)).toContainText("Agent is viewing docs/guide.md");
+      // Let the selection persist, then start from that storage with Chat
+      // closed: a new profile tab that has never shown the chat surface.
+      await page.waitForTimeout(600);
+      const state = await page.context().storageState();
+      for (const origin of state.origins) origin.localStorage = origin.localStorage.filter(entry => !/uatu:(chat-panel|active-tab)$/.test(entry.name));
+      const context = await browser.newContext({ storageState: state, baseURL, viewport: { width: viewport.width, height: viewport.height }, hasTouch: viewport.touch, isMobile: viewport.touch });
+      try {
+        const fresh = await context.newPage();
+        const { token } = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string };
+        await fresh.goto(`/?t=${encodeURIComponent(token)}`);
+        await expect(fresh.locator("#connection-state .connection-label")).toHaveText("Connected");
+        await brokerWorkspaceCookie(fresh, request);
+        // Chat has not been shown: the touch Chat tab is not the active tab,
+        // and on desktop the panel is collapsed.
+        if (viewport.touch) await expect(fresh.locator("html")).not.toHaveAttribute("data-active-tab", "chat");
+        else await expect(fresh.locator("html")).toHaveAttribute("data-chat-panel", "collapsed");
+        await openFile(fresh, "docs/guide.md");
+        await expect(badge(fresh)).toBeVisible();
+        await expect(badgeWatch(fresh)).toBeHidden();
+        if (viewport.touch) {
+          await expect(viewingMark(fresh)).toBeVisible();
+          await expect(fresh.locator("#touch-tab-chat")).toHaveAccessibleName("Chat, agent is viewing a page");
+          await expect(fresh.locator("html")).not.toHaveAttribute("data-active-tab", "chat");
+        }
+        // The page ends while this tab still has not opened Chat.
+        await page.close();
+        expect((await renderTool(request, "render_snapshot", {}, conversationId)).isError).toBe(true);
+        await fresh.reload();
+        await expect(fresh.locator("#connection-state .connection-label")).toHaveText("Connected");
+        await expect(badge(fresh)).toBeHidden();
+        if (viewport.touch) await expect(viewingMark(fresh)).toBeHidden();
+        // A page the agent opens while Chat is still unopened shows up too,
+        // with Watch, since this tab performs it.
+        expect((await renderTool(request, "render_open", { path: "docs/guide.md" }, conversationId)).isError).toBeUndefined();
+        await expect(badge(fresh)).toBeVisible();
+        await expect(badgeWatch(fresh)).toBeVisible();
+        if (viewport.touch) await expect(viewingMark(fresh)).toBeVisible();
+      } finally {
+        await context.close();
+      }
+    });
+
+    test(`${viewport.name}: the badge's Watch is a real target in touch mode`, async ({ page, request }) => {
+      test.slow();
+      await openRenderTab(page, request);
+      const conversationId = await newConversation(page);
+      await openFile(page, "docs/guide.md");
+      await renderTool(request, "render_open", { path: "docs/guide.md" }, conversationId);
+      await expect(badgeWatch(page)).toBeVisible();
+      const meta = await page.locator(".preview-meta").boundingBox();
+      const box = await badgeWatch(page).boundingBox();
+      if (viewport.touch) {
+        expect(box!.width, `Watch is ${box!.width}px wide`).toBeGreaterThanOrEqual(43.5);
+        expect(box!.height, `Watch is ${box!.height}px tall`).toBeGreaterThanOrEqual(43.5);
+        expect(await centreMiss(badgeWatch(page))).toBeNull();
+        // The target does not open the header's row.
+        expect((await badge(page).boundingBox())!.height).toBeLessThan(30);
+        expect(meta!.height).toBeLessThan(60);
       }
     });
 

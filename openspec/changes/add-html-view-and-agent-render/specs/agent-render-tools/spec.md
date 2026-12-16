@@ -169,6 +169,11 @@ While the selected conversation has a render page, its composer SHALL show which
 - **WHEN** the selected conversation has a render page and another tab is in front in touch mode
 - **THEN** the Chat tab shows a viewing mark, distinct from its unread and attention dots, and its accessible name says "agent is viewing a page"
 
+#### Scenario: The indicator shows on a fresh tab before Chat is opened
+- **WHEN** a tab loads while the selected conversation has a render page, and the user has not opened the Chat surface in it
+- **THEN** the preview header's badge (for the matching file) and the touch Chat tab's viewing mark show, at desktop and touch sizes
+- **AND** loading them does not start the agent runtime
+
 #### Scenario: The badge and mark follow the selected conversation
 - **WHEN** the user selects a conversation without a render page
 - **THEN** the composer, the preview header and the Chat tab show no viewing indicator

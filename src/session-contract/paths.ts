@@ -125,6 +125,7 @@ const POLICY_POST = /^\/api\/chat\/conversations\/[^/]+\/(prompts|queue\/[^/]+\/
 const POLICY_PATCH = /^\/api\/chat\/conversations\/[^/]+\/queue\/[^/]+$/;
 // A tab's claim of a render request, its result, and its release of the
 // render page it holds.
+const RENDER_PAGES = "/api/render/pages";
 const RENDER_ACTION = /^\/api\/render\/(?:[^/]+\/(?:claim|result)|pages\/[^/]+\/release)$/;
 
 function routePattern(route: string): string {
@@ -158,7 +159,7 @@ export type SessionPathClass =
   | "conversation-snapshot"
   // Media bytes: forwarded without compression or rewriting.
   | "media"
-  // A render claim, result or page release (POST): forwarded with the authenticated Hub
+  // A render claim, result or page release (POST), or the user's page list (GET): forwarded with the authenticated Hub
   // user stamped (HUB_USER_HEADER), which the session checks against the
   // request's user.
   | "render-action"
@@ -179,7 +180,7 @@ export function classifySessionPath(method: string, suffix: string): SessionPath
   if ((method === "POST" && POLICY_POST.test(suffix)) || (method === "PATCH" && POLICY_PATCH.test(suffix))) return "policy-action";
   if (method === "GET" && CONVERSATION_SNAPSHOT.test(suffix)) return "conversation-snapshot";
   if (suffix === SESSION_MEDIA_PATH) return "media";
-  if (method === "POST" && RENDER_ACTION.test(suffix)) return "render-action";
+  if ((method === "POST" && RENDER_ACTION.test(suffix)) || (method === "GET" && suffix === RENDER_PAGES)) return "render-action";
   if (suffix.startsWith(SESSION_HTML_VIEW_PREFIX)) return method === "GET" || method === "HEAD" ? "html-view" : "html-view-refused";
   return "forward";
 }

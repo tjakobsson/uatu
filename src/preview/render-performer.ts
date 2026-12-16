@@ -89,6 +89,8 @@ export type RenderPerformer = {
   frameOf(conversationId: string): { iframe: HTMLIFrameElement; viewport: RenderViewport; path: string } | null;
   // Called whenever a page is opened, replaced, navigated or dropped.
   onChange(listener: () => void): () => void;
+  // Called for every render request that reaches this tab, claimed or not.
+  onRequest(listener: () => void): () => void;
 };
 
 function parseOpenArgs(args: Record<string, unknown>): OpenArgs | null {
@@ -135,6 +137,7 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
   // minting yields, with the reason it was superseded.
   const opening = new Map<string, OpenAttempt>();
   const listeners = new Set<() => void>();
+  const requestListeners = new Set<() => void>();
   const changed = () => { for (const listener of [...listeners]) listener(); };
 
   const host = options.host ?? (() => {
@@ -387,7 +390,9 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
   liveChannel().subscribe({ topic: "render" }, {
     data: data => {
       const notice = parseRenderRequestNotice(data);
-      if (notice) void handle(notice);
+      if (!notice) return;
+      for (const listener of requestListeners) listener();
+      void handle(notice);
     },
   });
 
@@ -400,6 +405,10 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
     onChange(listener) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
+    },
+    onRequest(listener) {
+      requestListeners.add(listener);
+      return () => { requestListeners.delete(listener); };
     },
   };
 }

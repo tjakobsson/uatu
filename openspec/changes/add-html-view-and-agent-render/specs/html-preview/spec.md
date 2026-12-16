@@ -172,3 +172,8 @@ Find SHALL NOT search inside the rendered HTML frame in this release. Invoking F
 - **WHEN** the user presses the find shortcut with a rendered HTML preview active
 - **THEN** the find bar states that Find is unavailable in rendered HTML
 - **AND** it offers a control that switches to Source view with the query preserved
+
+#### Scenario: The find shortcut works with focus inside the frame
+- **WHEN** keyboard focus is inside the rendered HTML frame and the user presses Ctrl/⌘+F (or ⇧⌘F)
+- **THEN** the key does not stay in the page: the frame bridge reports it to Uatu, bound to the page load and validated like every bridge message
+- **AND** Uatu handles it exactly as if it had been pressed in Uatu's own page, so the find bar opens with the preview as the active surface

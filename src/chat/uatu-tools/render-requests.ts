@@ -204,6 +204,15 @@ export class RenderRequests {
     return this.pages.get(conversationId)?.path ?? null;
   }
 
+  /** The render pages that belong to `user` (null: none named), by conversation, newest last. Pages with no path yet are omitted. */
+  pagesOf(user: string | null): Array<{ conversationId: string; path: string }> {
+    const found: Array<{ conversationId: string; path: string }> = [];
+    for (const [conversationId, page] of this.pages) {
+      if (page.path !== null && this.sameUser(page.user, user)) found.push({ conversationId, path: page.path });
+    }
+    return found;
+  }
+
   inFlight(): number {
     return this.entries.size;
   }

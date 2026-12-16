@@ -71,6 +71,8 @@ export type FrameBridgeHandlers = {
   onMarks?: (elements: BridgeElement[], limited: boolean) => void;
   // The picker was cancelled inside the page (Escape).
   onPickCancel?: () => void;
+  // Ctrl/⌘+F (with ⇧ for project search) was pressed inside the page.
+  onFind?: (keys: { ctrl: boolean; meta: boolean; shift: boolean }) => void;
   // The workspace files this page load has loaded so far (cumulative), and
   // the workspace path of the page that loaded them, when it reports one.
   onResources?: (paths: string[], page: string | null) => void;
@@ -244,6 +246,9 @@ export function connectFrameBridge(
         break;
       case "pick-cancel":
         handlers.onPickCancel?.();
+        break;
+      case "find":
+        handlers.onFind?.({ ctrl: message.ctrl, meta: message.meta, shift: message.shift });
         break;
       case "resources":
         handlers.onResources?.(message.paths, message.page ?? null);

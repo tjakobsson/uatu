@@ -34,6 +34,7 @@
 // and the switches still show the modes it minted in, so an older reload can
 // never bring back modes the user turned off.
 
+import { forwardFindKey } from "../find/shortcut";
 import { appUrl } from "../shared/app-url";
 import { onDocumentsChanged } from "../shell/document-changes";
 import { presentationLocalStorage } from "../shell/presentation-storage";
@@ -348,6 +349,9 @@ export function presentHtmlFrame(payload: HtmlFramePayload, frameUrl: string): {
       },
       onPickCancel: () => {
         if (current === frame) notifyFrameListeners("onPickCancel");
+      },
+      onFind: keys => {
+        if (current === frame) forwardFindKey(keys);
       },
       // Each report lists everything the current load fetched so far, so it
       // replaces the list (a page reached by a link has its own).

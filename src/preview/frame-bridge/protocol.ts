@@ -134,6 +134,10 @@ export type FrameMessage =
   | { kind: "marks"; elements: BridgeElement[]; limited: boolean }
   // The picker was cancelled inside the frame (Escape).
   | { kind: "pick-cancel" }
+  // Ctrl/⌘+F (⇧ for project search) was pressed inside the frame, where the
+  // key stays: the host runs its find routing as if it had been pressed
+  // there. Carries the modifiers only; the key is always F.
+  | { kind: "find"; ctrl: boolean; meta: boolean; shift: boolean }
   // The answer to a render command.
   | { kind: "render-result"; requestId: number; result: RenderFrameResult }
   // The workspace files (root-relative paths) this page load has loaded from
@@ -346,6 +350,12 @@ const FRAME_PARSERS: { [K in FrameMessage["kind"]]: (data: Record_) => Extract<F
     return { kind: "marks", elements: parsed, limited };
   },
   "pick-cancel": () => ({ kind: "pick-cancel" }),
+  find: data => {
+    const { ctrl, meta, shift } = data;
+    if (typeof ctrl !== "boolean" || typeof meta !== "boolean" || typeof shift !== "boolean") return null;
+    // Find always carries a primary modifier; a bare F is a typed letter.
+    return ctrl || meta ? { kind: "find", ctrl, meta, shift } : null;
+  },
   "render-result": data => {
     const requestId = parseRequestId(data.requestId);
     const result = parseRenderFrameResult(data.result);

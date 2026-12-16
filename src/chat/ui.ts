@@ -72,7 +72,7 @@ import { ConversationInventoryTracker, SerializedInventoryReconciler, conversati
 import { dateTime, nextLocalMidnight } from "./dates";
 import { watchPinnedDayLabels } from "./pinned-day";
 import { setSessionUrl } from "../shell/hub-return";
-import { showRenderPage } from "./render-indicator";
+import { seedRenderPage, showRenderPage } from "./render-indicator";
 
 const PRESENTATION_KEY = "uatu:chat-presentation";
 const TOO_LATE = "Too late — already delivered";
@@ -304,6 +304,9 @@ export function initChat(api = new ChatApiClient()): void {
   // global window while an in-flight read still owes us a save after pagehide.
   const presentationStorage = presentationLocalStorage();
   let presentation = readPresentation(presentationStorage);
+  // The viewing indicator reads the session's render pages for the
+  // conversation this surface will select, without waiting for the surface.
+  seedRenderPage(notificationTarget ?? presentation.selectedId ?? null);
   let conversations: ConversationSummary[] = [];
   // Every offered agent with its availability, in server presentation order.
   let agentStatuses: AgentChatStatus[] = [];

@@ -3481,7 +3481,9 @@ html:not([data-ui-mode="touch"]) .app-shell:has(.terminal-panel[data-dock="right
 
 /* In touch mode Back is a real 44px target; negative block margins keep it
    from opening up the header's row. */
-html[data-ui-mode="touch"] #html-linked-back {
+html[data-ui-mode="touch"] #html-linked-back,
+html[data-ui-mode="touch"] #preview-render-watch,
+html[data-ui-mode="touch"] #html-blocked-allow {
   min-width: 44px;
   min-height: 44px;
   margin-block: -14px;
@@ -13421,6 +13423,10 @@ html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat
 html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-actions { margin-top: 0; }
 html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-notices { max-height: 44px; }
 html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-notices > p { margin: 0; }
+/* A composer error (a message too large to send) is read whole: it is the
+   one notice that says what to do next, and the bands above would cut its
+   last line. It still yields to a short viewport. */
+html[data-ui-mode] .chat-composer-notices:has(> #chat-composer-error:not([hidden])) { max-height: min(9rem, 40dvh); }
 /* Short landscape keeps Send beside the input; attachments still span the
    row directly above it, and a shown notice takes a middle column. */
 html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer {

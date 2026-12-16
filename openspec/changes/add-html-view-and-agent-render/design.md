@@ -61,7 +61,12 @@ relevant current state:
 
 **Non-Goals:**
 
-- Find inside the rendered HTML frame. The spec defines an explicit fallback.
+- Find inside the rendered HTML frame. The spec defines an explicit fallback. The
+  find shortcut still works with focus inside the frame: the bridge claims
+  Ctrl/⌘+F (⇧ for project search; never Ctrl+F on a Mac, where it is the
+  page's own) and posts a `find` message with the modifiers only, bound to the
+  load id and validated like the rest; the host replays it as the same
+  keydown on Uatu's page with the preview as the active surface.
 - Split layouts for HTML documents.
 - Uatu tools for OpenCode 1.x and Antigravity.
 - A headless browser on the server. The user chose rendering in their tab.
@@ -415,6 +420,16 @@ per group, and leave the planned `uatu-chat` name unchanged.
   (bounded, for the claim timeout) and resends a user's own to a tab that
   reattaches. Without policy trust nobody is recorded,
   and render calls fail with the no-tab error.
+- **Indicator before Chat loads.** The chat surface bootstraps only when it
+  is shown (the agent runtime starts lazily), so its snapshot cannot be the
+  indicator's only source. `GET /api/render/pages` answers the caller's render
+  pages from session memory without starting the runtime; `render-indicator`
+  reads it at boot for the conversation the surface will select (the stored
+  selection, or the one a notice URL names), and again after every render
+  request reaching the tab (a few bounded retries, as the page loads) and
+  when the tab shows again. The first conversation the chat surface shows
+  takes over, and the list is no longer read. A tab that never opens Chat and
+  has no stored selection shows nothing until it does.
 - **Claim.** A tab claims with `POST /api/render/:requestId/claim`. The
   first claim wins, and later claims get 409. The Hub forwards claims and
   results only from the recorded user.

@@ -19,6 +19,12 @@ describe("frame messages", () => {
       .toEqual({ kind: "marks", elements: [element, { ...element, lines: null }], limited: false });
     expect(parseFrameMessage(wire({ kind: "marks", elements: [], limited: true }))).toEqual({ kind: "marks", elements: [], limited: true });
     expect(parseFrameMessage(wire({ kind: "pick-cancel", extra: 1 }))).toEqual({ kind: "pick-cancel" });
+    expect(parseFrameMessage(wire({ kind: "find", ctrl: true, meta: false, shift: false, extra: 1 }))).toEqual({ kind: "find", ctrl: true, meta: false, shift: false });
+    expect(parseFrameMessage(wire({ kind: "find", ctrl: false, meta: true, shift: true }))).toEqual({ kind: "find", ctrl: false, meta: true, shift: true });
+    // A find with no primary modifier, or a field of the wrong type, is dropped.
+    expect(parseFrameMessage(wire({ kind: "find", ctrl: false, meta: false, shift: false }))).toBeNull();
+    expect(parseFrameMessage(wire({ kind: "find", ctrl: "yes", meta: false, shift: false }))).toBeNull();
+    expect(parseFrameMessage(wire({ kind: "find", ctrl: true, meta: false }))).toBeNull();
     expect(parseFrameMessage(wire({ kind: "resources", paths: ["site/style.css", "site/app.js"], extra: 1 }))).toEqual({ kind: "resources", paths: ["site/style.css", "site/app.js"] });
     expect(parseFrameMessage(wire({ kind: "resources", paths: ["site/b.css"], page: "site/b.html" }))).toEqual({ kind: "resources", paths: ["site/b.css"], page: "site/b.html" });
     expect(parseFrameMessage(wire({ kind: "marks", elements: [{ ...element, path: "site/details.html" }], limited: false })))

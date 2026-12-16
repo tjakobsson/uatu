@@ -115,6 +115,7 @@ const TABLE: [method: string, suffix: string, expected: SessionPathClass][] = [
   ["POST", "/api/html-view/tokens", "forward"],
   // Render claims and results: forwarded with the Hub user stamped; the
   // render request stream is internal.
+  ["GET", "/api/render/pages", "render-action"],
   ["POST", "/api/render/req-1/claim", "render-action"],
   ["POST", "/api/render/req-1/result", "render-action"],
   ["GET", "/api/render/req-1/claim", "forward"],

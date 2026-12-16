@@ -78,6 +78,9 @@ describe("render requests", () => {
     expect(pages).toEqual([["opencode:a", "a.html"]]);
     expect(requests.pageOf("opencode:a")).toBe("a.html");
     expect(requests.inFlight()).toBe(0);
+    // The list a fresh tab reads: the prompter's pages with a path, nobody else's.
+    expect(requests.pagesOf("alice")).toEqual([{ conversationId: "opencode:a", path: "a.html" }]);
+    expect(requests.pagesOf("bob")).toEqual([]);
   });
 
   test("a request is reported closed once it is claimed, or settles unclaimed", async () => {

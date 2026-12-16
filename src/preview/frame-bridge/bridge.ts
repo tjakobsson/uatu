@@ -166,6 +166,16 @@ const RESOURCES_DEBOUNCE_MS = 100;
     if (passViolation(violation)) post({ kind: "csp-violation", violation });
   });
 
+  // Ctrl/⌘+F stays in the frame while focus is there: the host's find
+  // shortcut never sees it. Claim it and let the host route it.
+  // Ctrl+F on a Mac is the page's own (forward-char), as in the host.
+  const mac = /^mac/i.test(navigator.platform ?? "");
+  document.addEventListener("keydown", event => {
+    if (event.altKey || event.key.toLowerCase() !== "f" || event.ctrlKey === event.metaKey || (mac && event.ctrlKey)) return;
+    event.preventDefault();
+    post({ kind: "find", ctrl: event.ctrlKey, meta: event.metaKey, shift: event.shiftKey });
+  }, true);
+
   window.addEventListener("pagehide", () => post({ kind: "unload" }));
   // A document restored from the back/forward cache is back in the frame.
   window.addEventListener("pageshow", event => { if (event.persisted) post({ kind: "ready" }); });

@@ -774,6 +774,16 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
         return outcome.ok ? new Response(null, { status: 204, headers: { "cache-control": "no-store" } }) : chatError(outcome.status, outcome.error);
       },
     },
+    // The user's render pages, by conversation: what a page that loaded after
+    // the agent opened one reads before its chat surface is shown (the
+    // viewing indicator). Reads session memory only; it never starts the
+    // agent runtime. Stamped with the Hub user like a claim.
+    [p("/api/render/pages")]: {
+      GET: (request: RouteRequest) => authenticated(request) ?? Response.json(
+        { pages: renderRequests.pagesOf(renderUser(request)) },
+        { headers: { "cache-control": "no-store" } },
+      ),
+    },
     // The render page's holder ends it (its tab was hidden or closed):
     // `{claimId}` → 204, and the conversation's indicator clears. Stamped
     // with the Hub user like a claim; 403 another user's page, 404 no page,

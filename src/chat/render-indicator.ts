@@ -11,12 +11,16 @@
 // whenever the page or the Watch rule changes, so every surface reads the same
 // conversation, path and Watch answer.
 
+import { appUrl } from "../shared/app-url";
 import { setChatTabLabelPart } from "./tab-label";
 
 export type RenderWatchControls = {
   holds(conversationId: string): boolean;
   watch(conversationId: string): void;
   onChange(listener: () => void): () => void;
+  // A render request reached this tab (whoever claims it). The tab's one
+  // `render` subscription belongs to the performer, which reports it here.
+  onRequest(listener: () => void): () => void;
 };
 
 // The selected conversation's render page: its workspace path (relative to
@@ -77,14 +81,77 @@ function bind(): void {
 // Shows the indicator for the selected conversation (null for none).
 export function showRenderPage(conversationId: string | null, path: string | null): void {
   bind();
+  // From the first conversation the chat surface shows, its snapshot and
+  // events are the truth; an unselected surface leaves the seeded answer.
+  if (conversationId !== null && !chatOwns) {
+    chatOwns = true;
+    for (const timer of seeding?.timers ?? []) clearTimeout(timer);
+  }
+  if (!chatOwns) return;
   if (shown.conversationId === conversationId && shown.path === path) return;
   shown = { conversationId, path };
   paint();
 }
 
+// Before the chat surface has loaded a conversation, the session's own list
+// of the user's render pages stands in for the snapshot: read at boot, and
+// again when a render request reaches this tab or the tab shows again. It
+// never starts the agent runtime. Once the chat surface shows a conversation
+// it owns the answer and this stops.
+const REFRESH_AFTER_NOTICE_MS = [500, 2_000, 6_000, 15_000];
+let seeding: { selectedId: string | null; timers: ReturnType<typeof setTimeout>[] } | null = null;
+let chatOwns = false;
+
+async function readSeededPage(): Promise<void> {
+  const selected = seeding?.selectedId ?? null;
+  if (!selected) return;
+  let path: string | null = null;
+  try {
+    const response = await fetch(appUrl("/api/render/pages"), { cache: "no-store" });
+    if (!response.ok) return;
+    const body = await response.json() as { pages?: unknown };
+    if (!Array.isArray(body.pages)) return;
+    for (const entry of body.pages) {
+      const page = entry as { conversationId?: unknown; path?: unknown };
+      if (page.conversationId === selected && typeof page.path === "string" && page.path) path = page.path;
+    }
+  } catch { return; }
+  if (chatOwns || seeding?.selectedId !== selected) return;
+  bind();
+  if (shown.conversationId === selected && shown.path === path) return;
+  shown = { conversationId: selected, path };
+  paint();
+}
+
+function refreshSeededPage(): void {
+  if (chatOwns || !seeding) return;
+  void readSeededPage();
+}
+
+// Starts showing the indicator from the session's page list, for the
+// conversation the chat surface will select (null: none known).
+export function seedRenderPage(selectedId: string | null): void {
+  if (chatOwns) return;
+  if (seeding) { seeding.selectedId = selectedId; refreshSeededPage(); return; }
+  seeding = { selectedId, timers: [] };
+  refreshSeededPage();
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") refreshSeededPage();
+  });
+}
+
+// A render request may have opened or moved the page: read the list again as
+// the request settles, which takes as long as the page takes to load.
+function renderRequested(): void {
+  if (chatOwns || !seeding) return;
+  for (const timer of seeding.timers) clearTimeout(timer);
+  seeding.timers = REFRESH_AFTER_NOTICE_MS.map(delay => setTimeout(refreshSeededPage, delay));
+}
+
 export function connectRenderWatch(next: RenderWatchControls): void {
   controls = next;
   next.onChange(paint);
+  next.onRequest(renderRequested);
   bind();
   paint();
 }

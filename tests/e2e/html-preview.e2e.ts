@@ -15,6 +15,7 @@ import type { APIRequestContext, Page } from "@playwright/test";
 
 import { workspacePath } from "./config";
 import { captureScreenshot } from "./evidence";
+import { openChatPanel } from "./chat-helpers";
 import { expect, standardBeforeEach, test } from "./fixtures";
 import { chooseView, expectView, expectViewOffered } from "./view-helpers";
 import { openTreeFile } from "./tree-helpers";
@@ -728,6 +729,40 @@ for (const size of SIZES) {
       await expect(page.locator("#find-query")).toHaveValue("Static");
       await expect(page.locator("#find-status")).toHaveText("1 of 1");
       await expect(showSource).toBeHidden();
+    });
+
+    test("Ctrl/Cmd+F pressed with focus inside the frame opens Uatu's find bar", async ({ page }) => {
+      await openFile(page, PAGE);
+      await expect(frame(page).locator("#heading")).toHaveText("Script ran");
+      await expect(page.locator("#find-query")).toBeHidden();
+
+      // Focus is in the page, where the key would otherwise stay.
+      await frame(page).locator("#heading").click();
+      await page.keyboard.press(FIND);
+      await expect(page.locator("#find-query")).toBeVisible();
+      await expect(page.locator("#find-query")).toBeFocused();
+      await page.locator("#find-query").fill("Static");
+      await expect(page.locator("#find-status")).toHaveText("Find is unavailable in rendered HTML");
+      await expect(page.locator("#find-show-source")).toBeVisible();
+    });
+
+    test("the external-resources notice stays on one line beside the chat, with its full accessible names", async ({ page }) => {
+      await openFile(page, EXTERNAL_PAGE);
+      const notice = page.locator("#html-blocked-notice");
+      await expect(notice).toBeVisible();
+      await expect(notice).toContainText("External resources blocked");
+      const allow = page.getByRole("button", { name: "Allow external resources" }).and(page.locator("#html-blocked-allow"));
+      await expect(allow).toBeVisible();
+      await expect(allow).toHaveText("Allow");
+      if (!(await isTouch(page))) {
+        // Chat open beside the preview leaves it a narrow column.
+        await openChatPanel(page);
+        const preview = await page.locator("#preview").boundingBox();
+        expect(preview!.width).toBeLessThan(700);
+      }
+      const box = await notice.boundingBox();
+      expect(box!.height, `notice is ${box!.height}px tall`).toBeLessThan(30);
+      if (await isTouch(page)) await expectTouchTarget(allow, "Allow");
     });
   });
 }

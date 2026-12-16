@@ -1222,7 +1222,8 @@ tab. The tab holding the page also offers **Watch**, beside the composer line
 and the preview's badge: a floating panel on desktop, or a full-screen sheet
 in touch mode, showing the live page scaled to fit. Watch is view-only: your
 clicks there do not reach the page. All of these follow the conversation
-selected in Chat, and disappear when the page is lost.
+selected in Chat, show from page load without opening Chat first, and
+disappear when the page is lost.
 
 **Screenshots are DOM-based captures.** Uatu redraws the page from its DOM
 and styles, so canvas contents, video frames, some CSS filters and fonts the
