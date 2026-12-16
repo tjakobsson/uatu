@@ -151,6 +151,10 @@ When the platform reports that the viewport spans two segments, each pane SHALL 
 - **WHEN** both arrangements are on and the device is turned while a finger is dragging the divider
 - **THEN** the drag ends and lifting the finger stores no ratio for either arrangement
 
+#### Scenario: A drag the platform cancels
+- **WHEN** the platform cancels the pointer while a finger is dragging the divider
+- **THEN** no ratio is stored and the divider returns to where it was before the drag
+
 #### Scenario: Typing over a reported fold after the page moved
 - **WHEN** the device reports two vertically stacked segments and the keyboard moves the visible area down the page, with at least 300 px of it on each side of the boundary
 - **THEN** the divider stays on the boundary between the segments
@@ -222,6 +226,10 @@ While the software keyboard is open, the surface holding focus SHALL keep its in
 - **WHEN** a side-by-side split shows in a usable area 724 px wide and 714 px tall and the keyboard shortens the window to 475 px
 - **THEN** the split stays side by side, judged with the tab bar the screen has at rest
 
+#### Scenario: Focus on a slider while the keyboard is up for Preview
+- **WHEN** the keyboard is open for Preview's find field in a stacked split with no room for two panes and focus moves to the player's position slider
+- **THEN** Preview keeps the visible area until the keyboard has gone
+
 #### Scenario: A search result picked while Preview is hidden
 - **WHEN** the project search field has focus in a stacked split, the keyboard has hidden Preview, and the user picks a result
 - **THEN** Preview shows on screen with the match in view
@@ -272,6 +280,10 @@ Showing a surface in a pane, showing it alone, and hiding it SHALL use the same 
 #### Scenario: Reading a diff
 - **WHEN** the reader has scrolled a rendered diff in the Preview pane and Preview then moves to its own tab
 - **THEN** Preview shows the diff line the reader was on
+
+#### Scenario: Reading a tall diagram
+- **WHEN** the reader has scrolled into a diagram taller than the pane and narrower than it, and Preview then moves to its own tab
+- **THEN** Preview shows the same part of that diagram
 
 #### Scenario: A file saved again while it is read
 - **WHEN** the document in the Preview pane is saved again, the reader does not scroll, and Preview then moves to its own tab

@@ -19,7 +19,7 @@
 // scrolling the page (alone) and scrolling inside its pane (in a split).
 
 import { MEDIA_LAYOUT_EVENT, mediaDockHeight } from "../media/layout";
-import { screenViewport } from "../shared/visual-viewport";
+import { screenViewport, takesText } from "../shared/visual-viewport";
 import { previewScrollRoot, scrollportRect } from "./preview-scroll-root";
 import {
   ratioForDivider,
@@ -147,9 +147,10 @@ function readSegments(): SplitRect[] | undefined {
  */
 let typingPane: "preview" | "primary" | null = null;
 
+/** The focused control a keyboard can be up for. Not a slider or a checkbox: focus on one says nothing about whose keyboard it is. */
 function textEntryFocused(): HTMLElement | null {
   const active = document.activeElement as HTMLElement | null;
-  return active !== null && (active.matches("input, textarea, select") || active.isContentEditable) ? active : null;
+  return active !== null && takesText(active) ? active : null;
 }
 
 function measure(): SplitInput & { windowHeight: number; visualTop: number } {
@@ -269,12 +270,21 @@ function captureReading(): void {
   const bounds = preview.getBoundingClientRect();
   const x = bounds.left + Math.min(bounds.width / 2, 120);
   // A few probes down from the line find the block there without walking the document.
+  let inside: Element | null = null;
   for (const below of [6, 28, 60, 120, 240]) {
-    const block = elementUnder(x, line + below)?.closest(READING_BLOCKS);
-    if (!block || !holds(preview, block)) continue;
+    const hit = elementUnder(x, line + below);
+    const block = hit?.closest(READING_BLOCKS);
+    if (!block || !holds(preview, block)) {
+      // Not one of the blocks: the box of a diagram drawn in its middle, say.
+      if (inside === null && hit && hit !== preview && holds(preview, hit)) inside = hit;
+      continue;
+    }
     reading = { block, offset: block.getBoundingClientRect().top - line };
     return;
   }
+  // No block at any probe, as inside a tall diagram narrower than its box:
+  // what the first probe was in is the place, and the last one noted is not.
+  if (inside !== null) reading = { block: inside, offset: inside.getBoundingClientRect().top - line };
 }
 
 /** Put the noted block back where it was, in whichever element scrolls Preview now. */
@@ -504,6 +514,13 @@ function wireDivider(element: HTMLElement): () => void {
     if (dragPosition !== null && layout && layout.arrangement !== "off") commitDivider(axisPosition(event, layout.arrangement));
     dragPosition = null;
   };
+  // The platform took the gesture away: nothing was let go anywhere, so
+  // nothing is stored and the divider goes back to the ratio it had.
+  const onCancel = (event: PointerEvent) => {
+    if (pointer !== event.pointerId) return;
+    cancelDividerDrag?.();
+    updateSplit();
+  };
   const onKeydown = (event: KeyboardEvent) => {
     const layout = current;
     if (!layout || layout.arrangement === "off" || !layout.divider || layout.divider.held) return;
@@ -535,7 +552,7 @@ function wireDivider(element: HTMLElement): () => void {
   element.addEventListener("pointerdown", onDown);
   element.addEventListener("pointermove", onMove);
   element.addEventListener("pointerup", onUp);
-  element.addEventListener("pointercancel", onUp);
+  element.addEventListener("pointercancel", onCancel);
   element.addEventListener("keydown", onKeydown);
   element.addEventListener("dblclick", onDoubleClick);
   return () => {
@@ -544,7 +561,7 @@ function wireDivider(element: HTMLElement): () => void {
     element.removeEventListener("pointerdown", onDown);
     element.removeEventListener("pointermove", onMove);
     element.removeEventListener("pointerup", onUp);
-    element.removeEventListener("pointercancel", onUp);
+    element.removeEventListener("pointercancel", onCancel);
     element.removeEventListener("keydown", onKeydown);
     element.removeEventListener("dblclick", onDoubleClick);
   };

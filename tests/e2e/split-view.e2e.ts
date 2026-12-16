@@ -12,6 +12,7 @@ import { workspacePath } from "./config";
 import { captureScreenshot } from "./evidence";
 import { expect, test } from "./fixtures";
 import { DUO, moveToDisplay, onDisplay, surfaceArea, underInsets, usableArea, type Display } from "./foldable-helpers";
+import { wavFixture } from "./media-fixtures";
 import { checkerboardPng, expectViewerClosed, expectViewerOpen } from "./media-viewer-helpers";
 import { afterAnimationFrames } from "./sync-helpers";
 import { typeInTerminal, waitForShell, waitForTerminalReady } from "./terminal-helpers";
@@ -921,6 +922,64 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await expect.poll(async () => (await box(page, ".sidebar")).right).toBeCloseTo(centre, 0);
   });
 
+  test("a drag the platform cancels stores nothing and the divider goes back", async ({ page, request }) => {
+    await boot(page, request, display);
+    await page.locator("#touch-tab-files").click();
+    const centre = display.viewport.width / 2;
+    await expect.poll(async () => (await box(page, ".sidebar")).right).toBeCloseTo(centre, 0);
+    const divider = page.locator("#split-divider");
+    await divider.evaluate(element => element.addEventListener("pointerdown", event => { (window as unknown as { __dragPointer: number }).__dragPointer = event.pointerId; }, { once: true }));
+    await page.mouse.move(centre, 300);
+    await page.mouse.down();
+    await page.mouse.move(centre + 80, 300, { steps: 4 });
+    await expect.poll(async () => (await box(page, ".sidebar")).right).toBeCloseTo(centre + 80, 0);
+    // The gesture is taken away, as a system gesture or a second finger does.
+    await divider.evaluate(element => element.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerId: (window as unknown as { __dragPointer: number }).__dragPointer })));
+    await expect(divider).not.toHaveAttribute("data-dragging", /.*/);
+    await expect.poll(async () => (await box(page, ".sidebar")).right).toBeCloseTo(centre, 0);
+    await page.mouse.up();
+    await page.reload();
+    await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    await expect.poll(async () => (await box(page, ".sidebar")).right).toBeCloseTo(centre, 0);
+  });
+
+  test("a tall diagram being read is still under the header when Preview moves to its own tab", async ({ page, request }) => {
+    const prose = (from: number) => Array.from({ length: 25 }, (_, index) => `Paragraph ${from + index} of a document long enough to scroll in any pane.`).join("\n\n");
+    const chain = Array.from({ length: 30 }, (_, index) => `N${index}[Step ${index}]`).join(" --> ");
+    const diagram = `# Diagram\n\n${prose(0)}\n\n\`\`\`mermaid\ngraph TD; ${chain};\n\`\`\`\n\n${prose(100)}\n`;
+    await boot(page, request, display, { extras: { "long.md": LONG, "diagram.md": diagram } });
+    await page.locator("#touch-tab-files").click();
+    await treeRow(page, "diagram.md").click();
+    await expect(page.locator("#preview-title")).toHaveText("Diagram");
+    await page.locator("#touch-tab-chat").click();
+    expect(await scrollsPreview(page)).toBe("pane");
+    const drawn = page.locator("#preview .mermaid");
+    await drawn.scrollIntoViewIfNeeded();
+    await expect(drawn.locator("svg")).toBeVisible();
+    // Tall and narrow, drawn in the middle of its box: nothing of it is near the pane's left edge.
+    const across = () => page.evaluate(() => {
+      const box = document.querySelector("#preview .mermaid")!.getBoundingClientRect();
+      const line = document.querySelector(".preview-header")!.getBoundingClientRect().bottom;
+      return { above: line - box.top, below: box.bottom - line, height: box.height };
+    });
+    expect((await across()).height).toBeGreaterThan(900);
+    // The reader stops 400 px into the diagram.
+    await page.locator(".preview-shell").evaluate(shell => {
+      const box = document.querySelector("#preview .mermaid")!.getBoundingClientRect();
+      const line = document.querySelector(".preview-header")!.getBoundingClientRect().bottom;
+      shell.scrollTop += box.top - line + 400;
+    });
+    await expect.poll(async () => (await across()).above).toBeCloseTo(400, -1);
+    // At rest there: the position is noted.
+    await page.waitForTimeout(300);
+    await page.locator("#touch-tab-preview").click();
+    expect(await scrollsPreview(page)).toBe("page");
+    // The same diagram crosses the reading line, about as far in.
+    await expect.poll(async () => (await across()).above).toBeGreaterThan(200);
+    expect((await across()).below).toBeGreaterThan(200);
+  });
+
   test("folding and unfolding keep the draft, the conversation and the document", async ({ page, request }) => {
     await boot(page, request, display);
     await openLong(page);
@@ -1462,6 +1521,39 @@ test.describe("unfolded iPhone Duo in portrait", () => {
 
 test.describe("unfolded iPhone Duo in portrait: working in the stacked split", () => {
   const display = DUO.unfoldedPortrait;
+
+  test("focus on the player's slider while the keyboard is up for Preview's find leaves Preview showing", async ({ page, request }) => {
+    await boot(page, request, display);
+    await fs.writeFile(workspacePath("split-audio.wav"), wavFixture(20));
+    await page.locator("#touch-tab-files").click();
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    // A clip playing in the dock, then a document to read.
+    await treeRow(page, "split-audio.wav").click();
+    await expect(page.locator(".media-preview")).toBeVisible();
+    await expect.poll(() => page.locator("audio").evaluate((node: HTMLMediaElement) => Number.isFinite(node.duration) && node.duration > 2)).toBe(true);
+    await page.locator(".media-preview").getByRole("button", { name: "Play", exact: true }).click();
+    const slider = page.locator("#media-dock input[type=range]");
+    await expect(slider).toBeVisible();
+    await treeRow(page, "long.md").click();
+    await expect(page.locator("#preview-title")).toHaveText("Long");
+    await expect(slider).toBeVisible();
+    // The keyboard is up for Preview's find and leaves no room for two panes.
+    await page.locator("#preview h1").click();
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(page.locator("#preview-find-slot #find-query")).toBeFocused();
+    await keyboard(page, 600);
+    await expect(page.locator("html")).toHaveAttribute("data-split-primary", "hidden");
+    await expect(page.locator(".preview-shell")).toBeVisible();
+    // Focus goes to the slider before the keyboard has gone. A slider takes no text.
+    await slider.evaluate((element: HTMLElement) => element.focus());
+    await expect(slider).toBeFocused();
+    await afterAnimationFrames(page);
+    await expect(page.locator("html")).toHaveAttribute("data-split-primary", "hidden");
+    await expect(page.locator(".preview-shell")).toBeVisible();
+    await keyboard(page, null);
+    await expect(page.locator("html")).not.toHaveAttribute("data-split-primary", /.*/);
+  });
 
   test("the configuration sheet opens in Chat's pane, under Preview", async ({ page, request }, testInfo) => {
     await boot(page, request, display);
