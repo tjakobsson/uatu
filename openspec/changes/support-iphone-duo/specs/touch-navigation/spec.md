@@ -303,7 +303,7 @@ In an installed app on a device that reports a safe-area inset, on a display at 
 - **THEN** the surfaces start at the top of the screen
 
 ### Requirement: The surfaces use the band beside a status cluster
-Where the top inset is 72 points or more on a display at least 600 points wide, the four surfaces SHALL start 18 points below the top edge, not below the inset, and each surface's header SHALL keep the top right 150 points of the band free for the system's status cluster. In a stacked split this applies to the pane at the top. Sheets, dialogs, menus, viewers, notices and the switcher SHALL stay below the whole inset.
+Where the top inset is 72 points or more on a display at least 600 points wide, the four surfaces SHALL start 18 points below the top edge, not below the inset, and each surface's header SHALL keep the top right 150 points of the band free for the system's status cluster. In a split this applies to the pane under the cluster: the top pane stacked, the right pane side by side. Sheets, dialogs, menus, viewers, notices and the switcher SHALL stay below the whole inset.
 
 #### Scenario: Every header and the find bar
 - **WHEN** the same display shows the header of Files, Chat, a transcript opened from Chat, Terminal or Preview, or the find bar
@@ -318,6 +318,10 @@ Where the top inset is 72 points or more on a display at least 600 points wide, 
 - **WHEN** the same display shows Preview above the active surface
 - **THEN** Preview's header starts 18 points below the top edge and keeps the same box free
 - **AND** the surface below is unchanged
+
+#### Scenario: A side-by-side split
+- **WHEN** a display with such a top inset shows Chat at 320 px beside Preview
+- **THEN** Preview's header keeps the box free, and Chat's header keeps none of its width for it, so its conversation picker has the room
 
 #### Scenario: Overlays keep the inset
 - **WHEN** the configuration sheet, the switcher or the outline opens on the same display

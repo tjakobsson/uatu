@@ -13191,10 +13191,14 @@ html[data-split-roomy="stacked"] .touch-split-glyph-side {
 }
 
 /* Side by side: the active surface ends at the divider. The side inset is
-   Preview's to clear now, so the surface pads for none on that side. */
+   Preview's to clear now, so the surface pads for none on that side. A status
+   cluster in the top right corner is over Preview too, whose pane is never
+   narrower than the cluster's box, so the surface's header keeps no room for it. */
 html[data-ui-mode="touch"][data-split="side"] :is(.sidebar, .chat-surface, .chat-drilldown, .terminal-panel[data-display="fullscreen"]) {
   right: var(--split-primary-right);
   --usable-right: 0px;
+  --status-corner-width: 0px;
+  --status-corner-height: 0px;
 }
 
 /* Stacked: the active surface starts under Preview, at the divider or past

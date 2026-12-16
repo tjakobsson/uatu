@@ -1706,6 +1706,40 @@ test.describe("unfolded iPhone Duo in portrait: working in the stacked split", (
     await expect(page.locator(".terminal-pane")).toHaveCount(2);
   });
 
+  test("Preview's own stacked divider, in a pane too short for its two panes, does not move and stores nothing", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-chat").click();
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    await page.locator(".uatu-layout-toolbar [data-layout-value='split-v']").click();
+    await expect(page.locator("#preview.is-split-v")).toBeVisible();
+    await page.locator("#split-divider").focus();
+    await page.keyboard.press("Home");
+    await expect.poll(async () => (await box(page, ".preview-shell")).height).toBeCloseTo(320, 0);
+    // Under the header there is less than the two panes' 160 px each.
+    expect((await box(page, "#preview")).height).toBeLessThan(320);
+    const basis = () => page.locator("#preview .preview-pane-source").evaluate(pane => (pane as HTMLElement).style.flexBasis);
+    const stored = () => page.evaluate(() => JSON.stringify(Object.entries(localStorage).filter(([key]) => key.includes("split-ratio"))));
+    const before = { basis: await basis(), stored: await stored() };
+    const grip = await box(page, "#preview .preview-split-resizer");
+    await page.mouse.move(grip.left + grip.width / 2, grip.top + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(grip.left + grip.width / 2, grip.top + grip.height / 2 + 40, { steps: 6 });
+    await page.mouse.up();
+    expect({ basis: await basis(), stored: await stored() }).toEqual(before);
+    // With room again the divider moves as it did.
+    await page.locator("#split-divider").focus();
+    await page.keyboard.press("End");
+    await expect.poll(async () => (await box(page, "#preview")).height).toBeGreaterThan(400);
+    const roomy = await box(page, "#preview .preview-split-resizer");
+    await page.mouse.move(roomy.left + roomy.width / 2, roomy.top + roomy.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(roomy.left + roomy.width / 2, roomy.top + roomy.height / 2 + 40, { steps: 6 });
+    await page.mouse.up();
+    expect(await basis()).not.toBe(before.basis);
+  });
+
   test("a scroll that goes on after the window widened is still followed when the split is left", async ({ page, request }) => {
     await boot(page, request, display);
     await openLong(page);
@@ -2078,6 +2112,31 @@ test.describe("a split under a top inset: the outline's sheet in a narrow Previe
     const close = await box(page, "#find-close");
     expect(await page.evaluate(([x, y]) => document.elementFromPoint(x!, y!)?.closest("#find-close") !== null, [(close.left + close.right) / 2, (close.top + close.bottom) / 2])).toBe(true);
     await captureScreenshot(page, testInfo, "split-band-outline-under-find");
+  });
+  test("beside Preview, Chat's header keeps no room for the status cluster, and its conversation picker stays wide enough to read", async ({ page, request }, testInfo) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    await expect(page.locator("html")).toHaveAttribute("data-status-corner", /./);
+    await page.locator("#split-divider").focus();
+    await page.keyboard.press("Home");
+    await expect.poll(async () => (await box(page, "#chat-surface")).width).toBeCloseTo(320, 0);
+    // The cluster is over Preview, 631 px to the right of where Chat ends.
+    const header = await box(page, ".chat-header");
+    const picker = await box(page, ".chat-conversation-picker");
+    const last = await box(page, "#chat-new-conversation");
+    expect(picker.width).toBeGreaterThan(120);
+    expect(header.right - last.right).toBeLessThan(24);
+    // Preview, under the cluster, still keeps its header's buttons clear of it.
+    const cluster = display.viewport.width - 150;
+    const buttons = await page.locator(".preview-header button").evaluateAll(all => all
+      .filter(button => button.getClientRects().length > 0)
+      .map(button => button.getBoundingClientRect())
+      .filter(rect => rect.top < 73)
+      .map(rect => rect.right));
+    for (const right of buttons) expect(right).toBeLessThanOrEqual(cluster + 0.5);
+    await captureScreenshot(page, testInfo, "split-band-chat-header-narrow");
   });
 });
 
