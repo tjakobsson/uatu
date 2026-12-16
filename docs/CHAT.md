@@ -155,6 +155,19 @@ conversation holds no process. Conversations resume from Claude Code's
 own session storage (`~/.claude/projects/...`), which uatu reads but
 never writes.
 
+uatu reads a Claude Code transcript once and then only what was appended
+since, so reopening or paging a long conversation does not reread it, and
+a conversation opens while the agent is still writing to it. The workspace
+keeps those readings in memory, bounded at 128 MiB of transcript and 256
+transcripts, dropping the least recently read first.
+
+**Load older** continues where the loaded history stops, also while the
+agent is working. It asks you to reload only when the earlier history
+itself changed, such as after a revert or a replaced transcript. When a
+conversation is refreshed while it streams, uatu reads the loaded history
+once and replays what streamed meanwhile, so the transcript never jumps
+back to an older state.
+
 **Antigravity** has no long-lived service either. Availability is a bounded
 `agy --version` probe. Each conversation with a turn running, a permission
 waiting or its history being read runs its own `agy acp` process, speaking
