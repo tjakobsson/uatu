@@ -29,14 +29,17 @@ Diff, comment on lines and finish a review. Merging stays on GitHub.
   list is read from a running checkout of it, with that checkout's GitHub
   credential; when none runs, the group offers to start one. If that checkout
   is rate-limited or can't reach GitHub, the group shows the last list it read
-  with the time and Retry. Its pull requests
+  with the time and Retry; if GitHub refuses that checkout's credential, the
+  group lists none and offers **Connect in Settings ↗**. Its pull requests
   offer **View in <repository>** (that checkout, on the pull request, with
   Preview in front on a phone) and
   **Check out as a worktree…**, which makes the new folder in that
   repository. A workspace that is a folder inside a repository, registered on
   its own, keeps its own pull requests in the Pull requests section beside
-  the groups. Search filters the lists
-  already shown; it doesn't read a repository's list for you.
+  the groups. With GitHub off (`UATU_GITHUB=off`), no group lists pull
+  requests. Search filters the lists
+  already shown; it doesn't read a repository's list for you; pasting the URL
+  of a pull request in one of them selects its row, so Enter opens it.
 
 ## Connect GitHub
 

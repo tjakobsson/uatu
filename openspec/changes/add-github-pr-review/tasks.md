@@ -222,6 +222,17 @@ Tasks marked **(provisional: Q1)** or **(provisional: Q2)** depend on the open s
 - [x] 19.8 A viewed pull request's Back location belongs to that viewing's history entries (`viewing` in their history state), so Back, browser Back, then Back again returns to where viewing began. Verify with `switcher-pull-requests.e2e.ts` ("View here shows the pull request").
 - [x] 19.9 A read-only session that is rate-limited or unreachable never says sending is paused: the pane's stale line, the banner and the Files scope say how old the data is, and Review keeps the writes-off description. Verify with `pull-request-read.e2e.ts` ("a read-only session that is rate-limited").
 
+## 20. Code review r3 (PR #659)
+
+- [x] 20.1 Another repository's list is read again when its source changes back (the main checkout runs again after a read through a worktree), not left Reading… for good. Verify with `switcher-pull-requests.e2e.ts` ("the list is read again when its source changes back").
+- [x] 20.2 An open choice for another repository's pull request reads the group from the Hub's latest list (`SwitcherHub.pullRequestRepository`): View goes to the checkout running now, else back to the lists. Verify with `switcher-pull-requests.e2e.ts` ("a choice left open while its checkout stops").
+- [x] 20.3 Another repository's group lists nothing once its checkout's credential is refused, even after an earlier read; a passing outage keeps the last list. Verify with `switcher-pull-requests.e2e.ts` ("loses its GitHub credential").
+- [x] 20.4 A session with no Git repository asks `GET /api/github/availability` once; off (404) hides every repository group's pull requests and the filter. The Hub e2e fixture can run its sessions with GitHub off (`hubGithubOff`). Verify with `http.test.ts`, `pull-request-store.test.ts` ("asks once whether it serves GitHub") and `switcher-pull-requests-off.e2e.ts` (desktop and phone).
+- [x] 20.5 Viewing another pull request from a viewed one carries the viewing on, so Back returns to where viewing began. Verify with `switcher-pull-requests.e2e.ts` ("View here on a second pull request").
+- [x] 20.6 A pasted URL naming a pull request in another repository's list makes that row active; Enter opens its choice. Verify with `switcher-pull-requests.e2e.ts` ("URL makes its row active").
+- [x] 20.7 Detail read failures are cleared with the details when the pull request repository changes. Verify with `pull-request-store.test.ts` ("not said for that number in another").
+- Not done (rejected): binding the current group to its own repository while another of the session's Git repositories is chosen. A Hub session serves one folder (`sessionServeArgv`), and repositories are one per watched root (`detectRepositoryGroups`), so a Hub session has at most one Git repository and the choice cannot arise there.
+
 ## Workflow follow-up
 
 - Archive the change after review and merge, then verify that the archived specs contain the new capabilities and the modified requirements.

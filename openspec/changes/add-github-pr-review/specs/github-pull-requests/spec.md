@@ -303,6 +303,7 @@ The workspace SHALL list the resolved repository's open pull requests in the wor
 #### Scenario: A number or URL naming an open pull request
 - **WHEN** the user types `642` or pastes #642's URL, and #642 is open
 - **THEN** #642's row is the active row, and Enter acts on it
+- **AND** in a Hub, a pasted URL naming an open pull request in another repository's list already read makes that group's row the active row, and Enter opens its choice
 
 #### Scenario: A URL for another repository
 - **WHEN** the user pastes `https://github.com/someone/else/pull/642` in a workspace of `octo-org/uatu`
@@ -333,6 +334,7 @@ In a Hub, from any workspace whose session has not said GitHub is off, the switc
 - **WHEN** no checkout of beacon runs and the user expands its `Pull requests`
 - **THEN** the group says `No checkout of beacon is running.` and offers `Start beacon to list its pull requests`, which starts beacon's main checkout without leaving the page; once the Hub says it runs, the list is read and shown
 - **AND** a failure to read the list (no credential, rate limit, GitHub unreachable, not on GitHub) is said inside that group, with Retry or Connect in Settings where they help
+- **AND** when GitHub refuses the checkout's credential, the group lists no pull requests, not even those read before, and offers Connect in Settings
 
 #### Scenario: A stale list from another repository's checkout
 - **WHEN** beacon's checkout is rate-limited or can't reach GitHub and answers the last list it read
@@ -340,7 +342,12 @@ In a Hub, from any workspace whose session has not said GitHub is off, the switc
 
 #### Scenario: The checkout a list comes through changes
 - **WHEN** beacon's list was read through its main checkout and then the main checkout stops while a worktree of beacon runs, or no checkout of beacon runs and the user starts one
-- **THEN** the list and its count are read again through the checkout that now runs, the one View goes to, also within the same opening of the switcher
+- **THEN** the list and its count are read again through the checkout that now runs, the one View goes to, also within the same opening of the switcher, and again when the main checkout runs once more
+- **AND** with beacon's #208 choice open meanwhile, View goes to the checkout that runs now, or, with none running, back to the lists, where beacon's group offers Start
+
+#### Scenario: GitHub off in a plain folder
+- **WHEN** the Hub's sessions run with GitHub off and the current workspace is a plain folder (no Git repository, so no summary to say GitHub is off)
+- **THEN** no repository group shows a `Pull requests` expander and no filter shows
 
 #### Scenario: A workspace outside any repository family
 - **WHEN** the current workspace is a folder inside a repository registered on its own (its session reads that repository's pull requests, but the Hub groups it with no repository), or a plain folder
@@ -480,6 +487,7 @@ Choosing **View here** for a pull request SHALL make it what Files and Preview s
 - **THEN** the pane shows the branch's pull request (or its no-pull-request state), the Files pane shows the workspace tree, and a preview of the viewed pull request gives way to the location viewing began from on this page (`docs/hub.md` when View here was chosen there), as a new history entry
 - **AND** when the page never saw viewing begin (the viewed pull request was opened by URL or reload), the preview gives way to the branch's own pull request, else the workspace's default document
 - **AND** after Back, the browser's Back to the viewed pull request and then its `← Back` return to the same location viewing began from: the location belongs to that viewing's history entries, not to one use
+- **AND** viewing another pull request from a viewed one (View here on #631 while viewing #639) carries the same location on, so the second one's `← Back` returns there too
 
 #### Scenario: Touch mode
 - **WHEN** the user views a pull request on a touch device
