@@ -1695,6 +1695,24 @@ test.describe("unfolded iPhone Duo in portrait: working in the stacked split", (
     await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
   });
 
+  test("Escape with focus on the divider closes Preview's outline and stays on Terminal", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-terminal").click();
+    await waitForTerminalReady(page);
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    await page.locator("#outline-toggle").click();
+    await expect(page.locator(".uatu-outline")).toBeVisible();
+    // Focus goes on to the divider, which is in neither pane.
+    await page.locator("#split-divider").focus();
+    await expect(page.locator("#split-divider")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".uatu-outline")).toBeHidden();
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "terminal");
+    await expect(page.locator(".terminal-panel")).toBeVisible();
+  });
+
   test("focus on the player's slider while the keyboard is up for Preview's find leaves Preview showing", async ({ page, request }) => {
     await boot(page, request, display);
     await fs.writeFile(workspacePath("split-audio.wav"), wavFixture(20));

@@ -267,6 +267,7 @@ export class ChatViewportController {
    * focus from the input a moment before the keyboard leaves, and bringing
    * the header back for that moment would move the layout twice. Focus on
    * something outside Chat, the find bar in a split's Preview pane, ends it.
+   * So does focus in Chat's own find bar, a control that needs the header.
    */
   private syncTypingRoom(): void {
     const root = document.documentElement;
@@ -278,7 +279,10 @@ export class ChatViewportController {
     // header gone it would be the surface's first row, under the top inset
     // where only transcript text may go.
     const renaming = this.surface.querySelector(".chat-rename-form:not([hidden])") !== null;
-    const typing = root.getAttribute("data-ui-mode") === "touch" && this.keyboardVisible && !renaming
+    // So would the find bar be, which hangs from the header's lower edge: a
+    // keyboard's Find shortcut can open it with the software keyboard up.
+    const finding = !!active && this.surface.contains(active) && typeof active.closest === "function" && active.closest(".find-bar") !== null;
+    const typing = root.getAttribute("data-ui-mode") === "touch" && this.keyboardVisible && !renaming && !finding
       && (root.hasAttribute("data-chat-editing") || (hidden && focusInChat)) && !root.hasAttribute("data-chat-answering");
     const measurable = transcript && typeof transcript.getBoundingClientRect === "function";
     const hide = typing && measurable

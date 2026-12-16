@@ -308,6 +308,43 @@ test.describe("typing gives the transcript the room", () => {
       await overlayKeyboard(page, null);
     });
   }
+
+  for (const [name, display, visible] of [["an ordinary phone", PHONE, 430], ["unfolded in portrait", DUO.unfoldedPortrait, 440], ["folded", DUO.folded, null], ["unfolded in landscape", DUO.unfoldedLandscape, null]] as const) {
+    test(`Find in Chat hangs under the header, clear of the status area, and brings a yielded header back: ${name}`, async ({ page, request }, testInfo) => {
+      await boot(page, request, display);
+      await openChat(page);
+      const clear = async () => {
+        await expect(page.locator("#chat-find-slot #find-query")).toBeFocused();
+        await expect(page.locator(".chat-header")).toBeVisible();
+        expect((await box(page, "#chat-find-slot .find-bar-inner")).top).toBeGreaterThanOrEqual((await box(page, ".chat-header")).bottom - 0.5);
+        // The field and its buttons are clear of the status area and of a rail.
+        expect(await underInsets(page, display, ["top", "right"]).then(found => found.filter(item => item.startsWith("control")))).toEqual([]);
+      };
+      // Find, from a keyboard.
+      await page.locator("#chat-timeline").click();
+      await page.keyboard.press("ControlOrMeta+f");
+      await clear();
+      if (display === DUO.unfoldedPortrait) await shot(page, testInfo, "chat-find-portrait");
+      await page.keyboard.press("Escape");
+      await expect(page.locator("#find-query")).toBeHidden();
+      if (visible === null) return;
+      // The composer over a tall keyboard: the header has yielded.
+      await page.locator("#chat-input").click();
+      await overlayKeyboard(page, visible);
+      await expect(page.locator("html")).toHaveAttribute("data-chat-typing-room", "");
+      await expect(page.locator(".chat-header")).toBeHidden();
+      // Find again, with the software keyboard still up.
+      await page.keyboard.press("ControlOrMeta+f");
+      await expect(page.locator("#chat-find-slot #find-query")).toBeFocused();
+      await expect(page.locator("html")).not.toHaveAttribute("data-chat-typing-room", /.*/);
+      await clear();
+      // Closed, and the composer typed in again: the header yields as it did.
+      await page.keyboard.press("Escape");
+      await page.locator("#chat-input").click();
+      await expect(page.locator("html")).toHaveAttribute("data-chat-typing-room", "");
+      await overlayKeyboard(page, null);
+    });
+  }
 });
 });
 

@@ -263,6 +263,10 @@ While the software keyboard is open, the surface holding focus SHALL keep its in
 - **WHEN** Terminal is the active tab in a split, Preview's find bar is open, focus has moved to the divider, and the user presses Escape
 - **THEN** the find bar closes and Terminal stays the active tab
 
+#### Scenario: Escape with Preview's outline open beside the terminal
+- **WHEN** Terminal is the active tab in a split, Preview's outline is open, focus has moved to the divider, and the user presses Escape
+- **THEN** the outline closes and Terminal stays the active tab
+
 #### Scenario: Typing in a narrow Chat pane
 - **WHEN** Chat is 320 px wide beside Preview and the keyboard leaves 380 px visible
 - **THEN** the send button stays inside Chat's pane

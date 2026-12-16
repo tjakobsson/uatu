@@ -1948,11 +1948,12 @@ export function setupTerminalPanel(
           terminalTabActive: activeTab() === "terminal",
         });
         if (action === "pass-through") return;
-        // Preview's find bar showing beside the terminal closes before the
-        // Terminal tab is left, wherever focus has gone since: on to the
-        // divider, say. The terminal's own sheets and dialogs still go first.
+        // Preview's find bar or outline showing beside the terminal closes
+        // before the Terminal tab is left, wherever focus has gone since: on
+        // to the divider, say. The terminal's own sheets and dialogs still go
+        // first.
         if (action === "exit-fullscreen" && touchModeNow()
-          && (document.querySelector("#preview-find-slot .find-bar:not([hidden])")?.getClientRects().length ?? 0) > 0) return;
+          && (document.querySelector("#preview-find-slot .find-bar:not([hidden]), .uatu-outline:not([hidden])")?.getClientRects().length ?? 0) > 0) return;
         event.preventDefault();
         event.stopPropagation();
         switch (action) {

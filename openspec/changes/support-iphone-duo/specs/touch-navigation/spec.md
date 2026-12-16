@@ -497,6 +497,12 @@ While a keyboard in Chat would leave the transcript under 240 CSS px, the conver
 - **THEN** the conversation header stays, with the form under it and clear of the top inset
 - **AND** once the form is closed, typing in the composer hides the header as before
 
+#### Scenario: Finding in Chat
+- **WHEN** Find is opened in Chat in touch mode
+- **THEN** the find bar hangs under the conversation header, clear of the top inset, the status cluster and a side rail's inset
+- **AND** with the keyboard up and the transcript left with less than 240 px, the header stays, and one that had yielded comes back
+- **AND** once Find is closed, typing in the composer hides the header as before
+
 #### Scenario: The keyboard dismisses
 - **WHEN** the user dismisses the keyboard after typing a draft
 - **THEN** the conversation header returns
@@ -540,6 +546,11 @@ In touch mode, scrolling Preview or the terminal's transcript SHALL leave the ta
 #### Scenario: The terminal's transcript
 - **WHEN** the user opens the terminal's transcript in the installed app, which opens at its end, and scrolls to its start
 - **THEN** Done stays at the bottom
+- **AND** the window's scroll position is 0
+
+#### Scenario: A drag past zoomed media's edge
+- **WHEN** the user drags zoomed media in Preview past its top or bottom edge in the installed app
+- **THEN** the rest of the drag scrolls the document
 - **AND** the window's scroll position is 0
 
 #### Scenario: A browser tab

@@ -2112,6 +2112,13 @@ html[data-ui-mode="touch"] #terminal-find-slot .find-bar-inner {
   text-align: right;
 }
 
+/* In touch mode Chat is the whole screen, or a whole pane, and its top is the
+   status area's: the bar hangs under Chat's header, inside the usable sides,
+   as the terminal's does. On a desktop it floats over the panel's top. */
+html[data-ui-mode="touch"] #chat-find-slot {
+  position: relative;
+}
+
 /* The room a bar has is its surface: the screen, less a rail, or a pane of a
    split, which can be 320 px wide in a window of 1268. What the bar needs
    grows with the text, every size in it being in rem. So the two rules below
@@ -12784,8 +12791,9 @@ html[data-ui-mode="touch"] .chat-surface:has(#chat-work-dock > details[open]:not
 
 /* Renaming over a keyboard keeps the header, so the transcript is the short
    one: the rail is centred on it and would reach up over the form and the
-   status area. Nobody steps through prompts while naming the conversation. */
-html[data-ui-mode="touch"][data-chat-keyboard] .chat-surface:has(.chat-rename-form:not([hidden])) #chat-prompt-rail {
+   status area. Nobody steps through prompts while naming the conversation.
+   Find over a keyboard keeps the header too, and steps through its matches. */
+html[data-ui-mode="touch"][data-chat-keyboard] .chat-surface:has(.chat-rename-form:not([hidden]), #chat-find-slot .find-bar:not([hidden])) #chat-prompt-rail {
   visibility: hidden;
   pointer-events: none;
 }
