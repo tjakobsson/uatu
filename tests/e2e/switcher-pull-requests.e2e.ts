@@ -455,6 +455,33 @@ test.describe("another repository's pull requests", () => {
     }
   });
 
+  test("another repository's checkout that loses its GitHub credential lists none of the pull requests it read before", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const scenario = (name: string) => page.evaluate(async name => {
+      const response = await fetch("/s/beacon/api/github/dev/scenario", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(name === "reset" ? { reset: true } : { scenario: name }) });
+      return response.ok;
+    }, name);
+    try {
+      await openWorkspaceSwitcher(page);
+      await expander(page, "beacon").click();
+      await expect(prRows(page, "beacon")).toHaveCount(3);
+      await page.keyboard.press("Escape");
+      expect(await scenario("no-credential")).toBe(true);
+      // Opened again, expanded: read again, refused.
+      const read = page.waitForResponse(response => response.url().endsWith("/s/beacon/api/github/pull-requests"));
+      await openWorkspaceSwitcher(page);
+      await expander(page, "beacon").click();
+      expect((await read).status()).toBe(401);
+      await expect(block(page, "beacon").locator(".switcher-pr-notes")).toHaveText("GitHub isn't connected for beacon.");
+      await expect(block(page, "beacon").locator('[data-pr-action="connect"]')).toBeVisible();
+      await expect(prRows(page, "beacon")).toHaveCount(0);
+      await expect(expander(page, "beacon")).toHaveAccessibleName("Pull requests in beacon");
+    } finally {
+      await scenario("reset");
+    }
+  });
+
   test("the list follows the checkout it is read through: another checkout running instead, or Start after the last one stopped, reads it again", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);

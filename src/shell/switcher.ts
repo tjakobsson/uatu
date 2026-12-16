@@ -1629,13 +1629,16 @@ function otherListModel(repository: RepositoryPullRequests, expanded: boolean): 
   // back after a read through it) is no list for this one.
   if (expanded && (!entry || !state.readThisOpening.has(readKey(repository.key, repository.source.id)))) void loadOtherList(repository);
   const failure = entry?.error ?? null;
+  const refused = failure !== null && (failure.status === 401 || failure.state === "no-credential");
   const failureNote = (): ListNote => {
     if (!failure) return { html: "" };
-    if (failure.status === 401 || failure.state === "no-credential") return { html: `<strong>GitHub isn't connected</strong> for ${escapeHtml(repository.source!.name)}.`, connect: true };
+    if (refused) return { html: `<strong>GitHub isn't connected</strong> for ${escapeHtml(repository.source!.name)}.`, connect: true };
     if (failure.state === "not-github") return { html: `${escapeHtml(repository.name)} isn't on GitHub.` };
     return { html: escapeHtml(failure.message), kind: "error", retry: "space" };
   };
-  const list = entry?.list ?? null;
+  // A credential refusal lists nothing, not even an earlier read (that
+  // checkout can no longer read GitHub); a passing outage keeps it.
+  const list = refused ? null : entry?.list ?? null;
   if (!list) {
     if (failure) return noteOnly([failureNote()]);
     return { ...noteOnly([{ html: "Reading pull requests…" }]), reading: true };
