@@ -194,10 +194,13 @@ position, and the server's replay ring still
 retains the head's cursor (`headSequence >= replayFloor`, where snapshots
 carry `replayFloor` whenever the replay ring has evicted earlier events), the
 range installs at the head's position carrying its per-row read positions so
-the reconnecting server replay does the same. If older-page reads evicted the
-head's cursor from the server's replay ring (for example a cold adapter
-warming over 256 KiB), the client retries once now that the adapter is warm
-rather than subscribing from an expired cursor; if neither can cover the
+the reconnecting server replay does the same. Whichever cursor the range
+settles at, the head's or one caught up past it, must still reach
+`replayFloor`. If older-page reads (for example a cold adapter warming over
+256 KiB), or a legacy provider publishing during the head read itself,
+evicted it from the server's replay ring, the client retries once now that
+the adapter is warm rather than subscribing from an expired cursor; if
+neither can cover the
 difference, the refresh installs nothing and leaves the existing view in place
 for backoff retry. Recovery coalesces a request that arrives while it runs;
 when that request is a `resync`, its current read installs nothing and

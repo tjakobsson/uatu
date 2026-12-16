@@ -3228,18 +3228,21 @@ export function initChat(api = new ChatApiClient()): void {
       // without applying an event twice. Not when a read finished past its own
       // position: the subscription would replay deltas its rows may already
       // hold, so wait for those events, and if they include such a delta, read
-      // once more. If older-page reads evicted the head's
-      // cursor from the server's replay ring (e.g. a cold adapter warming over
-      // 256 KiB), do not subscribe from an expired cursor: retry once now that
-      // the adapter is warm.
+      // once more. Whatever cursor the range settles at must still reach the
+      // server's replay floor: older-page reads (e.g. a cold adapter warming
+      // over 256 KiB), or a legacy provider publishing during the head read
+      // itself, can evict it from the replay ring. Do not subscribe from an
+      // expired cursor: retry once now that the adapter is warm. (A caught-up
+      // range below the floor already holds the events it waits for, so it
+      // reaches that retry without waiting.)
       const settle = (): LoadedRange | null => {
         const held = latest();
         const viewed = held?.generation === head.generation ? held.sequence : -1;
         const target = Math.max(newestRead, viewed);
-        if (target === headSequence) return range;
+        if (target === headSequence) return headSequence >= replayFloor ? range : null;
         const events = streamEvents.since(id, head.generation, headSequence);
         const caught = events && catchUpLoadedRange(range, rowReads, events, readThroughs);
-        if (caught && caught.sequence >= target) return snapshotOfProjection(caught, range);
+        if (caught && caught.sequence >= target) return caught.sequence >= replayFloor ? snapshotOfProjection(caught, range) : null;
         if (viewed <= headSequence && headSequence >= replayFloor && readThroughs.size === 0) return { ...range, rowReads };
         return null;
       };

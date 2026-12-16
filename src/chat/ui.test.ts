@@ -3026,6 +3026,52 @@ describe("chat reversible-history composer", () => {
     } finally { replaying?.cancel(); window.dispatchEvent(new Event("pagehide")); await warm.dispose(); await cold.dispose(); }
   });
 
+  // A legacy provider can publish enough during the head read itself to
+  // evict that read's own cursor. Whether nothing is ahead of the head or
+  // the page's events catch the range up, the resulting cursor must still
+  // reach the floor; otherwise the range is read once more.
+  for (const ahead of ["nothing", "caught-up"] as const) test(`range recovery re-reads a head whose cursor its own read let expire: ${ahead} ahead`, async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const { decodeReplayCursor } = await import("./replay");
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
+    const answer = { id: "answer:one", type: "assistant_message" as const, createdAt: 1, completedAt: 1, markdown: "First answer" };
+    const live = { id: "answer:live", type: "assistant_message" as const, createdAt: 2, completedAt: 2, markdown: "Live answer" };
+    const floor = ahead === "nothing" ? 1 : 2;
+    const expiredHead = deferred<ConversationSnapshot>();
+    let recovering = false, recoveryReads = 0;
+    const subscribed: string[] = [];
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    const api = questionApi(document);
+    api.snapshot = async () => {
+      if (!recovering) return { ...snapshot("one"), cursor: cursorAt(0), items: [answer] };
+      return ++recoveryReads === 1 ? expiredHead.promise
+        : { ...snapshot("one"), cursor: cursorAt(floor), replayFloor: floor, items: [answer, live] };
+    };
+    api.stream = (_id, cursor, next) => { handlers = next; subscribed.push(cursor); return { close() {} }; };
+    try {
+      const { initChat } = await import(`./ui.ts?expired-head-cursor=${ahead}-${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => subscribed.length === 1);
+      recovering = true;
+      handlers!.resync();
+      await waitUntil(() => recoveryReads === 1);
+      // The page's stream delivers event 1 while the head read is pending.
+      if (ahead === "caught-up") handlers!.event({ type: "item.upsert", generation: "g", sequence: 1, conversationId: "one", item: live }, cursorAt(1));
+      // The head read answers at the cursor taken before it read, which its
+      // own publishing has already pushed below the floor.
+      expiredHead.resolve({ ...snapshot("one"), cursor: cursorAt(0), replayFloor: floor, items: [answer] });
+      await waitUntil(() => subscribed.length === 2, () => `subscribed ${JSON.stringify(subscribed.map(cursor => decodeReplayCursor(cursor)))}`);
+      await flush();
+      expect(recoveryReads).toBe(2);
+      expect(decodeReplayCursor(subscribed[1]!)!.sequence).toBe(floor);
+      expect(document.querySelector('[data-chat-item-id="answer:live"]')?.textContent).toContain("Live answer");
+    } finally { window.dispatchEvent(new Event("pagehide")); }
+  });
+
   test("an uncertain steer status check accepts a snapshot covering live events delivered during its read", async () => {
     const { document, window } = parseHTML(html);
     installDomGlobals(document, window);
