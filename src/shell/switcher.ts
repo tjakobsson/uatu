@@ -1615,7 +1615,10 @@ function otherListModel(repository: RepositoryPullRequests, expanded: boolean): 
     return noteOnly([note]);
   }
   const entry = otherListEntry(repository.key);
-  if (expanded && !state.readThisOpening.has(readKey(repository.key, repository.source.id)) && entry?.loading !== repository.source.id) void loadOtherList(repository);
+  // Read once each opening through this source, and again whenever the
+  // source changes: a list held from another checkout (the source changed
+  // back after a read through it) is no list for this one.
+  if (expanded && (!entry || !state.readThisOpening.has(readKey(repository.key, repository.source.id)))) void loadOtherList(repository);
   const failure = entry?.error ?? null;
   const failureNote = (): ListNote => {
     if (!failure) return { html: "" };

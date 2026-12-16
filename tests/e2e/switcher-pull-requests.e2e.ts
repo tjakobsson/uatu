@@ -485,6 +485,31 @@ test.describe("another repository's pull requests", () => {
     await expect(prRows(page, "beacon")).toHaveCount(3);
   });
 
+  test("the list is read again when its source changes back: the main checkout running again after a read through a worktree", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const reads: string[] = [];
+    page.on("request", request => {
+      const url = new URL(request.url());
+      if (url.pathname.endsWith("/api/github/pull-requests") && !url.pathname.startsWith("/s/atlas/")) reads.push(url.pathname);
+    });
+    await openWorkspaceSwitcher(page);
+    await expander(page, "beacon").click();
+    await expect(prRows(page, "beacon")).toHaveCount(3);
+    expect((await page.request.post(`${hub.origin}/api/hub/sessions/feat-search/start`)).ok()).toBe(true);
+    expect((await page.request.post(`${hub.origin}/api/hub/sessions/beacon/stop`)).ok()).toBe(true);
+    await expect.poll(() => reads).toEqual(["/s/beacon/api/github/pull-requests", "/s/feat-search/api/github/pull-requests"]);
+    await expect(prRows(page, "beacon")).toHaveCount(3);
+    // beacon's main checkout runs again: its source once more, read again
+    // in the same opening, and its rows listed, not Reading… for good.
+    expect((await page.request.post(`${hub.origin}/api/hub/sessions/beacon/start`)).ok()).toBe(true);
+    await expect.poll(() => reads).toEqual(["/s/beacon/api/github/pull-requests", "/s/feat-search/api/github/pull-requests", "/s/beacon/api/github/pull-requests"]);
+    await expect(prRows(page, "beacon")).toHaveCount(3);
+    await expect(block(page, "beacon")).not.toContainText("Reading pull requests…");
+    await prRow(page, 208, "beacon").click();
+    await expect(step(page).getByRole("button", { name: "View #208 in beacon" })).toContainText("Goes to beacon");
+  });
+
   test("a repository with no running checkout says so and offers Start; once it runs, its pull requests are listed", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);
