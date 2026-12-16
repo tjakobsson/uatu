@@ -798,11 +798,18 @@ function wirePanel(panel: HTMLElement): void {
       state.settledQuery = state.query;
       renderPanel();
     }, LOOKUP_DELAY_MS);
-    // A number or URL naming an open pull request makes its row active.
+    // A number or URL naming an open pull request makes its row active: the
+    // session's own, or (a URL) one in another repository's list read here.
     const named = pullRequestQueryTarget(state.query);
     const list = currentList();
     if (named && list && !otherRepositoryName(named, list.repository) && list.pullRequests.some(item => item.number === named.number)) {
       state.active = `switcher-pr-${named.number}`;
+    } else if (named?.repository && pullRequestsInGroups()) {
+      const key = [...state.repositories.keys()].find(candidate => {
+        const other = otherListEntry(candidate)?.list;
+        return other && !otherRepositoryName(named, other.repository) && other.pullRequests.some(item => item.number === named.number);
+      });
+      if (key !== undefined) state.active = pullRequestRowId(named.number, key);
     }
     renderPanel();
   });

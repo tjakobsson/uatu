@@ -410,6 +410,20 @@ test.describe("another repository's pull requests", () => {
     await expect(menu(page).locator("[data-pr-row]")).toHaveCount(0);
   });
 
+  test("another repository's pull request URL makes its row active, and Enter opens its choice", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    await openWorkspaceSwitcher(page);
+    await expander(page, "beacon").click();
+    await expect(prRows(page, "beacon")).toHaveCount(3);
+    await search(page).fill("https://github.com/octo-org/atlas/pull/211");
+    await expect(prRows(page, "beacon")).toHaveCount(1);
+    await expect(prRow(page, 211, "beacon")).toHaveAttribute("aria-selected", "true");
+    await expect(search(page)).toHaveAttribute("aria-activedescendant", "switcher-pr-beacon-211");
+    await search(page).press("Enter");
+    await expect(step(page).locator("#switcher-step-title")).toHaveText("beacon #211");
+  });
+
   test("View on another repository's pull request opens it in that repository's checkout; Check out is offered there", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);
