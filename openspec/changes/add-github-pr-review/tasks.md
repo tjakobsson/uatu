@@ -272,6 +272,7 @@ Two areas kept producing review findings after each patch, so the owner chose a 
 ## 25. Independent review (PR #659)
 
 - [x] 25.1 The pending-review check counts what GitHub didn't list: the write check reads one page (100) of comment ids and the total, and when the total is larger Submit and Discard refuse (409, "This pending review has more comments than uatu can check (over 100). Finish it on GitHub.") instead of comparing the page alone. The real service and the fake share `assertShownPendingReview`; the routes take at most 100 shown ids; the transport fake lists one page as GitHub does. Verify with `github-contract.test.ts` ("more comments than GitHub listed"), `gh-service.test.ts` and `fake.test.ts` ("more comments than GitHub lists") and `http.test.ts` ("must name the pending review").
+- [x] 25.2 On a touch screen with a top inset the pull request header's sticky top adds to `--surface-top` (a phone in portrait: `--surface-top` less `--pr-header-hide`; a short screen: `--surface-top`) instead of replacing it, so the pinned tabs row and review button stay below the status area while the page scrolls; the status area's strip paints over the title row scrolling up behind it, and the touch scroll padding no longer adds the surface twice (`--pr-pinned` is measured from the viewport's top). Verify with `pull-request-foldable.e2e.ts` ("with a top inset, the pinned tabs row stays below the status area").
 
 ## Workflow follow-up
 

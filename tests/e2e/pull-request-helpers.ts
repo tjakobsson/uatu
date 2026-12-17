@@ -236,20 +236,27 @@ export async function pinnedFileHeadersAt(page: Page, y: number): Promise<{ scro
         .map(element => ({ path: element.dataset.fileHeader ?? "", box: element.getBoundingClientRect() }))
         .filter(entry => entry.box.height > 0 && Math.abs(entry.box.top - pinBottom) <= 1.5)
         .map(entry => entry.path);
+      // The header's own top is the surface's, below the status area's strip
+      // (the title row scrolls up behind it): --surface-top less what the
+      // header hides.
+      const headerStyle = getComputedStyle(document.querySelector<HTMLElement>(".preview-header")!);
+      const pinnedTop = parseFloat(headerStyle.top);
+      const hide = parseFloat(headerStyle.getPropertyValue("--pr-header-hide")) || 0;
+      const surfaceTop = Math.max(0, pinnedTop + hide);
       const over: string[] = [];
-      for (let row = Math.max(0, Math.ceil(header.top)) + 1; row < header.bottom - 1; row += 6) {
+      for (let row = Math.max(Math.ceil(header.top), Math.ceil(surfaceTop)) + 1; row < header.bottom - 1; row += 6) {
         for (const x of [header.left + 6, header.left + header.width * 0.25, header.left + header.width / 2, header.left + header.width * 0.75, header.right - 6]) {
           const element = document.elementFromPoint(x, row);
           if (element && !element.closest(".preview-header, #touch-tab-bar")) over.push(`${Math.round(x)},${row}: ${element.closest(".pr-file-header") ? "a file header" : `${element.tagName.toLowerCase()}.${element.className}`}`);
         }
       }
-      // The title row's controls scroll away whole: no sliver left above the tabs row.
+      // The title row's controls scroll away whole: no sliver left above the
+      // tabs row, below the surface's top.
       const toolbarTop = document.querySelector<HTMLElement>(".preview-toolbar")!.getBoundingClientRect().top;
-      const pinnedTop = parseFloat(getComputedStyle(document.querySelector<HTMLElement>(".preview-header")!).top);
-      const slivers = header.top < -1 && Math.abs(header.top - pinnedTop) < 1
+      const slivers = hide > 1 && Math.abs(header.top - pinnedTop) < 1
         ? ["#pr-view-github", "#preview-title"].filter(selector => {
           const box = document.querySelector<HTMLElement>(selector)?.getBoundingClientRect();
-          return box && box.height > 0 && box.bottom > 0.5 && box.bottom <= toolbarTop + 1;
+          return box && box.height > 0 && box.bottom > surfaceTop + 0.5 && box.bottom <= toolbarTop + 1;
         })
         : [];
       resolve({ scroll: Math.round(root.scrollTop), pinned, over, slivers });

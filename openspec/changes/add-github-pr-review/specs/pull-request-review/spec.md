@@ -88,6 +88,7 @@ The viewer's pending reviews on pull requests other than the one shown SHALL sta
 - **WHEN** the reviewer opens Files changed on a 390×844 touch device
 - **THEN** the first diff line is within the top 40% of the screen: the header is a title row (`#642`, then the title in up to two lines, a tap showing the rest, with Open on GitHub and the text size buttons at its end), then the tabs row with no frame around the 44px tabs; a viewed pull request has the one Viewing strip above the header and no chip in it. Files changed leaves out the state / author / branches band that Conversation shows, no review band takes a row, and the counts and head → base are one line, the arrow pointing the way Conversation's branches do
 - **AND** while the files scroll, the title row scrolls away with no sliver left, and only the tabs row (the tabs, the review button and Jump to file), the current file's header and the tab bar stay pinned: at most 120px over the diff
+- **AND** on a screen with a top inset (a status area), the pinned tabs row and the review button stay below it, in portrait and on a short screen alike, and the title row scrolls away under the status area's strip
 
 #### Scenario: One file header pinned at a time
 - **WHEN** the reviewer scrolls Files changed through every file, on a 390×844 or 844×390 touch device or a 1440×900 desktop

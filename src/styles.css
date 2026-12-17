@@ -15196,6 +15196,9 @@ html[data-ui-mode="touch"] .pr-omitted .gh-external { display: inline-flex; alig
    scroll inset of whichever element scrolls). A file lands with its own
    header right under the rest. */
 html[data-ui-mode][data-preview-kind="pull-request"] { --preview-scroll-inset: calc(var(--pr-pinned, 8.5rem) + 0.5rem); }
+/* --pr-pinned is measured from the viewport's top, the header's sticky top
+   (and so --surface-top) included: touch adds no surface offset again. */
+html[data-ui-mode="touch"][data-preview-kind="pull-request"] { scroll-padding-top: var(--preview-scroll-inset); }
 
 .pr-thread,
 .pr-inline-composer { scroll-margin-top: 0.25rem; }
@@ -15692,9 +15695,10 @@ html[data-ui-mode="touch"][data-preview-kind="pull-request"] .preview-heading:ha
    Scrolled, only the tabs row stays
    pinned (the rows above scroll away: their height is the negative top),
    and each file's pinned header is the context. pull-request-view.ts reads
-   the pinned height into --pr-sticky-top. */
+   the pinned height into --pr-sticky-top. The negative top is added to
+   --surface-top, so the pinned row stays below the status area. */
 @media (max-width: 640px) {
-  html[data-ui-mode="touch"][data-preview-kind="pull-request"] .preview-header { top: calc(-1 * var(--pr-header-hide, 5rem)); }
+  html[data-ui-mode="touch"][data-preview-kind="pull-request"] .preview-header { top: calc(var(--surface-top) - var(--pr-header-hide, 5rem)); }
   /* The pinned row keeps to the tabs, the review button and Jump to file:
      Open on GitHub and the text size buttons sit at the end of the title
      row, which scrolls away. */
@@ -15861,7 +15865,7 @@ html[data-ui-mode="touch"] .pr-composer-hint { display: none; }
    rows. pull-request-view.ts reads its height into --pr-sticky-top and the
    whole pinned stack into the scroll inset. */
 @media (max-height: 500px) {
-  html[data-ui-mode="touch"][data-preview-kind="pull-request"] .preview-header { top: 0; padding-block: 0; gap: 0.6rem; }
+  html[data-ui-mode="touch"][data-preview-kind="pull-request"] .preview-header { top: var(--surface-top); padding-block: 0; gap: 0.6rem; }
   html[data-ui-mode="touch"][data-preview-kind="pull-request"] .preview-toolbar { gap: 0.3rem; }
   html[data-ui-mode="touch"][data-preview-kind="pull-request"] #pr-view-control { padding: 0; }
   /* No card around the pull request: the diff starts right under the bars. */
@@ -15938,6 +15942,9 @@ html[data-ui-mode="touch"] .pr-composer-hint { display: none; }
    review bar, each file's header): a file header leaving with its file
    slides under the tabs row, never over it. */
 html[data-preview-kind="pull-request"] .preview-header { z-index: 6; }
+/* The status area's strip stays over it: on a phone the title row scrolls
+   up into the top inset as the tabs row pins below it. */
+html[data-ui-mode="touch"][data-active-tab="preview"][data-preview-kind="pull-request"]:not(.uatu-desktop-host) body::before { z-index: 7; }
 
 /* Opaque, with no frosted falloff: what scrolls under the header (the file
    view's threads bar, a file's pinned header, the review bar) would show

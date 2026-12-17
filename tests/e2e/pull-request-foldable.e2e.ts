@@ -9,8 +9,8 @@ import type { APIRequestContext, Locator, Page } from "@playwright/test";
 
 import { captureScreenshot } from "./evidence";
 import { expect, test } from "./fixtures";
-import { DUO, onDisplay, statusBox, underInsets, usableArea, type Display } from "./foldable-helpers";
-import { addPendingComment, openPullRequest, reviewButton, reviewDialog, showTab } from "./pull-request-helpers";
+import { DUO, onDisplay, PHONE, statusBox, underInsets, usableArea, type Display } from "./foldable-helpers";
+import { addPendingComment, openPullRequest, pinnedFileHeadersAt, reviewButton, reviewDialog, showTab } from "./pull-request-helpers";
 
 test.use({ hasTouch: true, isMobile: true });
 
@@ -118,3 +118,30 @@ test("with the split view on, the Viewing strip shows once, in Preview's pane an
   expect(await underInsets(page, display)).toEqual([]);
   await captureScreenshot(page, testInfo, "pr-duo-split-viewing-strip");
 });
+
+// Scrolled, the header's pinned row (the tabs, the review button, Jump to
+// file) stays below the top inset: its sticky top adds to the surface's,
+// on a phone in portrait and on a short screen alike, and the file headers
+// pin under it.
+for (const [name, display] of [
+  ["a phone in portrait", PHONE],
+  ["a short screen", { viewport: { width: 844, height: 390 }, points: { top: 24, right: 0, bottom: 21, left: 0 }, rest: 1 }],
+] as const satisfies readonly (readonly [string, Display])[]) {
+  test(`on ${name} with a top inset, the pinned tabs row stays below the status area while the page scrolls`, async ({ page, request }) => {
+    await boot(page, request, display);
+    const top = usableArea(display).top;
+    expect(top).toBeGreaterThan(0);
+    // Files changed scrolled well into its files: one file header pins under
+    // the header, nothing paints over it, no sliver of the title row shows.
+    const at = await pinnedFileHeadersAt(page, 900);
+    expect(at.scroll).toBeGreaterThan(200);
+    expect(at.pinned).toHaveLength(1);
+    expect(at.over).toEqual([]);
+    expect(at.slivers).toEqual([]);
+    for (const [label, target] of [["tabs row", page.locator("#pr-view-control")], ["review button", reviewButton(page)]] as const) {
+      await expect(target).toBeVisible();
+      expect((await box(target)).top, `${label} top`).toBeGreaterThanOrEqual(top - 0.5);
+    }
+    expect(await underInsets(page, display, ["top"])).toEqual([]);
+  });
+}
