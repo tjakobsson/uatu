@@ -261,6 +261,7 @@ Two areas kept producing review findings after each patch, so the owner chose a 
 - [x] 23.4 With the split view on, the Viewing strip shows once, in Preview's pane (Preview is beside whichever surface is active); a phone-width pane pads it as the header. Verify with `pull-request-foldable.e2e.ts` ("shows once").
 - [x] 23.5 The folded Duo's dialog check covers Jump to file too, as 23.2 and the "dialogs keep to the usable area" scenario name it: inside the usable area, nothing under an inset. Verify with `pull-request-foldable.e2e.ts` ("Jump to file open within the usable area").
 - [x] 23.6 The change's screenshots hold `pull-request-foldable.e2e.ts`'s four captures: `pr-duo-unfolded-portrait-viewing-strip`, `pr-duo-folded-files-viewing-strip`, `pr-duo-folded-finish-review` and `pr-duo-split-viewing-strip`.
+- [x] 23.7 `@pierre/trees` 1.3.0 renders a row's marks inside its content section, after the name, so the PR files tree's marks check measures the name (the section's first child) against them. The product still ends a long name in an ellipsis before the marks. Verify with `pull-request-file.e2e.ts` ("keeps a row's marks whole").
 - Not done (left as they are): `Jump to file` wrapping onto its own row in a narrow split pane, and the tab rail hiding while the composer has focus (main does the same for Chat).
 
 ## Workflow follow-up
