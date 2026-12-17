@@ -339,6 +339,7 @@ In a Hub, from any workspace whose session has not said GitHub is off, the switc
 #### Scenario: A stale list from another repository's checkout
 - **WHEN** beacon's checkout is rate-limited or can't reach GitHub and answers the last list it read
 - **THEN** beacon's group shows that list under `Rate-limited · as of 14:02` (or `GitHub unreachable · as of 14:02`) with Retry, never as a fresh list
+- **AND** Retry asks beacon's checkout for a manual refresh first, as the current repository's Retry does, so the list is asked of GitHub again past that checkout's cache and rate-limit gate, not answered from them
 
 #### Scenario: The checkout a list comes through changes
 - **WHEN** beacon's list was read through its main checkout and then the main checkout stops while a worktree of beacon runs, or no checkout of beacon runs and the user starts one

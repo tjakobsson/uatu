@@ -88,6 +88,18 @@ describe("githubRouteHandlers", () => {
     expect(html).not.toContain("onerror");
   });
 
+  test("a refresh without a repository refreshes the session's own pull request repository, as the list does", async () => {
+    const asked: string[] = [];
+    const service = new FakeGithubService();
+    const refresh = service.refresh.bind(service);
+    service.refresh = repositoryId => { asked.push(repositoryId); return refresh(repositoryId); };
+    const handlers = githubRouteHandlers(() => service, allow, { defaultRepositoryId: async () => "/repos/own" });
+    expect((await handlers.refresh(post("/refresh", {}))).status).toBe(200);
+    expect((await handlers.refresh(post("/refresh", { repository: "/repos/named" }))).status).toBe(200);
+    expect(asked).toEqual(["/repos/own", "/repos/named"]);
+    expect((await githubRouteHandlers(() => service, allow).refresh(post("/refresh", {}))).status).toBe(400);
+  });
+
   test("the scenario switch validates its input", async () => {
     const handlers = githubRouteHandlers(() => new FakeGithubService(), allow);
     expect((await handlers.devScenario(post("/dev/scenario", { scenario: "nope" }))).status).toBe(400);

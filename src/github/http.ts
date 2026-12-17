@@ -160,7 +160,11 @@ export function githubRouteHandlers(
     pullRequests: read(async (service, url) => service.pullRequests(url.searchParams.has("repository")
       ? repositoryParam(url.searchParams.get("repository"))
       : repositoryParam(await options.defaultRepositoryId?.() ?? null))),
-    refresh: write((service, body) => service.refresh(repositoryParam(body.repository))),
+    // Without a repository, as for the list: the session's own pull request
+    // repository (another workspace's switcher Retry on this one's list).
+    refresh: write(async (service, body) => service.refresh(body.repository !== undefined
+      ? repositoryParam(body.repository)
+      : repositoryParam(await options.defaultRepositoryId?.() ?? null))),
     // The composer's Preview tab: the same sanitized renderer as posted bodies.
     markdown: write(async (_service, body) => ({ html: renderMarkdownToHtml(bodyText(body.body, true)).html })),
     comment: write((service, body) => service.addComment(repositoryParam(body.repository), numberParam(body.number), bodyText(body.body))),

@@ -280,6 +280,12 @@ describe("detail", () => {
     const calls = fake.calls.length;
     expect(await service.pullRequests("repo")).toMatchObject({ stale: { status: "rate-limited", checkedAt: readAt } });
     expect(fake.calls.length).toBe(calls);
+    // Retry (a manual refresh, which another workspace's switcher asks for
+    // too) reads the list from GitHub again past the gate.
+    fake.setRateLimit(null);
+    await service.refresh("repo");
+    expect((await service.pullRequests("repo")).stale).toBeUndefined();
+    expect(fake.operations().slice(calls)).toContain("UatuOpenPullRequests");
     // Nothing read before: the refusal itself.
     const fresh = harness(await repository());
     fresh.fake.setRateLimit({ kind: "primary", resetAt: fresh.clock.now() + 60_000 });

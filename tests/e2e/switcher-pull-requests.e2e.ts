@@ -526,8 +526,12 @@ test.describe("another repository's pull requests", () => {
       const retry = block(page, "beacon").locator('[data-pr-action="retry"]');
       await expect(retry).toHaveAccessibleName("Retry reading pull requests in beacon");
       // GitHub answers again: Retry reads a fresh list, and the note goes.
+      // Retry is a real refresh of that checkout (past its cache and its
+      // rate-limit gate), not the same read again.
       expect(await scenario("ready")).toBe(true);
+      const refreshed = page.waitForRequest(sent => sent.method() === "POST" && new URL(sent.url()).pathname === "/s/beacon/api/github/refresh");
       await retry.click();
+      await refreshed;
       await expect(note).toHaveCount(0);
       await expect(prRows(page, "beacon")).toHaveCount(3);
     } finally {

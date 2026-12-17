@@ -31,7 +31,7 @@ Diff, comment on lines and finish a review. Merging stays on GitHub.
   list is read from a running checkout of it, with that checkout's GitHub
   credential; when none runs, the group offers to start one. If that checkout
   is rate-limited or can't reach GitHub, the group shows the last list it read
-  with the time and Retry; if GitHub refuses that checkout's credential, the
+  with the time and Retry, which asks GitHub again through that checkout; if GitHub refuses that checkout's credential, the
   group lists none (nor names a checkout row by one) and offers **Connect in
   Settings ↗**. Its pull requests
   offer **View in <repository>** (that checkout, on the pull request, with

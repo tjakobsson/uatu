@@ -1294,7 +1294,10 @@ async function loadList(manual: boolean): Promise<void> {
 // re-read keeps the last list on screen.
 // An answer is kept only while that checkout is still the group's source;
 // otherwise the new source is read.
-async function loadOtherList(repository: RepositoryPullRequests): Promise<void> {
+// `refresh`: Retry, which first asks that checkout's service to refresh, so
+// its list is read from GitHub again rather than from its cache or past a
+// rate-limit gate.
+async function loadOtherList(repository: RepositoryPullRequests, options: { refresh?: boolean } = {}): Promise<void> {
   const source = repository.source;
   if (!source) return;
   const known = state.otherLists.get(repository.key);
@@ -1307,6 +1310,8 @@ async function loadOtherList(repository: RepositoryPullRequests): Promise<void> 
   let list: PullRequestList | null = null;
   let error: OtherList["error"] = null;
   try {
+    // A failed refresh says nothing the list read below won't say.
+    if (options.refresh) await githubApi.workspaceRefresh(source.id).catch(() => undefined);
     list = await githubApi.workspacePullRequests(source.id);
   } catch (failure) {
     error = {
@@ -1773,7 +1778,7 @@ function runBlockAction(action: HTMLElement): void {
         void loadList(true);
       } else if (repository) {
         if (repository.source) state.readThisOpening.delete(readKey(key, repository.source.id));
-        void loadOtherList(repository);
+        void loadOtherList(repository, { refresh: true });
         renderPanel();
       }
       return;

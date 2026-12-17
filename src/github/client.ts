@@ -62,6 +62,9 @@ export const githubApi = {
   // through the Hub, with that workspace's credential: the switcher's lists
   // of the other repositories checked out in the Hub.
   workspacePullRequests: (workspaceId: string) => request<PullRequestList>("GET", hubWorkspaceAppUrl(workspaceId, "/api/github/pull-requests"), null),
+  // That workspace's manual refresh (Retry): it asks GitHub again past its
+  // cache and any rate-limit gate, as the current repository's Retry does.
+  workspaceRefresh: (workspaceId: string) => request<GithubSummary>("POST", hubWorkspaceAppUrl(workspaceId, "/api/github/refresh"), null, {}),
   markdown: (body: string) => request<{ html: string }>("POST", appUrl("/api/github/markdown"), null, { body }),
   comment: (target: Target, body: string) => request<PullRequestDetail>("POST", appUrl("/api/github/comments"), null, { ...target, body }),
   createThread: (target: Target, input: { headOid: string; path: string; line: number; side: DiffSide; body: string; fromCheckout?: boolean }) =>
