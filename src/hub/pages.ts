@@ -9,6 +9,9 @@
 import logoAssetPath from "../assets/uatu-logo.svg" with { type: "file" };
 
 import { escapeHtml } from "../shared/html";
+import { cornerTopAllowance, keepClearOfCorners } from "../shared/corner-allowance";
+import { keepTextControlsZoomFree } from "../shared/zoom-free-text";
+import { BUILD } from "../shared/version";
 import { createHubReturnRules, writeWhileShown } from "../shared/hub-return";
 import { sessionBasePath } from "../session-contract/paths";
 import { PWA_ICON_VERSION } from "../pwa/icons";
@@ -68,7 +71,33 @@ const SHARED_STYLE = `
     font-display: swap;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font-size: 14px; line-height: 1.5; min-height: 100vh; }
+  /* An installed app covers the whole screen (the status bar style in the
+     head), so the page pads by the device's insets itself. They arrive in
+     screen points and are divided by the resting scale the head script
+     measures, as in the workspace page's styles.css. The strip keeps text
+     from scrolling through the status area. --corner-top is what a rounded
+     corner of the screen with no inset adds at the top; the head script
+     sets it (shared/corner-allowance.ts). */
+  :root {
+    --device-safe-top: calc(env(safe-area-inset-top, 0px) / var(--rest-scale, 1));
+    --device-safe-right: calc(env(safe-area-inset-right, 0px) / var(--rest-scale, 1));
+    --device-safe-bottom: calc(env(safe-area-inset-bottom, 0px) / var(--rest-scale, 1));
+    --device-safe-left: calc(env(safe-area-inset-left, 0px) / var(--rest-scale, 1));
+    --usable-top: max(var(--device-safe-top), var(--corner-top, 0px));
+    /* The other three, under the names the workspace page's stylesheet gives
+       them: the worktree dialog reads them on both. */
+    --usable-right: var(--device-safe-right);
+    --usable-bottom: var(--device-safe-bottom);
+    --usable-left: var(--device-safe-left);
+  }
+  body {
+    margin: 0; font-size: 14px; line-height: 1.5; min-height: 100vh;
+    padding: var(--usable-top) var(--device-safe-right) var(--device-safe-bottom) var(--device-safe-left);
+  }
+  body::before {
+    content: ""; position: fixed; z-index: 6; top: 0; left: 0; right: 0;
+    height: var(--usable-top); background: light-dark(#ffffff, #0d1117);
+  }
   a { color: var(--accent); text-decoration: none; }
   a:hover { text-decoration: underline; }
 
@@ -244,6 +273,17 @@ const SHARED_STYLE = `
     padding: 0.35rem 0.6rem;
     width: 100%;
   }
+  /* No text control zooms the page: iOS zooms on focus for text under 16px
+     and never zooms back. On a device with a touch screen a field no rule
+     names gets 16px, and the fields above keep the larger of 16px and their
+     own size. Where the page rests below scale 1 the line is higher, and
+     --zoom-free-text carries it (shared/zoom-free-text.ts, run from the
+     head). The session page's rule is the same (styles.css);
+     tests/e2e/text-control-zoom-hub.e2e.ts walks these pages. */
+  @media (any-pointer: coarse) {
+    :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="button"], [type="submit"], [type="reset"], [type="color"], [type="image"], [type="hidden"]), textarea, select, [contenteditable]:not([contenteditable="false"])) { font-size: var(--zoom-free-text, 16px); }
+    input[type="text"], input[type="password"], textarea, select { font-size: max(var(--zoom-free-text, 16px), 0.85rem); }
+  }
   textarea { min-height: 6rem; resize: vertical; font-family: var(--mono-font-family); }
   select { width: 100%; }
   input:focus-visible, button:focus-visible {
@@ -308,7 +348,10 @@ const SHARED_STYLE = `
   .assignment-pill button { border: 0; padding: 0 0.1rem; color: var(--danger); background: transparent; line-height: 1; }
   .workspace-assignment-form { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .workspace-assignment-form input:disabled { color: var(--text-subtle); background: var(--surface-muted); }
-  .credential-dialog { width: min(30rem, calc(100vw - 2rem)); padding: 0; color: var(--text-strong); background: var(--surface-raised); border: 1px solid var(--border-medium); border-radius: 0.5rem; box-shadow: 0 1rem 3rem rgba(0, 0, 0, 0.3); }
+  /* A modal dialog opens over the page, in the top layer, where the body's
+     padding does not reach: its own box is the usable area, and the browser
+     centres it there. */
+  .credential-dialog { inset: var(--usable-top) var(--usable-right) var(--usable-bottom) var(--usable-left); width: min(30rem, calc(100vw - var(--usable-left) - var(--usable-right) - 2rem)); max-height: calc(100dvh - var(--usable-top) - var(--usable-bottom) - 2rem); overflow: auto; padding: 0; color: var(--text-strong); background: var(--surface-raised); border: 1px solid var(--border-medium); border-radius: 0.5rem; box-shadow: 0 1rem 3rem rgba(0, 0, 0, 0.3); }
   .credential-dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
   .credential-dialog h2 { margin: 0; font-size: 0.9rem; }
   .credential-dialog .form-stack { padding: 1rem; }
@@ -417,14 +460,19 @@ function page(title: string, body: string): string {
 <head>
 <meta charset="utf-8" />
 <meta name="uatu-hub" content="true" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
 <meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <link rel="manifest" href="/manifest.webmanifest" />
 <link rel="icon" type="image/png" sizes="192x192" href="/hub-assets/icon-192.png?v=${PWA_ICON_VERSION}" />
 <link rel="apple-touch-icon" sizes="192x192" href="/hub-assets/icon-192.png?v=${PWA_ICON_VERSION}" />
 <title>${escapeHtml(title)}</title>
 <style>${SHARED_STYLE}</style>
+<script data-zoom-free-text>(${keepTextControlsZoomFree.toString()})(document, window);</script>
+<script data-corner-allowance>(${keepClearOfCorners.toString()})(document, window, ${cornerTopAllowance.toString()});</script>
 </head>
 <body>
 <main>
@@ -752,7 +800,7 @@ function authenticatedPage(pageName: AuthenticatedPage, authenticatedUser: strin
     pageName === "dashboard" ? "UatuCode Hub" : `UatuCode Hub — ${pageName === "clone" ? "Add workspace" : "Settings"}`,
     `${authenticatedChrome(pageName, authenticatedUser)}
 <div data-hub-page="${pageName}">
-<p id="hub-version" class="hub-version"></p>
+<p id="hub-version" class="hub-version" data-built="${escapeHtml(BUILD.buildTime ?? "")}"></p>
 <p id="action-error" class="error-text" hidden></p>
 ${content}
 </div>
@@ -1763,7 +1811,10 @@ async function refresh(force) {
   const focusLabel = dashboardFocus && (focused.getAttribute('aria-label') || focused.textContent);
   const focusTag = dashboardFocus && focused.tagName;
 
-  document.getElementById("hub-version").textContent = state.version || "";
+  const versionLine = document.getElementById("hub-version");
+  const builtAt = new Date(versionLine.dataset.built || "");
+  const built = Number.isNaN(builtAt.getTime()) ? "" : builtAt.toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+  versionLine.textContent = (state.version || "") + (state.version && built ? " · built " + built : "");
   dashboardWorkspaces = state.workspaces || [];
 
   const running = state.workspaces.filter(w => w.running);

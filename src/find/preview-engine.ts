@@ -141,8 +141,9 @@ export function createPreviewEngine(
 
     // Touch mode renders only the active tab's surface. Invoking preview find
     // from the Files tab must bring the preview forward or the bar mounts
-    // where nobody can see it (#191). A no-op in desktop mode, where the
-    // preview is always rendered.
+    // where nobody can see it (#191). So must a split whose Preview pane the
+    // keyboard has hidden: the query cannot take focus in a hidden pane. A
+    // no-op in desktop mode, where the preview is always rendered.
     revealSurface() {
       (config.revealSurface ?? revealPreviewSurface)();
     },

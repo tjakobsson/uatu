@@ -59,7 +59,9 @@ import { clockTime, externalLink } from "../github/present";
 import { pullRequestLocalBranch, type PullRequestList, type PullRequestListItem, type PullRequestSummary } from "../shared/github-contract";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
 import { hubUrl } from "../shared/app-url";
-import { createVisualViewportSizer, type VisualViewportSizer } from "../shared/visual-viewport";
+import { createScreenViewportSizer, layoutViewportSize, type ScreenViewportSizer } from "../shared/visual-viewport";
+import { BUILD, formatBuildTime, shownBuildIdentifier } from "../shared/version";
+import { serverBuildIdentifier } from "./freshness";
 import type { RepositoryPullRequests } from "./checkout-model";
 import { checkOutPullRequest } from "./pull-request-checkout";
 import type { PullRequestBlock, PullRequestForBranch } from "./switcher-checkouts";
@@ -509,7 +511,7 @@ function announce(text: string): void {
 // region too short for the status card, search, footer and rows together (a
 // phone in landscape with the keyboard up) marks the sheet `data-short`:
 // the status card and footer fold away so the list keeps the room.
-let visualSizer: VisualViewportSizer | null = null;
+let visualSizer: ScreenViewportSizer | null = null;
 const SHORT_SHEET_HEIGHT = 280;
 
 function fitSheetToVisualViewport(panel: HTMLElement, fit: boolean): void {
@@ -517,8 +519,11 @@ function fitSheetToVisualViewport(panel: HTMLElement, fit: boolean): void {
     visualSizer?.detach();
     return;
   }
-  visualSizer ??= createVisualViewportSizer({
+  // The screen with any page zoom taken out: a zoomed page keeps the sheet
+  // it has unzoomed.
+  visualSizer ??= createScreenViewportSizer({
     viewport: window.visualViewport ?? null,
+    layout: () => layoutViewportSize(),
     onMetrics(metrics) {
       if (metrics === null) {
         panel.style.removeProperty("--switcher-visual-top");
@@ -526,10 +531,12 @@ function fitSheetToVisualViewport(panel: HTMLElement, fit: boolean): void {
         panel.removeAttribute("data-short");
         return;
       }
-      panel.toggleAttribute("data-short", metrics.height < SHORT_SHEET_HEIGHT);
-      const below = Math.max(0, window.innerHeight - metrics.offsetTop - metrics.height);
-      panel.style.setProperty("--switcher-visual-top", `${Math.round(metrics.offsetTop)}px`);
-      panel.style.setProperty("--switcher-visual-bottom", `${Math.round(below)}px`);
+      panel.style.setProperty("--switcher-visual-top", `${Math.round(metrics.top)}px`);
+      panel.style.setProperty("--switcher-visual-bottom", `${Math.round(metrics.occludedBottom)}px`);
+      // The sheet starts under the top inset, so on a display with a tall
+      // one it has less than the visible region: its own top says how much.
+      const top = panel.getClientRects().length > 0 ? panel.getBoundingClientRect().top : metrics.top;
+      panel.toggleAttribute("data-short", metrics.top + metrics.height - Math.max(top, metrics.top) < SHORT_SHEET_HEIGHT);
     },
   });
   visualSizer.attach();
@@ -1065,7 +1072,9 @@ function renderFooter(panel: HTMLElement): void {
   if (!footer) return;
   const links = hub?.footerLinks() ?? [];
   footer.hidden = links.length === 0;
-  const html = links.map(link => `<a class="switcher-footer-link" href="${escapeHtmlAttribute(link.href)}">${escapeHtml(link.label)}</a>`).join("");
+  const built = formatBuildTime(BUILD.buildTime);
+  const build = `<span class="switcher-build" title="Build identifier">${escapeHtml(shownBuildIdentifier(BUILD, serverBuildIdentifier()))}${built ? ` · built ${escapeHtml(built)}` : ""}</span>`;
+  const html = links.map(link => `<a class="switcher-footer-link" href="${escapeHtmlAttribute(link.href)}">${escapeHtml(link.label)}</a>`).join("") + build;
   if (footer.dataset.html === html) return;
   footer.dataset.html = html;
   footer.innerHTML = html;

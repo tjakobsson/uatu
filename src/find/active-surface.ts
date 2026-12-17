@@ -34,7 +34,9 @@ const ROOT_SELECTORS: ReadonlyArray<readonly [SurfaceRoot, string]> = [
   // markup is ever nested differently.
   ["terminal", "#terminal-panel"],
   ["chat", "#chat-surface, .chat-shell-window"],
-  ["preview", ".preview-shell"],
+  // The outline is Preview's, though it hangs beside the shell in the
+  // document: a tap on a heading or in its filter is work in the document.
+  ["preview", ".preview-shell, .uatu-outline"],
   // `.sidebar-rail` is the collapsed sidebar's expand button, which sits
   // outside `.sidebar` but is still sidebar chrome.
   ["sidebar", ".sidebar, .sidebar-rail"],

@@ -26,6 +26,7 @@ import {
   type ViewMode,
 } from "../shared/types";
 import { presentationLocalStorage } from "./presentation-storage";
+import { readSplitChoice, readSplitRatios } from "./split-layout";
 import type { DiscoveryState, RepositoryFreshness } from "../shared/document-updates";
 
 // Best-effort access to window.localStorage. Wrapped because cross-origin
@@ -42,6 +43,11 @@ export function safeLocalStorage(): Storage | null {
 export const SIDEBAR_PANES_KEY = "uatu:sidebar-panes";
 export const GIT_LOG_LIMIT_KEY = "uatu:git-log-limit";
 export const ACTIVE_TAB_KEY = "uatu:active-tab";
+// Touch mode's split view: whether Preview shows beside the active surface,
+// and where the divider sits, each kept separately for the side-by-side and
+// the stacked arrangement (shell/split-layout.ts holds the rules).
+export const TOUCH_SPLIT_CHOICE_KEY = "uatu:touch-split";
+export const TOUCH_SPLIT_RATIOS_KEY = "uatu:touch-split-ratios";
 
 // Discriminated union describing what the preview pane is showing. Drives
 // the renderer dispatch in `connectEvents` / `loadInitialState`.
@@ -160,6 +166,14 @@ export function readActiveTabPreference(
   return "preview";
 }
 
+function readStoredSplit<T>(key: string, read: (raw: string | null) => T): T {
+  try {
+    return read(safeLocalStorage()?.getItem(key) ?? null);
+  } catch {
+    return read(null);
+  }
+}
+
 // Files-pane filter chip: `all` shows the full tree, `changed` reduces the
 // tree to the changed-files list plus ancestor directories.
 export type FilesPaneFilter = "all" | "recent" | "changed";
@@ -226,6 +240,10 @@ export const appState = {
   // `touch`; desktop mode ignores it (and CSS keys every surface rule on
   // the mode attribute). Owned by shell/tab-bar.ts.
   activeTab: readActiveTabPreference() as TouchTab,
+  // Touch mode's split view (shell/split.ts): the user's choice and divider
+  // ratio for each arrangement, per device.
+  touchSplitChoice: readStoredSplit(TOUCH_SPLIT_CHOICE_KEY, readSplitChoice),
+  touchSplitRatios: readStoredSplit(TOUCH_SPLIT_RATIOS_KEY, readSplitRatios),
   filesPaneFilter: DEFAULT_FILES_PANE_FILTER as FilesPaneFilter,
   showIgnored: true,
   gitLogLimit: readGitLogLimitPreference(),

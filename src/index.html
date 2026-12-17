@@ -6,6 +6,14 @@
     <title>uatu</title>
     <base id="preview-base" href="/" />
     <meta name="theme-color" content="#0a1c38" />
+    <!-- An installed app covers the whole screen in every orientation and
+         pads by the insets iOS then reports (styles.css, --usable-*). In the
+         default style iOS keeps a status bar band above the page in portrait
+         and can leave it there after a rotation. Read by iOS when the app is
+         added to the Home Screen; the Hub's pages declare the same. -->
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="stylesheet" href="./styles.css" />
     <!-- Pre-paint stamp: restates resolveUiMode (shell/ui-mode.ts) and
          readActiveTabPreference (shell/state.ts) because only a classic
@@ -60,6 +68,33 @@
     </script>
   </head>
   <body>
+    <!-- Pre-paint stamp, second part: where the tab bar goes, restated from
+         tabBarPlacement (shell/screen-edges.ts). A side inset of 72 points or
+         more holds it as a rail. It runs here and not in the head because it
+         needs the stylesheet, which the build links after the head's script:
+         the stylesheet's probe class resolves the insets, and before the
+         page's scripts run nothing has divided them by a resting scale, so
+         they read in points. shell/boot-stamp.test.ts covers it too. -->
+    <script>
+      (() => {
+        const el = document.documentElement;
+        let placement = "bottom";
+        try {
+          const probe = document.createElement("div");
+          probe.className = "desktop-safe-area-probe";
+          el.appendChild(probe);
+          const insets = window.getComputedStyle(probe);
+          const right = parseFloat(insets.paddingRight) || 0;
+          const left = parseFloat(insets.paddingLeft) || 0;
+          el.removeChild(probe);
+          if (right >= 72 && (left < 72 || right >= left)) placement = "rail-right";
+          else if (left >= 72) placement = "rail-left";
+        } catch {
+          /* no layout yet: the bottom bar, until shell/screen-edges-stamp.ts measures */
+        }
+        el.setAttribute("data-tab-bar", placement);
+      })();
+    </script>
     <!-- The page's one top-level heading. Visually hidden: the sidebar's
          wordmark shows the name, but touch mode hides the sidebar outside
          the Files tab, and a heading must not come and go with it. -->
@@ -1410,6 +1445,17 @@
         <span class="touch-tab-badge" aria-hidden="true"></span>
       </button>
       </div>
+      <!-- The split control (touch-split-view): not a tab. On a viewport
+           with room for two panes it shows or hides Preview beside the
+           active surface. Hidden where the split does not apply. -->
+      <button id="split-toggle" class="touch-split-toggle" type="button" aria-pressed="false" aria-label="Show Preview beside this tab" hidden>
+        <svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round">
+          <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.25" />
+          <path class="touch-split-glyph-side" d="M8 2.75v10.5" />
+          <path class="touch-split-glyph-stacked" d="M1.75 8h12.5" />
+        </svg>
+        <span class="touch-split-label">Split</span>
+      </button>
       <!-- The switcher button (workspace-switcher): not a tab. It names the
            checkout this page works in, carries an eye pill while a pull
            request is viewed and the other workspaces' attention badge, and
@@ -1435,6 +1481,10 @@
         <span class="hub-activity-badge" aria-hidden="true" hidden></span>
       </button>
     </nav>
+
+    <!-- The line between the two panes of a split (shell/split.ts): dragged
+         with a finger, moved with the arrow keys. -->
+    <div id="split-divider" class="split-divider" role="separator" aria-label="Resize the two panes" aria-orientation="vertical" tabindex="0" hidden></div>
 
     <!-- The workspace switcher's dialog (shell/switcher.ts): a full-height
          sheet on touch, a panel under the chip on desktop. Its Checkouts

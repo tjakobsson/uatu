@@ -31,7 +31,11 @@ import { initSearchPane, openSearchPane } from "./sidebar/search-pane";
 import { initUiMode } from "./shell/ui-mode";
 import { initNarrowLayoutOffer } from "./shell/narrow-layout-offer";
 import { initDesktopViewport } from "./shell/desktop-viewport";
+import { keepTextControlsZoomFree } from "./shared/zoom-free-text";
 import { initTabBar } from "./shell/tab-bar";
+import { initScreenEdges } from "./shell/screen-edges-stamp";
+import { initSplit } from "./shell/split";
+import { initScrollClamp } from "./shell/scroll-clamp";
 import { initChatPanel } from "./chat/surface";
 import { initChat } from "./chat/ui";
 
@@ -103,7 +107,11 @@ if (
 // data-ui-mode / data-active-tab attributes these two stamp on <html>.
 initUiMode();
 initDesktopViewport();
+keepTextControlsZoomFree(document, window);
+initScreenEdges();
 initTabBar();
+initSplit();
+initScrollClamp();
 initNarrowLayoutOffer();
 initMediaDock();
 // A cached page can return with its JS heap intact. End the audition before

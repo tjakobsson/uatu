@@ -3,6 +3,12 @@
   border: 1px solid var(--border-soft); border-radius: 0.3rem;
   color: var(--text-strong); background: var(--surface-raised); font: inherit;
 }
+/* No text control zooms the page on a device with a touch screen (see the
+   end of styles.css): the larger of the zoom-free size and the size it
+   inherited. */
+@media (any-pointer: coarse) {
+  .files-options-content select { font-size: max(var(--zoom-free-text, 16px), 1em); }
+}
 .recent-file { display: flex; align-items: stretch; }
 .recent-file-open { flex: 1; min-width: 0; width: auto; }
 .recent-file-play {

@@ -27,6 +27,8 @@ const FIELD_OWNERS: Record<string, string> = {
   splitRatio: "src/preview/layout.ts",
   diffStyle: "src/preview/diff.ts",
   activeTab: "src/shell/tab-bar.ts",
+  touchSplitChoice: "src/shell/split.ts",
+  touchSplitRatios: "src/shell/split.ts",
   panes: "src/sidebar/panes.ts",
   filesPaneFilter: "src/sidebar/files-filter.ts",
   showIgnored: "src/shell/ignored-visibility.ts",

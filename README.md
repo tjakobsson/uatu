@@ -354,12 +354,16 @@ offers **Retry read**, which preserves the draft and issues only read requests.
 Conversation selection cancels obsolete reads. History can load while optional
 model, mode, and command catalogs are still pending.
 
-History reuse stays in memory, with an estimated 32 MiB and eight-conversation
-limit per provider. Claude verifies native file identity, timestamps, size, and
-normalization inputs before reusing parsed history. OpenCode's current API has
-no revision covering both history stores, so it shares concurrent reads and
-reconciles later reads against both stores. Changed older-page cursors require
-a fresh snapshot. No cache files are written to the workspace.
+Claude Code history is read incrementally: uatu keeps an in-memory index of
+each transcript it read (at most 128 MiB of transcript and 256 transcripts per
+workspace, least recently read dropped first) and later reads parse only what
+was appended. A replaced, shortened or rewritten transcript, a staged revert, or
+changed model attribution rebuilds the index. OpenCode history reuse stays in
+memory, with an estimated 32 MiB and eight-conversation limit; OpenCode's
+current API has no revision covering both history stores, so it shares
+concurrent reads and reconciles later reads against both stores. Older-page
+cursors survive new messages; only a change to the earlier history requires a
+fresh snapshot. No cache files are written to the workspace.
 
 Chat starts OpenCode lazily, waits for it to answer at all, then waits a
 shorter slice for it to report healthy. A cold OpenCode start on a slow
