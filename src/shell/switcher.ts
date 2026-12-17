@@ -190,7 +190,10 @@ type Step =
   | { kind: "choice"; pr: ChosenPullRequest; repository: string | null }
   | { kind: "confirm"; pr: ChosenPullRequest; repository: string | null }
   | { kind: "done"; pr: ChosenPullRequest; repository: string | null };
-type ChosenPullRequest = Pick<PullRequestListItem, "number" | "title" | "headRefName" | "headOwner" | "isCrossRepository">;
+// `remote`: the local remote its list reported, captured when it is chosen,
+// so a checkout (and its Retry) fetches from that remote even once the list
+// it came from is gone (another repository's source stopped or changed).
+type ChosenPullRequest = Pick<PullRequestListItem, "number" | "title" | "headRefName" | "headOwner" | "isCrossRepository"> & { remote?: string };
 // A pull request being checked out as a worktree, until the Hub's list has
 // it. A failure stays here, with its reason, until retried. Keyed by
 // creationKey: numbers repeat across repositories.
@@ -1179,7 +1182,16 @@ function startCreation(pr: ChosenPullRequest, key: string | null): void {
   const id = creationKey(key, pr.number);
   if (!source || state.creations.get(id)?.status === "creating") return;
   const branch = pullRequestLocalBranch(pr);
-  const remote = listFor(key)?.remote ?? "origin";
+  // Another repository's remote is the one its list reported when the pull
+  // request was chosen; never guessed. The session's own falls back to its
+  // list's, then `origin` (the contract's default).
+  const remote = pr.remote ?? (key === null ? currentList()?.remote ?? "origin" : null);
+  if (remote === null) {
+    state.creations.set(id, { pr, repository: key, branch, status: "failed", message: `Which remote of ${repositoryNameFor(key)} has #${pr.number} is unknown; nothing was created. Expand its pull requests and choose it again.` });
+    announce(`Couldn't create ${branch}.`);
+    refreshSwitcher();
+    return;
+  }
   state.creations.set(id, { pr, repository: key, branch, status: "creating" });
   const document_ = root;
   announce(`Checking out #${pr.number} as ${branch}. You stay here; a notice says when it's ready.`);
@@ -1877,8 +1889,10 @@ function chooseRepository(repositoryId: string): void {
 // --- Choosing a pull request ------------------------------------------------
 
 function chosenPullRequest(number: number, key: string | null): ChosenPullRequest | null {
-  const item = listFor(key)?.pullRequests.find(candidate => candidate.number === number);
-  if (item || key !== null) return item ?? null;
+  const list = listFor(key);
+  const item = list?.pullRequests.find(candidate => candidate.number === number);
+  if (item) return { ...item, remote: list!.remote ?? "origin" };
+  if (key !== null) return null;
   for (const lookup of state.lookups.values()) {
     if (lookup.status === "found" && lookup.pr.number === number) return lookup.pr;
   }
@@ -2075,7 +2089,7 @@ function renderStep(element: HTMLElement, step: Step): void {
   const simulated = !worktreeSourceFor(key);
   const mock = simulated && Boolean(list?.mock ?? true);
   if (step.kind === "confirm") {
-    const remote = list?.remote ?? "origin";
+    const remote = pr.remote ?? list?.remote ?? "origin";
     const source = pr.isCrossRepository ? `<code>pull/${pr.number}/head</code> from the base repository (${escapeHtml(remote)})` : `<code>${escapeHtml(remote)}/${escapeHtml(pr.headRefName)}</code>`;
     element.innerHTML = `${head(`Check out #${pr.number}`)}
       <div class="switcher-step-body">

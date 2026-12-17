@@ -600,6 +600,52 @@ test.describe("another repository's pull requests", () => {
     expect(new URL(page.url()).searchParams.get("pr")).toBe("208");
   });
 
+  test("checking out another repository's pull request uses the remote its list reported, even once its checkout stopped, and on Retry", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    // beacon's list says its GitHub repository is the remote `upstream` (a
+    // fork clone); the worktree fetch answers no such branch, so nothing is
+    // created and the failure names the remote asked.
+    await page.route(/\/s\/beacon\/api\/github\/pull-requests$/, async route => {
+      const answer = await route.fetch();
+      await route.fulfill({ response: answer, json: { ...await answer.json(), remote: "upstream" } });
+    });
+    const fetches: string[] = [];
+    await page.route(/\/api\/hub\/worktrees\/(fetch|create)$/, async route => {
+      fetches.push(new URL(route.request().url()).pathname);
+      await route.fulfill({ json: { ok: true, refs: { local: [], remote: [], fetchedAt: null } } });
+    });
+    try {
+      await openWorkspaceSwitcher(page);
+      await expander(page, "beacon").click();
+      await prRow(page, 208, "beacon").click();
+      const view = step(page).getByRole("button", { name: "View #208 in beacon" });
+      await expect(view).toContainText("Goes to beacon");
+      // With the choice open, beacon stops (its worktree runs a while, then
+      // stops too): no checkout of beacon runs, so no list of its is held.
+      expect((await page.request.post(`${hub.origin}/api/hub/sessions/feat-search/start`)).ok()).toBe(true);
+      expect((await page.request.post(`${hub.origin}/api/hub/sessions/beacon/stop`)).ok()).toBe(true);
+      await expect(view).toContainText("Goes to feat/search");
+      expect((await page.request.post(`${hub.origin}/api/hub/sessions/feat-search/stop`)).ok()).toBe(true);
+      await expect(view).toContainText("Goes to beacon");
+      await step(page).getByRole("button", { name: "Check out #208 as a worktree in beacon…" }).click();
+      await expect(step(page).locator(".switcher-more")).toContainText("upstream/refactor/lazy-sprites");
+      await step(page).locator("[data-choice=create]").click();
+      const failed = page.locator("#switcher-creating .is-failed");
+      await expect(failed).toBeVisible();
+      await failed.locator("[data-creating-open]").click();
+      await expect(step(page).locator('[data-choice="retry"]')).toContainText("upstream has no branch refactor/lazy-sprites");
+      await step(page).locator("[data-switcher-step-back]").click();
+      // Retry asks the same remote again.
+      await failed.locator("[data-creating-retry]").click();
+      await expect.poll(() => fetches.length).toBe(2);
+      await failed.locator("[data-creating-open]").click();
+      await expect(step(page).locator('[data-choice="retry"]')).toContainText("upstream has no branch refactor/lazy-sprites");
+    } finally {
+      expect((await page.request.post(`${hub.origin}/api/hub/sessions/beacon/start`)).ok()).toBe(true);
+    }
+  });
+
   test("a repository with no running checkout says so and offers Start; once it runs, its pull requests are listed", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);
