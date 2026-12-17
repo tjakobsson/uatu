@@ -162,6 +162,12 @@ export class AntigravityProvider implements ChatProvider {
   private readonly sessions = new Map<string, ProviderSession>();
   // Sessions created here that agy has not listed yet.
   private readonly created = new Set<string>();
+  // The records of the newest listing applied, in agy's order.
+  private listed: ProviderSession[] = [];
+  // Listings are numbered as they start; only one newer than the last one
+  // applied may change the inventory.
+  private listingsStarted = 0;
+  private listingApplied = 0;
   private readonly released = new WeakSet<AcpProcess>();
   private readonly processes = new Set<AcpProcess>();
   private catalog: AcpCatalog | undefined;
@@ -226,8 +232,14 @@ export class AntigravityProvider implements ChatProvider {
    * page count, and a listing that cannot finish fails (unavailable) rather
    * than standing for the whole inventory. While the login is missing, the
    * sessions already known stand in.
+   *
+   * Listings overlap (each has its own process), so one that started before
+   * a listing already applied is stale: it neither adds nor prunes, and its
+   * caller gets the inventory as it now stands, which is at least as new as
+   * what the stale listing saw.
    */
   private async inventory(): Promise<ProviderSession[]> {
+    const generation = ++this.listingsStarted;
     const listed = await this.withListingProcess(async process => {
       const sessions: ProviderSession[] = [];
       const seen = new Set<string>();
@@ -245,6 +257,9 @@ export class AntigravityProvider implements ChatProvider {
       return sessions;
     });
     if (listed === "login-missing") return [...this.sessions.values()];
+    if (generation < this.listingApplied) return this.currentInventory();
+    this.listingApplied = generation;
+    this.listed = listed;
     for (const session of listed) {
       const known = this.sessions.get(session.id);
       this.sessions.set(session.id, known ? { ...session, createdAt: Math.min(known.createdAt, session.createdAt) } : session);
@@ -260,7 +275,12 @@ export class AntigravityProvider implements ChatProvider {
       this.sessions.delete(id);
       this.publish({ conversationId: id, updates: [], outcome: "handled", eventType: "session/list", sessionLifecycle: { kind: "deleted", id, directory: gone.directory, title: gone.title } });
     }
-    return [...[...this.created].flatMap(id => this.sessions.get(id) ?? []), ...listed];
+    return this.currentInventory();
+  }
+
+  /** Sessions created here and not listed yet, then the newest listing's. */
+  private currentInventory(): ProviderSession[] {
+    return [...[...this.created].flatMap(id => this.sessions.get(id) ?? []), ...this.listed];
   }
 
   async getSession(id: string): Promise<ProviderSession | null> {

@@ -34,6 +34,8 @@
 //                        id through `session/set_model`
 //   no-legacy-models     present: session answers carry no legacy model list
 //   hang-list            present: `session/list` never answers
+//   hold-next-list       present: the next `session/list` takes the flag, reads
+//                        its answer, then holds it while `list-held` exists
 //   hang-new, hang-load  present: `session/new` or `session/load` never answers
 //   orphan-child         present: each process starts a `sleep 30` worker in its
 //                        group, its pid in `orphans`
@@ -92,6 +94,10 @@ appendFileSync(path.join(stateDir, "pids"), `${process.pid}\n`);
 const flag = (name: string) => existsSync(path.join(stateDir, name));
 // A worker in agy's process group that outlives it if nobody reaps the group.
 if (flag("orphan-child")) appendFileSync(path.join(stateDir, "orphans"), `${Bun.spawn(["sleep", "30"], { stdio: ["ignore", "ignore", "ignore"] }).pid}\n`);
+// Renames flag `name` to `to` if present; true for the one process that does.
+const takeFlag = (name: string, to: string) => {
+  try { renameSync(path.join(stateDir, name), path.join(stateDir, to)); return true; } catch { return false; }
+};
 const log = (entry: unknown) => appendFileSync(path.join(stateDir, "log.jsonl"), `${JSON.stringify(entry)}\n`);
 const readSessions = (): StoredSession[] => existsSync(sessionsFile) ? JSON.parse(readFileSync(sessionsFile, "utf8")) as StoredSession[] : [];
 const writeSessions = (sessions: StoredSession[]) => {
@@ -175,6 +181,7 @@ app.onRequest(methods.agent.session.list, async ({ params }) => {
   if (flag("hang-list")) await new Promise(() => undefined);
   requireLogin();
   const sessions = readSessions().filter(session => !params.cwd || session.cwd === params.cwd).map(session => ({ sessionId: session.sessionId, cwd: session.cwd, ...(session.title ? { title: session.title } : {}), updatedAt: session.updatedAt }));
+  if (takeFlag("hold-next-list", "list-held")) while (flag("list-held")) await Bun.sleep(5);
   if (!flag("paged-list")) return { sessions };
   // One session per page, the cursor naming the next one.
   const start = Number(params.cursor ?? 0);

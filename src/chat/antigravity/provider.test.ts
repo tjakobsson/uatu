@@ -298,6 +298,48 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
         sessionLifecycle: { kind: "deleted", id: known.id, directory: fake.workspace, title: known.title } }]);
     });
 
+    // Listings run in processes of their own and can overlap; one that agy
+    // answered before a newer listing was applied must not undo it.
+    const heldListing = async (fake: Awaited<ReturnType<typeof setup>>["fake"], provider: AntigravityProvider) => {
+      await fake.setFlag("hold-next-list", true);
+      const listing = provider.listSessions();
+      for (let i = 0; i < 1_600 && !(await fake.hasFlag("list-held")); i++) await Bun.sleep(5);
+      expect(await fake.hasFlag("list-held")).toBe(true);
+      return { listing, release: async () => { await fake.setFlag("list-held", false); return listing; } };
+    };
+
+    test("an older listing that answers after a newer one does not delete a session created here between them", async () => {
+      const { fake, provider, events } = await setup();
+      const deletions = () => events.filter(event => event.sessionLifecycle?.kind === "deleted");
+      // The older listing reads agy's sessions before the conversation exists.
+      const older = await heldListing(fake, provider);
+      const created = await provider.createSession("a");
+      // The newer listing sees it, so it is no longer "created here, not listed yet".
+      expect((await provider.listSessions()).map(session => session.id)).toEqual([created.id]);
+      const stale = await older.release();
+      expect(deletions()).toEqual([]);
+      // Its caller gets the inventory as it stands, which still holds the session.
+      expect(stale.map(session => session.id)).toEqual([created.id]);
+      expect(await provider.getSession(created.id)).not.toBeNull();
+    });
+
+    test("an older listing that answers after a newer one does not delete a session the newer one found", async () => {
+      const { fake, provider, events } = await setup();
+      const deletions = () => events.filter(event => event.sessionLifecycle?.kind === "deleted");
+      const known = await provider.createSession("a");
+      await provider.listSessions();
+      const older = await heldListing(fake, provider);
+      // A session appears in agy (made elsewhere) after the older listing read.
+      const [stored] = await fake.sessions();
+      const elsewhere = { ...stored!, sessionId: crypto.randomUUID(), replay: [] };
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify([stored, elsewhere]));
+      expect((await provider.listSessions()).map(session => session.id).sort()).toEqual([known.id, elsewhere.sessionId].sort());
+      const stale = await older.release();
+      expect(deletions()).toEqual([]);
+      expect(stale.map(session => session.id).sort()).toEqual([known.id, elsewhere.sessionId].sort());
+      expect(await provider.getSession(elsewhere.sessionId)).not.toBeNull();
+    });
+
     test("a load that fails after part of its replay leaves no partial history behind", async () => {
       const { fake, provider, run } = await setup();
       const session = await provider.createSession("a");
