@@ -768,6 +768,46 @@ test.describe("another repository's pull requests", () => {
     }
   });
 
+  test("Retry on a failed checkout's choice, reopened from a re-read list that names another remote, asks the remote first chosen", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    let remote = "upstream";
+    const reads: string[] = [];
+    await page.route(/\/s\/beacon\/api\/github\/pull-requests$/, async route => {
+      const answer = await route.fetch();
+      reads.push(remote);
+      await route.fulfill({ response: answer, json: { ...await answer.json(), remote } });
+    });
+    const fetches: string[] = [];
+    await page.route(/\/api\/hub\/worktrees\/(fetch|create)$/, async route => {
+      fetches.push(new URL(route.request().url()).pathname);
+      await route.fulfill({ json: { ok: true, refs: { local: [], remote: [], fetchedAt: null } } });
+    });
+    await openWorkspaceSwitcher(page);
+    await expander(page, "beacon").click();
+    await prRow(page, 208, "beacon").click();
+    await step(page).getByRole("button", { name: "Check out #208 as a worktree in beacon…" }).click();
+    await step(page).locator("[data-choice=create]").click();
+    await expect(page.locator("#switcher-creating .is-failed")).toBeVisible();
+    // The list now names `origin`; reopened, the switcher reads it again
+    // when beacon's group is expanded.
+    remote = "origin";
+    await page.keyboard.press("Escape");
+    await expect(menu(page)).toBeHidden();
+    await openWorkspaceSwitcher(page);
+    await expander(page, "beacon").click();
+    await expect.poll(() => reads.includes("origin")).toBe(true);
+    await prRow(page, 208, "beacon").click();
+    const retry = step(page).locator('[data-choice="retry"]');
+    await expect(retry).toContainText("upstream has no branch refactor/lazy-sprites");
+    await retry.click();
+    await expect.poll(() => fetches.length).toBe(2);
+    const failed = page.locator("#switcher-creating .is-failed");
+    await expect(failed).toBeVisible();
+    await failed.locator("[data-creating-open]").click();
+    await expect(step(page).locator('[data-choice="retry"]')).toContainText("upstream has no branch refactor/lazy-sprites");
+  });
+
   test("a repository with no running checkout says so and offers Start; once it runs, its pull requests are listed", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);

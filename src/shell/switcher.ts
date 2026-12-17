@@ -2043,9 +2043,12 @@ function runChoice(choice: string): void {
       return;
     }
     // You stay here: back to the lists, where the new checkout is listed as
-    // Creating… until the notice says it is ready.
+    // Creating… until the notice says it is ready. Retry tries what failed,
+    // as the creation row's Retry does: the pull request as it was chosen,
+    // with its remote then, whatever a list read since says.
+    const failed = choice === "retry" ? creationFor(pr.number, repository) : null;
     state.step = null;
-    startCreation(pr, repository);
+    startCreation(failed?.status === "failed" ? failed.pr : pr, repository);
     renderPanel();
     const panel = $<HTMLElement>("#hub-menu");
     if (panel) focusDialogStart(panel);
