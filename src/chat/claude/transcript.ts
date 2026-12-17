@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { promises as fs, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { measureChatWork } from "../performance";
+import { countChatWork, measureChatWork } from "../performance";
 import { nextCronFire } from "./cron";
 
 /**
@@ -112,17 +112,64 @@ export type TranscriptReadResult = {
 export async function readSessionTranscript(file: string): Promise<TranscriptReadResult> {
   const finish = measureChatWork("claude-read");
   try {
-  const text = await fs.readFile(file, "utf8");
-  const entries: TranscriptEntry[] = [];
-  const skipped: Record<string, number> = {};
-  for (const line of text.split("\n")) {
-    const parsed = parseTranscriptLine(line);
-    if (parsed === null) continue;
-    if ("entry" in parsed) entries.push(parsed.entry);
-    else skipped[parsed.skipped] = (skipped[parsed.skipped] ?? 0) + 1;
-  }
-  return { entries, skipped };
+    const entries: TranscriptEntry[] = [];
+    const skipped: Record<string, number> = {};
+    await scanTranscript(file, line => {
+      if ("entry" in line) entries.push(line.entry);
+      else skipped[line.skipped] = (skipped[line.skipped] ?? 0) + 1;
+    });
+    return { entries, skipped };
   } finally { finish(); }
+}
+
+/** A parsed, non-blank transcript line (see `parseTranscriptLine`). */
+export type TranscriptLine = { entry: TranscriptEntry } | { skipped: string };
+
+const SCAN_CHUNK_BYTES = 8 * 1024 * 1024;
+const NEWLINE = 0x0a;
+
+/**
+ * One pass over a transcript file in bounded chunks, handing each non-blank
+ * line to `visit` in order; `visit` returns false to stop early. It reads up
+ * to the size the file had when the scan began and never holds the file as
+ * one string, so a transcript beyond a JavaScript string's limit still
+ * scans. A last line without its newline is visited, as a whole-file split
+ * would. For a one-off question about a file the transcript index does not
+ * hold; the index is the reader for a conversation's own transcript.
+ */
+export async function scanTranscript(
+  file: string,
+  visit: (line: TranscriptLine) => boolean | void,
+  chunkBytes = SCAN_CHUNK_BYTES,
+): Promise<{ bytesRead: number; stopped: boolean }> {
+  const handle = await fs.open(file, "r");
+  let bytesRead = 0;
+  try {
+    const size = (await handle.stat()).size;
+    let carry: Buffer | null = null;
+    const chunk = Buffer.allocUnsafe(Math.max(1, Math.min(chunkBytes, size)));
+    while (bytesRead < size) {
+      const { bytesRead: read } = await handle.read(chunk, 0, Math.min(chunk.length, size - bytesRead), bytesRead);
+      if (read === 0) break;
+      bytesRead += read;
+      const fresh = chunk.subarray(0, read);
+      const buffer: Buffer = carry ? Buffer.concat([carry, fresh]) : fresh;
+      let start = 0;
+      for (let newline = buffer.indexOf(NEWLINE); newline >= 0; newline = buffer.indexOf(NEWLINE, start)) {
+        const line = parseTranscriptLine(buffer.toString("utf8", start, newline));
+        start = newline + 1;
+        if (line && visit(line) === false) return { bytesRead, stopped: true };
+      }
+      // Copied: the chunk buffer is reused by the next read.
+      carry = start < buffer.length ? Buffer.from(buffer.subarray(start)) : null;
+    }
+    const last = carry && parseTranscriptLine(carry.toString("utf8"));
+    if (last && visit(last) === false) return { bytesRead, stopped: true };
+    return { bytesRead, stopped: false };
+  } finally {
+    countChatWork("claude-scan-bytes", bytesRead);
+    await handle.close().catch(() => undefined);
+  }
 }
 
 /**
@@ -131,7 +178,7 @@ export async function readSessionTranscript(file: string): Promise<TranscriptRea
  * line. The single admission rule for whole-file reads and the transcript
  * index alike.
  */
-export function parseTranscriptLine(line: string): { entry: TranscriptEntry } | { skipped: string } | null {
+export function parseTranscriptLine(line: string): TranscriptLine | null {
   if (!line.trim()) return null;
   let value: unknown;
   try {

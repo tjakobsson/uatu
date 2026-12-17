@@ -32,7 +32,7 @@ import { claudeToolInteraction, createClaudeEventMemory, describeSessionScopedUp
 import { ClaudeNotificationLifecycle } from "./notification-lifecycle";
 import { claudeAccountState, claudeLoginState, parseClaudeAccountInfo } from "./account";
 import { TranscriptIndexes, type TranscriptView } from "./transcript-index";
-import { listTranscriptSessions, readSessionTranscript, readTranscriptTitles, sessionTranscriptPath, subagentTranscriptPath, claudeConfigDir, transcriptCrons, reversibleTurnText, type ReversibleClaudeTurn, type TranscriptCron } from "./transcript";
+import { listTranscriptSessions, readTranscriptTitles, scanTranscript, sessionTranscriptPath, subagentTranscriptPath, claudeConfigDir, reversibleTurnText, type ReversibleClaudeTurn, type TranscriptCron } from "./transcript";
 
 /**
  * The slice of an SDK `Query` this provider drives. Narrow on purpose: tests
@@ -2070,7 +2070,7 @@ export class ClaudeProvider implements ChatProvider {
     // models, skills appear mid-session — so every session start re-reads
     // both (captureModels also refreshes the command inventory).
     void this.captureModels(query);
-    if (hasTranscript) session.revivedReady = this.primeRevivedCrons(session, nativeId);
+    if (hasTranscript) session.revivedReady = this.primeRevivedCrons(session);
     return session;
   }
 
@@ -2639,13 +2639,20 @@ export class ClaudeProvider implements ChatProvider {
         // hidden and unused) so the boundary and Redo remain real.
         for (const [id, staged] of this.staged) {
           if (!staged.commit) continue;
-          let accepted = false;
+          // Accepted once the fork holds a reversible turn past the
+          // boundary; the scan stops as soon as it finds one.
+          let turns = 0;
           try {
-            const { entries } = await readSessionTranscript(sessionTranscriptPath(this.workspacePath, staged.commit.fork, this.configDir));
-            accepted = reversibleTurns(entries.filter(entry => !entry.isSidechain)).length > staged.boundaryIndex;
-          } catch {
-            // No fork transcript: nothing was accepted.
+            await scanTranscript(sessionTranscriptPath(this.workspacePath, staged.commit.fork, this.configDir), line => {
+              if ("entry" in line && !line.entry.isSidechain && reversibleTurnText(line.entry) !== null) turns++;
+              return turns <= staged.boundaryIndex;
+            });
+          } catch (error) {
+            // No fork transcript: nothing was accepted. Any other failure is
+            // treated the same, but said, since it decides the routing.
+            warnUnreadTranscript("recovering an interrupted revert commit", error);
           }
+          const accepted = turns > staged.boundaryIndex;
           if (accepted) {
             // The continuation happened; the lost finalization is replayed.
             this.staged.delete(id);
@@ -3265,17 +3272,23 @@ export class ClaudeProvider implements ChatProvider {
     if (updates.length > 0) this.emit(session.id, { updates, outcome: "handled", eventType: "wakeups.reconciled" });
   }
 
-  /** Reads which crons the CLI rebuilt for a resumed session (D11). */
-  private async primeRevivedCrons(session: LiveSession, nativeId: string): Promise<void> {
+  /**
+   * Reads which crons the CLI rebuilt for a resumed session (D11), from the
+   * conversation's transcript index: usually already caught up, since the
+   * conversation was just opened.
+   */
+  private async primeRevivedCrons(session: LiveSession): Promise<void> {
     try {
-      const { entries } = await readSessionTranscript(sessionTranscriptPath(this.workspacePath, nativeId, this.configDir));
-      const { alive, created } = transcriptCrons(entries, this.now());
+      const { alive, created } = (await this.readTranscript(session.id)).crons(this.now());
       for (const id of created) boundedAdd(session.cronIds, id);
       // A Stop that already ran settled nothing it did not know about.
       if (session.revivedSettled) return;
       for (const cron of alive) session.revived.set(cron.id, cron);
-    } catch {
-      // No transcript to read: nothing was rebuilt.
+    } catch (error) {
+      // No transcript to read: nothing was rebuilt. An unreadable one loses
+      // the rebuilt crons too, so it is said (not when shutdown disposed
+      // the indexes under the read).
+      if (!this.disposed) warnUnreadTranscript("restoring a resumed session's scheduled wakeups", error);
     }
   }
 
@@ -4933,14 +4946,16 @@ function parseSubagentId(id: string): { parentSessionId: string; agentId: string
   return match ? { parentSessionId: match[1]!, agentId: match[2]! } : null;
 }
 
-/** Visible user turns, in order, with their transcript positions. */
-function reversibleTurns(entries: Array<{ kind: string; uuid: string; message: Record<string, unknown> }>): ReversibleClaudeTurn[] {
-  const turns: ReversibleClaudeTurn[] = [];
-  entries.forEach((entry, index) => {
-    const text = reversibleTurnText(entry);
-    if (text !== null) turns.push({ uuid: entry.uuid, text, entryIndex: index });
-  });
-  return turns;
+/**
+ * Says that a transcript a decision depends on could not be read, unless it
+ * simply does not exist (which the caller treats as an empty transcript). The
+ * error's code and message only, never transcript content.
+ */
+function warnUnreadTranscript(purpose: string, error: unknown): void {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === "ENOENT") return;
+  const reason = code ?? (error instanceof Error ? error.message : String(error));
+  console.warn(`uatu: could not read a Claude transcript while ${purpose} (${reason}); continuing as if it were empty`);
 }
 
 function reversibleState(turns: ReversibleClaudeTurn[], boundaryIndex: number | undefined): ReversibleHistoryState {
