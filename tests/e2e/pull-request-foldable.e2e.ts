@@ -78,7 +78,7 @@ test.describe("folded", () => {
     await captureScreenshot(page, testInfo, "pr-duo-folded-files-viewing-strip");
   });
 
-  test("Finish review and Discard review open within the usable area", async ({ page, request }, testInfo) => {
+  test("Finish review, Discard review and Jump to file open within the usable area", async ({ page, request }, testInfo) => {
     await boot(page, request, display);
     await reviewButton(page).click();
     const dialog = reviewDialog(page);
@@ -93,6 +93,14 @@ test.describe("folded", () => {
     await expectInside(confirm, area, "Discard review");
     await confirm.locator("[data-dialog-cancel]").click();
     await expect(confirm).toBeHidden();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+
+    await page.locator("#pr-view-jump").click();
+    const jump = page.locator(".pr-jump-dialog");
+    await expect(jump).toBeVisible();
+    await expectInside(jump, area, "Jump to file");
+    expect(await underInsets(page, display, ["top", "right", "bottom", "left"], { overlay: true }), "Jump to file").toEqual([]);
   });
 });
 
