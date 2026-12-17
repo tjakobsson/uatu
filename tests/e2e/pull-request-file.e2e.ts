@@ -347,10 +347,12 @@ test.describe("desktop", () => {
     for (let line = 1; line <= 10; line += 1) await addPendingComment(page, 639, "docs/terminal-links.adoc", line);
     await openFile(page, "pr=639&path=docs/terminal.md");
     const rows = () => page.locator("#pr-scope-tree").evaluate(tree => [...tree.shadowRoot!.querySelectorAll<HTMLElement>('[data-type="item"][data-item-path]')].flatMap(row => {
-      const content = row.querySelector<HTMLElement>('[data-item-section="content"]');
+      // The marks sit inside the content section, after the name (its
+      // first child), so the name is what has to end before them.
+      const label = row.querySelector<HTMLElement>('[data-item-section="content"] > :first-child');
       const marks = row.querySelector<HTMLElement>('[data-item-section="decoration"]');
-      if (!content || !marks || !marks.textContent!.trim()) return [];
-      const name = content.getBoundingClientRect();
+      if (!label || label === marks || !marks || !marks.textContent!.trim()) return [];
+      const name = label.getBoundingClientRect();
       const box = marks.getBoundingClientRect();
       return [{ path: row.dataset.itemPath!, marks: marks.textContent!.trim(), whole: [...marks.querySelectorAll<HTMLElement>("*")].every(element => {
         // Cut at either edge (the library ends the marks at the row's end,
