@@ -1,0 +1,189 @@
+#!/usr/bin/env bun
+/**
+ * Opt-in benchmark for multi-gigabyte Claude Code transcripts (openspec
+ * change scale-claude-transcripts-to-gigabytes). Never part of `bun test`.
+ *
+ *   bun run bench:claude-transcript -- --gb 1
+ *   bun run bench:claude-transcript -- --gb 4 --dir /var/tmp --keep
+ *   bun run bench:claude-transcript -- --file /var/tmp/uatu-claude-bench-x/transcript.jsonl
+ *   bun run bench:claude-transcript -- --gb 1 --seed ~/.claude/projects/<dir>/<id>.jsonl
+ *
+ * It generates a transcript of about N GiB by concatenating copies of a seed
+ * transcript, rewriting the UUIDs and toolu_/msg_/req_ ids in each copy so
+ * they stay unique. The default seed is synthetic (prose, code, tool calls
+ * with 20 KB results, images); `--seed` uses a real transcript instead, which
+ * stays on this machine. The file goes to a new directory under `--dir`
+ * (default: the OS temp directory; on Linux that is often RAM-backed tmpfs, so
+ * pass a disk path for large sizes) and is removed afterwards unless `--keep`.
+ *
+ * Each measurement runs in a fresh child process so its peak RSS is its own:
+ *
+ * - cold read: a transcript index's first read and newest page, as the
+ *   provider performs it on first open;
+ * - older page: the page before it, from the same reading;
+ * - resume crons: the crons a resumed session reads from the warm index
+ *   (a P1 path; it should read 0 bytes);
+ * - recovery scan: the interrupted-commit recovery scan over the whole file
+ *   when no turn is past the boundary, its worst case (the other P1 path).
+ *
+ * Reported per step: wall time, transcript bytes read, longest event-loop
+ * stall (a 10 ms interval timer's largest gap), and for the process: peak
+ * RSS, and heap and RSS after a full GC with the reading still retained.
+ */
+import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { parseArgs } from "node:util";
+import { scanTranscript, reversibleTurnText } from "../src/chat/claude/transcript";
+import { TranscriptIndex, type TranscriptSource } from "../src/chat/claude/transcript-index";
+import { claudeHistoryWorkload } from "../tests/fixtures/chat-performance";
+
+const GIB = 1024 ** 3;
+const MIB = 1024 ** 2;
+
+const { values: options } = parseArgs({
+  args: Bun.argv.slice(2),
+  options: {
+    gb: { type: "string", default: "1" },
+    dir: { type: "string" },
+    seed: { type: "string" },
+    file: { type: "string" },
+    keep: { type: "boolean", default: false },
+    json: { type: "boolean", default: false },
+    measure: { type: "string" },
+  },
+});
+
+if (options.measure) {
+  console.log(JSON.stringify(await measure(options.measure)));
+  process.exit(0);
+}
+
+let directory: string | undefined;
+let file = options.file;
+try {
+  if (!file) {
+    const parent = options.dir ?? os.tmpdir();
+    await mkdir(parent, { recursive: true });
+    directory = await mkdtemp(path.join(parent, "uatu-claude-bench-"));
+    file = path.join(directory, "transcript.jsonl");
+    const started = performance.now();
+    await generate(file, Number(options.gb) * GIB, options.seed);
+    if (!options.json) console.error(`generated ${((await stat(file)).size / GIB).toFixed(2)} GiB in ${((performance.now() - started) / 1000).toFixed(1)} s: ${file}`);
+  }
+  const child = Bun.spawnSync([process.execPath, import.meta.path, "--measure", file], { stdout: "pipe", stderr: "inherit" });
+  if (child.exitCode !== 0) throw new Error(`measurement failed with exit code ${child.exitCode}`);
+  const report = { revision: Bun.spawnSync(["git", "rev-parse", "--short", "HEAD"]).stdout.toString().trim(), bun: Bun.version,
+    host: { platform: os.platform(), cpu: os.cpus()[0]?.model, cores: os.cpus().length, memoryGiB: +(os.totalmem() / GIB).toFixed(1) },
+    ...JSON.parse(child.stdout.toString()) as Measurement };
+  if (options.json) console.log(JSON.stringify(report, null, 2));
+  else print(report);
+} finally {
+  if (directory && !options.keep) await rm(directory, { recursive: true, force: true });
+  else if (directory) console.error(`kept ${directory}`);
+}
+
+type Step = { ms: number; bytesRead: number; longestStallMs: number; [detail: string]: number | boolean };
+type Measurement = {
+  fileBytes: number;
+  steps: Record<"coldRead" | "olderPage" | "resumeCrons" | "recoveryScan", Step>;
+  peakRssMiB: number;
+  afterGc: { heapMiB: number; rssMiB: number };
+};
+
+/** Runs in the child: every step against one transcript index. */
+async function measure(transcript: string): Promise<Measurement> {
+  const fileBytes = (await stat(transcript)).size;
+  const index = new TranscriptIndex();
+  const source: TranscriptSource = { file: transcript, sidechains: false, parentSessionId: "bench", attribution: "bench" };
+  const bytes = () => index.work.bytesRead;
+  let cursor: string | undefined;
+  const coldRead = await step(bytes, async () => {
+    const page = (await index.read(source)).page(undefined, 50);
+    cursor = page.nextCursor;
+    return { items: page.items.length, entriesNormalized: index.work.entriesNormalized };
+  });
+  const olderPage = await step(bytes, async () => ({ items: (await index.read(source)).page(cursor, 50).items.length, rebuilds: index.work.rebuilds }));
+  const resumeCrons = await step(bytes, async () => ({ crons: (await index.read(source)).crons(Date.now()).alive.length }));
+  let scanned = 0;
+  const recoveryScan = await step(() => scanned, async () => {
+    let turns = 0;
+    const result = await scanTranscript(transcript, line => {
+      if ("entry" in line && !line.entry.isSidechain && reversibleTurnText(line.entry) !== null) turns++;
+    });
+    scanned = result.bytesRead;
+    return { turns };
+  });
+  Bun.gc(true);
+  const memory = process.memoryUsage();
+  const retained = (await index.read(source)).length;
+  return {
+    fileBytes,
+    steps: { coldRead: { ...coldRead, retainedItems: retained }, olderPage, resumeCrons, recoveryScan },
+    peakRssMiB: Math.round(process.resourceUsage().maxRSS / 1024),
+    afterGc: { heapMiB: Math.round(memory.heapUsed / MIB), rssMiB: Math.round(memory.rss / MIB) },
+  };
+}
+
+async function step(bytes: () => number, run: () => Promise<Record<string, number | boolean>>): Promise<Step> {
+  let longestStallMs = 0;
+  let last = performance.now();
+  const timer = setInterval(() => {
+    const now = performance.now();
+    longestStallMs = Math.max(longestStallMs, now - last - 10);
+    last = now;
+  }, 10);
+  const before = bytes();
+  const started = performance.now();
+  try {
+    const details = await run();
+    const ms = performance.now() - started;
+    // The interval's own last gap, if the step ended inside a stall.
+    longestStallMs = Math.max(longestStallMs, performance.now() - last - 10);
+    return { ms: Math.round(ms), bytesRead: bytes() - before, longestStallMs: Math.max(0, Math.round(longestStallMs)), ...details };
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+/** Writes copies of the seed until the file reaches `target` bytes. */
+async function generate(output: string, target: number, seedFile: string | undefined): Promise<void> {
+  let seed = seedFile ? await Bun.file(seedFile).text() : syntheticSeed();
+  if (!seed.endsWith("\n")) seed += "\n";
+  const seedBytes = Buffer.byteLength(seed);
+  const writer = Bun.file(output).writer({ highWaterMark: 8 * MIB });
+  try {
+    for (let copy = 0, written = 0; written < target; copy++, written += seedBytes) {
+      writer.write(rewriteIds(seed, copy));
+      await writer.flush();
+    }
+  } finally {
+    await writer.end();
+  }
+}
+
+/** The shared synthetic workload, with real-looking UUIDs and API ids so one
+ * id rewrite serves synthetic and real seeds alike. */
+function syntheticSeed(): string {
+  const uuid = (n: string) => `00000000-0000-4000-8000-${n.padStart(12, "0")}`;
+  return claudeHistoryWorkload(2_000)
+    .replace(/"entry-(\d+)"/g, (_, n: string) => `"${uuid(n)}"`)
+    .replace(/"message-(\d+)"/g, (_, n: string) => `"msg_${n}"`)
+    .replace(/"tool-(\d+)"/g, (_, n: string) => `"toolu_${n}"`);
+}
+
+function rewriteIds(text: string, copy: number): string {
+  const tag = copy.toString(16).padStart(8, "0");
+  return text
+    .replace(/[0-9a-f]{8}(-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/g, (_, rest: string) => tag + rest)
+    .replace(/\b(toolu|msg|req)_/g, (_, prefix: string) => `${prefix}_c${tag}`);
+}
+
+function print(report: Measurement & Record<string, unknown>): void {
+  console.log(`transcript ${(report.fileBytes / GIB).toFixed(2)} GiB · peak RSS ${report.peakRssMiB} MiB · after GC heap ${report.afterGc.heapMiB} MiB, RSS ${report.afterGc.rssMiB} MiB`);
+  for (const [name, result] of Object.entries(report.steps)) {
+    const { ms, bytesRead, longestStallMs, ...details } = result;
+    const extra = Object.entries(details).map(([key, value]) => `${key}=${value}`).join(" ");
+    console.log(`  ${name.padEnd(13)} ${String(ms).padStart(7)} ms  read ${(bytesRead / MIB).toFixed(1).padStart(8)} MiB  longest stall ${String(longestStallMs).padStart(6)} ms  ${extra}`);
+  }
+}
