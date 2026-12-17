@@ -1023,10 +1023,12 @@ function focusDialogStart(panel: HTMLElement): void {
 
 // A checkout row's pull request, for line 1: from its repository's list, the
 // session's own for the current repository, another's once it was read.
+// Another's is the list its group shows: read through its source now, and
+// none after a credential refusal.
 function pullRequestForBranch(branch: string, repositoryKey?: string): { number: number; title: string } | null {
   const items = (repositoryKey === undefined || repositoryKey === hub?.currentRepositoryKey()
     ? currentList()
-    : state.otherLists.get(repositoryKey)?.list)?.pullRequests ?? [];
+    : (otherRepository(repositoryKey), otherListEntry(repositoryKey)?.list))?.pullRequests ?? [];
   const match = items.find(item => pullRequestLocalBranch(item) === branch);
   return match ? { number: match.number, title: match.title } : null;
 }
@@ -1316,9 +1318,15 @@ async function loadOtherList(repository: RepositoryPullRequests): Promise<void> 
   if (entry.loading === source.id) entry.loading = null;
   if (state.otherLists.get(repository.key) !== entry) return;
   if (list) entry.list = list;
+  // A credential refusal drops the earlier list (that checkout can no longer
+  // read GitHub): its rows, checkout labels and search matches go with it.
+  // A passing outage keeps it.
+  else if (error && refusedRead(error)) entry.list = null;
   entry.error = error;
   if (root === document_) renderIfOpen();
 }
+
+const refusedRead = (error: NonNullable<OtherList["error"]>) => error.status === 401 || error.state === "no-credential";
 
 // The list, when it is the current repository's.
 function currentList(): PullRequestList | null {
@@ -1626,7 +1634,10 @@ function currentListModel(): ListModel {
 // Whether a URL's repository (`owner/name`) is one whose list another group
 // has read.
 function otherListNames(name: string): boolean {
-  return [...state.otherLists.values()].some(entry => entry.list && `${entry.list.repository.owner}/${entry.list.repository.name}`.toLowerCase() === name.toLowerCase());
+  return [...state.otherLists.keys()].some(key => {
+    const list = otherListEntry(key)?.list;
+    return list && `${list.repository.owner}/${list.repository.name}`.toLowerCase() === name.toLowerCase();
+  });
 }
 
 // Another repository's list, read through its running checkout when its
@@ -1648,7 +1659,7 @@ function otherListModel(repository: RepositoryPullRequests, expanded: boolean): 
   // back after a read through it) is no list for this one.
   if (expanded && (!entry || !state.readThisOpening.has(readKey(repository.key, repository.source.id)))) void loadOtherList(repository);
   const failure = entry?.error ?? null;
-  const refused = failure !== null && (failure.status === 401 || failure.state === "no-credential");
+  const refused = failure !== null && refusedRead(failure);
   const failureNote = (): ListNote => {
     if (!failure) return { html: "" };
     if (refused) return { html: `<strong>GitHub isn't connected</strong> for ${escapeHtml(repository.source!.name)}.`, connect: true };

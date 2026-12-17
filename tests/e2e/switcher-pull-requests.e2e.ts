@@ -495,10 +495,21 @@ test.describe("another repository's pull requests", () => {
       const response = await fetch("/s/beacon/api/github/dev/scenario", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(name === "reset" ? { reset: true } : { scenario: name }) });
       return response.ok;
     }, name);
+    // beacon's #208 is on feat/search, its stopped worktree: that checkout's
+    // row is named by it once beacon's list is read.
+    await page.route(/\/s\/beacon\/api\/github\/pull-requests$/, async route => {
+      const answer = await route.fetch();
+      if (!answer.ok()) { await route.fulfill({ response: answer }); return; }
+      const list = await answer.json() as { pullRequests: { number: number; headRefName: string }[] };
+      for (const item of list.pullRequests) if (item.number === 208) item.headRefName = "feat/search";
+      await route.fulfill({ response: answer, json: list });
+    });
+    const worktreeRow = page.locator('#switcher-checkouts [data-workspace-id="feat-search"]');
     try {
       await openWorkspaceSwitcher(page);
       await expander(page, "beacon").click();
       await expect(prRows(page, "beacon")).toHaveCount(3);
+      await expect(worktreeRow.locator(".switcher-row-line1")).toContainText("#208");
       await page.keyboard.press("Escape");
       expect(await scenario("no-credential")).toBe(true);
       // Opened again, expanded: read again, refused.
@@ -510,6 +521,10 @@ test.describe("another repository's pull requests", () => {
       await expect(block(page, "beacon").locator('[data-pr-action="connect"]')).toBeVisible();
       await expect(prRows(page, "beacon")).toHaveCount(0);
       await expect(expander(page, "beacon")).toHaveAccessibleName("Pull requests in beacon");
+      // Nor does a checkout row keep its name, or a search find it by it.
+      await expect(worktreeRow.locator(".switcher-row-line1")).not.toContainText("#208");
+      await search(page).fill("sprites");
+      await expect(worktreeRow).toHaveCount(0);
     } finally {
       await scenario("reset");
     }
