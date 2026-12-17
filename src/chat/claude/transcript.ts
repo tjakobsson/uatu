@@ -396,11 +396,13 @@ const TITLE_MARKERS: Array<[Buffer, "generatedTitle" | "customTitle", string]> =
   [Buffer.from('"type":"custom-title"'), "customTitle", "customTitle"],
 ];
 const TITLE_SCAN_CHUNK = 1 << 16;
-type TitleScan = {
-  dev: number;
-  ino: number;
-  size: number;
-  mtimeMs: number;
+/** What a cache remembers of a file's version: its identity and its size and mtime. */
+type FileStamp = { dev: number; ino: number; size: number; mtimeMs: number };
+const stampOf = (info: FileStamp): FileStamp => ({ dev: info.dev, ino: info.ino, size: info.size, mtimeMs: info.mtimeMs });
+const sameFile = (stamp: FileStamp, info: FileStamp): boolean => stamp.dev === info.dev && stamp.ino === info.ino;
+const unchanged = (stamp: FileStamp, info: FileStamp): boolean =>
+  sameFile(stamp, info) && stamp.size === info.size && stamp.mtimeMs === info.mtimeMs;
+type TitleScan = FileStamp & {
   /** End of the last complete line scanned; `complete` holds its titles. */
   offset: number;
   complete: TranscriptTitles;
@@ -441,9 +443,8 @@ export async function readTranscriptTitles(file: string): Promise<TranscriptTitl
     return {};
   }
   const cached = titleCache.get(file);
-  const sameFile = cached !== undefined && cached.dev === info.dev && cached.ino === info.ino;
-  if (sameFile && cached.size === info.size && cached.mtimeMs === info.mtimeMs) return cached.titles;
-  const resume = sameFile && info.size > cached.size ? cached : undefined;
+  if (cached && unchanged(cached, info)) return cached.titles;
+  const resume = cached && sameFile(cached, info) && info.size > cached.size ? cached : undefined;
   const complete: TranscriptTitles = { ...resume?.complete };
   let offset = resume?.offset ?? 0;
   let titles: TranscriptTitles;
@@ -457,19 +458,26 @@ export async function readTranscriptTitles(file: string): Promise<TranscriptTitl
     countChatWork("claude-scan-opens", 1);
     try {
       const chunk = Buffer.allocUnsafe(TITLE_SCAN_CHUNK);
-      let carry: Buffer = Buffer.alloc(0);
+      // The unfinished line as parts, joined once when its newline arrives.
+      let carryParts: Buffer[] = [];
       let position = offset;
       while (position < info.size) {
         const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, info.size - position), position);
         if (bytesRead === 0) break;
         countChatWork("claude-scan-bytes", bytesRead);
         position += bytesRead;
-        const buffer = carry.length ? Buffer.concat([carry, chunk.subarray(0, bytesRead)]) : chunk.subarray(0, bytesRead);
-        const lineEnd = buffer.lastIndexOf(0x0a) + 1;
-        scanTitleLines(buffer.subarray(0, lineEnd), complete);
-        offset += lineEnd;
-        carry = Buffer.from(buffer.subarray(lineEnd));
+        const read = chunk.subarray(0, bytesRead);
+        const newline = read.lastIndexOf(0x0a);
+        if (newline < 0) {
+          carryParts.push(Buffer.from(read));
+          continue;
+        }
+        const lines = carryParts.length ? Buffer.concat([...carryParts, read.subarray(0, newline + 1)]) : read.subarray(0, newline + 1);
+        scanTitleLines(lines, complete);
+        offset += lines.length;
+        carryParts = [Buffer.from(read.subarray(newline + 1))];
       }
+      const carry = Buffer.concat(carryParts);
       // A last line without its newline counts as far as it parses; the next
       // scan reads it again from its start.
       titles = { ...complete };
@@ -481,7 +489,7 @@ export async function readTranscriptTitles(file: string): Promise<TranscriptTitl
     return {};
   }
   if (titleCache.size >= TITLE_CACHE_LIMIT) titleCache.clear();
-  titleCache.set(file, { dev: info.dev, ino: info.ino, size: info.size, mtimeMs: info.mtimeMs, offset, complete, titles });
+  titleCache.set(file, { ...stampOf(info), offset, complete, titles });
   return titles;
 }
 
@@ -572,11 +580,7 @@ async function summarizeTranscript(file: string, id: string, canonicalWorkspace:
 }
 
 type SummaryFacts = { recordedCwd: string | undefined; firstPrompt: string | null; createdAt: number; updatedAt: number };
-type SummaryScan = {
-  dev: number;
-  ino: number;
-  size: number;
-  mtimeMs: number;
+type SummaryScan = FileStamp & {
   /** Null for a file with no mainline entry. */
   facts: SummaryFacts | null;
   /** The end of the head-window chunk in which the identity facts (a
@@ -595,8 +599,8 @@ const SUMMARY_CACHE_LIMIT = 4_096;
 async function readSummaryFacts(file: string): Promise<SummaryFacts | null> {
   const info = await fs.stat(file);
   const cached = summaryCache.get(file);
-  if (cached && cached.dev === info.dev && cached.ino === info.ino) {
-    if (cached.size === info.size && cached.mtimeMs === info.mtimeMs) return cached.facts;
+  if (cached && sameFile(cached, info)) {
+    if (unchanged(cached, info)) return cached.facts;
     if (cached.facts && cached.identityEnd !== undefined && info.size > cached.size && info.size > cached.identityEnd) {
       cached.facts = { ...cached.facts, updatedAt: Math.round(info.mtimeMs) };
       cached.size = info.size;
@@ -632,10 +636,12 @@ async function readSummaryFacts(file: string): Promise<SummaryFacts | null> {
       && residualBytes < SUMMARY_RECORD_LIMIT_BYTES
     ) {
       const length = Math.min(SUMMARY_HEAD_BYTES, info.size - offset);
-      const chunk = Buffer.alloc(length);
-      await handle.read(chunk, 0, length, offset);
-      countChatWork("claude-scan-bytes", length);
-      offset += length;
+      const buffer = Buffer.alloc(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, offset);
+      if (bytesRead === 0) break;
+      const chunk = buffer.subarray(0, bytesRead);
+      countChatWork("claude-scan-bytes", bytesRead);
+      offset += bytesRead;
       const atEnd = offset >= info.size;
       // A record spanning many chunks accumulates without recopying: the
       // concat happens once, when a delimiter finally arrives.
@@ -670,6 +676,9 @@ async function readSummaryFacts(file: string): Promise<SummaryFacts | null> {
       // a file grown past it is the next multiple.
       if (identityComplete()) identityEnd = Math.ceil(offset / SUMMARY_HEAD_BYTES) * SUMMARY_HEAD_BYTES;
     }
+    // Stopped by the parsed limit short of the end: the head facts are final
+    // however the file grows, so growth past this point is served from cache.
+    if (identityEnd === undefined && offset < info.size && parsedBytes >= SUMMARY_PARSED_LIMIT_BYTES) identityEnd = offset;
   } finally {
     await handle.close();
   }
@@ -684,7 +693,7 @@ async function readSummaryFacts(file: string): Promise<SummaryFacts | null> {
     updatedAt: wholeFileRead ? mainline[mainline.length - 1]!.timestamp : Math.round(info.mtimeMs),
   };
   if (summaryCache.size >= SUMMARY_CACHE_LIMIT) summaryCache.clear();
-  summaryCache.set(file, { dev: info.dev, ino: info.ino, size: info.size, mtimeMs: info.mtimeMs, facts, identityEnd });
+  summaryCache.set(file, { ...stampOf(info), facts, identityEnd });
   return facts;
 }
 

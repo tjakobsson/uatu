@@ -3,7 +3,7 @@ import { appendFileSync, mkdtempSync, mkdirSync, renameSync, writeFileSync, real
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { CRON_EXPIRY_MS, transcriptCrons, claudeProjectDir, foldCommandMarkup, listTranscriptSessions, parseTaskNotification, promptText, readSessionTranscript, readTranscriptTitles, sessionTranscriptPath } from "./transcript";
+import { CRON_EXPIRY_MS, transcriptCrons, claudeProjectDir, foldCommandMarkup, listTranscriptSessions, parseTaskNotification, promptText, readSessionTranscript, readTranscriptSession, readTranscriptTitles, sessionTranscriptPath } from "./transcript";
 import { normalizeTranscriptEntries } from "./normalization";
 import spikeWakeups from "../../../tests/fixtures/claude-sdk/spike-wakeups.json";
 import spikeRevival from "../../../tests/fixtures/claude-sdk/spike-cron-revival.json";
@@ -432,6 +432,34 @@ describe("enumerating a workspace's sessions", () => {
     expect(skippedFiles).toBe(0);
     expect(sessions.map(session => session.id)).toEqual(["pictured"]);
     expect(sessions[0]!.firstPrompt).toBe("what is in this picture?");
+  });
+
+  test("an image-only first prompt past the parsed limit is not rescanned on every append", async () => {
+    const { workspace, configDir, projectDir } = fixture();
+    const file = path.join(projectDir, "imageonly.jsonl");
+    const image = JSON.stringify({
+      type: "user", uuid: "u1", parentUuid: null, isSidechain: false,
+      timestamp: "2026-08-22T10:00:00.000Z", cwd: workspace,
+      message: { role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "A" } }] },
+    });
+    // Just over the 32 MiB parsed limit, with no typed prompt anywhere.
+    const filler = assistantLine("a", "x".repeat(1024 * 1024), "2026-08-22T10:00:01.000Z", { cwd: workspace });
+    writeFileSync(file, `${image}\n${filler.repeat(34)}`);
+    const previous = globalThis.__uatuChatPerformance;
+    const work = globalThis.__uatuChatPerformance = { counts: {}, durations: {} } as NonNullable<typeof globalThis.__uatuChatPerformance>;
+    try {
+      expect((await readTranscriptSession(workspace, "imageonly", configDir))?.firstPrompt).toBeNull();
+      const headBytes = () => work.counts["claude-scan-bytes"] ?? 0;
+      expect(headBytes()).toBeGreaterThan(32 * 1024 * 1024);
+      const before = headBytes();
+      appendFileSync(file, userLine("u2", "later", "2026-08-22T11:00:00.000Z", { cwd: workspace }));
+      utimesSync(file, new Date(), new Date(Date.now() + 5_000));
+      const grown = await readTranscriptSession(workspace, "imageonly", configDir);
+      expect(grown?.firstPrompt).toBeNull();
+      expect(grown?.updatedAt).toBe(Math.round(statSync(file).mtimeMs));
+      // Titles scan appended bytes only; the head scan reads nothing.
+      expect(headBytes() - before).toBeLessThan(1024);
+    } finally { globalThis.__uatuChatPerformance = previous; }
   });
 
   test("a corrupt file degrades to a skip, never a failed enumeration", async () => {
