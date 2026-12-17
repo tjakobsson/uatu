@@ -539,6 +539,62 @@ test.describe("another repository's pull requests", () => {
     }
   });
 
+  test("Retry on another repository's list while it is being read refreshes that checkout once the read settles, then reads it again", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const scenario = (name: string) => page.evaluate(async name => {
+      const response = await fetch("/s/beacon/api/github/dev/scenario", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(name === "reset" ? { reset: true } : { scenario: name }) });
+      return response.ok;
+    }, name);
+    try {
+      expect(await scenario("rate-limited")).toBe(true);
+      // The first opening reads beacon's stale list.
+      await openWorkspaceSwitcher(page);
+      await expander(page, "beacon").click();
+      const note = block(page, "beacon").locator(".switcher-pr-notes");
+      await expect(note).toHaveText(/^Rate-limited · as of/);
+      await page.keyboard.press("Escape");
+      await expect(menu(page)).toBeHidden();
+      // The next opening reads it again: that read is held, answering the
+      // stale list it fetched, until Retry has been pressed during it.
+      const sent: string[] = [];
+      let release!: () => void;
+      const released = new Promise<void>(resolve => { release = resolve; });
+      let held = false;
+      await page.route(/\/s\/beacon\/api\/github\/(pull-requests|refresh)$/, async route => {
+        const kind = new URL(route.request().url()).pathname.endsWith("/refresh") ? "refresh" : "read";
+        sent.push(kind);
+        if (kind === "read" && !held) {
+          held = true;
+          const answer = await route.fetch();
+          const stale = await answer.json();
+          await released;
+          await route.fulfill({ response: answer, json: stale });
+          return;
+        }
+        await route.continue();
+      });
+      await openWorkspaceSwitcher(page);
+      await expander(page, "beacon").click();
+      await expect.poll(() => sent).toEqual(["read"]);
+      const retry = block(page, "beacon").locator('[data-pr-action="retry"]');
+      await expect(retry).toBeVisible();
+      await retry.click();
+      // GitHub answers again; the held read settles with its stale answer,
+      // which is dropped for a refresh and a fresh read.
+      expect(await scenario("ready")).toBe(true);
+      const refreshed = page.waitForRequest(request => request.method() === "POST" && new URL(request.url()).pathname === "/s/beacon/api/github/refresh", { timeout: 10_000 });
+      release();
+      await refreshed;
+      await expect(note).toHaveCount(0);
+      await expect(prRows(page, "beacon")).toHaveCount(3);
+      expect(sent).toEqual(["read", "refresh", "read"]);
+    } finally {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await scenario("reset");
+    }
+  });
+
   test("another repository's checkout that loses its GitHub credential lists none of the pull requests it read before", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);

@@ -267,6 +267,7 @@ Two areas kept producing review findings after each patch, so the owner chose a 
 ## 24. Pull requests under another repository: the remote and Retry
 
 - [x] 24.1 One rule for the remote of another repository's pull request: the one its list named when the pull request was chosen (absent means `origin`, as the contract defines), captured then and reused on Retry. The mocked backend's list names the checkout's base remote as the real service does, and `startCreation`'s unreachable "remote unknown" refusal is gone; the spec scenario, design D19 and ARCHITECTURE.md say so. Verify with `fake.test.ts` ("the list names the checkout's base remote") and `switcher-pull-requests.e2e.ts` ("uses the remote its list reported").
+- [x] 24.2 Retry on another repository's list while a read of it is under way is no longer lost: that read's answer is dropped, and once it settles the checkout's manual refresh is posted and the list read again (`OtherList.refreshAfter` in `src/shell/switcher.ts`). Verify with `switcher-pull-requests.e2e.ts` ("Retry on another repository's list while it is being read").
 
 ## Workflow follow-up
 

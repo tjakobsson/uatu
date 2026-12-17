@@ -210,6 +210,9 @@ type OtherList = {
   error: { message: string; status: number; state: string | null } | null;
   // The checkout a read under way asks, if any.
   loading: string | null;
+  // Retry was pressed while that read was under way: its answer is stale,
+  // so it is dropped, and a refresh and a fresh read follow it.
+  refreshAfter?: boolean;
 };
 // The notice that a created worktree is ready (the design's "Go to").
 type ReadyNotice = { branch: string; workspaceId: string; differs: boolean };
@@ -1300,14 +1303,18 @@ async function loadList(manual: boolean): Promise<void> {
 // otherwise the new source is read.
 // `refresh`: Retry, which first asks that checkout's service to refresh, so
 // its list is read from GitHub again rather than from its cache or past a
-// rate-limit gate.
+// rate-limit gate. Retry during a read runs once that read settles.
 async function loadOtherList(repository: RepositoryPullRequests, options: { refresh?: boolean } = {}): Promise<void> {
   const source = repository.source;
   if (!source) return;
   const known = state.otherLists.get(repository.key);
-  if (known?.loading === source.id) return;
+  if (known?.loading === source.id) {
+    if (options.refresh) known.refreshAfter = true;
+    return;
+  }
   const entry: OtherList = known?.source === source.id ? known : { source: source.id, list: null, error: null, loading: null };
   entry.loading = source.id;
+  entry.refreshAfter = false;
   state.otherLists.set(repository.key, entry);
   state.readThisOpening.add(readKey(repository.key, source.id));
   const document_ = root;
@@ -1326,6 +1333,13 @@ async function loadOtherList(repository: RepositoryPullRequests, options: { refr
   }
   if (entry.loading === source.id) entry.loading = null;
   if (state.otherLists.get(repository.key) !== entry) return;
+  if (entry.refreshAfter) {
+    // Retry came during this read: its answer is dropped for a refreshed one,
+    // through the group's source as it is now.
+    const now = state.repositories.get(repository.key);
+    if (now) void loadOtherList(now, { refresh: true });
+    return;
+  }
   if (list) entry.list = list;
   // A credential refusal drops the earlier list (that checkout can no longer
   // read GitHub): its rows, checkout labels and search matches go with it.
