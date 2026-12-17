@@ -1415,7 +1415,7 @@ export class ClaudeProvider implements ChatProvider {
     return this.configurations.get(sessionId) ?? {};
   }
 
-  async listMessages(sessionId: string, options: { cursor?: string; limit: number; timeline?: boolean }): Promise<ProviderHistoryPage> {
+  async listMessages(sessionId: string, options: { cursor?: string; limit: number; timeline?: boolean; background?: boolean }): Promise<ProviderHistoryPage> {
     await this.restoreDurableState();
     // A catalog can enrich later reads. Native history remains readable while
     // the optional probe is pending; unresolved model readouts stay unknown.
@@ -1426,7 +1426,7 @@ export class ClaudeProvider implements ChatProvider {
     }
     let reading: TranscriptView;
     try {
-      reading = await this.readTranscript(sessionId);
+      reading = await this.readTranscript(sessionId, options.background);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       // A live run whose transcript is not on disk yet is empty, not
@@ -1461,9 +1461,10 @@ export class ClaudeProvider implements ChatProvider {
   /**
    * The transcript index's current reading of a conversation's transcript:
    * a subagent run's own file, or the session's mainline up to any staged
-   * revert boundary. Throws ENOENT when the file does not exist.
+   * revert boundary. Throws ENOENT when the file does not exist. A background
+   * read leaves the conversation in front exempt from eviction.
    */
-  private readTranscript(sessionId: string): Promise<TranscriptView> {
+  private readTranscript(sessionId: string, background = false): Promise<TranscriptView> {
     const child = parseSubagentId(sessionId);
     if (child) {
       return this.transcripts.read(sessionId, {
@@ -1483,7 +1484,7 @@ export class ClaudeProvider implements ChatProvider {
         this.liveModels?.map(model => [model.selection.modelId, model.resolvesTo?.modelId ?? null, model.default === true]) ?? null]),
       resolveModel: id => this.attributeModel(id, sessionId),
       boundary: this.staged.get(sessionId)?.boundaryIndex,
-    });
+    }, undefined, { background });
   }
 
   async *events(signal: AbortSignal): AsyncIterable<NormalizedProviderEvent> {

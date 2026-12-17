@@ -272,7 +272,8 @@ export const TRANSCRIPT_RETENTION_COUNT = 256;
  * conversation most recently read for itself (no related parent) is kept as
  * well, so reading some other conversation's subagent transcript never costs
  * the conversation in front a rebuild from byte 0; reading another
- * conversation for itself moves that exemption to it.
+ * conversation for itself moves that exemption to it, unless the read is a
+ * background one (title repair, worker reconstruction), which never does.
  */
 export class TranscriptIndexes {
   readonly work: TranscriptWork = { reads: 0, rebuilds: 0, bytesRead: 0, entriesNormalized: 0 };
@@ -284,12 +285,12 @@ export class TranscriptIndexes {
 
   get size(): number { return this.indexes.size; }
 
-  async read(key: string, source: TranscriptSource, related?: string): Promise<TranscriptView> {
+  async read(key: string, source: TranscriptSource, related?: string, options: { background?: boolean } = {}): Promise<TranscriptView> {
     if (this.disposed) throw new Error("Transcript indexes are disposed");
     const index = this.indexes.get(key) ?? new TranscriptIndex(this.work);
     this.indexes.delete(key);
     this.indexes.set(key, index);
-    if (related === undefined) this.latestPrimary = key;
+    if (related === undefined && !options.background) this.latestPrimary = key;
     const companion = related === undefined ? undefined : this.indexes.get(related);
     if (companion) {
       this.indexes.delete(related!);

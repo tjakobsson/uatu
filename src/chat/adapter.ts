@@ -1042,10 +1042,10 @@ export class ChatAdapter {
       if (metadata.parentId) continue;
       if (this.provider.renameSession && isDefaultConversationTitle(session.title)) {
         try {
-          let page = await this.provider.listMessages(session.id, { limit: 100, timeline: true });
+          let page = await this.provider.listMessages(session.id, { limit: 100, timeline: true, background: true });
           let items = [...(page.timeline ?? page.items)];
           while (!page.timeline && page.nextCursor) {
-            page = await this.provider.listMessages(session.id, { cursor: page.nextCursor, limit: 100 });
+            page = await this.provider.listMessages(session.id, { cursor: page.nextCursor, limit: 100, background: true });
             if (page.timeline) items = [...page.timeline];
             else items.push(...page.items);
           }
@@ -5404,7 +5404,7 @@ export class ChatAdapter {
       if (!current() || session?.parentId !== edge.upper) return;
     }
     for (const id of new Set(path.flatMap(edge => [edge.upper, edge.lower]))) {
-      const page = await this.provider.listMessages(id, { limit: RECONSTRUCTION_READ_LIMIT, signal, timeline: true });
+      const page = await this.provider.listMessages(id, { limit: RECONSTRUCTION_READ_LIMIT, signal, timeline: true, background: true });
       if (!current() || !page.timeline || !page.workerSource || page.isWorkerSourceCurrent && !page.isWorkerSourceCurrent()) return;
       sources.observe(page.workerSource);
       pages.set(id, readChildTranscript(page.timeline, new Set([id])));

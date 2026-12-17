@@ -6235,11 +6235,20 @@ describe("OpenCode conversation inventory and history", () => {
       provider.sessions[0] = renamed;
       return renamed;
     };
+    const reads: Array<{ background?: boolean }> = [];
+    const read = provider.listMessages.bind(provider);
+    provider.listMessages = async (id, options) => {
+      reads.push(options as { background?: boolean });
+      return read(id, options);
+    };
     const adapter = new ChatAdapter({ provider, workspacePath: process.cwd() });
     const inventory = adapter.subscribeInventory();
     await expectInventorySignal(inventory);
 
     expect((await adapter.listConversations())[0]?.title).toBe("Investigate authenticated model discovery");
+    // Listing is not reading the conversation in front.
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every(options => options.background === true)).toBe(true);
     await expectInventorySignal(inventory);
     inventory.cancel();
   });

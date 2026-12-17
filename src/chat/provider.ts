@@ -447,8 +447,9 @@ export interface ChatProvider {
    * position, see history-position.ts), newest page without one. A cursor
    * survives appends; HistoryChangedError means the history before it was
    * rewritten. `timeline: true` also asks for the complete visible timeline.
+   * `background: true` marks a read not made for the conversation in front.
    */
-  listMessages(sessionId: string, options: { cursor?: string; limit: number; signal?: AbortSignal; timeline?: boolean }): Promise<ProviderHistoryPage>;
+  listMessages(sessionId: string, options: { cursor?: string; limit: number; signal?: AbortSignal; timeline?: boolean; background?: boolean }): Promise<ProviderHistoryPage>;
   // Revalidates the exact native marker (including non-user/unknown targets)
   // before covered recovery commits a page's revertVisibility evidence. A
   // changed expected marker also invalidates any provider transcript reuse:

@@ -257,6 +257,26 @@ test("a conversation larger than the budget stays retained while transcripts rea
   expect(indexes.work.rebuilds).toBe(rebuilds + 3);
 });
 
+test("a background read of another conversation leaves the one in front retained", async () => {
+  const front = transcriptFile(row("p", "p".repeat(3_000)));
+  const other = transcriptFile(row("o", "o".repeat(3_000)));
+  const indexes = new TranscriptIndexes(1_500, 10);
+  await indexes.read("front", source(front));
+  // Title repair and worker reconstruction read other conversations in the
+  // background; neither moves the exemption from the conversation in front.
+  await indexes.read("other", source(other), undefined, { background: true });
+  const rebuilds = indexes.work.rebuilds;
+  const bytes = indexes.work.bytesRead;
+  await indexes.read("front", source(front));
+  expect(indexes.work.rebuilds).toBe(rebuilds);
+  expect(indexes.work.bytesRead).toBe(bytes);
+  // The background index itself was trimmed like any other.
+  await indexes.read("other", source(other), undefined, { background: true });
+  expect(indexes.work.rebuilds).toBe(rebuilds + 1);
+  await indexes.read("front", source(front));
+  expect(indexes.work.rebuilds).toBe(rebuilds + 1);
+});
+
 test("same-size and early in-place rewrites rebuild the reading", async () => {
   const file = transcriptFile(row("one", "first") + row("two", "second") + row("three", "third"));
   const index = new TranscriptIndex();
