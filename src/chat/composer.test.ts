@@ -897,3 +897,33 @@ test("quotes: /btw with a quote staged is refused, keeping the question and the 
   expect(f.texts.get("one")).toBe("/btw Why?"); expect(f.composer.pendingQuotes()).toEqual([QUOTE_A]);
   expect(f.errors.at(-1)?.[0]).toContain("/btw uses existing conversation context only");
 });
+
+test("quotes: a slash command with a quote staged is refused, keeping the command and the quote", async () => {
+  const f = fixture(); f.steering.set("one", false);
+  f.context.commands = () => [{ name: "reload", description: "Reload", argumentHint: "", kind: "command" }];
+  f.composer.attachQuotes("one", [QUOTE_A]); f.composer.edit("/reload");
+  await f.composer.submit();
+  expect(f.prompts).toHaveLength(0);
+  expect(f.texts.get("one")).toBe("/reload"); expect(f.composer.pendingQuotes()).toEqual([QUOTE_A]);
+  expect(f.errors.at(-1)).toEqual(["/reload is a command and cannot carry quotes. Nothing was sent. Remove the quotes to run it, or send them in a message without the command.", "one"]);
+});
+
+test("quotes: a path that starts with a slash is prose and is sent with its quotes", async () => {
+  const f = fixture(); f.steering.set("one", false);
+  f.context.commands = () => [{ name: "reload", description: "Reload", argumentHint: "", kind: "command" }];
+  f.composer.attachQuotes("one", [QUOTE_A]); f.composer.edit("/docs/page.html is wrong");
+  await f.composer.submit();
+  expect(f.prompts[0]![2]).toBe(`/docs/page.html is wrong\n\n${QUOTE_A}`);
+});
+
+test("quotes: a slash command with a quote staged waits for the command list before deciding", async () => {
+  const f = fixture(); f.steering.set("one", false);
+  let available = false;
+  f.context.commandsAvailable = () => available;
+  f.context.commands = () => available ? [{ name: "reload", description: "Reload", argumentHint: "", kind: "command" }] : [];
+  f.context.reloadCommands = async () => { available = true; return true; };
+  f.composer.attachQuotes("one", [QUOTE_A]); f.composer.edit("/reload");
+  await f.composer.submit();
+  expect(f.prompts).toHaveLength(0); expect(f.composer.pendingQuotes()).toEqual([QUOTE_A]);
+  expect(f.errors.at(-1)?.[0]).toContain("/reload is a command and cannot carry quotes");
+});

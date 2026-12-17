@@ -12,6 +12,9 @@ describe("frame messages", () => {
     expect(parseFrameMessage(wire({ kind: "selection", requestId: null, selection: { ...selection, extra: "x" } })))
       .toEqual({ kind: "selection", requestId: null, selection });
     expect(parseFrameMessage(wire({ kind: "selection", requestId: 7, selection: null }))).toEqual({ kind: "selection", requestId: 7, selection: null });
+    // The frame's identity for the selection, echoed back by clear-selection.
+    expect(parseFrameMessage(wire({ kind: "selection", requestId: null, selection: { ...selection, id: 3 } })))
+      .toEqual({ kind: "selection", requestId: null, selection: { ...selection, id: 3 } });
     expect(parseFrameMessage(wire({ kind: "selection", requestId: null, selection: { ...selection, lines: null } }))?.kind).toBe("selection");
     expect(parseFrameMessage(wire({ kind: "selection", requestId: null, selection: { ...selection, rect: null } }))?.kind).toBe("selection");
     expect(parseFrameMessage(wire({ kind: "scroll", y: 120.5 }))).toEqual({ kind: "scroll", y: 120.5 });
@@ -89,6 +92,8 @@ describe("frame messages", () => {
       { kind: "selection", requestId: null, selection: { ...selection, lines: { start: "1", end: 2 } } },
       { kind: "selection", requestId: null, selection: { ...selection, lines: [1, 2] } },
       { kind: "selection", requestId: null, selection: element },
+      { kind: "selection", requestId: null, selection: { ...selection, id: "3" } },
+      { kind: "selection", requestId: null, selection: { ...selection, id: -1 } },
       { kind: "selection", requestId: null, selection: { ...selection, rect: { x: 0, y: 0, width: -1, height: 1 } } },
       { kind: "selection", requestId: null, selection: { ...selection, rect: { x: "0", y: 0, width: 1, height: 1 } } },
       { kind: "selection", requestId: null, selection: { ...selection, rect: { x: 0, y: Number.NaN, width: 1, height: 1 } } },
@@ -136,8 +141,8 @@ describe("host commands", () => {
     expect(parseHostCommand(wire({ kind: "picker", on: true }))).toEqual({ kind: "picker", on: true });
     expect(parseHostCommand(wire({ kind: "picker", on: false, extra: 1 }))).toEqual({ kind: "picker", on: false });
     expect(parseHostCommand(wire({ kind: "picker-clear", extra: 1 }))).toEqual({ kind: "picker-clear" });
-    expect(parseHostCommand(wire({ kind: "clear-selection", extra: 1 }))).toEqual({ kind: "clear-selection" });
-    expect(parseHostCommand(envelope({ kind: "clear-selection" }, newLoadId()))).toEqual({ kind: "clear-selection" });
+    expect(parseHostCommand(wire({ kind: "clear-selection", id: 4, extra: 1 }))).toEqual({ kind: "clear-selection", id: 4 });
+    expect(parseHostCommand(envelope({ kind: "clear-selection", id: 0 }, newLoadId()))).toEqual({ kind: "clear-selection", id: 0 });
   });
 
   test("invalid commands are refused", () => {
@@ -154,8 +159,13 @@ describe("host commands", () => {
       wire({ kind: "marks", elements: [], limited: false }),
       { kind: "restore-scroll", y: 5 },
       { kind: "picker-clear" },
-      { kind: "clear-selection" },
-      { ...wire({ kind: "clear-selection" }), v: 2 },
+      { kind: "clear-selection", id: 1 },
+      { ...wire({ kind: "clear-selection", id: 1 }), v: 2 },
+      // A clear names the selection it was quoted from.
+      wire({ kind: "clear-selection" }),
+      wire({ kind: "clear-selection", id: "1" }),
+      wire({ kind: "clear-selection", id: -1 }),
+      wire({ kind: "clear-selection", id: 1.5 }),
     ]) expect(parseHostCommand(data)).toBeNull();
     // A host command is not a frame message.
     expect(parseFrameMessage(wire({ kind: "clear-selection" }))).toBeNull();

@@ -193,6 +193,23 @@ describe("render requests", () => {
     expect(changes).toHaveLength(4);
   });
 
+  test("another user's takeover clears the conversation's published page, so a replacement reporting no page leaves none shown", async () => {
+    const { requests, events, pages } = fixture();
+    const open = requests.request("opencode:a", "open", {}, { newPage: true });
+    requests.claim("req-1", "alice");
+    requests.result("req-1", "alice", { claimId: "claim-1", page: "a.html", data: null });
+    await open;
+    expect(pages.at(-1)).toEqual(["opencode:a", "a.html"]);
+    requests.prompters.record("opencode:a", "bob");
+    const replaced = requests.request("opencode:a", "open", {}, { newPage: true });
+    requests.claim(events.at(-1)!.requestId, "bob");
+    expect(pages.at(-1)).toEqual(["opencode:a", null]);
+    expect(requests.pageOf("opencode:a")).toBeNull();
+    requests.result(events.at(-1)!.requestId, "bob", { claimId: "claim-2", page: null, error: "Not found" });
+    await replaced.catch(() => undefined);
+    expect(pages.at(-1)).toEqual(["opencode:a", null]);
+  });
+
   test("acting with no render page fails at once", async () => {
     const { requests, events } = fixture();
     expect((await rejection(requests.request("opencode:a", "click", {}))).code).toBe("no-page");

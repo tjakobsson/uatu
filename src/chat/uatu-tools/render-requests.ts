@@ -32,7 +32,8 @@
  *   conversation's own stream as `render.page`, and told to `onPageChange`
  *   listeners with the page's user, which the render stream sends as
  *   `render-page`. A new holder's page has no path until it reports one,
- *   unless the same user held it before (then that path stands).
+ *   unless the same user held it before (then that path stands); another
+ *   user's takeover publishes the clear at once.
  * - The holder may end the page itself (`release`, its claim id and user),
  *   when its tab is hidden or closed, so the page and its indicator end
  *   then rather than at the next call's claim timeout. The next call for
@@ -331,7 +332,12 @@ export class RenderRequests {
       const previous = this.pages.get(entry.event.conversationId);
       const sameUser = previous?.user === entry.event.user;
       this.pages.set(entry.event.conversationId, { claimId: granted, user: entry.event.user, path: sameUser ? previous!.path : null });
-      if (previous && !sameUser && previous.path !== null) this.pageChanged(entry.event.conversationId, previous.user);
+      if (previous && !sameUser && previous.path !== null) {
+        // The previous user's path no longer describes the page: the
+        // conversation's indicator clears until the new holder reports one.
+        try { this.options.publishPage?.(entry.event.conversationId, null); } catch { /* the indicator never fails a render call */ }
+        this.pageChanged(entry.event.conversationId, previous.user);
+      }
     }
     return { ok: true, claimId: granted };
   }

@@ -107,6 +107,11 @@ export type BridgeElement = {
 export type BridgeSelection = BridgeElement & {
   // The selection's bounding box, for placing "Add to chat" beside it.
   rect: BridgeRect | null;
+  // The frame bridge's identity for this reported selection, which a
+  // clear-selection names: the frame clears only the selection it reported
+  // under that id, and only while it is still the page's selection. Set on
+  // every frame report; the in-page preview's selections have none.
+  id?: number;
 };
 
 export type BridgeViolation = {
@@ -149,8 +154,9 @@ export type FrameMessage =
 // Host → frame.
 export type HostCommand =
   | { kind: "get-selection"; requestId: number }
-  // Clears the page's text selection (its quote was taken).
-  | { kind: "clear-selection" }
+  // Clears the page's text selection (its quote was taken), if it is still
+  // the selection the frame reported under `id`.
+  | { kind: "clear-selection"; id: number }
   | { kind: "restore-scroll"; y: number }
   // Turns the element picker on or off; off also forgets its marked set.
   | { kind: "picker"; on: boolean }
@@ -234,7 +240,10 @@ function parseSelection(value: unknown): BridgeSelection | null | undefined {
   if (!element) return undefined;
   const rect = parseRect((value as Record_).rect);
   if (rect === undefined) return undefined;
-  return { ...element, rect };
+  const { id } = value as Record_;
+  if (id === undefined) return { ...element, rect };
+  const parsed = parseRequestId(id);
+  return parsed === undefined ? undefined : { ...element, rect, id: parsed };
 }
 
 function parseRequestId(value: unknown): number | undefined {
@@ -377,7 +386,10 @@ const HOST_PARSERS: { [K in HostCommand["kind"]]: (data: Record_) => Extract<Hos
     const requestId = parseRequestId(data.requestId);
     return requestId === undefined ? null : { kind: "get-selection", requestId };
   },
-  "clear-selection": () => ({ kind: "clear-selection" }),
+  "clear-selection": data => {
+    const id = parseRequestId(data.id);
+    return id === undefined ? null : { kind: "clear-selection", id };
+  },
   "restore-scroll": data => (boundedNumber(data.y, 0, BRIDGE_LIMITS.scrollY) ? { kind: "restore-scroll", y: data.y } : null),
   picker: data => (typeof data.on === "boolean" ? { kind: "picker", on: data.on } : null),
   "picker-clear": () => ({ kind: "picker-clear" }),

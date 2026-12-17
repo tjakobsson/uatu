@@ -183,7 +183,10 @@ page has an opaque origin wherever it is opened. Uatu never adds
   - selection reporting, and `clear-selection`, which empties the page's
     selection once its quote is taken (like every command, bound to the
     load id; the host sends it only to the bound load and never queues it
-    for the next document, which has no selection to clear);
+    for the next document, which has no selection to clear). Each reported
+    selection carries an id the frame assigns; `clear-selection` names it,
+    and the frame clears only while the selection it reported under that id
+    is still the page's, so text selected after the quote was taken stays;
   - the element picker (highlight overlay, element path, line lookup through
     the nearest `[data-uatu-lines]`), with presses and clicks captured so
     page handlers do not run. Its marked set lives in the frame; every change

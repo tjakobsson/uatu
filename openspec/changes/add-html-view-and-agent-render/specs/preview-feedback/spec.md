@@ -91,7 +91,7 @@ Quote attachments SHALL be kept with the draft's text in this browser, per conve
 - **THEN** the side question is refused, as with pending images, and the question and the quote stay in the draft
 
 ### Requirement: Quotes are sent as text after the user's words
-On send, the composer SHALL send one plain-text message: the typed text, then each attached quote in the order added, separated by blank lines, so every agent receives the quotes as text. A message with quotes and no typed text SHALL be sendable.
+On send, the composer SHALL send one plain-text message: the typed text, then each attached quote in the order added, separated by blank lines, so every agent receives the quotes as text. A message with quotes and no typed text SHALL be sendable. A slash command the agent lists SHALL NOT be sent while quotes are attached, as with attached images: the composer SHALL say so and keep the command and the quotes.
 
 #### Scenario: Quotes follow the typed text
 - **WHEN** the draft reads "Please fix:" with two quotes attached and the user sends it
@@ -101,6 +101,10 @@ On send, the composer SHALL send one plain-text message: the typed text, then ea
 #### Scenario: A message of only quotes
 - **WHEN** the draft has no text and one quote attached
 - **THEN** Send is enabled and sends the quote
+
+#### Scenario: A slash command does not carry quotes
+- **WHEN** the draft reads `/reload` with a quote attached and the user sends it
+- **THEN** nothing is sent, a message says a command cannot carry quotes, and the command and the quote stay
 
 ### Requirement: The prompt size limit covers the quotes
 A message whose typed text with its quotes exceeds the chat prompt byte limit SHALL NOT be sent. The composer SHALL say so, naming the size and the limit, and keep the text and the quotes.
@@ -115,6 +119,10 @@ A user message, pending message or queued message with quotes SHALL show the typ
 #### Scenario: The timeline shows sent quotes as chips
 - **WHEN** a message with two quotes has been sent, and later the page is reloaded
 - **THEN** the message shows the typed text and two chips under it, each opening its quote
+
+#### Scenario: A combined quote's note is read with it
+- **WHEN** a sent message holds a combined quote of two elements followed by a review note whose first line reads like an element line (`Element:`)
+- **THEN** the message shows one chip for the quote, with the note as part of it
 
 ### Requirement: Several picked elements make one combined quote
 Several picked elements SHALL make one quote that names the path once and lists every element, in document order, with its element path, its line range when known and its text. A combined quote SHALL take at most 32 KiB of UTF-8, half the chat prompt limit: its elements' text is shortened to fit, and elements that still do not fit are left out with a marker saying how many.
@@ -157,6 +165,13 @@ Once a selection's quote is taken ("Add to chat", or "Add comment" in review mod
 #### Scenario: A selection whose quote was not added stays
 - **WHEN** the user chooses "Add to chat" with no conversation and dismisses the agent menu
 - **THEN** nothing is added and the selection, in this page or in a rendered HTML page, is still selected
+
+### Requirement: A newer selection is not cleared
+Inside a rendered HTML page, clearing a taken selection SHALL name the selection the page reported, and the page SHALL clear only that selection, so text selected after the quote was taken stays selected, even before the page has reported it.
+
+#### Scenario: A selection made while the quote is added stays
+- **WHEN** the user chooses "Add to chat" for a selection in a rendered HTML page and selects other text there before the quote is added
+- **THEN** the quote is added and the newer selection stays selected
 
 ### Requirement: The confirmation offers the chat only when it is not in front
 After a quote is added, the confirmation SHALL offer to open the chat (or show the Chat tab) only while the chat is not the surface in front.
@@ -221,6 +236,14 @@ Clicks, taps and boxes SHALL build up one set of at most 10 marked elements, eac
 #### Scenario: Clear empties the set
 - **WHEN** the user chooses Clear with elements marked
 - **THEN** no element is marked and picking goes on
+
+### Requirement: Outlines stay within Preview
+A marked element's outline SHALL stop at the edges of Preview's visible area, and a marked element scrolled out of it SHALL stay marked without an outline.
+
+#### Scenario: A mark scrolled under the Chat pane
+- **WHEN** a marked paragraph is scrolled past the bottom of Preview's pane in a stacked split
+- **THEN** its outline ends at Preview's edge, does not draw over the Chat pane, and is gone while none of the paragraph shows
+- **AND** the paragraph stays marked
 
 ### Requirement: A drawn box marks the blocks it covers
 While the picker is on, a mouse press that moves 8 CSS pixels or more, or a touch or pen drag after a long press, SHALL draw a box instead of marking one element; on release the box SHALL add the blocks it covers to the set, keeping only the outermost. It SHALL ignore the page root, Uatu's own overlay and invisible or zero-size elements.

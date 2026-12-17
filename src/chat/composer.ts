@@ -386,6 +386,18 @@ export class Composer {
       await this.history(history, id); return;
     }
     const quotes = this.drafts.readQuotes(id);
+    // A command takes arguments, not quotes: flattened into its arguments
+    // they would be dropped by a command that ignores them. Like images
+    // (refused at admission), quotes keep a command from being sent.
+    if (quotes.length && text.startsWith("/") && !this.conversation.commandsAvailable()) {
+      this.busy = true; this.presentation.note("Reloading commands..."); this.changed();
+      const loaded = await this.conversation.reloadCommands(); this.busy = false;
+      if (!loaded) { const message = "Chat commands could not be loaded, so Uatu cannot tell whether this is a command, which cannot carry quotes. Send again to retry; the message and quotes were kept."; this.presentation.error(message, id); this.presentation.note(this.conversation.selected() === id ? message : null); this.changed(); return; }
+      if (this.conversation.selected() !== id) { this.changed(); return; }
+      this.presentation.note(null);
+    }
+    const command = quotes.length ? parsePromptSlashCommand(text, this.conversation.commands()) : undefined;
+    if (command) { this.presentation.error(`/${command.name} is a command and cannot carry quotes. Nothing was sent. Remove the quotes to run it, or send them in a message without the command.`, id); return; }
     if (!text.trim() && !quotes.length && !this.pendingAttachments(id).length && !this.staging.has(id)) return;
     // The prompt route's limit, checked on what would be sent: the typed
     // text and the quotes after it. Nothing is cleared.

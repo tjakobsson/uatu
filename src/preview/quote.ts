@@ -253,8 +253,10 @@ function readBlock(lines: readonly string[], start: number): { header: Header; e
     return true;
   };
   if (header.elements === null) return quoted() ? { header, end: cursor } : null;
+  // The header's count bounds the entries: what follows them (a review
+  // note) is not read as an element even when it looks like one.
   let kept = 0;
-  while (lines[cursor] === "" && isElementLine(lines[cursor + 1] ?? "")) {
+  while (kept < header.elements && lines[cursor] === "" && isElementLine(lines[cursor + 1] ?? "")) {
     cursor += 2;
     if (!quoted()) return null;
     kept++;

@@ -28,7 +28,8 @@ const sameRange = (a: Range, b: Range) => a.startContainer === b.startContainer 
 
 // What clears this selection once its quote is taken, if it is still the
 // selection then: this page's, or the HTML frame's through its bridge (bound
-// to the page's load, so a reloaded page's selection is never touched).
+// to the page's load, so a reloaded page's selection is never touched, and
+// naming the reported selection, so the frame keeps one made since).
 function consumer(selection: BridgeSelection): () => void {
   const target = markingTarget();
   if (target?.kind === "dom") {
@@ -43,7 +44,7 @@ function consumer(selection: BridgeSelection): () => void {
     const { bridge } = target;
     return () => {
       const now = markingTarget();
-      if (now?.kind === "frame" && now.bridge === bridge && frameReport === selection) bridge.clearSelection();
+      if (now?.kind === "frame" && now.bridge === bridge && frameReport === selection && selection.id !== undefined) bridge.clearSelection(selection.id);
     };
   }
   return () => {};

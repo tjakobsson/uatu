@@ -149,6 +149,11 @@ While the selected conversation has a render page, its composer SHALL show which
 - **WHEN** the render page is lost or replaced by none
 - **THEN** the indicator disappears
 
+#### Scenario: Another user's tab taking over the render page clears the indicator
+- **WHEN** Alice's tab holds the conversation's render page and Bob's tab claims a new one after Bob prompts
+- **THEN** the indicator that named Alice's file disappears at once in every tab that shows the conversation
+- **AND** it names a file again only when Bob's page reports one
+
 #### Scenario: The preview says the agent is viewing the shown file
 - **WHEN** the selected conversation's render page is `site/index.html` and the preview shows `site/index.html`
 - **THEN** the preview header shows "Agent is viewing this file"

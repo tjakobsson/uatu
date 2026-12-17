@@ -594,6 +594,32 @@ for (const size of SIZES) {
       await expect.poll(frameSelection).toBe("");
     });
 
+    test("in rendered HTML, text selected while a quote is being added stays selected once the quote is taken", async ({ page, request }) => {
+      await control(request, { action: "agents", count: 2 });
+      await page.reload();
+      await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+      await openFile(page, HTML);
+      await expect(frame(page).locator("#plans")).toBeVisible();
+      const frameSelection = () => frame(page).locator("body").evaluate(() => document.getSelection()?.toString().trim() ?? "");
+
+      await selectText(page, "#lede", true);
+      await press(page, addButton(page));
+      const menu = page.locator("#chat-agent-menu");
+      await expect(menu).toBeVisible();
+      // While the agent menu holds the add, the user selects other text. Its
+      // report has not reached the host when the add completes (held back
+      // here, as a slow report would be).
+      await frame(page).locator("body").evaluate(() => {
+        window.addEventListener("selectionchange", event => event.stopImmediatePropagation(), true);
+      });
+      await selectText(page, "#plans", true);
+      await press(page, menu.getByRole("menuitem", { name: /Claude Code/ }));
+      await expect.poll(() => stagedQuotes(page)).toEqual(["In `marking/page.html` line 8 (`p#lede`):\n> Plans for every team."]);
+      // The quoted selection is gone; the newer one is not the host's to clear.
+      await page.waitForTimeout(400);
+      expect(await frameSelection()).toBe("Choose your plan");
+    });
+
     test("the element picker quotes a Markdown element without running the page's click handlers; Escape cancels", async ({ page, request }, testInfo) => {
       await selectSeededConversation(page, request, "");
       await openFile(page, MD);
@@ -1272,6 +1298,58 @@ test.describe("preview marking on an iPhone Duo", () => {
     await expect(confirmation(page)).toBeVisible();
     await expectOverPreview(page, confirmation(page));
     await expect(draft(page)).toHaveValue("Beside:");
+  });
+
+  test("unfolded in portrait, a mark scrolled past Preview's stacked pane is outlined only where Preview shows, and stays marked", async ({ page, request }) => {
+    await bootOn(page, request, DUO.unfoldedPortrait);
+    await openFile(page, LONG);
+    await page.locator("#touch-tab-chat").click();
+    const control = page.locator("#split-toggle");
+    if ((await control.getAttribute("aria-pressed")) !== "true") await control.click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    const shell = await shellBox(page);
+    const paneBottom = shell.y + shell.height;
+    const scroller = page.locator(".preview-shell");
+    const scrollShell = (top: number) => scroller.evaluate((element, y) => element.scrollTo({ top: y, behavior: "instant" }), top);
+    await scrollShell(1500);
+
+    // A paragraph in the pane's lower half, fully shown.
+    const text = await page.locator("#preview p").evaluateAll((paragraphs, pane) => paragraphs.find(element => {
+      const rect = element.getBoundingClientRect();
+      return rect.top > pane.top + pane.height / 2 && rect.bottom < pane.top + pane.height - 20;
+    })?.textContent ?? "", { top: shell.y, height: shell.height });
+    expect(text).toMatch(/^Paragraph \d+ of/);
+    const paragraph = page.locator("#preview p", { hasText: text });
+    await press(page, pickToggle(page));
+    await expect(pickBar(page)).toBeVisible();
+    await press(page, paragraph);
+    await expect(pickLabel(page)).toHaveText("p");
+    const outline = page.locator("uatu-picker-overlay .mark");
+    await expect(outline).toHaveCount(1);
+    await expect(outline).toBeVisible();
+
+    // Where the pane rests once picking has started.
+    const start = await scroller.evaluate(element => element.scrollTop);
+    expect(start).toBeGreaterThan(1000);
+    const box = (await paragraph.boundingBox())!;
+    // Scrolled so the paragraph straddles Preview's bottom edge: its outline
+    // stops there, clear of the Chat pane below.
+    await scrollShell(start - Math.round(paneBottom - box.y - box.height / 2));
+    const straddling = (await paragraph.boundingBox())!;
+    expect(straddling.y).toBeLessThan(paneBottom);
+    expect(straddling.y + straddling.height).toBeGreaterThan(paneBottom);
+    await expect.poll(async () => { const mark = await outline.boundingBox(); return mark ? mark.y + mark.height : Infinity; }).toBeLessThanOrEqual(paneBottom + 0.5);
+    await expect(outline).toBeVisible();
+
+    // Wholly below Preview: no outline, but the paragraph is still marked.
+    await scrollShell(start - Math.round(paneBottom - box.y) - 100);
+    expect((await paragraph.boundingBox())!.y).toBeGreaterThan(paneBottom);
+    await expect(outline).toBeHidden();
+    await expect(pickLabel(page)).toHaveText("p");
+    await scrollShell(start);
+    await expect(outline).toBeVisible();
+    const back = (await outline.boundingBox())!;
+    expect(Math.abs(back.y - box.y)).toBeLessThanOrEqual(1);
   });
 
   test("unfolded in portrait, rendered HTML fills Preview's stacked pane, and the frame, not the pane, scrolls", async ({ page, request }) => {

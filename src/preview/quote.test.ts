@@ -189,6 +189,14 @@ describe("quotedPrompt and splitQuotedPrompt", () => {
     }
   });
 
+  test("round trip: a combined quote's note may start with a line that reads like an element line", () => {
+    for (const note of ["Element:\nthe heading is wrong", "Element:\n> as quoted here", "Element `h2`, line 7:\n> Choose"]) {
+      const commented = `${set}\n\n${note}`;
+      expect(parseQuote(commented)).toMatchObject({ elements: 2, note });
+      expect(splitQuotedPrompt(quotedPrompt("Fix", [commented, single]))).toEqual({ text: "Fix", quotes: [commented, single] });
+    }
+  });
+
   test("a message without a quote is all text", () => {
     expect(splitQuotedPrompt("In `a.md` there is a typo")).toEqual({ text: "In `a.md` there is a typo", quotes: [] });
     expect(splitQuotedPrompt("Look:\nIn `a.md`:\n> mid-paragraph")).toEqual({ text: "Look:\nIn `a.md`:\n> mid-paragraph", quotes: [] });

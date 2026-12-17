@@ -888,7 +888,8 @@ Source and Diff stay on the code path.
   decodes. The
   bridge talks to the host page over origin-checked, schema-validated
   `postMessage`: selections (and `clear-selection`, sent only to the bound
-  load, once a selection's quote is taken) and the element picker's marked set (each element
+  load, once a selection's quote is taken, naming the id the frame gave
+  that selection, so a selection made since is kept) and the element picker's marked set (each element
   naming the workspace path of the page now in the frame, which a followed
   link may have changed), the element picker itself, which keeps its set of
   at most 10 elements inside the frame and reports all of it on every change

@@ -11,7 +11,7 @@ import { renderTool, resultText } from "./agent-render-helpers";
 
 test.use({ hubChatPolicy: true, hubChatPolicyTrust: true, hubWorkspaces: ["render-users"] });
 
-// Counts the `render` topic's data frames the page's live stream delivers.
+// Counts the render requests the page's live stream delivers on the `render` topic.
 async function countRenderFrames(context: BrowserContext): Promise<void> {
   await context.addInitScript(() => {
     const Native = window.EventSource;
@@ -20,8 +20,10 @@ async function countRenderFrames(context: BrowserContext): Promise<void> {
     const Wrapped = function (url: string | URL, init?: EventSourceInit) {
       const source = new Native(url, init);
       source.addEventListener("live", event => {
-        const frame = JSON.parse((event as MessageEvent).data) as { topic?: string; event?: { kind?: string } };
-        if (frame.topic === "render" && frame.event?.kind === "data") state.renderFrames += 1;
+        const frame = JSON.parse((event as MessageEvent).data) as { topic?: string; event?: { kind?: string; data?: { type?: string } } };
+        // Render requests only: the topic also tells a user's tabs when
+        // their render pages change (`render.page`).
+        if (frame.topic === "render" && frame.event?.kind === "data" && frame.event.data?.type === "render.request") state.renderFrames += 1;
       });
       return source;
     } as unknown as typeof EventSource;

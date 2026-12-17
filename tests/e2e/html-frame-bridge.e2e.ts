@@ -143,7 +143,7 @@ test.describe("HTML frame bridge", () => {
     await expect.poll(async () => (await accepted(page)).find(message => message?.kind === "selection") ?? null).toEqual({
       kind: "selection",
       requestId: null,
-      selection: { text: "Choose your plan", truncated: false, elementPath: "p#target", lines: { start: 8, end: 10 }, path: PAGE, rect: expect.objectContaining({ width: expect.any(Number) }) },
+      selection: { text: "Choose your plan", truncated: false, elementPath: "p#target", lines: { start: 8, end: 10 }, path: PAGE, rect: expect.objectContaining({ width: expect.any(Number) }), id: expect.any(Number) },
     });
 
     // A restore command from the parent is obeyed only with the load id of
@@ -164,6 +164,27 @@ test.describe("HTML frame bridge", () => {
     await expect.poll(() => frame.locator("html").evaluate(() => Math.round(window.scrollY))).toBe(400);
     await expect.poll(() => frame.locator("html").evaluate(() => (window as unknown as { __maxScroll: number }).__maxScroll)).toBe(400);
     await expect.poll(async () => (await accepted(page)).filter(message => message?.kind === "scroll").at(-1) ?? null).toEqual({ kind: "scroll", y: 400 });
+  });
+
+  test("a document restored from the back/forward cache says again which page it is", async ({ page }) => {
+    await recordMessages(page, PREVIEW_FRAME);
+    await openTreeFile(page, PAGE);
+    const frame = page.frameLocator(PREVIEW_FRAME);
+    await expect(frame.locator("#forged")).toHaveText("forged");
+    const kinds = async () => (await accepted(page)).map(message => message?.kind ?? null);
+    await expect.poll(async () => (await kinds()).includes("resources")).toBe(true);
+    const before = (await recorded(page)).length;
+
+    // The restore's pageshow: the bridge is ready again, and the host learns
+    // the page's identity without waiting for a fetch.
+    await frame.locator("html").evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+    await expect.poll(async () => (await accepted(page)).slice(before).filter(message => message !== null && message.kind !== "unload")).toEqual([
+      { kind: "ready" },
+      expect.objectContaining({ kind: "resources", page: PAGE }),
+    ]);
   });
 
   test("with page scripts disabled the nonce-tagged bridge still runs and reports what the CSP blocked", async ({ page }) => {

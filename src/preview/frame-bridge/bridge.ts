@@ -82,9 +82,43 @@ const RESOURCES_DEBOUNCE_MS = 100;
   // Render operations for an agent's render page; refs live for this load.
   const renderOps = createRenderOps(window);
 
+  // Selection reports. Each reported selection gets an id and its range is
+  // kept; a clear-selection names the id its quote came from, and clears only
+  // while that range is still the page's selection, so one the user made
+  // after the report (its own report not yet sent) is kept.
+  let reportedSelection: { id: number; range: Range } | null = null;
+  let nextSelectionId = 0;
+  const currentRange = (): Range | null => {
+    const selection = document.getSelection();
+    return selection && selection.rangeCount > 0 && !selection.isCollapsed ? selection.getRangeAt(0) : null;
+  };
+  const sameRange = (a: Range, b: Range) => a.startContainer === b.startContainer && a.startOffset === b.startOffset
+    && a.endContainer === b.endContainer && a.endOffset === b.endOffset;
+  const reportSelection = (requestId: number | null) => {
+    const selection = withPagePath(readSelection(document.getSelection()));
+    const range = selection ? currentRange() : null;
+    if (!selection || !range) {
+      reportedSelection = null;
+      post({ kind: "selection", requestId, selection: null });
+      return;
+    }
+    // The same selection reported again keeps its id.
+    if (!reportedSelection || !sameRange(reportedSelection.range, range)) {
+      nextSelectionId = (nextSelectionId + 1) % (BRIDGE_LIMITS.requestId + 1);
+      reportedSelection = { id: nextSelectionId, range: range.cloneRange() };
+    }
+    post({ kind: "selection", requestId, selection: { ...selection, id: reportedSelection.id } });
+  };
+  const clearReportedSelection = (id: number) => {
+    const range = currentRange();
+    if (!reportedSelection || reportedSelection.id !== id || !range || !sameRange(range, reportedSelection.range)) return;
+    reportedSelection = null;
+    document.getSelection()?.removeAllRanges();
+  };
+
   const COMMANDS: { [K in HostCommand["kind"]]: (command: Extract<HostCommand, { kind: K }>) => void } = {
-    "get-selection": command => post({ kind: "selection", requestId: command.requestId, selection: withPagePath(readSelection(document.getSelection())) }),
-    "clear-selection": () => document.getSelection()?.removeAllRanges(),
+    "get-selection": command => reportSelection(command.requestId),
+    "clear-selection": command => clearReportedSelection(command.id),
     "restore-scroll": command => {
       applyRestore(command.y);
       if (document.readyState !== "complete") pendingRestore = command.y;
@@ -121,9 +155,7 @@ const RESOURCES_DEBOUNCE_MS = 100;
     (COMMANDS[command.kind] as (command: HostCommand) => void)(command);
   });
 
-  document.addEventListener("selectionchange", debounce(() => {
-    post({ kind: "selection", requestId: null, selection: withPagePath(readSelection(document.getSelection())) });
-  }, SELECTION_DEBOUNCE_MS));
+  document.addEventListener("selectionchange", debounce(() => reportSelection(null), SELECTION_DEBOUNCE_MS));
 
   let lastScrollY = -1;
   window.addEventListener("scroll", debounce(() => {
@@ -136,10 +168,11 @@ const RESOURCES_DEBOUNCE_MS = 100;
   // The workspace files this load fetched from its own token path, so the
   // host reloads the page when one of them changes on disk.
   const resources = new Set<string>();
-  const postResources = debounce(() => {
+  const sendResources = () => {
     const page = renderPagePath(window.location.href);
     post({ kind: "resources", paths: [...resources], ...(page ? { page } : {}) });
-  }, RESOURCES_DEBOUNCE_MS);
+  };
+  const postResources = debounce(sendResources, RESOURCES_DEBOUNCE_MS);
   const noteResources = (entries: PerformanceEntryList) => {
     const before = resources.size;
     for (const entry of entries) {
@@ -177,8 +210,14 @@ const RESOURCES_DEBOUNCE_MS = 100;
   }, true);
 
   window.addEventListener("pagehide", () => post({ kind: "unload" }));
-  // A document restored from the back/forward cache is back in the frame.
-  window.addEventListener("pageshow", event => { if (event.persisted) post({ kind: "ready" }); });
+  // A document restored from the back/forward cache is back in the frame:
+  // ready again, then which page it is (the host may have heard from another
+  // page meanwhile), not waiting for a fetch that may never come.
+  window.addEventListener("pageshow", event => {
+    if (!event.persisted) return;
+    post({ kind: "ready" });
+    sendResources();
+  });
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", () => post({ kind: "ready" }), { once: true });

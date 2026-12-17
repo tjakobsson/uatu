@@ -122,19 +122,19 @@ describe("connectFrameBridge", () => {
     expect(loadListeners.size).toBe(0);
   });
 
-  test("clearSelection goes only to the bound load and never waits for the next one", () => {
+  test("clearSelection names the quoted selection, goes only to the bound load and never waits for the next one", () => {
     const { target, iframe, sent, frameSays, frameLoaded } = harness();
     const bridge = connectFrameBridge(iframe, {}, { window: target });
     // Before any ready: nothing to clear, and nothing queued for later.
-    bridge.clearSelection();
+    bridge.clearSelection(1);
     frameSays({ kind: "ready" });
     frameLoaded();
     expect(sent).toEqual([]);
-    bridge.clearSelection();
-    expect(sent).toEqual([{ command: { kind: "clear-selection" }, load: LOAD_A, targetOrigin: "*" }]);
+    bridge.clearSelection(2);
+    expect(sent).toEqual([{ command: { kind: "clear-selection", id: 2 }, load: LOAD_A, targetOrigin: "*" }]);
     // Between documents the old page is gone, and the next has no selection.
     frameSays({ kind: "unload" });
-    bridge.clearSelection();
+    bridge.clearSelection(2);
     frameSays({ kind: "ready" }, LOAD_B);
     frameLoaded();
     expect(sent).toHaveLength(1);

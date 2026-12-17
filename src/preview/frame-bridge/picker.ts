@@ -151,6 +151,20 @@ function placeBox(element: HTMLElement, rect: { left: number; top: number; width
   element.hidden = false;
 }
 
+// An element's outline, cut to the viewport's visible part: the overlay is
+// fixed over the whole window, and an element scrolled past the picking
+// area's edge (under the Chat pane of a split, say) is not outlined there.
+// Hidden while none of it shows; the element stays marked.
+function placeClipped(element: HTMLElement, rect: DOMRect, edges: { top: number; bottom: number }): void {
+  const top = Math.max(rect.top, edges.top);
+  const bottom = Math.min(rect.bottom, edges.bottom);
+  if (bottom <= top) {
+    element.hidden = true;
+    return;
+  }
+  placeBox(element, { left: rect.left, top, width: rect.width, height: bottom - top });
+}
+
 export function startPicker(options: PickerOptions): Picker {
   const { window: win, root } = options;
   const viewport = options.viewport ?? windowViewport(win);
@@ -229,11 +243,11 @@ export function startPicker(options: PickerOptions): Picker {
       return;
     }
     const rect = hovered.getBoundingClientRect();
-    placeBox(box, rect);
+    const { top, bottom } = viewport.edges();
+    placeClipped(box, rect, { top, bottom });
     // The label names what it sits on: none while the element is scrolled
     // out of the visible area, above it when there is room, else below it,
     // else just inside its top, and always within the window's width.
-    const { top, bottom } = viewport.edges();
     if (rect.bottom <= top || rect.top >= bottom) {
       label.hidden = true;
       return;
@@ -254,7 +268,8 @@ export function startPicker(options: PickerOptions): Picker {
       marks.append(outline);
     }
     while (marks.children.length > marked.length) marks.lastElementChild!.remove();
-    marked.forEach((element, index) => placeBox(marks.children[index] as HTMLElement, element.getBoundingClientRect()));
+    const edges = viewport.edges();
+    marked.forEach((element, index) => placeClipped(marks.children[index] as HTMLElement, element.getBoundingClientRect(), edges));
   };
 
   // The press's start where it is now: it keeps its place in the document

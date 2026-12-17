@@ -106,10 +106,15 @@ export function showRenderPage(conversationId: string | null, path: string | nul
 const REFRESH_AFTER_NOTICE_MS = [500, 2_000, 6_000, 15_000];
 let seeding: { selectedId: string | null; timers: ReturnType<typeof setTimeout>[] } | null = null;
 let chatOwns = false;
+// Reads overlap (boot, notices, timers, the tab showing again): each is
+// numbered as it starts, and an answer older than one already shown is
+// dropped, so a late reply cannot bring back a page a newer one ended.
+let readsIssued = 0, readShown = 0;
 
 async function readSeededPage(): Promise<void> {
   const selected = seeding?.selectedId ?? null;
   if (!selected) return;
+  const read = ++readsIssued;
   let path: string | null = null;
   try {
     const response = await fetch(appUrl("/api/render/pages"), { cache: "no-store" });
@@ -121,7 +126,8 @@ async function readSeededPage(): Promise<void> {
       if (page.conversationId === selected && typeof page.path === "string" && page.path) path = page.path;
     }
   } catch { return; }
-  if (chatOwns || seeding?.selectedId !== selected) return;
+  if (chatOwns || seeding?.selectedId !== selected || read < readShown) return;
+  readShown = read;
   bind();
   if (shown.conversationId === selected && shown.path === path) return;
   shown = { conversationId: selected, path };
