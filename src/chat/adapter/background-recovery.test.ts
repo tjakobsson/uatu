@@ -601,7 +601,7 @@ describe("background recovery cycles", () => {
       await waitUntil(() => reads === 4);
       expect(projection.has(worker.id)).toBe(false);
       expect(recovery.progressed(worker.id)).toBe(false);
-      expect(recovery.sourceProgress?.has(`row:${worker.id}`) ?? false).toBe(false);
+      expect(recovery.retainsRowSource(worker.id)).toBe(false);
       releaseSecond(); await h.background.settled();
       expect(projection.get(worker.id)).toMatchObject({ activity: { kind: "working" } });
       expect(recovery.inconclusiveReads).toBe(1);
@@ -1061,7 +1061,7 @@ describe("background recovery cycles", () => {
         const previous = recoveredId;
         recoveredId = renamed ? `read-alias-${index}` : f.known.id;
         await f.event("session.inbox.enqueued", [{ kind: "remove", itemId: previous }]);
-        expect(records.get("session")?.sourceProgress?.has("call:same-call")).toBe(true);
+        expect(records.get("session")?.retainsCallSource("same-call")).toBe(true);
         const before = f.reads();
         await f.advance(2_000);
         if (f.reads() > before) expect(f.h.projection("session").get(recoveredId)).toMatchObject({ status: "running", stateUncertain: false });
@@ -1176,10 +1176,11 @@ describe("background recovery cycles", () => {
         await f.event("session.inbox.enqueued", [{ kind: "remove", itemId: id }]);
       }
       const record = records.get("session")!;
-      const sourceProgress = record.sourceProgress!;
-      expect(sourceProgress.size).toBeLessThanOrEqual(64);
+      expect(record.sourceProgressEntries).toBeGreaterThan(0);
+      expect(record.sourceProgressEntries).toBeLessThanOrEqual(64);
       expect(record.sourceProgressBytes).toBeLessThanOrEqual(16 * 1024);
-      expect(record.sourceProgressBytes).toBe([...sourceProgress].reduce((bytes, entry) => bytes + Buffer.byteLength(JSON.stringify(entry)), 0));
+      // The running tally never drifts from what the cycle actually holds.
+      expect(record.sourceProgressBytes).toBe(record.sourceProgressMeasuredBytes);
       expect(record.sourceProgressLost).toBe(true);
       const alias = limit === "bytes" ? "x".repeat(20_000) : "native-69";
       await f.event("session.inbox.enqueued", [{ kind: "upsert", item: { ...f.known, id: "gap-placeholder", taskId: "gap", toolUseId: alias, stateUncertain: true, createdAt: 0 } }]);
@@ -1212,7 +1213,7 @@ describe("background recovery cycles", () => {
     const records = schedulingRecords(f.h);
     try {
       await f.event("session.inbox.enqueued", [{ kind: "remove", itemId: f.known.id }]);
-      expect(records.get("session")?.sourceProgress?.has("call:same-call")).toBe(true);
+      expect(records.get("session")?.retainsCallSource("same-call")).toBe(true);
       f.provider.sessions = [];
       await f.emit({ normalized: { eventType: "session.deleted", updates: [], outcome: "handled", sessionLifecycle: { kind: "deleted", id: "session", directory: process.cwd(), title: "Session", createdAt: 1, updatedAt: 1 } } });
       expect(records.has("session")).toBe(false);

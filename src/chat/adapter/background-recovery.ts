@@ -66,11 +66,34 @@ export type RecoveryRecordView = {
   readonly inconclusiveReads: number;
   /** Whether this cycle holds a progress mark for the row. */
   progressed(itemId: string): boolean;
-  /** Retained native source high-water marks, by row and alias key. */
-  readonly sourceProgress: ReadonlyMap<string, Readonly<WorkerRecoveryProgress>> | undefined;
+  /** Whether the cycle retains a native source mark for the row. */
+  retainsRowSource(itemId: string): boolean;
+  /** Whether the cycle retains a native source mark for the native call. */
+  retainsCallSource(toolUseId: string): boolean;
+  /** How many native source marks the cycle retains. */
+  readonly sourceProgressEntries: number;
+  /** The retained marks' tallied size, kept as marks are added. */
   readonly sourceProgressBytes: number | undefined;
+  /** The same size, measured afresh from the marks the cycle holds. */
+  readonly sourceProgressMeasuredBytes: number;
   readonly sourceProgressLost: boolean;
 };
+
+/** The size a retained source mark counts against its cycle's byte bound. */
+function sourceMarkBytes(key: string, marker: WorkerRecoveryProgress): number {
+  return Buffer.byteLength(JSON.stringify([key, marker]));
+}
+
+function sourceProgressBytes(marks: ReadonlyMap<string, WorkerRecoveryProgress> | undefined): number {
+  let bytes = 0;
+  for (const [key, marker] of marks ?? []) bytes += sourceMarkBytes(key, marker);
+  return bytes;
+}
+
+/** A row's own key among the retained source marks, beside its native aliases. */
+function rowSourceKey(itemId: string): string {
+  return `row:${itemId}`;
+}
 
 function workerRecoveryProgress(item: BackgroundTaskItem): WorkerRecoveryProgress {
   return { startedAt: item.createdAt, reportedAt: item.status === "running" ? -Infinity : item.terminalReportedAt ?? -Infinity, terminal: item.status !== "running" };
@@ -290,8 +313,11 @@ export class BackgroundRecovery {
       get retryScheduled() { return recovery.timer !== undefined; },
       get inconclusiveReads() { return recovery.inconclusiveReads; },
       progressed: itemId => recovery.progress.has(itemId),
-      get sourceProgress() { return recovery.sourceProgress; },
+      retainsRowSource: itemId => recovery.sourceProgress?.has(rowSourceKey(itemId)) ?? false,
+      retainsCallSource: toolUseId => workerRecoveryAliases({ toolUseId }).some(key => recovery.sourceProgress?.has(key)),
+      get sourceProgressEntries() { return recovery.sourceProgress?.size ?? 0; },
       get sourceProgressBytes() { return recovery.sourceProgressBytes; },
+      get sourceProgressMeasuredBytes() { return sourceProgressBytes(recovery.sourceProgress); },
       get sourceProgressLost() { return recovery.sourceProgressLost === true; },
     };
   }
@@ -396,7 +422,7 @@ export class BackgroundRecovery {
       if (update.kind !== "remove") continue;
       const item = projection.get(update.itemId);
       if (item?.type === "background_task") this.retainSource(recovery, item,
-        recovery.progress.get(item.id) ?? recovery.sourceProgress?.get(`row:${item.id}`) ?? workerRecoveryProgress(item));
+        recovery.progress.get(item.id) ?? recovery.sourceProgress?.get(rowSourceKey(item.id)) ?? workerRecoveryProgress(item));
     }
     if (!updates.some(update => update.kind === "upsert" && update.item.type === "background_task")) return false;
     const aliases = this.progressAliases(recovery, projection);
@@ -949,11 +975,11 @@ export class BackgroundRecovery {
   private retainSource(recovery: RecoveryCycle, item: BackgroundTaskItem, marker: WorkerRecoveryProgress): void {
     recovery.sourceStartedAt = Math.max(recovery.sourceStartedAt ?? -Infinity, marker.startedAt);
     const retained = recovery.sourceProgress ??= new Map();
-    for (const key of [`row:${item.id}`, ...workerRecoveryAliases(item)]) {
+    for (const key of [rowSourceKey(item.id), ...workerRecoveryAliases(item)]) {
       const previous = retained.get(key);
       const next = mergeWorkerRecoveryProgress(previous, marker);
-      const bytes = Buffer.byteLength(JSON.stringify([key, next]));
-      const total = (recovery.sourceProgressBytes ?? 0) - (previous ? Buffer.byteLength(JSON.stringify([key, previous])) : 0) + bytes;
+      const bytes = sourceMarkBytes(key, next);
+      const total = (recovery.sourceProgressBytes ?? 0) - (previous ? sourceMarkBytes(key, previous) : 0) + bytes;
       if ((!previous && retained.size >= BACKGROUND_SOURCE_KEYS) || total > BACKGROUND_SOURCE_BYTES) { recovery.sourceProgressLost = true; continue; }
       retained.set(key, next);
       recovery.sourceProgressBytes = total;
@@ -983,7 +1009,7 @@ export class BackgroundRecovery {
   // own budget after a source removal prunes the disposable projected marker.
   private recordProgress(recovery: RecoveryCycle | undefined, item: BackgroundTaskItem, aliases: Map<string, WorkerRecoveryProgress>, current?: ConversationItem, verifiedDiscovery = false): boolean {
     const nativeAliases = workerRecoveryAliases(item);
-    let previous = recovery?.progress.get(item.id) ?? recovery?.sourceProgress?.get(`row:${item.id}`) ?? (current?.type === "background_task" ? workerRecoveryProgress(current) : undefined);
+    let previous = recovery?.progress.get(item.id) ?? recovery?.sourceProgress?.get(rowSourceKey(item.id)) ?? (current?.type === "background_task" ? workerRecoveryProgress(current) : undefined);
     for (const alias of nativeAliases) {
       const marker = aliases.get(alias);
       if (marker) previous = mergeWorkerRecoveryProgress(previous, marker);

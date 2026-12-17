@@ -18,7 +18,7 @@ import { mergeAssistantMessage } from "../usage";
 import { WORKER_DISMISSAL_ALIAS_LIMIT, workerDismissalIdentities } from "../worker-dismissal-identity";
 import { workerExecutionClockRuns } from "../worker-state";
 
-export function workerRecoveryAliases(item: BackgroundTaskItem): string[] {
+export function workerRecoveryAliases(item: Pick<BackgroundTaskItem, "toolUseIds" | "toolUseId" | "resultId">): string[] {
   return [...(item.toolUseIds ?? []), ...(item.toolUseId ? [item.toolUseId] : [])].map(id => `call:${id}`)
     .concat(item.resultId ? [`result:${item.resultId}`] : []);
 }
