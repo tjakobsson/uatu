@@ -14,6 +14,7 @@ import type {
   PullRequestRevision,
   PullRequestTree,
   ReviewEvent,
+  ShownPendingReview,
 } from "../shared/github-contract";
 import type { RenderedDocument } from "../preview/mount";
 
@@ -73,9 +74,11 @@ export const githubApi = {
     request<PullRequestDetail>("PATCH", appUrl(`/api/github/review/comments/${encodeURIComponent(commentId)}`), null, { ...target, body }),
   deletePendingComment: (target: Target, commentId: string) =>
     request<PullRequestDetail>("DELETE", appUrl(`/api/github/review/comments/${encodeURIComponent(commentId)}`), null, target),
-  submitReview: (target: Target, event: ReviewEvent, body: string) =>
-    request<PullRequestDetail>("POST", appUrl("/api/github/review/submit"), null, { ...target, event, body }),
-  discardReview: (target: Target) => request<PullRequestDetail>("DELETE", appUrl("/api/github/review"), null, target),
+  // `pending`: the pending review the reviewer was shown; a changed one is
+  // refused (`pending-changed`).
+  submitReview: (target: Target, event: ReviewEvent, body: string, pending: ShownPendingReview) =>
+    request<PullRequestDetail>("POST", appUrl("/api/github/review/submit"), null, { ...target, event, body, pending }),
+  discardReview: (target: Target, pending: ShownPendingReview) => request<PullRequestDetail>("DELETE", appUrl("/api/github/review"), null, { ...target, pending }),
   // The pull request file view (design D5).
   pullRequestFile: (target: Target, input: { path: string; rev: PullRequestRevision; view: "rendered" | "source" }) =>
     request<RenderedDocument & PullRequestFileFacts>("GET", appUrl("/api/github/pull-request/file"), { ...target, ...input }),

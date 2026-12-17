@@ -1,7 +1,9 @@
 // Review submission and the discard confirmations for a pull request. Each
-// dialog re-reads the pull request when it opens, so it never acts on what an
-// older page render showed, and each states who acts (`As @viewer`) and what
-// will be published. uatu never merges: merging happens on GitHub (design
+// dialog re-reads the pull request when it opens, so it shows GitHub's
+// pending review rather than an older page render's; Submit and Discard send
+// the pending review shown, and the server refuses them when GitHub's differs
+// (`pending-changed`). Each states who acts (`As @viewer`) and what will be
+// published. uatu never merges: merging happens on GitHub (design
 // D11).
 //
 // Every dialog opens at its top with its footer pinned, puts focus on its
@@ -13,10 +15,10 @@
 // dialog closes, and what was typed stays as a draft.
 
 import { githubSendingPaused, githubWritesPausedReason, writesWaitTitle } from "../github/availability";
-import { githubApi } from "../github/client";
+import { githubApi, GithubRequestError } from "../github/client";
 import { errorMessage, pullRequestStore } from "../github/pull-request-store";
 import { branchesHtml, clockTime, mockNotice } from "../github/present";
-import { bodyLengthCheck, type PendingComment, type PullRequestDetail, type ReviewEvent } from "../shared/github-contract";
+import { bodyLengthCheck, PENDING_CHANGED_STATE, shownPendingReview, type PendingComment, type PullRequestDetail, type ReviewEvent } from "../shared/github-contract";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
 import { detectIsMac } from "../terminal/clipboard";
 import { anchorLabel, filePathHtml, lineExcerpt } from "./diff-review-lines";
@@ -734,12 +736,12 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
     body.querySelector("[data-review-discard]")?.addEventListener("click", async () => {
       if (!(await confirmDiscardReview(comments.length, pr.number))) return;
       try {
-        const next = await githubApi.discardReview({ repository: target.repositoryId, number: pr.number });
+        const next = await githubApi.discardReview({ repository: target.repositoryId, number: pr.number }, shownPendingReview(detail.pendingReview));
         stopEdit();
         pullRequestStore.applyDetail(next);
         render(next, "summary");
         showToast(reviewDiscardedMessage(pr.number, comments.length));
-      } catch (error) { showError(errorLine, error); }
+      } catch (error) { showError(errorLine, error, reload); }
     });
     body.querySelector("[data-unsent-leave]")?.addEventListener("click", () => {
       for (const draft of undecided) leftAsDrafts.leave(draftTarget, draft);
@@ -776,7 +778,7 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
       submit.disabled = true;
       submit.textContent = "Submitting…";
       try {
-        const next = await githubApi.submitReview({ repository: target.repositoryId, number: pr.number }, choice, summary);
+        const next = await githubApi.submitReview({ repository: target.repositoryId, number: pr.number }, choice, summary, shownPendingReview(detail.pendingReview));
         prDrafts.clear(draftTarget, { kind: "review" });
         keptChoices.delete(choiceKey);
         pullRequestStore.applyDetail(next);
@@ -792,8 +794,8 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
         });
       } catch (error) {
         submit.textContent = submitReviewLabel(choice);
-        showError(errorLine, error);
         sync();
+        showError(errorLine, error, reload);
       }
     });
     sync();
@@ -815,15 +817,25 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
     else focusAtTop(dialog, touchMode() ? body.querySelector<HTMLButtonElement>("[data-dialog-cancel]") : textarea);
   };
 
+  // Submit or Discard refused because the pending review changed on GitHub
+  // (`pending-changed`): Reload shows it as it is now.
+  const reload = () => {
+    readDetail(target).then(detail => {
+      if (dialog.open) render(detail, "list");
+    }, error => {
+      const line = dialog.open ? body.querySelector<HTMLElement>(".gh-dialog-error") : null;
+      if (line) showError(line, error);
+    });
+  };
+
   // Sending paused or resumed while the dialog is open (a rate limit reset,
   // GitHub answering again): it is shown again with the controls that
   // follow, focus and the scroll kept where they were.
-  // On resuming, the pending review is read again before anything is
-  // enabled: it may have changed on GitHub while sending was paused, and
-  // Submit and Discard act on GitHub's pending review as it is now. Until
-  // that read answers, the dialog stays as it was (paused); a failed read
-  // says so, and the next change of the store's facts tries again.
-  let rereading = false;
+  // On resuming, the pending review is read again, since it may have changed
+  // on GitHub meanwhile; until that answers the list shown is the one held.
+  // Submit and Discard send what the dialog shows, and the server refuses
+  // them if GitHub's pending review differs, so neither can act on comments
+  // the reviewer didn't see.
   const rerender = (detail: PullRequestDetail) => {
     const active = document.activeElement instanceof HTMLElement && body.contains(document.activeElement) ? document.activeElement : null;
     const where = active ? focusPlace(active) : null;
@@ -840,19 +852,17 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
     }
     dialog.scrollTop = scroll;
   };
+  const submitting = () => body.querySelector("[data-review-submit]")?.textContent === "Submitting…";
   const unsubscribe = pullRequestStore.subscribe(() => {
-    if (!dialog.open || !shown || shown.pause === pauseState() || rereading) return;
-    if (body.querySelector("[data-review-submit]")?.textContent === "Submitting…") return;
-    if (pauseState() !== "open") { rerender(shown.detail); return; }
-    rereading = true;
+    if (!dialog.open || !shown || shown.pause === pauseState() || submitting()) return;
+    rerender(shown.detail);
+    if (pauseState() !== "open") return;
+    // Only while nothing else was shown meanwhile (an edit saved, a comment
+    // discarded): that answer is newer.
+    const asked = shown;
     readDetail(target).then(detail => {
-      rereading = false;
-      if (dialog.open) rerender(detail);
-    }, error => {
-      rereading = false;
-      const line = dialog.open ? body.querySelector<HTMLElement>(".gh-dialog-error") : null;
-      if (line) showError(line, error);
-    });
+      if (dialog.open && shown === asked && !submitting()) rerender(detail);
+    }, () => undefined);
   });
   dialog.addEventListener("close", unsubscribe, { once: true });
 
@@ -887,7 +897,19 @@ function focusPlace(element: HTMLElement): string | null {
   return `${row ? `[data-pending-id="${CSS.escape(row.dataset.pendingId!)}"] ` : ""}[${name}]`;
 }
 
-function showError(element: HTMLElement, error: unknown) {
+// `reload`: offered as a Reload button when the refusal says the pending
+// review changed on GitHub; it takes focus.
+function showError(element: HTMLElement, error: unknown, reload?: () => void) {
   element.hidden = false;
   element.textContent = errorMessage(error);
+  if (reload && error instanceof GithubRequestError && error.state === PENDING_CHANGED_STATE) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "gh-button gh-dialog-error-action";
+    button.dataset.reviewReload = "";
+    button.textContent = "Reload";
+    button.addEventListener("click", reload);
+    element.append(" ", button);
+    button.focus({ preventScroll: true });
+  }
 }

@@ -45,10 +45,10 @@
 // src/preview/diff-pr-review.ts).
 
 import { githubSendingPaused, githubWritesPausedReason, sendBlockedReason } from "../github/availability";
-import { githubApi } from "../github/client";
+import { githubApi, GithubRequestError } from "../github/client";
 import { pullRequestStore } from "../github/pull-request-store";
 import { age, avatar, omittedNoteHtml, omittedNotes, pausedMarkHtml, shortOid } from "../github/present";
-import type { DiffSide, PendingComment, PullRequestDetail, PullRequestFile, ReviewThread } from "../shared/github-contract";
+import { PENDING_CHANGED_STATE, shownPendingReview, type DiffSide, type PendingComment, type PullRequestDetail, type PullRequestFile, type ReviewThread } from "../shared/github-contract";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
 import { appState } from "../shell/state";
 import { previewScrollEventTarget, previewScrollRoot } from "../shell/preview-scroll-root";
@@ -1358,14 +1358,19 @@ export function renderReviewBar(bar: HTMLElement, detail: PullRequestDetail, rep
   const focusFinish = () => (bar.querySelector<HTMLElement>("[data-review-finish]") ?? bar.querySelector<HTMLElement>("[data-review-open]"))?.focus({ preventScroll: true });
   bar.querySelector("[data-review-discard]")?.addEventListener("click", async () => {
     if (!(await confirmDiscardReview(count, pr.number))) return;
-    await githubApi.discardReview(target).then(next => {
+    // The bar's pending review, as counted; a changed one is refused, and
+    // the bar is read again so it shows GitHub's.
+    await githubApi.discardReview(target, shownPendingReview(detail.pendingReview)).then(next => {
       pullRequestStore.applyDetail(next);
       showToast(reviewDiscardedMessage(pr.number, count));
       // The bar may have moved (touch: the header copy goes with the review).
       if (bar.contains(document.activeElement)) return;
       if (!bar.hidden) focusFinish();
       if (!bar.contains(document.activeElement)) options.fallbackFocus?.()?.focus({ preventScroll: true });
-    }, error => alertError(error));
+    }, error => {
+      alertError(error);
+      if (error instanceof GithubRequestError && error.state === PENDING_CHANGED_STATE) void pullRequestStore.loadDetail(pr.number, repositoryId).catch(() => undefined);
+    });
   });
   // After the dialog: the bar's review button (Review, or Finish while
   // comments stay pending), else the fallback.

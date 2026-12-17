@@ -7,6 +7,7 @@ import path from "node:path";
 import { countLineChanges, FakeGithubService, reviewBlockers } from "./fake";
 import { GithubError } from "./error";
 import { githubServiceFromEnvironment } from "./service";
+import { PENDING_CHANGED_MESSAGE, PENDING_CHANGED_STATE, shownPendingReview } from "../shared/github-contract";
 
 const REPO = "/repo";
 
@@ -76,7 +77,7 @@ describe("FakeGithubService", () => {
     expect(detail.summary.viewerPendingComments).toBe(2);
     expect((await service.summary(REPO)).pullRequest?.viewerPendingComments).toBe(2);
 
-    detail = await service.submitReview(REPO, 642, { event: "APPROVE", body: "" });
+    detail = await service.submitReview(REPO, 642, { event: "APPROVE", body: "", shown: shownPendingReview(detail.pendingReview) });
     expect(detail.pendingReview).toBeNull();
     expect(detail.summary.reviewDecision).toBe("APPROVED");
     expect(detail.threads.find(thread => thread.id === "thread-checks-source")?.comments.at(-1)?.body).toBe("Thanks");
@@ -95,8 +96,35 @@ describe("FakeGithubService", () => {
     expect(detail.pendingReview!.comments[0]!.body).toBe("two");
     detail = await service.deletePendingComment(REPO, 642, id);
     expect(detail.pendingReview!.comments).toEqual([]);
-    detail = await service.discardReview(REPO, 642);
+    detail = await service.discardReview(REPO, 642, shownPendingReview(detail.pendingReview));
     expect(detail.pendingReview).toBeNull();
+  });
+
+  test("Submit and Discard act only on the pending review that was shown: a changed one is refused, nothing written", async () => {
+    const { service } = fake();
+    const head = (await service.pullRequest(REPO, 642)).summary.headRefOid;
+    const first = await service.addReviewThread(REPO, 642, { headOid: head, path: "README.md", line: 1, side: "RIGHT", body: "seen" });
+    const shown = shownPendingReview(first.pendingReview);
+    // Another comment joins it elsewhere (github.com, another tab).
+    const now = await service.addReviewThread(REPO, 642, { headOid: head, path: "README.md", line: 2, side: "RIGHT", body: "not seen" });
+    for (const write of [
+      () => service.submitReview(REPO, 642, { event: "COMMENT", body: "", shown }),
+      () => service.discardReview(REPO, 642, shown),
+      // Shown none, while one is pending.
+      () => service.submitReview(REPO, 642, { event: "APPROVE", body: "", shown: null }),
+      () => service.discardReview(REPO, 642, null),
+    ]) {
+      const refused = await refusal(write);
+      expect(refused.httpStatus).toBe(409);
+      expect(refused.state).toBe(PENDING_CHANGED_STATE);
+      expect(refused.message).toBe(PENDING_CHANGED_MESSAGE);
+    }
+    expect((await service.pullRequest(REPO, 642)).pendingReview?.comments.map(comment => comment.body)).toEqual(["seen", "not seen"]);
+    // Shown as it is now: published.
+    const submitted = await service.submitReview(REPO, 642, { event: "COMMENT", body: "", shown: shownPendingReview(now.pendingReview) });
+    expect(submitted.pendingReview).toBeNull();
+    // Shown a pending review that is gone by now: refused too.
+    expect((await refusal(() => service.discardReview(REPO, 642, shown))).state).toBe(PENDING_CHANGED_STATE);
   });
 
   test("refuses inline comments on a stale head, an unknown file or a line outside it", async () => {
@@ -109,12 +137,12 @@ describe("FakeGithubService", () => {
 
   test("a review needs a type; Request changes a summary, Comment a summary or comments; own PRs only take comments", async () => {
     const { service } = fake();
-    expect((await refusal(() => service.submitReview(REPO, 642, { event: "COMMENT", body: " " }))).httpStatus).toBe(422);
+    expect((await refusal(() => service.submitReview(REPO, 642, { event: "COMMENT", body: " ", shown: null }))).httpStatus).toBe(422);
     // GitHub's rule: pending line comments don't stand in for a change request's summary.
     const head = (await service.pullRequest(REPO, 642)).summary.headRefOid;
-    await service.addReviewThread(REPO, 642, { headOid: head, path: "README.md", line: 1, side: "RIGHT", body: "x" });
-    expect((await refusal(() => service.submitReview(REPO, 642, { event: "REQUEST_CHANGES", body: "" }))).message).toContain("what needs to change");
-    expect((await refusal(() => service.submitReview(REPO, 627, { event: "APPROVE", body: "" }))).message).toContain("your own pull request");
+    const shown = shownPendingReview((await service.addReviewThread(REPO, 642, { headOid: head, path: "README.md", line: 1, side: "RIGHT", body: "x" })).pendingReview);
+    expect((await refusal(() => service.submitReview(REPO, 642, { event: "REQUEST_CHANGES", body: "", shown }))).message).toContain("what needs to change");
+    expect((await refusal(() => service.submitReview(REPO, 627, { event: "APPROVE", body: "", shown: null }))).message).toContain("your own pull request");
   });
 
   test("resolving a thread flips it both ways", async () => {
@@ -130,7 +158,7 @@ describe("FakeGithubService", () => {
     expect(detail.mergeReadiness.deleteBranchOnMerge).toBe(true);
     expect(detail.mergeReadiness.mergeable).toBe(false);
     expect(detail.mergeReadiness.blockers).toEqual(["main requires 2 approving reviews.", "Waiting for required check: e2e (leg 2)."]);
-    await service.submitReview(REPO, 642, { event: "APPROVE", body: "" });
+    await service.submitReview(REPO, 642, { event: "APPROVE", body: "", shown: null });
     detail = await service.pullRequest(REPO, 642);
     expect(detail.mergeReadiness.blockers).toEqual(["Waiting for required check: e2e (leg 2)."]);
     advance(2 * 60_000);
@@ -147,7 +175,7 @@ describe("FakeGithubService", () => {
     expect(reviewBlockers(["CHANGES_REQUESTED", "APPROVED", "APPROVED"], 2, "main")).toEqual(["Changes were requested; that reviewer must approve."]);
     // Through the fake: Request changes keeps the approvals blocker.
     const { service } = fake();
-    await service.submitReview(REPO, 642, { event: "REQUEST_CHANGES", body: "Please split this." });
+    await service.submitReview(REPO, 642, { event: "REQUEST_CHANGES", body: "Please split this.", shown: null });
     const detail = await service.pullRequest(REPO, 642);
     expect(detail.mergeReadiness.blockers.slice(0, 2)).toEqual(["Changes were requested; that reviewer must approve.", "main requires 2 approving reviews."]);
     expect(detail.summary.state).toBe("OPEN");

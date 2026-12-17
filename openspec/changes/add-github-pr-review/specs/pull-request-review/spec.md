@@ -372,7 +372,13 @@ The reviewer SHALL be able to submit the pending review as Comment, Approve, or 
 - **WHEN** GitHub's rate limit is reached, or GitHub is unreachable, while the reviewer has pending comments
 - **THEN** Discard review is disabled; Finish review (n) and the Pull request pane's Finish review and pending count keep the reason as their description, and activating one (a click or Enter) opens the review dialog read-only: a notice says sending is paused, until when (`Sending is paused until 14:32.`) and that the pending comments stay as they are; Submit is disabled with the reason, and the dialog's Edit, Discard, Discard review and Add to the review are disabled, so nothing pending can change; an open edit keeps its draft
 - **AND** composers stay open for drafting, and Review still opens the review dialog, whose Add line comments opens Files changed
-- **AND** when sending resumes with the dialog still open, it reads the pending review again before anything is enabled and shows that answer, since Submit and Discard review act on GitHub's pending review as it is then, which may have changed meanwhile
+- **AND** when sending resumes with the dialog still open, its controls come back and it reads the pending review again, showing that answer when it arrives; Submit and Discard review send what the dialog shows, so the server refuses them if GitHub's pending review changed meanwhile (the scenario below)
+
+#### Scenario: The server checks the pending review the reviewer saw
+- **WHEN** the review dialog lists 1 pending comment, a second joins the pending review elsewhere (github.com, another tab), and the reviewer chooses Submit or confirms Discard review
+- **THEN** the dialog sent the pending review's id and the ids of the comments it listed (or that it showed none), the server read GitHub's pending review again before writing, and it refuses the write because they differ: nothing is published or deleted
+- **AND** the dialog says `The pending review changed on GitHub. Reload to see its current comments.` with a Reload button (focused, 44px on touch); Reload shows the pending review as GitHub has it now, and Submit or Discard then goes through
+- **AND** the review bar's Discard review sends the pending review it counted the same way; refused, it says why and reads the pull request again, so the bar shows GitHub's count
 
 #### Scenario: Pending comments name their side and code
 - **WHEN** the reviewer has pending comments on the old and the new side of line 1 of `links.ts`

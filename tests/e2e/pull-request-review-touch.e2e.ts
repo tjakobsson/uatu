@@ -451,6 +451,29 @@ test.describe("phone thread cards", () => {
 test.describe("phone Finish review", () => {
   test.use(PORTRAIT);
 
+  test("a pending review changed on GitHub refuses Submit with why, and Reload (44px, taken at its centre) shows it before Submit goes through", async ({ page, request }) => {
+    await resetTouchGithub(page, request);
+    await page.goto("/");
+    await addPendingComment(page, 642, "docs/pr-review.md", 1, "RIGHT", "Seen on the phone");
+    await openPullRequest(page, "pr=642&tab=files");
+    await tapCentre(page, reviewButton(page));
+    const dialog = reviewDialog(page);
+    await expect(dialog.locator(".gh-pending-list li")).toHaveCount(1);
+    await addPendingComment(page, 642, "docs/pr-review.md", 2, "RIGHT", "Added elsewhere");
+    await tapCentre(page, dialog.locator(".gh-choice", { has: page.locator('input[value="COMMENT"]') }));
+    await tapCentre(page, dialog.locator("[data-review-submit]"));
+    const error = dialog.locator(".gh-dialog-error");
+    await expect(error).toContainText("The pending review changed on GitHub. Reload to see its current comments.");
+    const reload = error.getByRole("button", { name: "Reload" });
+    await reload.scrollIntoViewIfNeeded();
+    await expectTouchTarget(reload, "Reload");
+    await tapCentre(page, reload);
+    await expect(dialog.locator(".gh-pending-list li")).toHaveCount(2);
+    await tapCentre(page, dialog.locator("[data-review-submit]"));
+    await expect(dialog).toBeHidden();
+    await expect(page.locator('[data-pr-live="status"]')).toHaveText("Review submitted on #642: Comment, 2 comments published.");
+  });
+
   test("the pending list starts on the first screen: the verdicts are radio rows, and each row's path is one line with its file and line whole", async ({ page, request }, testInfo) => {
     await resetTouchGithub(page, request);
     await page.goto("/");

@@ -40,6 +40,7 @@ import type {
   PullRequestList,
   PullRequestRevision,
   ReviewEvent,
+  ShownPendingReview,
 } from "../shared/github-contract";
 import { GitHubApi } from "./api";
 import { FakeGithubService } from "./fake";
@@ -52,7 +53,9 @@ export { GithubError } from "./error";
 // the local checkout; the server then also re-checks the anchoring rule (D8:
 // HEAD at the pull request's head, a clean file, the exact base).
 export type NewThreadInput = { headOid: string; path: string; line: number; side: DiffSide; body: string; fromCheckout?: boolean };
-export type SubmitReviewInput = { event: ReviewEvent; body: string };
+// `shown`: the pending review the dialog showed (ShownPendingReview); the
+// write is refused when GitHub's differs.
+export type SubmitReviewInput = { event: ReviewEvent; body: string; shown: ShownPendingReview };
 // A file's bytes at the pull request's head or base commit (`oid`), or word
 // that the head isn't local yet. A path the commit doesn't hold is a 404
 // GithubError.
@@ -81,7 +84,7 @@ export interface GithubService {
   editPendingComment(repositoryId: string, number: number, commentId: string, body: string): Promise<PullRequestDetail>;
   deletePendingComment(repositoryId: string, number: number, commentId: string): Promise<PullRequestDetail>;
   submitReview(repositoryId: string, number: number, input: SubmitReviewInput): Promise<PullRequestDetail>;
-  discardReview(repositoryId: string, number: number): Promise<PullRequestDetail>;
+  discardReview(repositoryId: string, number: number, shown: ShownPendingReview): Promise<PullRequestDetail>;
   // The file view's contents. Reading never touches the network; only the
   // fetch does, and only when the reviewer asks for it.
   fetchPullRequestHead(repositoryId: string, number: number): Promise<{ headOid: string }>;

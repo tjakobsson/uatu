@@ -184,8 +184,8 @@ sending to GitHub is paused (rate-limited, unreachable), the tabs row's
 Review and the Pull request pane's carry a pause sign that says why; a
 paused Finish review opens the review dialog read-only, saying until when
 sending waits, with nothing in it that can change your pending comments.
-When sending resumes with it open, it reads your pending review again before
-Submit and Discard come back, so it shows what GitHub would publish.
+When sending resumes with it open, it reads your pending review again, so it
+shows what GitHub would publish.
 A desktop preview narrower than 760px (with Chat open beside it,
 say) folds the bar the same way. A wider one shows the whole bar but keeps
 Single / Side by side / Stacked in **File details** (⋯) too.
@@ -229,6 +229,11 @@ continues here.
   can't approve or request changes on your own pull request."
 - **Discard review** removes the pending review and its comments after you
   confirm, and a short message says so.
+- Submit and Discard act only on the pending review you were shown. If it
+  changed on GitHub since (a comment added in another tab or on
+  github.com), uatu refuses and publishes or deletes nothing: "The pending
+  review changed on GitHub. Reload to see its current comments." **Reload**
+  shows it as it is now.
 - **Resolve conversation** applies on GitHub at once, outside your review.
   On a phone a thread's Resolve sits beside its **Reply…** field and says
   "Applies now".

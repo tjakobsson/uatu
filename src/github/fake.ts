@@ -39,9 +39,12 @@ import {
   type ReviewDecision,
   type ReviewerState,
   type ReviewThread,
+  samePendingReview,
+  shownPendingReview,
+  type ShownPendingReview,
   type TimelineItem,
 } from "../shared/github-contract";
-import { GithubError } from "./error";
+import { GithubError, pendingReviewChanged } from "./error";
 import { FAKE_VIEWER, type SeedCheck, type SeedPullRequest } from "./fake-data";
 import { FAKE_REPOSITORIES, fakeRepositoryFor, type FakeRepositorySeed } from "./fake-repositories";
 import { baseRemoteName, detectionInput, parseRemoteUrl, readRepositoryGitFacts } from "./remote";
@@ -245,6 +248,7 @@ export class FakeGithubService implements GithubService {
 
   async submitReview(repositoryId: string, number: number, input: SubmitReviewInput): Promise<PullRequestDetail> {
     const record = await this.writable(repositoryId, number);
+    if (!samePendingReview(input.shown, shownPendingReview(record.pendingReview))) throw pendingReviewChanged();
     if (record.seed.author === FAKE_VIEWER && input.event !== "COMMENT") {
       throw new GithubError(422, "You can't approve or request changes on your own pull request.");
     }
@@ -284,8 +288,9 @@ export class FakeGithubService implements GithubService {
 
   // GitHub deletes a pending review whatever the pull request's state: one
   // left on a pull request merged on GitHub can still be discarded here.
-  async discardReview(repositoryId: string, number: number): Promise<PullRequestDetail> {
+  async discardReview(repositoryId: string, number: number, shown: ShownPendingReview): Promise<PullRequestDetail> {
     const record = await this.writable(repositoryId, number, { anyState: true });
+    if (!samePendingReview(shown, shownPendingReview(record.pendingReview))) throw pendingReviewChanged();
     record.pendingReview = null;
     return this.toDetail(record);
   }

@@ -313,6 +313,7 @@ Rules:
 - Summary: GitHub requires a body for Request changes, and for Comment unless the review carries line comments; Approve needs none. The review dialog, its field's `(required)` / `(optional)` guidance and placeholder, and the fake enforce that one rule.
 - Body limit: 65,536 characters, checked before calling GitHub.
 - Concurrency: one write at a time per PR in the child. Overlapping submits answer 409.
+- **Submit and Discard act on what the reviewer saw (owner decision, "Server checks what you saw").** The review dialog and the review bar send the pending review they showed: its id and its comments' ids, or `null` for none (`ShownPendingReview`, required on both routes). The write re-reads the pending review in its precondition query anyway; if the id or the comment set differs it refuses with 409 `pending-changed` before any mutation, and the dialog offers Reload. This, not the dialog's own re-read, is the guarantee: a list shown from a cached or partial detail, or Submit enabled while a re-read is in flight, can no longer publish or delete comments the reviewer didn't see. The dialog still re-reads when sending resumes, so it usually shows the current list. Over 100 pending comments only the first 100 (GitHub's page, which the dialog lists) are compared.
 
 ### D18. Resolving threads and editing pending comments
 

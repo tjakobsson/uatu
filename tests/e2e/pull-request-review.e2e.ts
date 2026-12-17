@@ -197,6 +197,56 @@ test("Discard review in Finish review says so too, and the dialog stays open on 
   await expect(page.locator('[data-pr-live="status"]')).toHaveText("Pending review on #642 discarded: 1 comment deleted.");
 });
 
+// What Finish review shows is what Submit and Discard act on: the server
+// re-reads GitHub's pending review and refuses either when it changed since
+// (here a comment added elsewhere, through the API, that the page never
+// heard of); Reload shows it as it is now.
+test("Finish review refuses Submit and Discard once the pending review changed on GitHub; Reload shows the current comments, then each goes through", async ({ page, request }) => {
+  await signIn(page, request);
+  await addPendingComment(page, 642, "README.md", 1, "RIGHT", "Seen in the dialog");
+  await openPullRequest(page, "pr=642&tab=files");
+  const dialog = reviewDialog(page);
+  const changed = "The pending review changed on GitHub. Reload to see its current comments.";
+
+  // Submit.
+  await reviewButton(page).click();
+  await expect(dialog.locator(".gh-pending-list li")).toHaveCount(1);
+  await addPendingComment(page, 642, "README.md", 2, "RIGHT", "Added elsewhere");
+  await dialog.locator(".gh-choice", { has: page.locator('input[value="COMMENT"]') }).click();
+  await dialog.locator("[data-review-submit]").click();
+  const error = dialog.locator(".gh-dialog-error");
+  await expect(error).toContainText(changed);
+  const reload = error.getByRole("button", { name: "Reload" });
+  await expect(reload).toBeFocused();
+  // Nothing was published, and the dialog still shows what it showed.
+  await expect(dialog.locator(".gh-pending-list li")).toHaveCount(1);
+  await reload.click();
+  await expect(dialog.locator(".gh-pending-list li")).toHaveCount(2);
+  await expect(dialog.locator(".gh-pending-list")).toContainText("Added elsewhere");
+  await expect(dialog.locator(".gh-dialog-attribution")).toContainText("publishes 2 comments");
+  await expect(error).toBeHidden();
+  await dialog.locator("[data-review-submit]").click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(".pr-toast")).toHaveText("Review submitted on #642: Comment, 2 comments published.");
+
+  // Discard.
+  await addPendingComment(page, 642, "README.md", 3, "RIGHT", "Second round");
+  await page.reload();
+  await reviewButton(page).click();
+  await expect(dialog.locator(".gh-pending-list li")).toHaveCount(1);
+  await addPendingComment(page, 642, "README.md", 4, "RIGHT", "Also added elsewhere");
+  await dialog.locator("[data-review-discard]").click();
+  await page.locator('dialog[open][aria-label="Discard pending review"] [data-dialog-confirm]').click();
+  await expect(error).toContainText(changed);
+  await expect(dialog.locator(".gh-pending-list li")).toHaveCount(1);
+  await error.getByRole("button", { name: "Reload" }).click();
+  await expect(dialog.locator(".gh-pending-list li")).toHaveCount(2);
+  await dialog.locator("[data-review-discard]").click();
+  await page.locator('dialog[open][aria-label="Discard pending review"] [data-dialog-confirm]').click();
+  await expect(dialog.locator(".gh-pending-list li")).toHaveCount(0);
+  await expect(page.locator('[data-pr-live="status"]')).toHaveText("Pending review on #642 discarded: 2 comments deleted.");
+});
+
 test("a file header's counts keep their place beside the name, with or without its marks", async ({ page }) => {
   await openPullRequest(page, "pr=642&tab=files");
   // Where the counts start, from the end of the file's name (or New).

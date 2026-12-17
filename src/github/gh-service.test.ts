@@ -14,6 +14,7 @@ import { GitHubApi } from "./api";
 import { FakeGithubService } from "./fake";
 import { GhGithubService, SUMMARY_MIN_INTERVAL_MS, type GithubWriteMode } from "./gh-service";
 import { githubServiceFromEnvironment, githubSetting } from "./service";
+import { PENDING_CHANGED_MESSAGE, PENDING_CHANGED_STATE, shownPendingReview } from "../shared/github-contract";
 
 const roots: string[] = [];
 afterAll(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
@@ -348,22 +349,48 @@ describe("writes (design D9)", () => {
 
   test("submit publishes the pending comments; comment-only needs a body or comments", async () => {
     const { fake, service } = harness(await repository());
-    await expect(service.submitReview("repo", 42, { event: "COMMENT", body: "" })).rejects.toMatchObject({ httpStatus: 422 });
-    await expect(service.submitReview("repo", 42, { event: "REQUEST_CHANGES", body: " " })).rejects.toMatchObject({ httpStatus: 422 });
-    await service.addReviewThread("repo", 42, { headOid: head, path: "src/login.ts", line: 13, side: "RIGHT", body: "Inline" });
-    const detail = await service.submitReview("repo", 42, { event: "COMMENT", body: "" });
+    await expect(service.submitReview("repo", 42, { event: "COMMENT", body: "", shown: null })).rejects.toMatchObject({ httpStatus: 422 });
+    await expect(service.submitReview("repo", 42, { event: "REQUEST_CHANGES", body: " ", shown: null })).rejects.toMatchObject({ httpStatus: 422 });
+    const added = await service.addReviewThread("repo", 42, { headOid: head, path: "src/login.ts", line: 13, side: "RIGHT", body: "Inline" });
+    const detail = await service.submitReview("repo", 42, { event: "COMMENT", body: "", shown: shownPendingReview(added.pendingReview) });
     expect(detail.pendingReview).toBeNull();
     expect(detail.threads.some(thread => thread.comments.some(comment => comment.body === "Inline"))).toBe(true);
     expect(fake.operations()).toContain("UatuSubmitReview");
     // No pending review: approve creates and submits in one step.
-    const approved = await service.submitReview("repo", 42, { event: "APPROVE", body: "" });
+    const approved = await service.submitReview("repo", 42, { event: "APPROVE", body: "", shown: null });
     expect(approved.summary.reviewDecision).toBe("APPROVED");
+  });
+
+  test("Submit and Discard re-read the pending review and refuse one that changed since it was shown, writing nothing", async () => {
+    const { fake, service } = harness(await repository());
+    const added = await service.addReviewThread("repo", 42, { headOid: head, path: "src/login.ts", line: 13, side: "RIGHT", body: "Seen" });
+    const shown = shownPendingReview(added.pendingReview);
+    // GitHub's pending review gains a comment the dialog didn't list.
+    const pending = fake.record(42).pending!;
+    pending.comments.push({ ...pending.comments[0]!, id: "PRRC_elsewhere", body: "Added elsewhere" });
+    const before = fake.operations().length;
+    for (const write of [
+      () => service.submitReview("repo", 42, { event: "COMMENT", body: "", shown }),
+      () => service.discardReview("repo", 42, shown),
+      () => service.submitReview("repo", 42, { event: "APPROVE", body: "", shown: null }),
+      () => service.discardReview("repo", 42, { id: "PRR_other", commentIds: pending.comments.map(comment => String(comment.id)) }),
+    ]) {
+      await expect(write()).rejects.toMatchObject({ httpStatus: 409, state: PENDING_CHANGED_STATE, message: PENDING_CHANGED_MESSAGE });
+    }
+    // Only the write checks were sent: no mutation.
+    expect(fake.operations().slice(before).every(name => name === "UatuPullRequestWriteCheck")).toBe(true);
+    expect(fake.record(42).pending?.comments).toHaveLength(2);
+    // Read again, it is what GitHub has, and Submit publishes it.
+    const now = await service.pullRequest("repo", 42);
+    expect(now.pendingReview?.comments.map(comment => comment.body)).toEqual(["Seen", "Added elsewhere"]);
+    const submitted = await service.submitReview("repo", 42, { event: "COMMENT", body: "", shown: shownPendingReview(now.pendingReview) });
+    expect(submitted.pendingReview).toBeNull();
   });
 
   test("own pull request: approve and request changes are refused before GitHub is asked", async () => {
     const { fake, service } = harness(await repository());
     fake.record(42).author = { login: "octo-reviewer" };
-    await expect(service.submitReview("repo", 42, { event: "APPROVE", body: "" })).rejects.toMatchObject({ httpStatus: 422 });
+    await expect(service.submitReview("repo", 42, { event: "APPROVE", body: "", shown: null })).rejects.toMatchObject({ httpStatus: 422 });
     expect(fake.operations()).not.toContain("UatuAddReview");
   });
 
@@ -373,8 +400,9 @@ describe("writes (design D9)", () => {
     const id = added.pendingReview!.comments[0]!.id;
     expect((await service.editPendingComment("repo", 42, id, "Edited")).pendingReview!.comments[0]!.body).toBe("Edited");
     await expect(service.editPendingComment("repo", 42, "missing", "x")).rejects.toMatchObject({ httpStatus: 404 });
-    expect((await service.deletePendingComment("repo", 42, id)).pendingReview!.comments).toEqual([]);
-    expect((await service.discardReview("repo", 42)).pendingReview).toBeNull();
+    const emptied = await service.deletePendingComment("repo", 42, id);
+    expect(emptied.pendingReview!.comments).toEqual([]);
+    expect((await service.discardReview("repo", 42, shownPendingReview(emptied.pendingReview))).pendingReview).toBeNull();
   });
 
   test("resolve and unresolve a thread", async () => {
@@ -386,7 +414,7 @@ describe("writes (design D9)", () => {
   test("a closed pull request takes no new comment; its pending review can still be discarded", async () => {
     const { service } = harness(await repository());
     await expect(service.addComment("repo", 41, "x")).rejects.toMatchObject({ httpStatus: 422 });
-    await expect(service.discardReview("repo", 41)).resolves.toBeTruthy();
+    await expect(service.discardReview("repo", 41, null)).resolves.toBeTruthy();
   });
 
   test("one write at a time per pull request", async () => {

@@ -353,7 +353,7 @@ test.describe("desktop", () => {
     await expect(dialog.locator("[data-review-submit]")).toBeEnabled();
   });
 
-  test("a Finish review left open while sending is paused reads the pending review again when it resumes, before Submit or Discard act on it", async ({ page, request }) => {
+  test("a Finish review left open while sending is paused reads the pending review again when it resumes; Submit and Discard send what it shows", async ({ page, request }) => {
     await resetGithub(page, request);
     await addPendingComment(page, 639, "docs/terminal.md", 5);
     await page.goto("/?pr=639&path=docs/terminal.md");

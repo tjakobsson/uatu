@@ -28,6 +28,7 @@ import {
   type PullRequestFileRevision,
   type PullRequestRevision,
   type ReviewEvent,
+  type ShownPendingReview,
 } from "../shared/github-contract";
 import { GithubError } from "./error";
 import type { GithubService } from "./service";
@@ -184,8 +185,9 @@ export function githubRouteHandlers(
     submitReview: write((service, body) => service.submitReview(repositoryParam(body.repository), numberParam(body.number), {
       event: eventParam(body.event),
       body: typeof body.body === "string" ? bodyText(body.body, true) : "",
+      shown: shownParam(body.pending),
     })),
-    discardReview: write((service, body) => service.discardReview(repositoryParam(body.repository), numberParam(body.number))),
+    discardReview: write((service, body) => service.discardReview(repositoryParam(body.repository), numberParam(body.number), shownParam(body.pending))),
     // The explicit, narrow fetch of a pull request's head (design D7): a
     // credentialed Git write, so it is a write here too.
     fetchRefs: write(async (service, body) => {
@@ -368,6 +370,20 @@ function revParam(value: string | null): PullRequestRevision {
 function sideParam(value: unknown): DiffSide {
   if (value !== "LEFT" && value !== "RIGHT") throw new BadRequest("invalid side");
   return value;
+}
+
+// The pending review a Submit or Discard was shown (ShownPendingReview):
+// required, null when it showed none.
+function shownParam(value: unknown): ShownPendingReview {
+  if (value === null) return null;
+  const shown = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+  const id = shown?.id;
+  const commentIds = shown?.commentIds;
+  const validId = (candidate: unknown): candidate is string => typeof candidate === "string" && candidate !== "" && candidate.length <= 256;
+  if (!validId(id) || !Array.isArray(commentIds) || commentIds.length > 1000 || !commentIds.every(validId)) {
+    throw new BadRequest("pending must name the pending review shown (id and commentIds), or be null");
+  }
+  return { id, commentIds: [...commentIds] };
 }
 
 function eventParam(value: unknown): ReviewEvent {

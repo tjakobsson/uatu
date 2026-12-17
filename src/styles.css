@@ -15087,6 +15087,9 @@ html[data-ui-mode="touch"]:has(.pr-composer-box:focus-within) .pr-toast { bottom
 
 .gh-dialog-error[hidden] { display: none; }
 
+/* Reload, after a refusal that says the pending review changed on GitHub. */
+.gh-dialog-error-action { margin-left: 0.5rem; vertical-align: middle; }
+
 /* Why the primary action is disabled: under the buttons, in the footer. */
 .gh-dialog-reason { order: 3; flex-basis: 100%; margin: 0; color: var(--text-subtle); font-size: 0.8rem; text-align: right; }
 

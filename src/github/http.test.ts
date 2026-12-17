@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { FakeGithubService } from "./fake";
 import { githubRouteHandlers, repositoryKey } from "./http";
+import { PENDING_CHANGED_MESSAGE, PENDING_CHANGED_STATE } from "../shared/github-contract";
 
 const allow = () => null;
 
@@ -54,6 +55,29 @@ describe("githubRouteHandlers", () => {
     const reply = await handlers.reply(post("/review/threads/x/replies", { repository: "r", number: 642, body: "hi" }, { threadId: "thread-checks-source" }));
     expect(reply.status).toBe(200);
     expect((await reply.json()).pendingReview.comments[0].threadId).toBe("thread-checks-source");
+  });
+
+  test("Submit and Discard must name the pending review they showed (or null), and a changed one answers 409 pending-changed", async () => {
+    const service = new FakeGithubService();
+    const handlers = githubRouteHandlers(() => service, allow);
+    const discard = (body: unknown) => handlers.discardReview(new Request("http://127.0.0.1/api/github/review", { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
+    const target = { repository: "r", number: 642 };
+    // Missing, or not a pending review's shape: refused before the service runs.
+    for (const pending of [undefined, "PRR_1", { id: "" , commentIds: [] }, { id: "PRR_1" }, { id: "PRR_1", commentIds: [1] }, { id: "PRR_1", commentIds: "c" }]) {
+      expect((await handlers.submitReview(post("/review/submit", { ...target, event: "APPROVE", pending }))).status).toBe(400);
+      expect((await discard({ ...target, pending })).status).toBe(400);
+    }
+    // Shown none while one is pending.
+    const head = (await service.pullRequest("r", 642)).summary.headRefOid;
+    const added = await service.addReviewThread("r", 642, { headOid: head, path: "README.md", line: 1, side: "RIGHT", body: "x" });
+    const refused = await handlers.submitReview(post("/review/submit", { ...target, event: "APPROVE", pending: null }));
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: PENDING_CHANGED_MESSAGE, state: PENDING_CHANGED_STATE });
+    expect((await discard({ ...target, pending: null })).status).toBe(409);
+    const shown = { id: added.pendingReview!.id, commentIds: added.pendingReview!.comments.map(comment => comment.id) };
+    const discarded = await discard({ ...target, pending: shown });
+    expect(discarded.status).toBe(200);
+    expect((await discarded.json()).pendingReview).toBeNull();
   });
 
   test("the composer preview renders through the sanitized Markdown renderer", async () => {

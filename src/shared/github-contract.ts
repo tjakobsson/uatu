@@ -137,6 +137,29 @@ export type PendingReview = {
   comments: PendingComment[];
 };
 
+// What Finish review (or the review bar's Discard review) showed of the
+// viewer's pending review: its id and the ids of the comments it listed, or
+// null for none. Submit and Discard send it, and the server refuses them
+// (409, `pending-changed`) when GitHub's pending review is no longer that
+// one with those comments, so neither acts on comments the reviewer didn't
+// see. Over 100 pending comments only the first 100 are compared (GitHub's
+// page; the dialog lists those).
+export type ShownPendingReview = { id: string; commentIds: string[] } | null;
+
+export const PENDING_CHANGED_STATE = "pending-changed";
+export const PENDING_CHANGED_MESSAGE = "The pending review changed on GitHub. Reload to see its current comments.";
+
+export function shownPendingReview(review: PendingReview | null): ShownPendingReview {
+  return review ? { id: review.id, commentIds: review.comments.map(comment => comment.id) } : null;
+}
+
+export function samePendingReview(shown: ShownPendingReview, actual: { id: string; commentIds: readonly string[] } | null): boolean {
+  if (shown === null || actual === null) return shown === actual;
+  if (shown.id !== actual.id || shown.commentIds.length !== actual.commentIds.length) return false;
+  const listed = new Set(shown.commentIds);
+  return actual.commentIds.every(id => listed.has(id));
+}
+
 export type TimelineItem =
   | { kind: "comment"; comment: GithubComment }
   | {
