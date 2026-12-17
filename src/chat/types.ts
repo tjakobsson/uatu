@@ -45,6 +45,9 @@ export type ChatCapability =
   // The agent reports token usage per message, so Chat can say how full the
   // context window is and what each subagent cost.
   | "context"
+  // The agent's meter counts the whole latest call against model capacity,
+  // including output and reasoning, rather than just the prompt.
+  | "context-total"
   | "conversation-rename"
   | "reversible-history"
   // The agent accepts image attachments on a prompt. Whether a particular
@@ -232,6 +235,10 @@ export type ChatModel = {
   // The model's context-window size in tokens, when the agent reports it.
   contextLimit?: number;
   contextWindow?: ContextWindowMetadata;
+  // Separate limits reported by the model. Neither can be derived by
+  // subtracting the other from the total context capacity.
+  inputLimit?: number;
+  outputLimit?: number;
   // Whether this model can see image attachments, as the agent reports it.
   // Drives the attach control's inactive state; absent means not reported,
   // which the surface treats as no.
@@ -327,10 +334,8 @@ export type UserMessageItem = TimelineItemBase & {
  * told" are different statements and a readout that conflates them asserts a
  * figure it does not have.
  *
- * The window fill is `input + cacheRead + cacheWrite`: the prompt the most
- * recent request carried, which already includes the conversation so far. It
- * deliberately excludes `output`, which is what came back rather than what is
- * occupying the window.
+ * The prompt is `input + cacheRead + cacheWrite`. Agents declaring
+ * `context-total` include output and reasoning in the meter as well.
  */
 export type TokenUsage = {
   input?: number;
@@ -578,7 +583,8 @@ export type NoticeItem = TimelineItemBase & {
   // A machine-readable kind for notices the surface reacts to beyond
   // showing them: `rate-limit-warning` and `rate-limit-rejected` carry the
   // plan chip's standing and are never drawn as rows; `refusal-fallback`
-  // names a model swap. Absent otherwise.
+  // names a model swap. `context-compacted` marks completed compaction and
+  // clears the context readout until newer usage or a `context_report` arrives.
   code?: string;
   // When a rate-limit notice's window resets, as a timestamp.
   resetsAt?: number;
@@ -594,6 +600,7 @@ export type NoticeItem = TimelineItemBase & {
  * the same contract `context_report` has with the context readout.
  */
 export const RATE_LIMIT_ITEM_ID = "notice:rate-limit";
+export const CONTEXT_COMPACTED_NOTICE_CODE = "context-compacted";
 
 /**
  * Notice codes for the agent's login. `login-failed`: a turn failed because
@@ -992,6 +999,14 @@ export type ConversationSnapshot = {
   // arbitrary rows elsewhere in items do not. Absent on older producers or
   // pages with no displayable message. Never a replay or mutation authority.
   historyStart?: { id: string; createdAt: number };
+  // Lowest stream cursor sequence the server's replay ring still accepts for
+  // this generation without a retention gap. Omitted when 0 (no eviction yet).
+  replayFloor?: number;
+  // Stream cursor sequence at which the read finished, when events were
+  // published after `cursor` while it read. A read without a change fence
+  // answers at the cursor taken before its provider read, so its items may
+  // already hold any of those events. Omitted when the read is exact.
+  readThrough?: number;
 };
 
 export type ConversationInventoryEvent = {

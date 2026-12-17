@@ -40,6 +40,8 @@ function shellOf(): Document {
               </div>
               <article id="preview" class="preview"><p id="para">text</p></article>
             </main>
+            <!-- Beside the shell, not in it, as outline.ts mounts it. -->
+            <aside class="uatu-outline"><input id="outline-filter" /><a id="outline-heading" href="#a">A</a></aside>
             <div id="chat-resizer" class="panel-resizer chat-resizer"></div>
             <section id="chat-surface"><textarea id="chat-input"></textarea></section>
           </div>
@@ -84,6 +86,16 @@ describe("findSurfaceRoot", () => {
   test("the collapsed sidebar's expand rail counts as sidebar", () => {
     const document = shellOf();
     expect(findSurfaceRoot(document.querySelector("#sidebar-expand"))).toBe("sidebar");
+  });
+
+  test("the outline is Preview's, though it hangs beside the shell", () => {
+    const document = shellOf();
+    expect(findSurfaceRoot(document.querySelector("#outline-filter"))).toBe("preview");
+    expect(findSurfaceRoot(document.querySelector("#outline-heading"))).toBe("preview");
+    // After work in Chat, a tap in the outline's filter is work in the document again.
+    setActiveSurface("chat");
+    noteInteraction(document.querySelector("#outline-filter"));
+    expect(appState.activeSurface).toBe("preview");
   });
 
   test("the find bar is chrome, not a surface", () => {

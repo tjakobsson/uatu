@@ -7,12 +7,14 @@ view is saved per account and workspace; changing it does not steer another
 open browser or change the current preview or Follow.
 
 The filename/path filter searches file metadata, independently of project
-content search. Its query stays in place when switching views. The quiet count
+content search. It shares one slim toolbar row with the views; in touch mode it
+folds behind a search button until opened or holding a query. Its query stays in
+place when switching views. The quiet count
 reports all matching file entries, including those in collapsed folders or
 outside the visible list. Indexing and retry status remain separate.
 
-Recent rows show the filename, containing path, and relative write age, with
-the exact timestamp available in file details. The tree retains its alphabetical
+Recent rows show the filename, then its containing path muted, and the relative
+write age on one line, with the exact timestamp available in file details. The tree retains its alphabetical
 hierarchy and manual expansion while showing quiet recent-write cues.
 
 ## What Uatu hides, and ignored folders

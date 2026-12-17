@@ -3,7 +3,7 @@ import { mkdtemp, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { ConversationProjection, LruProjectionStore } from "./conversation-projection";
+import { ConversationProjection, inHistory, LruProjectionStore } from "./conversation-projection";
 import { Dock, type DockContext, type DockDispatchInput } from "./dock";
 import { BackgroundTasksUnsupportedError, ChatQueueFullError, InvalidModeSelectionError, InvalidModelSelectionError, CommandAttachmentsError, CommandSteeringError, InteractionConflictError, InvalidVariantSelectionError, SendNowUnavailableError, SendNowUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerRefusedError, SteerWithdrawalUnconfirmedError, UnknownAttachmentError } from "./errors";
 import { ReversibleHistory } from "./reversible-history";
@@ -133,10 +133,10 @@ function harness(provider: FakeProvider, options: HarnessOptions = {}) {
   };
   const visibleHistory = async (conversationId: string): Promise<ConversationItem[]> => {
     let page = await provider.listMessages(conversationId, { limit: 100 });
-    let items = [...(page.completeItems ?? page.items)];
-    while (!page.completeItems && page.nextCursor) {
+    let items = [...(page.timeline ?? page.items)];
+    while (!page.timeline && page.nextCursor) {
       page = await provider.listMessages(conversationId, { cursor: page.nextCursor, limit: 100 });
-      items = page.completeItems ? [...page.completeItems] : [...page.items, ...items];
+      items = page.timeline ? [...page.timeline] : [...page.items, ...items];
     }
     return items;
   };
@@ -282,7 +282,7 @@ function harness(provider: FakeProvider, options: HarnessOptions = {}) {
       const cursor = projection(conversationId).replay.latestCursor();
       const stage = dock.stageHistory(conversationId);
       const page = await provider.listMessages(conversationId, { limit: 50 });
-      await stage.reconcileInbox(page.completeItems ?? page.items);
+      await stage.reconcileInbox(inHistory(page));
       const read = await configuration(conversationId);
       const items = page.items.map(item => stage.correlate(item));
       stage.addRefusalNotices(items);
@@ -887,7 +887,7 @@ describe("steering (opencode-v2-steering)", () => {
       const accepted = await steer("original", "already delivered");
       const row = { id: `message:${accepted.messageId}`, type: "user_message" as const, createdAt: 2, text: "already delivered" };
       if (source === "projection") fixture.projection("session").apply({ kind: "upsert", item: row });
-      provider.listMessages = async () => ({ items: source === "visible" ? [row] : [], completeItems: source === "complete" ? [row] : source === "visible" ? [row] : [], accounting: [] });
+      provider.listMessages = async () => ({ items: source === "visible" ? [row] : [], timeline: source === "complete" ? [row] : source === "visible" ? [row] : [], accounting: [] });
       const { events } = await fixture.subscribe("session");
       const changes: string[] = [];
       const consumed = (async () => { for await (const event of events) if (event.type === "conversation.queue") changes.push(event.change.kind); })();
@@ -1253,7 +1253,7 @@ describe("steering (opencode-v2-steering)", () => {
       for (let index = 0; index < 65; index++) inbox({ kind: "settled", id: `external-${index}`, outcome: "delivered" });
       await fixture.eventsApplied();
       const { requestId: _request, ...stored } = row;
-      provider.listMessages = async () => ({ items: [stored], completeItems: [stored], accounting: [] });
+      provider.listMessages = async () => ({ items: [stored], timeline: [stored], accounting: [] });
       const snapshot = await fixture.history("session");
       expect(snapshot.items).toEqual([expect.objectContaining({ requestId: "original-request", text: "delivered input" })]);
       expect(projectionFromSnapshot(snapshot, [{ requestId: "original-request", messageId: "pending:original-request", text: "delivered input", unconfirmed: true }]).acceptedDrafts).toEqual([]);
@@ -1267,7 +1267,7 @@ describe("steering (opencode-v2-steering)", () => {
       const accepted = await steer("original-request", "deliver once");
       provider.pendingInbox = [];
       const row: ConversationItem = { id: `message:${accepted.messageId}`, type: "user_message", text: "deliver once", createdAt: 1 };
-      provider.listMessages = async () => ({ items: [row], completeItems: [row], accounting: [] });
+      provider.listMessages = async () => ({ items: [row], timeline: [row], accounting: [] });
       await expect(fixture.changeDelivery("session", accepted.messageId, "too-late", "queue")).rejects.toBeInstanceOf(SteerAlreadyDeliveredError);
       const snapshot = await fixture.history("session");
       expect(snapshot.queued).toEqual([]);
@@ -1351,7 +1351,7 @@ describe("steering (opencode-v2-steering)", () => {
       provider.prompt = async (...args) => {
         const accepted = await admit(...args);
         const row: ConversationItem = { id: `message:${accepted.messageId}`, type: "user_message", text: args[1].text, createdAt: 1 };
-        provider.listMessages = async () => ({ items: [row], completeItems: [row], accounting: [] });
+        provider.listMessages = async () => ({ items: [row], timeline: [row], accounting: [] });
         expect((await fixture.history("session")).queued).toEqual([]);
         throw new OperationOutcomeUnknownError();
       };
@@ -2745,7 +2745,7 @@ describe("steering (opencode-v2-steering)", () => {
     try {
       // Real provider filtering hides the delivered record, even from its
       // complete visible transcript. The stream's delivery event was missed.
-      expect((await provider.listMessages("session", { limit: 50 })).completeItems).toEqual([]);
+      expect((await native.listMessages("session", { timeline: true, limit: 50 })).timeline).toEqual([]);
       const withdrawal = action === "convert"
         ? fixture.changeDelivery("session", accepted.messageId, "convert", "queue")
         : fixture.removeQueued("session", accepted.messageId, action);
@@ -2793,7 +2793,7 @@ describe("steering (opencode-v2-steering)", () => {
     provider.listMessages = native.listMessages.bind(native);
     provider.cancelInbox = async () => { inbox({ kind: "settled", id: accepted.messageId, outcome: "cancelled" }); };
     try {
-      expect((await provider.listMessages("session", { limit: 50 })).completeItems).toEqual([]);
+      expect((await native.listMessages("session", { timeline: true, limit: 50 })).timeline).toEqual([]);
       await expect(fixture.removeQueued("session", accepted.messageId, "remove")).resolves.toEqual({ removed: true });
       expect(provider.prompts).toHaveLength(1);
       expect(pendingSteers(fixture)).toEqual([]);
@@ -2808,7 +2808,7 @@ describe("steering (opencode-v2-steering)", () => {
     const older: ConversationItem = { id: `message:${accepted.messageId}`, type: "user_message", text: "already delivered", createdAt: 1 };
     const recent: ConversationItem[] = Array.from({ length: 50 }, (_, index) => ({ id: `message:recent-${index}`, type: "user_message", text: "newer", createdAt: index + 2 }));
     provider.listMessages = async (_id, { cursor }) => history === "complete"
-      ? { items: recent, completeItems: [older, ...recent], accounting: [] }
+      ? { items: recent, timeline: [older, ...recent], accounting: [] }
       : cursor ? { items: [older], accounting: [] } : { items: recent, nextCursor: "older", accounting: [] };
     const withdrawal = action === "convert"
       ? fixture.changeDelivery("session", accepted.messageId, "convert", "queue")
@@ -2978,7 +2978,7 @@ describe("steering (opencode-v2-steering)", () => {
       provider.listMessages = async () => {
         startedHistory();
         await historyGate;
-        return { items: [], completeItems: [], accounting: [] };
+        return { items: [], timeline: [], accounting: [] };
       };
       // Gate the deadline callback, not its duration: explicitly schedule the
       // delivery event before expiry, even when the test process is descheduled.

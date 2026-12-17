@@ -387,7 +387,11 @@ test(`paginated adapter retains newer duplicate pending observation (delivered=$
     const quiet = await adapter.history(parent, { limit: 100 });
     expect(quiet.items).toContainEqual(expect.objectContaining({ taskId: worker.taskId, status: delivered ? "failed" : "completed",
       ...(delivered ? { resultId: report.id, summary: report.payload.text, terminalReportedAt: 45 } : {}) }));
-    if (newest && delivered) await expect(adapter.history(parent, { limit: 2, cursor: newest.olderCursor })).rejects.toBeInstanceOf(Error);
+    // Appending a delivered report leaves the earlier older-page cursor valid.
+    if (newest && delivered) {
+      const olderPage = await adapter.history(parent, { limit: 2, cursor: newest.olderCursor });
+      expect(olderPage.items.length).toBeGreaterThan(0);
+    }
   } finally { release(); abort.abort(); await older?.catch(() => undefined); await adapter.dispose(); await fake.stop(); }
 }, 10_000);
 
@@ -486,7 +490,7 @@ test(`consumed transcript source preserves paged reuse for pending facts (${chan
     parent = (await provider.createSession("Consumed paged source")).id; const worker = fake.launchRequestWorker(parent); child = worker.childId;
     await provider.listPendingInbox!(parent, { signal: abort.signal });
     await stream.next();
-    const initial = await provider.listMessages(parent, { limit: 1, signal: abort.signal });
+    const initial = await provider.listMessages(parent, { limit: 1, timeline: true, signal: abort.signal });
     expect(initial.nextCursor).toBeDefined(); expect(initial.workerSource?.isCurrent()).toBe(true); expect(reads).toBe(2);
     const baselineChildReads = childReads;
     observing = true;
@@ -495,7 +499,7 @@ test(`consumed transcript source preserves paged reuse for pending facts (${chan
       expect(reads).toBe(change === "relevant" && iteration > 0 ? 4 : 2);
       expect(initial.workerSource?.isCurrent()).toBe(true);
       if (change === "relevant") {
-        const retained = initial.completeItems?.find((item): item is import("../../types").BackgroundTaskItem => item.type === "background_task" && item.taskId === worker.taskId);
+        const retained = initial.timeline?.find((item): item is import("../../types").BackgroundTaskItem => item.type === "background_task" && item.taskId === worker.taskId);
         expectWithheld(initial.workerSource!.projectInferredOutcome!(retained!));
       }
       const page = await provider.listMessages(parent, { limit: 1, ...(change !== "relevant" ? { cursor: initial.nextCursor } : {}), signal: abort.signal });
@@ -2443,7 +2447,7 @@ test(`native parent-result counterproof is scoped and compact (${mode})`, async 
     const worker = fake.launchRequestWorker(parent); child = worker.childId;
     const unrelated = (await provider.createSession("Independent reuse invalidation")).id;
     pump = (async () => { for await (const _event of provider.events(abort.signal)) {} })(); await provider.waitForEventStream!(abort.signal);
-    older = provider.listMessages(parent, { limit: 100, signal: abort.signal }); void older.catch(() => undefined); await pending;
+    older = provider.listMessages(parent, { limit: 100, timeline: true, signal: abort.signal }); void older.catch(() => undefined); await pending;
     await provider.reconcileBackgroundTasks!(unrelated, { fresh: true, signal: abort.signal });
     if (mode === "late-ownerless") {
       delayed = provider.getReversibleHistoryState!(parent); void delayed.catch(() => undefined); await secondPending;
@@ -2454,7 +2458,7 @@ test(`native parent-result counterproof is scoped and compact (${mode})`, async 
     expect(stale.workerSource?.isCurrent()).toBe(true);
     const staleRow = stale.items.find((item): item is import("../../types").BackgroundTaskItem => item.type === "background_task" && item.taskId === worker.taskId);
     if (!hasInitialReport) expectWithheld(staleRow);
-    else if (mode === "many-reports") expect(stale.completeItems).toContainEqual(expect.objectContaining({ status: "completed", resultId: "native-report" }));
+    else if (mode === "many-reports") expect(stale.timeline).toContainEqual(expect.objectContaining({ status: "completed", resultId: "native-report" }));
     else expect(staleRow).toMatchObject({ status: "completed", resultId: "native-report" });
     expect(foreignLookups).toBe(0);
     // Different retired native content denies reuse; only this independent

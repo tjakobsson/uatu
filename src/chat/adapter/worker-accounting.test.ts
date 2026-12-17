@@ -137,9 +137,9 @@ function harness(provider: FakeProvider, options: { coalesceWindowMs?: number; m
       stage.inspected(page);
       const items = [...page.items];
       // Priced carriers and launchers of the complete transcript ride the latest page.
-      if (page.completeItems && !options.cursor) {
+      if (page.timeline && !options.cursor) {
         const held = new Set(items.map(item => item.id));
-        for (const item of page.completeItems) {
+        for (const item of page.timeline) {
           if (held.has(item.id)) continue;
           const pricedCarrier = item.type === "assistant_message" && item.markdown === "" && item.usage?.costUsd !== undefined;
           if (pricedCarrier || item.type === "tool" && item.childConversationId !== undefined) items.push(item);
@@ -158,7 +158,7 @@ function harness(provider: FakeProvider, options: { coalesceWindowMs?: number; m
       stage.revokeContradicted(revokedChildren);
       stage.retireRevoked(revokedChildren);
       // Legacy reads carry no association proof.
-      await stage.attribute(items, { accountingItems: page.completeItems, sourced: page.workerSource !== undefined,
+      await stage.attribute(items, { accountingItems: page.timeline, sourced: page.workerSource !== undefined,
         projection: sourceProjection, incomplete: new Set(), sameToolAssociation: () => false });
       projection(id).seed(items);
       return { items, ...(page.nextCursor ? { olderCursor: page.nextCursor } : {}) };

@@ -2,7 +2,8 @@
 // store that holds the per-conversation projections, the event stream's
 // worker-result provenance (`StreamProvenance`), and the helpers the
 // projection shares with the coordinator in `../adapter.ts`: turn tokens,
-// interaction merging and the worker outcome-veto rules.
+// interaction merging, the worker outcome-veto rules, and `inHistory`, which
+// the history reader and the Dock both ask of a provider page.
 
 import { InteractionConflictError } from "./errors";
 import { activeInteractionRequests } from "../interaction-order";
@@ -248,6 +249,18 @@ export function replacesHistoryOnlyOutcome(current: ConversationItem | undefined
 }
 
 export class HistoryReadChangedError extends Error {}
+
+/** Whether a row is anywhere in the conversation, from the page's best evidence:
+ * the timeline, the provider's lookup, or (lacking both) the page alone. */
+export function inHistory(page: ProviderHistoryPage): (itemId: string) => boolean {
+  if (page.timeline) {
+    const ids = new Set(page.timeline.map(item => item.id));
+    return itemId => ids.has(itemId);
+  }
+  const facts = page.facts;
+  if (facts) return itemId => facts.item(itemId) !== undefined;
+  return itemId => page.items.some(item => item.id === itemId);
+}
 
 export function sameConversationItems(left: ConversationItem[], right: ConversationItem[]): boolean {
   return JSON.stringify(left) === JSON.stringify(right);

@@ -209,10 +209,10 @@ This preserves today's all-or-nothing commit of the staged state (about lines 23
 
 1. The Dock's `reconcileInbox` (latest page only) replaces the pending steers from the agent's own inbox list.
 2. Interactions' permission listing (`pendingPermissions`, inside its stage) publishes approval-order corrections to every projection that holds a listed request, which can change the approval offered first.
-3. Worker accounting's steps before `stagePublication` bank and withdraw child tallies as they learn them. `inspected` banks the inspected child's spend and, while the pump runs, queues updates to the parent's launcher rows. `revokeContradicted` and `retireRevoked` withdraw contradicted child attribution. `attribute` reconstructs and banks child tallies not yet squared against the child's store.
+3. Worker accounting's steps before `stagePublication` bank and withdraw child tallies as they learn them. `inspected` banks the inspected child's spend and, while the pump runs, queues updates to the parent's launcher rows. `revokeContradicted` and `retireRevoked` withdraw contradicted child attribution. `attribute` reconstructs and banks child tallies not yet squared against the child's store. Since upstream #704, a covered read whose revert visibility changed, and whose page carries no timeline, reads the whole timeline after reading reversible history; `retireRevoked` at once withdraws the attribution of every child that timeline reports contradicted.
 4. Without a covered revert boundary, the reader calls `reversibleHistory.read()`. It remembers the provider's state at once and, if that state clears a staged revert, schedules held delivery.
 
-A read that then goes stale or fails leaves these effects behind, as the pre-split adapter did. Tests whose titles cite D9 pin this: `history-reader.test.ts` shows that a read gone stale has already run every one of these steps, and each owning module's test shows its step taking effect without a commit (for worker accounting, `inspected`). Whether to stop publishing them early is a follow-up.
+A read that then goes stale or fails leaves these effects behind, as the pre-split adapter did. Tests whose titles cite D9 pin this: `history-reader.test.ts` shows that a read gone stale has already run every one of these steps (the whole-timeline withdrawal in a test of its own), and each owning module's test shows its step taking effect without a commit (for worker accounting, `inspected`). Whether to stop publishing them early is a follow-up.
 
 *Alternative rejected:* **relocating the 1,171-line method as is.** It would still reach into every module's state, which is the coupling this change removes.
 
@@ -315,4 +315,4 @@ None. Re-validation against merge `a01438f7` (upstream #625, #646, #647) raised 
 
 ## Follow-ups
 
-- Decide whether a stale or failed history read should stop publishing D9's early effects. Open PR tjakobsson/uatu#704 (`fix/claude-chat-loading`) adds a similar one: a child's whole-timeline read revokes the child's attribution before the read commits.
+- Decide whether a stale or failed history read should stop publishing D9's early effects. That includes the one tjakobsson/uatu#704 added, merged upstream and ported here in task 12.6: the whole-timeline read after a changed revert visibility withdraws contradicted children's attribution before the read commits (D9, item 3).

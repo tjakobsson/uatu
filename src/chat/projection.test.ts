@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ChatEvent, ConversationSnapshot } from "./types";
 import { ConversationProjection } from "./adapter/conversation-projection";
-import { addAcceptedDraft, applyChatEvent, confirmAcceptedDraft, dropQueuedMessage, noteQueuedMessage, prependSnapshot, projectionFromSnapshot, refreshFromSnapshot, markDraftUnconfirmed } from "./projection";
+import { addAcceptedDraft, applyChatEvent, catchUpLoadedRange, ChatEventLog, confirmAcceptedDraft, dropQueuedMessage, noteQueuedMessage, prependSnapshot, projectionFromSnapshot, refreshFromSnapshot, markDraftUnconfirmed } from "./projection";
 import { ConversationReplay } from "./replay";
 import { contextReadout } from "./context-readout";
 
@@ -352,5 +352,94 @@ describe("refreshing a held conversation from a fresh first page", () => {
     expect(refreshFromSnapshot(held, page([message("a", 1)], 7))).toBeNull();
     expect(refreshFromSnapshot(held, { ...page([], 9), conversation: { ...snapshot().conversation, id: "c2" } })).toBeNull();
     expect(refreshFromSnapshot(held, { ...page([], 9), generation: "g2" })).toBeNull();
+  });
+});
+
+describe("loaded-range catch-up from the stream", () => {
+  const cursorAt = (s: number) => Buffer.from(JSON.stringify({ v: 1, g: "g1", s })).toString("base64url");
+  const message = (id: string, markdown: string, createdAt: number) => ({ id, type: "assistant_message" as const, createdAt, markdown });
+  const event = (sequence: number, body: Record<string, unknown>) => ({ event: { generation: "g1", sequence, conversationId: "c1", ...body } as ChatEvent, cursor: cursorAt(sequence) });
+
+  test("events after each row's own read are replayed; events a read already holds are skipped", () => {
+    // Head read at 4 holds the newest row; an older page read at 6 already
+    // holds the edit made by event 5.
+    const assembled = { ...snapshot([message("old", "edited at 5", 1), message("new", "streaming", 2)]), cursor: cursorAt(4) };
+    const origins = new Map([["new", 4], ["old", 6]]);
+    const log = [
+      event(5, { type: "item.text_delta", itemId: "old", delta: " (must not repeat)" }),
+      event(6, { type: "item.text_delta", itemId: "new", delta: " more" }),
+      event(7, { type: "item.upsert", item: message("newest", "arrived", 3) }),
+      event(8, { type: "conversation.status", status: "idle" }),
+    ];
+    const caught = catchUpLoadedRange(assembled, origins, log)!;
+    expect(caught.sequence).toBe(8);
+    expect(caught.cursor).toBe(cursorAt(8));
+    expect(caught.items.map(item => item.type === "assistant_message" ? item.markdown : "")).toEqual(["edited at 5", "streaming more", "arrived"]);
+    expect(caught.status).toBe("idle");
+  });
+
+  test("a text delta its row's read may already hold refuses rather than appending it twice", () => {
+    // A legacy read answers at the cursor taken before the provider read (4)
+    // and finished at 5: its row may already hold event 5's delta.
+    const assembled = { ...snapshot([message("new", "AB", 2)]), cursor: cursorAt(4) };
+    const log = [event(5, { type: "item.text_delta", itemId: "new", delta: "B" })];
+    expect(catchUpLoadedRange(assembled, new Map([["new", 4]]), log, new Map([["new", 5]]))).toBeNull();
+    // A delta after where the read finished is new to the row.
+    const later = [...log, event(6, { type: "item.text_delta", itemId: "new", delta: "C" })];
+    const exact = { ...snapshot([message("new", "AB", 2)]), cursor: cursorAt(5) };
+    expect((catchUpLoadedRange(exact, new Map([["new", 5]]), later, new Map([["new", 5]]))!.items[0] as { markdown: string }).markdown).toBe("ABC");
+  });
+
+  test("a hole in the received events refuses rather than installing a partial range", () => {
+    const assembled = { ...snapshot([message("new", "a", 2)]), cursor: cursorAt(4) };
+    expect(catchUpLoadedRange(assembled, new Map([["new", 4]]), [event(6, { type: "item.text_delta", itemId: "new", delta: "b" })])).toBeNull();
+    expect(catchUpLoadedRange(assembled, new Map([["new", 4]]), [])!.sequence).toBe(4);
+  });
+
+  test("the event log keeps a bounded, ordered, duplicate-free record per conversation", async () => {
+    const log = new ChatEventLog(3, 2);
+    for (const sequence of [5, 6, 6, 7, 8]) log.record(event(sequence, { type: "item.text_delta", itemId: "x", delta: "." }).event, cursorAt(sequence));
+    expect(log.since("c1", "g1", 6)!.map(entry => entry.event.sequence)).toEqual([7, 8]);
+    // Event 5 is no longer retained: a read from 4 cannot be covered.
+    expect(log.since("c1", "g1", 5)!.map(entry => entry.event.sequence)).toEqual([6, 7, 8]);
+    expect(log.since("c1", "g1", 4)).toBeNull();
+    expect(log.since("c1", "other-generation", 6)).toBeNull();
+    const waiting = log.waitFor("c1", "g1", 9, 1_000);
+    log.record(event(9, { type: "conversation.status", status: "idle" }).event, cursorAt(9));
+    expect(await waiting).toBe(true);
+    expect(await log.waitFor("c1", "g1", 10, 10)).toBe(false);
+  });
+
+  test("a late event from a generation the log already left does not reset it", () => {
+    const log = new ChatEventLog();
+    const at = (generation: string, sequence: number) => ({ generation, sequence, conversationId: "c1", type: "conversation.status", status: "running" } as ChatEvent);
+    for (const sequence of [1, 2, 3]) log.record(at("g1", sequence), cursorAt(sequence));
+    // The conversation rotates to g2; a g1 event delivered late changes nothing.
+    log.record(at("g2", 1), cursorAt(1));
+    log.record(at("g2", 2), cursorAt(2));
+    log.record(at("g1", 4), cursorAt(4));
+    log.record(at("g2", 3), cursorAt(3));
+    expect(log.since("c1", "g2", 0)!.map(entry => entry.event.sequence)).toEqual([1, 2, 3]);
+    expect(log.latest("c1", "g2")).toBe(3);
+    expect(log.since("c1", "g1", 0)).toBeNull();
+  });
+
+  test("the event log evicts oldest entries beyond its byte budget without creating holes", () => {
+    const log = new ChatEventLog(1_024, 4, 4_000);
+    // Four ~1,200-byte upserts exceed the 4,000-byte budget well below the count cap.
+    for (const sequence of [1, 2, 3, 4]) {
+      log.record(event(sequence, { type: "item.upsert", item: message("m", "x".repeat(500), sequence) }).event, cursorAt(sequence));
+    }
+    expect(log.since("c1", "g1", 0)).toBeNull();
+    expect(log.since("c1", "g1", 1)!.map(entry => entry.event.sequence)).toEqual([2, 3, 4]);
+    // A single event larger than the budget evicts every older event but is
+    // itself kept: the log still knows the newest position and replays it.
+    log.record(event(5, { type: "item.upsert", item: message("m", "y".repeat(5_000), 5) }).event, cursorAt(5));
+    expect(log.latest("c1", "g1")).toBe(5);
+    expect(log.since("c1", "g1", 3)).toBeNull();
+    expect(log.since("c1", "g1", 4)!.map(entry => entry.event.sequence)).toEqual([5]);
+    log.record(event(6, { type: "item.text_delta", itemId: "m", delta: "!" }).event, cursorAt(6));
+    expect(log.since("c1", "g1", 4)).toBeNull();
+    expect(log.since("c1", "g1", 5)!.map(entry => entry.event.sequence)).toEqual([6]);
   });
 });

@@ -1,12 +1,13 @@
 // The history reader for the coordinator in `../adapter.ts` (design D9). It
 // reads a page of the agent's native history (GLOSSARY.md) and turns it into
 // Uatu's displayed conversation. It owns paging (the requested page, and the
-// complete coverage compact worker evidence and replacement page for), the
-// coverage of a native stream (bounded read owners, their dirty rereads and
-// the one reusable read per conversation), the revert boundary, and the
-// cursor. The pump's history steps are its too: an event's dirty marks, the
-// reread of a delivery nothing will bring, and the flush a staged native
-// transcript defers to a read.
+// complete coverage compact worker evidence and replacement page for; an
+// ordinary page reads the provider's named facts, and asks for the whole
+// timeline only where it must see every row), the coverage of a native
+// stream (bounded read owners, their dirty rereads and the one reusable read
+// per conversation), the revert boundary, and the cursor. The pump's history
+// steps are its too: an event's dirty marks, the reread of a delivery nothing
+// will bring, and the flush a staged native transcript defers to a read.
 //
 // Every other module takes part through a stage it prepares against the old
 // view and commits only when the read does: interactions, background
@@ -16,19 +17,24 @@
 // (design D9's early effects): the Dock reconciles its pending steers from
 // the agent's own list, interactions publish approval-order corrections from
 // the permission list, worker accounting banks and withdraws child tallies as
-// it learns them, and the fallback reversible-history read remembers its
-// state. The commit itself runs in one fixed order, after final validation
-// and with no `await` in between; see `readPage`.
+// it learns them (including the children a whole-timeline read after a
+// changed revert visibility reports contradicted), and the fallback
+// reversible-history read remembers its state. The commit itself runs in one
+// fixed order, after final validation and with no `await` in between; see
+// `readPage`.
 
-import { HistoryReadChangedError, preserveClosedTurn, sameConversationItems, snapshotTurns, turnEvidenceChanged, workerRepresentsFallback, type ConversationProjection, type ConversationProjectionStore } from "./conversation-projection";
+import { HistoryReadChangedError, inHistory, preserveClosedTurn, sameConversationItems, snapshotTurns, turnEvidenceChanged, workerRepresentsFallback, type ConversationProjection, type ConversationProjectionStore } from "./conversation-projection";
 import type { BackgroundRecovery } from "./background-recovery";
 import type { Dock } from "./dock";
 import type { Interactions, QuestionSetRead } from "./interactions";
 import { sameReversibleHistory, type ReversibleHistory } from "./reversible-history";
 import { RECONSTRUCTION_READ_LIMIT, type AssociationRead, type CachedAssociationCounterproof, type WorkerAccounting, type WorkerSourceRead } from "./worker-accounting";
-import type { ChatProvider, NormalizedProviderUpdate, ProviderHistoryPage, ProviderSession } from "../provider";
+import type { ChatProvider, ConversationHistoryFacts, NormalizedProviderUpdate, ProviderHistoryPage, ProviderSession } from "../provider";
+import { decodeReplayCursor } from "../replay";
 import type { ChatTaskScheduler } from "../task-scheduler";
-import type { ConversationConfiguration, ConversationItem, ConversationSnapshot, ConversationStatus, ConversationSummary, ToolItem } from "../types";
+import { CONTEXT_COMPACTED_NOTICE_CODE } from "../types";
+import type { ConversationConfiguration, ConversationItem, ConversationSnapshot, ConversationStatus, ConversationSummary, NoticeItem, ToolItem } from "../types";
+import { totalTokens } from "../usage";
 import { validatedWorkerDismissalSource, workerDismissalSourceStrength, WORKER_EVIDENCE_LIMIT, WorkerEvidenceError } from "../worker-dismissal-evidence";
 import { unverifyWorkerTask } from "../worker-state";
 
@@ -315,7 +321,15 @@ export class HistoryReader {
     // Worker accounting's stage, begun before the page read: later live
     // figures are newer than the page.
     const accountingStage = this.ctx.accounting.stageHistory(id, session.parentId, coverage);
-    let page = await this.ctx.provider.listMessages(id, { cursor: cursor?.provider, limit: options.limit ?? DEFAULT_PAGE_SIZE, ...(coverage ? { signal: coverage.signal } : {}) });
+    // Ordinary pages read the provider's named facts. Reads that must see
+    // every visible row ask for the whole timeline: worker evidence, covered
+    // replacement, and covered reads while a revert may change which rows are
+    // visible (first read, or a known staged boundary). A boundary that first
+    // appears in a steady read fetches the timeline under the same owner.
+    const knownVisibility = coverage?.projection.reconciledHistoryVisibility;
+    const revertInPlay = coverage !== undefined && (!knownVisibility || knownVisibility.boundaryId !== null || knownVisibility.state.staged);
+    const timeline = Boolean(options.workers || coverage?.replacement || revertInPlay);
+    let page = await this.ctx.provider.listMessages(id, { cursor: cursor?.provider, limit: options.limit ?? DEFAULT_PAGE_SIZE, ...(coverage ? { signal: coverage.signal } : {}), ...(timeline ? { timeline } : {}) });
     coverage?.assertCurrent();
     // A separate provider veto is not the guard's replaceable outcome scope.
     // Preserve it even when continuity/inventory supplies a qualified view.
@@ -332,13 +346,13 @@ export class HistoryReader {
     // outside this page. Only an actual page message establishes its frontier.
     const firstMessage = page.items.find(item => item.type === "user_message" || item.type === "assistant_message" && item.markdown !== "");
     const historyStart = firstMessage ? { id: dockStage.correlate(firstMessage).id, createdAt: firstMessage.createdAt } : undefined;
-    if (options.workers && !page.completeItems) {
+    if (options.workers && !page.timeline) {
       // The compact read requires complete coverage, not a cached projection.
-      // Native providers supply completeItems in one read. Legacy providers may
+      // Native providers supply the timeline in one read. Legacy providers may
       // page under the original bounded fallback; no transcript bytes cross HTTP.
       const requireRowOnlyPage = (source: ProviderHistoryPage) => {
         // Association/origin/revert/accounting facts are source-scoped, not
-        // independently unionable page decorations. Without completeItems we
+        // independently unionable page decorations. Without the timeline we
         // cannot prove one combined provenance view. Refuse rather than drop
         // older counterproof (or misapply first-page authority to older rows).
         const rowKeys = ["items", "accounting", "nextCursor", "isWorkerSourceCurrent"];
@@ -361,16 +375,16 @@ export class HistoryReader {
         if (older.isWorkerSourceCurrent) guards.push(older.isWorkerSourceCurrent.bind(older));
         items.unshift(...older.items); next = older.nextCursor;
       }
-      page = { ...page, completeItems: items, nextCursor: undefined, isWorkerSourceCurrent: () => guards.every(current => current()) };
+      page = { ...page, timeline: items, nextCursor: undefined, isWorkerSourceCurrent: () => guards.every(current => current()) };
     }
     // Current-source assertions must precede liveness normalization, recovery
     // indexing and any row-id collapse. Otherwise a terminal duplicate could
     // erase positive activity before the final compact evidence fold sees it.
-    const workerSource = options.workers ? validatedWorkerDismissalSource(page.completeItems ?? page.items, page.items) : undefined;
+    const workerSource = options.workers ? validatedWorkerDismissalSource(page.timeline ?? page.items, page.items) : undefined;
     const workerStrength = workerSource && workerDismissalSourceStrength(workerSource);
-    if (coverage?.replacement && !page.completeItems) {
+    if (coverage?.replacement && !page.timeline) {
       // Replacement needs the whole visible transcript, not just its newest
-      // page. V2 normally supplies completeItems; other covered providers may
+      // page. V2 normally supplies the timeline; other covered providers may
       // instead require paging under the same owner and native boundary.
       page = { ...page, items: [...page.items], accounting: [...page.accounting],
         ...(page.workerResultFallbacks ? { workerResultFallbacks: [...page.workerResultFallbacks] } : {}),
@@ -386,7 +400,7 @@ export class HistoryReader {
         if (older.revertVisibility) page.revertVisibility!.excludedItemIds.push(...older.revertVisibility.excludedItemIds);
         next = older.nextCursor;
       }
-      page.completeItems = page.items;
+      page.timeline = page.items;
     }
     if (coverage && page.revertVisibility && this.ctx.provider.getHistoryRevertBoundary) {
       for (const itemId of page.revertVisibility.excludedItemIds) if (projectionOf().has(itemId)) coverage.revertExclusions.add(itemId);
@@ -400,7 +414,7 @@ export class HistoryReader {
     // A missing-payload delivery only requires a newer transcript. The inbox
     // already reconciled under coverage keeps its newer ordered live deltas.
     if (!cursor && !coverage?.inboxReconciled) {
-      await dockStage.reconcileInbox(page.completeItems ?? page.items, coverage);
+      await dockStage.reconcileInbox(inHistory(page), coverage);
       coverage?.markInboxReconciled();
     }
     coverage?.assertCurrent();
@@ -408,7 +422,7 @@ export class HistoryReader {
     // that complete source for recovery, never the bounded visible page.
     const configuration = await this.ctx.configuration(id);
     coverage?.assertCurrent();
-    const items = (workerSource ?? (coverage?.replacement ? page.completeItems ?? page.items : page.items))
+    const items = (workerSource ?? (coverage?.replacement ? page.timeline ?? page.items : page.items))
       .filter(item => !options.workers || item.type === "tool" || item.type === "background_task")
       .map(item => dockStage.correlate(item));
     if (options.workers && items.length > WORKER_EVIDENCE_LIMIT) throw new WorkerEvidenceError("capacity", "worker dismissal source capacity reached");
@@ -453,7 +467,8 @@ export class HistoryReader {
           ? hiddenReports.has(item.resultId) && !positiveReports.has(item.resultId) && page.workerOriginCoverage && sourceProjection.workerLaunchOriginPresent(item, page.workerOriginCoverage)
           : resetReports.has(item.id))) {
           resetReports.add(item.id);
-          const prefix = page.completeItems?.find(candidate => candidate.id === item.id && candidate.type === "background_task" && !candidate.resultId);
+          const known = page.timeline ? page.timeline.find(candidate => candidate.id === item.id) : page.facts?.item(item.id);
+          const prefix = known?.type === "background_task" && !known.resultId ? known : undefined;
           const base = prefix?.type === "background_task" ? prefix : item;
           const { resultId: _result, summary: _summary, terminalReportedAt: _terminal, workerSession: _session, usage: _usage, activity: _activity, ...launch } = base;
           retained.push({ ...launch, status: "running", stateUncertain: true, activity: { kind: "unavailable" }, control: { available: false, reason: "Visible launch has no current execution proof" } });
@@ -504,14 +519,27 @@ export class HistoryReader {
     // attribution pass below gives them their child's aggregate like any
     // row on the page. They render, as an out-of-page background task
     // already does, and merge in place when their page loads.
-    if (page.completeItems && !cursor) {
+    const outOfPage = page.timeline ?? (page.facts ? [...page.facts.pricedCarriers, ...page.facts.launchers] : undefined);
+    if (outOfPage && !cursor) {
       const held = new Set(items.map(item => item.id));
-      for (const item of page.completeItems) {
+      // Without the timeline, the readings and resets that matter to the
+      // meter are the page's own rows, the priced carriers and the
+      // compactions, in the order the client will sort them.
+      const readings = page.timeline ?? [...items, ...page.facts!.pricedCarriers, ...(page.facts!.compactions ?? [])]
+        .filter((item, index) => index < items.length || !held.has(item.id))
+        .sort((left, right) => left.createdAt - right.createdAt);
+      let carriedPrice = false;
+      for (const item of outOfPage) {
         if (held.has(item.id)) continue;
         const pricedCarrier = item.type === "assistant_message" && item.markdown === "" && item.usage?.costUsd !== undefined;
         const launcher = item.type === "tool" && item.childConversationId !== undefined;
+        if (pricedCarrier) carriedPrice = true;
         if (pricedCarrier || launcher) items.push(item);
       }
+      // Out-of-page prices also carry context usage. Keep the latest reset
+      // with them so the meter cannot reach back past a hidden compaction.
+      const boundary = carriedPrice ? unreadCompaction(readings, held) : undefined;
+      if (boundary) items.push(boundary);
     }
     // A foreground run's row (a typed command's review, design D13) exists
     // only as a live row: the store keeps no record of it, and it is not
@@ -572,7 +600,12 @@ export class HistoryReader {
     };
     for (const [row, child] of nativeToolChildren) if (child) rememberCohort(child, row);
     for (const known of sourceProjection.items()) if (known.type === "tool" && known.childConversationId) rememberCohort(known.childConversationId, known.id);
-    const accountingItems = page.completeItems?.map(item => {
+    // Attribution orders a child's launchers across the whole conversation.
+    // Without the timeline, the rows that matter here are the launchers and
+    // the subagent tool rows a native origin or the projection associates.
+    const accountingSource = page.timeline ?? (page.facts ? accountingCandidates(page.facts, [...nativeToolChildren.keys(),
+      ...sourceProjection.filter(known => known.type === "tool" && known.childConversationId !== undefined).map(known => known.id)]) : undefined);
+    const accountingItems = accountingSource?.map(item => {
       const retained = item.type === "tool" ? retainToolAssociation(item, sourceProjection) : item;
       // Optional enrichment stripped this exact launcher's child before the
       // first-page carrier pass. Admit its restored current-history copy, not
@@ -621,27 +654,62 @@ export class HistoryReader {
     const reversibleStage = this.ctx.reversibleHistory.stageHistory(id, visibility ? visibility.state : await this.ctx.reversibleHistory.read(id));
     const reversibleHistory = reversibleStage.state;
     coverage?.assertCurrent();
+    const changedVisibility = () => {
+      const reconciled = projectionOf().reconciledHistoryVisibility;
+      const previous = reconciled?.state ?? this.ctx.reversibleHistory.current(id);
+      return Boolean(visibility && (reconciled?.boundaryId !== undefined
+        ? reconciled.boundaryId !== visibility.boundaryId
+        : previous && reversibleHistory && (previous.staged || reversibleHistory.staged) && !sameReversibleHistory(previous, reversibleHistory)));
+    };
+    // A changed revert visibility can make rows outside this page current
+    // again. Read the whole timeline under this same owner and boundary.
+    let visibleTimeline = page.timeline;
+    let wholeSourceCurrent: (() => boolean) | undefined;
+    if (coverage && !visibleTimeline && changedVisibility()) {
+      const whole = await this.ctx.provider.listMessages(id, { limit: 1, signal: coverage.signal, timeline: true });
+      coverage.assertCurrent();
+      const independentWhole = whole.isWorkerSourceCurrent && whole.isWorkerSourceCurrent !== whole.workerSource?.isCurrent
+        ? whole.isWorkerSourceCurrent.bind(whole) : undefined;
+      if (whole.workerSource) {
+        const guard = coverage.workerSources.observe(whole.workerSource) ?? whole.workerSource;
+        wholeSourceCurrent = () => guard.isCurrent() && (independentWhole?.() ?? true);
+      } else {
+        wholeSourceCurrent = independentWhole;
+      }
+      if (wholeSourceCurrent && !wholeSourceCurrent()) throw new HistoryReadChangedError();
+      if (!whole.timeline || whole.revertVisibility?.boundaryId !== page.revertVisibility?.boundaryId) throw new HistoryReadChangedError();
+      // The timeline's contradicted children are withdrawn from worker
+      // accounting at once, before the read commits (an early effect, design D9).
+      const contradicted = whole.workerAssociationContradictions ?? [];
+      for (const child of contradicted) revokedChildren.add(child);
+      accountingStage.retireRevoked(contradicted);
+      // The rows restored from this timeline are judged by its evidence too.
+      for (const resultId of whole.hiddenWorkerResultIds ?? []) hiddenReports.add(resultId);
+      fallbackRelations.push(...whole.workerResultFallbacks ?? []);
+      visibleTimeline = whole.timeline;
+    }
     if (coverage && (coverage.dirty() || visibility && visibility.boundaryId !== currentBoundary)) {
       // The page and boundary no longer describe one view. Do not publish its
       // rows or exclusions; reread within the existing bounded stream owner.
       throw new HistoryReadChangedError();
     }
     if (page.isWorkerSourceCurrent && !page.isWorkerSourceCurrent()) throw new HistoryReadChangedError();
+    if (wholeSourceCurrent && !wholeSourceCurrent()) throw new HistoryReadChangedError();
     coverage?.workerSources.assertCurrent();
     // From here to the end of the read nothing awaits. The final validation is
     // the projection commit's admission below; a stage commits only after it.
     const projection = projectionOf();
     const reconciledVisibility = projection.reconciledHistoryVisibility;
     const previousReversibleHistory = reconciledVisibility?.state ?? this.ctx.reversibleHistory.current(id);
-    const visibilityChanged = visibility && (reconciledVisibility?.boundaryId !== undefined
-      ? reconciledVisibility.boundaryId !== visibility.boundaryId
-      : previousReversibleHistory && reversibleHistory && (previousReversibleHistory.staged || reversibleHistory.staged)
-        && !sameReversibleHistory(previousReversibleHistory, reversibleHistory));
-    if (coverage && visibilityChanged && page.completeItems) {
+    const visibilityChanged = changedVisibility();
+    // The visibility changed after the timeline read above was decided: the
+    // owner rereads, this time with the timeline.
+    if (coverage && visibilityChanged && !visibleTimeline) throw new HistoryReadChangedError();
+    if (coverage && visibilityChanged && visibleTimeline) {
       // A restore may make rows outside the requested page current again.
       // Complete provider coverage, not this page, supplies those rows.
       const held = new Set(items.map(item => item.id));
-      for (const item of page.completeItems) if (!held.has(item.id)) items.push(dockStage.correlate(item));
+      for (const item of visibleTimeline) if (!held.has(item.id)) items.push(dockStage.correlate(item));
     }
     // A newer native row can replace its correlated history copy in the
     // change fence. Reapply only the read-owned native-ID correlation, keeping
@@ -663,7 +731,7 @@ export class HistoryReader {
       accountingStage.reconcileRetained(projection, { items, revokedRows,
         reportWithdrawn: item => resetReports.has(item.id) || !!item.resultId && hiddenReports.has(item.resultId) && !positiveReports.has(item.resultId) });
       let removed = false;
-      const visible = new Set(page.completeItems?.map(item => item.id));
+      const visible = inHistory(page);
       // The revalidated CURRENT marker is direct exclusion authority, even
       // for a late update of that same discarded row. Earlier-marker evidence
       // survives a commit only against complete coverage and the live fence.
@@ -678,8 +746,8 @@ export class HistoryReader {
         if (known.type === "notice" && !positiveFallbacks.has(known.id) && !coverage.changed(known.id)
           && projection.workerFallbackOriginAbsent(known, page.workerOriginCoverage)) excluded.add(known.id);
       }
-      if (visibility && page.completeItems) for (const itemId of coverage!.revertExclusions) {
-        if (!visible.has(itemId) && !coverage!.changed(itemId)) excluded.add(itemId);
+      if (visibility && (page.timeline || page.facts)) for (const itemId of coverage!.revertExclusions) {
+        if (!visible(itemId) && !coverage!.changed(itemId)) excluded.add(itemId);
       }
       // Only the separately recovered live inventory can override a task-row
       // exclusion. Its hidden user/tool transcript remains excluded as before.
@@ -795,6 +863,11 @@ export class HistoryReader {
       else items[index] = preserveClosedTurn(projection.get(item.id), item);
     }
     backgroundStage.commit(projection);
+    const replayFloor = projection.replay.replayFloor();
+    // That earlier cursor is not a fence: name where the read finished, so a
+    // client can tell which replayed text deltas these rows may already hold.
+    const finished = decodeReplayCursor(projection.replay.latestCursor())!.sequence;
+    const readThrough = !coverage && finished > decodeReplayCursor(replayCursor)!.sequence ? finished : undefined;
     return {
       conversation: projection.withVisualStatus({ ...(coverage?.conversation() ?? this.ctx.summary(session, projection.status)), status: projection.status }),
       configuration: coverage ? this.ctx.knownConfiguration(id) ?? configuration : configuration,
@@ -813,6 +886,8 @@ export class HistoryReader {
       ...(reversibleHistory ? { reversibleHistory } : {}),
       olderCursor: page.nextCursor ? encodeHistoryCursor({ provider: page.nextCursor }) : undefined,
       ...(historyStart ? { historyStart } : {}),
+      ...(replayFloor > 0 ? { replayFloor } : {}),
+      ...(readThrough !== undefined ? { readThrough } : {}),
     };
   }
 }
@@ -839,6 +914,32 @@ function closeStaleActivity(items: ConversationItem[]): void {
       items[index] = { ...item, status: "stopped" };
     }
   }
+}
+
+/**
+ * The latest completed compaction no newer context reading follows, when it
+ * is not already on the page. A reading counts when it is on its way to the
+ * client: a row on the page or a priced carrier. Otherwise the old summary is
+ * unnecessary and stays on its own page.
+ */
+function unreadCompaction(readings: readonly ConversationItem[], held: ReadonlySet<string>): NoticeItem | undefined {
+  let boundary: NoticeItem | undefined;
+  for (const item of readings) {
+    if (item.type === "notice" && item.code === CONTEXT_COMPACTED_NOTICE_CODE) boundary = item;
+    else if (boundary && item.type === "assistant_message" && item.usage
+      && (held.has(item.id) || item.usage.costUsd !== undefined) && totalTokens(item.usage) > 0) boundary = undefined;
+  }
+  return boundary && !held.has(boundary.id) ? boundary : undefined;
+}
+
+/** The launchers plus the named rows, once each. */
+function accountingCandidates(facts: ConversationHistoryFacts, ids: readonly string[]): ConversationItem[] {
+  const rows = new Map(facts.launchers.map(item => [item.id, item]));
+  for (const id of ids) {
+    const item = rows.has(id) ? undefined : facts.item(id);
+    if (item) rows.set(id, item);
+  }
+  return [...rows.values()];
 }
 
 type HistoryCursor = { provider: string };

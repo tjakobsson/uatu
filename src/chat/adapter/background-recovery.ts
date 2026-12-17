@@ -144,7 +144,7 @@ export type BackgroundHistoryRead = {
   cursor: unknown;
   /** A compact worker-evidence read: complete source rows only. */
   workers: boolean;
-  page: Pick<ProviderHistoryPage, "completeItems" | "workerSource">;
+  page: Pick<ProviderHistoryPage, "timeline" | "facts" | "workerSource">;
   /** The page's rows; the stage adds, replaces and drops background rows in place. */
   items: ConversationItem[];
   /** A covered read's lifetime and fences. */
@@ -573,6 +573,8 @@ export class BackgroundRecovery {
     const { cursor, workers, page, items, coverage, stageHistoryRemoval, revokedRows, revokedChildren, positiveReports, positiveFallbacks, fallbackRelations } = read;
     const provider = this.ctx.provider;
     const projection = () => this.ctx.projections.open(id);
+    // A row anywhere in the conversation, from the provider's lookup or its timeline.
+    const pageItem = (itemId: string) => page.facts?.item(itemId) ?? page.timeline?.find(candidate => candidate.id === itemId);
     // V2 supplies positive evidence, not an authoritative live-only list.
     // An omitted worker or failed read must never manufacture cancellation.
     const nativeLiveTasks = new Set<string>();
@@ -615,15 +617,15 @@ export class BackgroundRecovery {
       const currentIds = workers ? new Set(items.map(item => item.id)) : undefined;
       // A current page's explicit report also replaces a retained report-free
       // row (an inference or withheld outcome); a report-free page row never
-      // displaces a retained report. On the latest page the complete source
-      // also discharges a withheld off-page row backfilled by an earlier read.
-      const settledSources = !cursor && page.completeItems ? [...items, ...page.completeItems] : items;
+      // displaces a retained report. On the latest page the provider's facts
+      // also discharge a withheld off-page row backfilled by an earlier read.
+      const isSettledWorker = (item: ConversationItem | undefined) => item?.type === "background_task" && item.status !== "running" && !item.stateUncertain;
       const retainedRows = projection().items().filter(known => {
-        const discharged = known.type === "background_task" && (items.some(item => item.type === "background_task" && item.id === known.id
-          && item.resultId !== undefined && known.resultId === undefined)
-          || known.outcomeWithheld && settledSources.some(item => item.type === "background_task" && item.id === known.id
-            && item.status !== "running" && !item.stateUncertain));
-        if (discharged && !items.some(item => item.id === known.id)) revokedRows.add(known.id);
+        const inPage = items.find(item => item.id === known.id);
+        const discharged = known.type === "background_task" && (inPage?.type === "background_task"
+          && inPage.resultId !== undefined && known.resultId === undefined
+          || known.outcomeWithheld && (isSettledWorker(inPage) || !cursor && isSettledWorker(pageItem(known.id))));
+        if (discharged && !inPage) revokedRows.add(known.id);
         return !discharged;
       }).map(known => {
         // Rows another publication changed during this read keep the
@@ -631,15 +633,16 @@ export class BackgroundRecovery {
         if (known.type !== "background_task" || coverage?.changed(known.id)) return known;
         // Off-page counterpart of the explicit-report discharge: on the latest
         // page the complete source's report replaces a retained report-free row.
-        const reported = !cursor && known.resultId === undefined && !items.some(item => item.id === known.id)
-          ? page.completeItems?.find(item => item.type === "background_task" && item.id === known.id && item.resultId !== undefined)
+        const candidate = !cursor && known.resultId === undefined && !items.some(item => item.id === known.id)
+          ? pageItem(known.id)
           : undefined;
+        const reported = candidate?.type === "background_task" && candidate.resultId !== undefined ? candidate : undefined;
         if (reported) return reported;
         // A covered running row for the same execution withdraws a retained
         // report-free inference before indexing, even without inventory: a
         // child revert can hide the idle the inference rested on.
         if (!coverage) return known;
-        const source = page.workerSource && page.completeItems?.find(item => item.id === known.id);
+        const source = page.workerSource ? pageItem(known.id) : undefined;
         return replacesHistoryOnlyOutcome(known, source) ? source as BackgroundTaskItem : known;
       });
       // A fresh page can discharge a prior inference veto even when the
@@ -668,12 +671,10 @@ export class BackgroundRecovery {
         // the current complete source's positive or nondismissible evidence.
         byId.set(known.id, known.status === "running" && !currentIds?.has(known.id) ? unverifyWorkerTask(known) : known);
       }
-      const coveredWorkerRows = coverage && page.workerSource && page.completeItems
-        ? new Map(page.completeItems.flatMap(item => item.type === "background_task" && item.status === "running" ? [[item.id, item] as const] : []))
-        : undefined;
       for (const task of byId.values()) {
         const index = items.findIndex(item => item.id === task.id);
-        const witness = recoveredWorkerIds.has(task.id) ? coveredWorkerRows?.get(task.id) : undefined;
+        const sourceTask = coverage && page.workerSource && recoveredWorkerIds.has(task.id) ? pageItem(task.id) : undefined;
+        const witness = sourceTask?.type === "background_task" && sourceTask.status === "running" ? sourceTask : undefined;
         // Inventory already selects this row, even when the display slice
         // doesn't contain its covered launcher. Keep only the private witness.
         if (witness?.activity?.launchRef) recoveryLaunchWitnesses.set(task.id, witness);
@@ -751,7 +752,7 @@ export class BackgroundRecovery {
         // newer row, but not that inherited outcome, when both covered sources
         // withdraw it for the exact same report-free execution.
         const withdrawals = new Map(items.flatMap(item => item.type === "background_task" && item.status === "running" && coverage!.changed(item.id)
-          && replacesHistoryOnlyOutcome(current.get(item.id), page.workerSource && page.completeItems?.find(source => source.id === item.id))
+          && replacesHistoryOnlyOutcome(current.get(item.id), page.workerSource ? pageItem(item.id) : undefined)
           ? [[item.id, item] as const] : []));
         return item => {
           const withdrawal = withdrawals.get(item.id);
@@ -773,7 +774,7 @@ export class BackgroundRecovery {
           // A covered current occurrence can withdraw a history-only outcome.
           // Retained completion is not a parent report, and sparse upsert merging
           // must not restore it after the provider withholds that exact inference.
-          const source = page.workerSource && page.completeItems?.find(candidate => candidate.id === item.id);
+          const source = page.workerSource ? pageItem(item.id) : undefined;
           if (coverage && replacesHistoryOnlyOutcome(settled, source)) {
             revokedRows.add(item.id);
             continue;
@@ -804,10 +805,11 @@ export class BackgroundRecovery {
         // or reopen; quiet and terminal off-page rows stay off the page. A row
         // another publication changed or removed during this read keeps the
         // merged current state; the stale page copy cannot restore it.
-        if (!cursor && page.completeItems) {
+        if (!cursor) {
           const held = new Set(items.map(item => item.id));
-          for (const item of page.completeItems) {
-            if (item.type !== "background_task" || held.has(item.id) || read.historyRemovals.has(item.id)
+          const backgroundTasks = page.facts?.backgroundTasks ?? page.timeline?.filter((item): item is BackgroundTaskItem => item.type === "background_task") ?? [];
+          for (const item of backgroundTasks) {
+            if (held.has(item.id) || read.historyRemovals.has(item.id)
               || coverage?.changed(item.id) || excludedItemIds?.includes(item.id)) continue;
             const projected = projectWorker(item);
             if (projected === item || projected.type !== "background_task" || !(projected.status === "running" || projected.outcomeWithheld)) continue;

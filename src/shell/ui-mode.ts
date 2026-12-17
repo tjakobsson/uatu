@@ -85,11 +85,12 @@ export function uiMode(): UiMode {
 
 /** Switch modes live: re-stamp <html>, persist the per-device override, and
  *  notify listeners (terminal panel, tab bar) so they normalize their
- *  surface state without a reload. */
-export function setUiMode(mode: UiMode): void {
+ *  surface state without a reload. `persist: false` switches for this page
+ *  only, leaving the stored choice as it is (the narrow-window offer). */
+export function setUiMode(mode: UiMode, options: { persist?: boolean } = {}): void {
   if (uiMode() === mode) return;
   currentMode = mode;
-  writeUiModeOverride(presentationLocalStorage(), mode);
+  if (options.persist !== false) writeUiModeOverride(presentationLocalStorage(), mode);
   stamp(mode);
   for (const listener of listeners) {
     listener(mode);

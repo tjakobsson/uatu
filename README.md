@@ -47,7 +47,7 @@ cognitive debt.
 - [All / Recent / Changed Files views](./docs/FILES.md), with disk-write ordering, filename/path filtering, and a saved per-workspace view
 - [Audio/video previews and quick auditioning](./docs/FILES.md#audio-and-video), with one persistent player, captured Previous/Next order, current-clip Loop, and explicit Reload for new renders
 - Git-aware workspaces: adding a folder outside a repository offers `git init`
-- [Git worktree workspaces](./docs/WORKTREES.md): create and switch branch checkouts from the workspace picker, with independent terminals and conversations, parent credential policy and guarded cleanup
+- [Git worktree workspaces](./docs/WORKTREES.md): create and switch branch checkouts from the workspace switcher, with independent terminals and conversations, parent credential policy and guarded cleanup
 - Embedded terminal panel (real PTY via Bun) toggled with `Ctrl+`` — dark theme, Nerd Font detection, dock to bottom or right, split for two concurrent PTYs
 - Workspace-scoped [Chat](./docs/CHAT.md) with your own OpenCode and Claude Code — resumable history, streamed Markdown and inline images/SVG, tool activity, permissions, questions, plan approvals, task progress, cancellation, and safe file navigation
 - Subagent rows show the latest execution-reported reasoning effort and cumulative child-session USD cost when available; a labeled dash means not reported, never an estimated price or inherited parent selection.
@@ -198,8 +198,8 @@ instead.
 ## Web notifications
 
 The hub can send Web Push notifications when an agent asks a question, requests
-permission, or successfully finishes a turn. Open **Notifications** in the hub
-navigation or workspace sidebar to choose workspaces and event categories for
+permission, or successfully finishes a turn. Open **Notifications** in the hub's
+Settings (a workspace reaches it from its workspace switcher) to choose workspaces and event categories for
 that browser or installed app. Tick **All workspaces** to cover every workspace
 on the hub, including ones registered later, or pick workspaces one by one;
 turning All workspaces off brings back the workspaces you had picked.
@@ -213,7 +213,8 @@ restart the hub:
 ```
 
 On iPhone and iPad, use HTTPS, add Uatu to the Home Screen, and enable
-notifications from the installed app. Supported desktop browsers can enroll
+notifications from the installed app, under **Notifications** in the hub's
+Settings (a workspace reaches Settings from its workspace switcher). Supported desktop browsers can enroll
 without installation. Plain HTTP to a remote LAN address does not support push.
 The hub needs outbound access to the browser's push service; no Apple developer
 account or Uatu-hosted relay is needed.
@@ -335,12 +336,16 @@ offers **Retry read**, which preserves the draft and issues only read requests.
 Conversation selection cancels obsolete reads. History can load while optional
 model, mode, and command catalogs are still pending.
 
-History reuse stays in memory, with an estimated 32 MiB and eight-conversation
-limit per provider. Claude verifies native file identity, timestamps, size, and
-normalization inputs before reusing parsed history. OpenCode's current API has
-no revision covering both history stores, so it shares concurrent reads and
-reconciles later reads against both stores. Changed older-page cursors require
-a fresh snapshot. No cache files are written to the workspace.
+Claude Code history is read incrementally: uatu keeps an in-memory index of
+each transcript it read (at most 128 MiB of transcript and 256 transcripts per
+workspace, least recently read dropped first) and later reads parse only what
+was appended. A replaced, shortened or rewritten transcript, a staged revert, or
+changed model attribution rebuilds the index. OpenCode history reuse stays in
+memory, with an estimated 32 MiB and eight-conversation limit; OpenCode's
+current API has no revision covering both history stores, so it shares
+concurrent reads and reconciles later reads against both stores. Older-page
+cursors survive new messages; only a change to the earlier history requires a
+fresh snapshot. No cache files are written to the workspace.
 
 Chat starts OpenCode lazily, waits for it to answer at all, then waits a
 shorter slice for it to report healthy. A cold OpenCode start on a slow

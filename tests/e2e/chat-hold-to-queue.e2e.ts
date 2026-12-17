@@ -3,6 +3,7 @@ import { expect, test as base } from "./fixtures";
 import { withEngineBrowsers } from "./page-diagnostics";
 import { installClipboardMock, openChatPanel, openChatPending, readClipboardMock } from "./chat-helpers";
 import { captureScreenshot, saveEvidence } from "./evidence";
+import { focusOnNewShape } from "./keyboard-helpers";
 
 const test = withEngineBrowsers(base);
 function cases(engine: "chromium" | "webkit") {
@@ -425,6 +426,8 @@ test("mobile side reader stays inside the visual viewport and completion preserv
     expect(native.calls.filter((call: string) => call.startsWith("POST") && /\/(generate|background|interrupt)(\?|$)/.test(call))).toEqual([expect.stringMatching(/\/generate$/)]);
     for (const scene of [{ width: 390, height: 844, visual: 450, top: 0 }, { width: 390, height: 844, visual: 380, top: 28 }, { width: 844, height: 390, visual: 230, top: 16 }]) {
       await page.setViewportSize({ width: scene.width, height: scene.height });
+      // Each band is a keyboard's, which came up for the composer on this shape.
+      await focusOnNewShape(page);
       await notice.tap();
       await page.evaluate(scene => {
         document.documentElement.style.setProperty("--reader-safe-top", scene.width === 390 ? "47px" : "0px");

@@ -42,6 +42,8 @@ src/
 │                   Composer's pending steers and held messages, the
 │                   submission decision) and history-reader (Native
 │                   history pages into the displayed conversation);
+│                   history-position names where an older-history page
+│                   continues, valid while the conversation only grows;
 │                   ansi renders tool output as terminal text against the
 │                   terminal's palette; media-viewer opens attachments and
 │                   visuals in zoom/'s shared viewer behind the blob:/same-
@@ -92,7 +94,9 @@ src/
 │                   at the root), chat/claude/ (probe runtime,
 │                   per-conversation SDK sessions, transcript reader,
 │                   model catalog, normalization, account: what
-│                   `accountInfo()` says about the login) and
+│                   `accountInfo()` says about the login, transcript-index:
+│                   incremental reading of one transcript file behind
+│                   every history page, undo turn and paused cron) and
 │                   chat/antigravity/ (runtime: the `agy` PATH runtime;
 │                   connection: one `agy acp` process over the official
 │                   ACP SDK, owned from spawn to group cleanup; provider:
@@ -118,11 +122,35 @@ src/
 │                   history, url, connection, pwa, follow,
 │                   follow-rules, state, storage, freshness (client/server
 │                   build-identity handshake), ui-mode (per-device
-│                   touch/desktop mode on <html>), desktop-viewport (desktop
+│                   touch/desktop mode on <html>; narrow-layout-offer offers touch
+│                   layout to a desktop window narrowed over a preview), desktop-viewport (desktop
 │                   visible rectangle and device safe areas), tab-bar (touch mode's
-│                   bottom Files/Preview/Terminal tabs), worktree-dialog
-│                   (the one client worktree dialog, embedded in both
-│                   hub-nav's picker and the Hub dashboard) + worktree-live
+│                   Files/Preview/Chat/Terminal tabs: a bar along the bottom,
+│                   or a rail inside a wide side inset), screen-edges (the
+│                   pure rule for what the screen's edges ask of touch mode:
+│                   where the tab bar goes, the top allowance under a bare
+│                   rounded corner, the status cluster's corner; screen-edges-stamp
+│                   writes it to <html>), split (touch
+│                   mode's split view: Preview beside the active tab on a
+│                   roomy viewport, with its control, divider and
+│                   reading-position carry; split-layout holds its pure
+│                   rules), scroll-clamp (puts back a window the platform
+│                   left scrolled past its document), switcher (the
+│                   workspace switcher: the tab bar's fifth button, the
+│                   desktop chip, one dialog saying where you work;
+│                   switcher-model holds its own pure rules) + hub-nav (the
+│                   Hub's part: workspace list, live activity, and session
+│                   reconciliation) + checkout-model (pure Hub checkout
+│                   classification, naming, ordering, grouping, row rules,
+│                   the badge's count and activity folding)
+│                   + switcher-checkouts (the Checkouts DOM view: a listbox
+│                   of rows and repository groups only, each row's More
+│                   actions button in a layer beside it, its menu, and
+│                   `+ New`) + hub-return (remembers this page's location
+│                   for the Hub pages' Back), worktree-dialog
+│                   (the one client worktree dialog and its menus, embedded
+│                   in both the switcher's + New and row actions and the
+│                   Hub dashboard) + worktree-live
 │                   (its `worktrees` live-invalidation subscription),
 │                   attention-notice (the in-page "needs your answer"
 │                   notice for other workspaces), front-surface (whether
@@ -170,8 +198,10 @@ src/
 │                   ignored-visibility (Files options), panes
 │                   shell/render, change-overview, git-log, files-filter,
 │                   search-pane (⇧⌘F project search: pane + result model +
-│                   open-and-jump); in touch mode the whole pane stack
-│                   renders fullscreen as the Files tab
+│                   open-and-jump), pane-stack (the pure height allocation
+│                   with per-pane minimums); in touch mode the whole pane
+│                   stack renders fullscreen as the Files tab, an accordion
+│                   with one pane expanded
 ├── terminal/       the embedded xterm panel — client + server +
 │                   auth + pty + pane-state + panel UI
 ├── cli/            CLI domain — parse (flags, usage text, and the refusal
@@ -225,7 +255,11 @@ src/
 │                   logins through the Hub's own short-lived agent runtimes,
 │                   login attempts, loopback-redirect delivery, and the
 │                   notice that tells running workspaces; the pane is
-│                   `agent-accounts-pane.ts`), pages, server, main
+│                   `agent-accounts-pane.ts`), hub-return (the pinned
+│                   "← Back to <label>" on the dashboard, Add workspace and
+│                   Settings, the stopped-session page's record of its
+│                   location, and hubUserScope: the per-user storage scope
+│                   the proxy names on session pages), pages, server, main
 ├── session-contract/  the private agreement between the Hub and a workspace
 │                   session, server-only and imported by both sides (never by
 │                   the browser bundle, never one side from the other): spawn
@@ -247,7 +281,12 @@ src/
                     + worktree-branches (the worktree wire DTOs/errors and
                     branch/destination rules shared by client and Hub),
                     document-updates (versioned snapshots/patches and the
-                    keyed reducer used by Hub and browser), revision-url
+                    keyed reducer used by Hub and browser), hub-return (the
+                    Back location's storage key and record,
+                    createHubReturnRules: its URL, label and credential
+                    rules, and writeWhileShown: when to write it, shared by
+                    the session page and the stopped-session page),
+                    revision-url
                     (a watched file's URL without its revision, shared by
                     the preview's SVG loader and zoom's media identity),
                     while-inert (runs a step with an element inert, then
@@ -255,7 +294,18 @@ src/
                     srcset (a srcset's candidates by the HTML parsing rules,
                     shared by the preview's pick and render/'s sanitizer),
                     link-click (whether a link click carries a modifier,
-                    shared by inline zoom and the preview's anchors)
+                    shared by inline zoom and the preview's anchors),
+                    page-scroller (which element scrolls the page: the body
+                    in an installed app in touch mode, the document's
+                    scroller anywhere else),
+                    zoom-free-text (the text size that keeps a touch text
+                    control from zooming on focus, and the page's resting
+                    scale on the root, which the device insets are divided
+                    by; inset-discipline.test.ts keeps `env()` insets to the
+                    two `--device-safe-*` definitions),
+                    corner-allowance (the top allowance under a rounded
+                    corner no inset covers, self-contained so the Hub's
+                    pages embed its source)
 ```
 
 Outside `src/`: `desktop/macos/` is **UatuCode Desktop**, the SwiftUI macOS
@@ -293,7 +343,9 @@ is path-filtered (`.github/workflows/desktop-ci.yml`); it builds with plain
 - **Client URLs go through `appUrl()`** (`src/shared/app-url.ts`) — never a
   root-relative `/api`/`/assets` literal; `shared/app-url-discipline.test.ts`
   enforces it. This is what makes a session relocatable under
-  `--base-path` (which the hub relies on).
+  `--base-path` (which the hub relies on). Hub-level URLs go through
+  `hubUrl()`, and a workspace's Hub page (`/s/<id>/`) through
+  `hubWorkspaceUrl()`.
 - **Tests never write into `openspec/`.** E2E screenshots and evidence
   reports go to Playwright's `test-results/` and the HTML report through
   `tests/e2e/evidence.ts`. A change's `screenshots/` folder is PR evidence,
@@ -307,6 +359,10 @@ is path-filtered (`.github/workflows/desktop-ci.yml`); it builds with plain
 - E2E tests live in `tests/e2e/` under feature-named files
   (`mermaid.e2e.ts`, `sidebar.e2e.ts`, `document-tree.e2e.ts`, etc.) —
   there is no monolithic `uatu.e2e.ts`.
+- **Prefer e2e tests for user-facing behaviour.** Verify a UI change with a
+  Playwright test that drives it with real clicks and keys at desktop and
+  touch sizes. Keep unit tests for pure rules (parsers, classification,
+  contracts, Git readers).
 - **The follow-mode capability** owns the Follow toggle, its four rules
   (Rule A user click, Rule B chip click, Rule C/D file event), and the
   `TreeView.withProgrammaticUpdate(fn)` guard that distinguishes real

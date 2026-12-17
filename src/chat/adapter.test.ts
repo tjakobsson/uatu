@@ -603,7 +603,7 @@ for (const failure of ["preparation", "admission"] as const) test(`real V2 mixed
     } };
     provider.listMessages = async () => {
       if (++reads > 1 && failure === "admission") { retried(); await gate; }
-      return { items: [incoming], completeItems: [incoming], accounting: [], revertVisibility: {
+      return { items: [incoming], timeline: [incoming], accounting: [], revertVisibility: {
         boundaryId: null, state: { staged: false, canUndo: false, canRedo: false, revertedMessages: [] }, excludedItemIds: [old.id],
       } };
     };
@@ -641,7 +641,7 @@ for (const invalidation of ["exclusion", "visibility boundary"] as const) test(`
       description: "Recovered worker", createdAt: i + 2, status: "completed", summary: "x".repeat(4096) }));
     const boundaryId = invalidation === "visibility boundary" ? "fixture-boundary" : null;
     provider.getHistoryRevertBoundary = async () => boundaryId;
-    provider.listMessages = async () => ({ items, completeItems: items, accounting: [], revertVisibility: {
+    provider.listMessages = async () => ({ items, timeline: items, accounting: [], revertVisibility: {
       boundaryId, state: { staged: boundaryId !== null, canUndo: false, canRedo: boundaryId !== null, revertedMessages: [] }, excludedItemIds: ["excluded"],
     } });
     const client = await adapter.subscribe(parent);
@@ -679,7 +679,7 @@ test("real V2 current exclusion invalidates an earlier staged worker removal aft
       description: "Old source", createdAt: 1, status: "completed" };
     projection.upsert(old);
     provider.reconcileBackgroundTasks = async () => [{ ...old, id: "task:canonical", taskId: "canonical" }];
-    provider.listMessages = async () => ({ items: [], completeItems: [], accounting: [], revertVisibility: {
+    provider.listMessages = async () => ({ items: [], timeline: [], accounting: [], revertVisibility: {
       boundaryId: null, state: { staged: false, canUndo: false, canRedo: false, revertedMessages: [] }, excludedItemIds: [old.id],
     } });
     let reinserted = false;
@@ -988,7 +988,7 @@ for (const recovery of ["empty", "failed", "positive"] as const) for (const kind
     const parent = (await provider.createSession("Source precedence fixture")).id;
     await adapter.history(parent); // Finish independent stream/bootstrap recovery first.
     const current: BackgroundTaskItem = { ...terminal, status: "running", activity: { ...terminal.activity!, kind, ...(kind === "needs-answer" ? { request: { kind: "question" as const, id: "request" } } : {}) } };
-    provider.listMessages = async () => ({ items: [current], completeItems: [current], accounting: [] });
+    provider.listMessages = async () => ({ items: [current], timeline: [current], accounting: [] });
     provider.reconcileBackgroundTasks = async () => { if (recovery === "failed") throw new Error("synthetic unavailable recovery"); return recovery === "positive" ? [current] : []; };
     projections.open(parent).upsert(terminal);
     expect((await adapter.workerEvidence(parent)).entries).toEqual([expect.objectContaining({ executionId: "exact", active: kind === "working" || kind === "needs-answer", dismissible: false })]);
@@ -1006,13 +1006,13 @@ for (const weakening of ["ended", "unavailable", "different-execution", "weak-su
     const source: BackgroundTaskItem = { type: "background_task", id: "task:one", taskId: "native-one", toolUseId: "call", description: "Fixture", createdAt: 1, status: "running", activity: { kind: "working", executionId: "exact", generation: 1 } };
     const recovered: BackgroundTaskItem = weakening === "unavailable" ? { ...source, activity: { ...source.activity!, kind: "unavailable" } }
       : { ...source, status: "completed", ...(weakening === "weak-supersession" ? { id: "task:other", taskId: "native-other" } : {}), activity: { ...source.activity!, kind: "ended", executionId: weakening === "different-execution" || weakening === "weak-supersession" ? "other" : "exact" } };
-    provider.listMessages = async () => ({ items: [source], completeItems: [source], accounting: [] });
+    provider.listMessages = async () => ({ items: [source], timeline: [source], accounting: [] });
     provider.reconcileBackgroundTasks = async () => [recovered];
     projections.open(parent).upsert(source);
     await expect(adapter.workerEvidence(parent)).rejects.toThrow("weakened");
     expect(projections.open(parent).get(source.id)).toMatchObject({ status: "running", activity: { kind: "working", executionId: "exact" } });
     if (weakening === "ended") {
-      provider.listMessages = async () => ({ items: [recovered], completeItems: [recovered], accounting: [] });
+      provider.listMessages = async () => ({ items: [recovered], timeline: [recovered], accounting: [] });
       expect((await adapter.workerEvidence(parent)).entries).toEqual([expect.objectContaining({ executionId: "exact", active: false, dismissible: true })]);
     }
   } finally { await adapter.dispose(); await fake.stop(); }
@@ -6339,7 +6339,7 @@ describe("Dock wiring (src/chat/adapter/dock.ts)", () => {
       selected: () => "session", read: () => browser, write: value => { browser = value; }, epoch: () => 0, cancelling: () => false,
       declares: capability => capability !== "steering", commands: () => [], commandsAvailable: () => true, reloadCommands: async () => true,
       agentId: () => "fake", refreshCommands: () => {}, configuration: () => ({ value: {}, stage: undefined }), consumeConfiguration: () => {},
-      imageSupport: () => ({ supported: true }), refresh: async () => true,
+      imageSupport: () => ({ supported: true }), refresh: async () => true, historyEnded: () => {},
     }, client, { read: id => texts.get(id) ?? "", write: (id, text) => { texts.set(id, text); } }, {
       changed: () => {}, error: message => { errors.push(message); }, note: () => {}, announce: () => {}, accepted: () => {}, heldByHold: () => {},
     }, { create: () => "blob:preview", release: () => {}, id: () => "request-1" });

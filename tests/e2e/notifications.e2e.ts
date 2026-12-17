@@ -3,7 +3,7 @@ import { mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { captureScreenshot } from "./evidence";
-import { childChatControl, expect, test } from "./hub-fixtures";
+import { childChatControl, expect, registerHubFolder, test } from "./hub-fixtures";
 
 test.use({ hubWorkspaces: ["alpha", "beta"] });
 
@@ -11,7 +11,7 @@ test("enrollment preserves an unrelated root worker and explains the conflict", 
   await hubContext.addInitScript(() => Object.defineProperty(Notification, "permission", { configurable: true, value: "granted" }));
   await hubContext.route("**/other-worker.js", route => route.fulfill({ contentType: "application/javascript", body: 'self.addEventListener("install", e => e.waitUntil(self.skipWaiting())); self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));' }));
   const page = await hubContext.newPage();
-  await page.goto(hub.origin);
+  await page.goto(`${hub.origin}/settings`);
   await page.evaluate(async () => { await navigator.serviceWorker.register("/other-worker.js", { scope: "/" }); await navigator.serviceWorker.ready; });
   await page.getByRole("button", { name: "Notifications", exact: true }).click();
   await expect(page.getByRole("dialog").getByRole("status")).toContainText("Another application's service worker");
@@ -24,7 +24,7 @@ test("unsupported and denied notification states explain the prerequisite withou
     Notification.requestPermission = async () => { throw new Error("permission must not be requested"); };
   });
   const page = await hubContext.newPage();
-  await page.goto(hub.origin);
+  await page.goto(`${hub.origin}/settings`);
   await page.getByRole("button", { name: "Notifications", exact: true }).click();
   await expect(page.getByRole("dialog").getByRole("status")).toContainText("blocked");
   await expect(page.getByRole("button", { name: "Enable notifications", exact: true })).toBeDisabled();
@@ -55,7 +55,7 @@ test("device enrollment uses a user gesture and survives workspace navigation an
     PushManager.prototype.subscribe = async () => { localStorage.setItem("test:subscription", "yes"); return existing()!; };
   }, subscription);
   const page = await hubContext.newPage();
-  await page.goto(hub.origin);
+  await page.goto(`${hub.origin}/settings`);
   expect(await page.evaluate(() => localStorage.getItem("test:gesture"))).toBeNull();
   await page.getByRole("button", { name: "Notifications", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Notifications", exact: true });
@@ -65,8 +65,11 @@ test("device enrollment uses a user gesture and survives workspace navigation an
   await dialog.getByRole("button", { name: "Enable notifications", exact: true }).click();
   await expect(dialog.getByRole("status")).toContainText("saved");
   expect(await page.evaluate(() => localStorage.getItem("test:gesture"))).toBe("true");
+  // A workspace page has no enrollment control; Settings does.
   await page.goto(hub.workspaces[0]!.sessionUrl);
   await expect(page.locator('meta[name="uatu-hub"]')).toHaveAttribute("content", "true");
+  await expect(page.getByRole("button", { name: "Notifications", exact: true })).toHaveCount(0);
+  await page.goto(`${hub.origin}/settings`);
   await page.getByRole("button", { name: "Notifications", exact: true }).first().click();
   await expect(dialog.getByRole("button", { name: "Save preferences" })).toBeEnabled();
   await expect(dialog.getByRole("checkbox", { name: "alpha", exact: true })).toBeChecked();
@@ -149,6 +152,60 @@ test("notification destination survives login and an unavailable target never fa
   } finally { await context.close(); }
 });
 
+// Pages without enrollment controls (the dashboard, a workspace) reconcile a
+// saved enrollment: they bring back its missing worker, and a permission
+// revoked since removes the enrollment.
+test("a saved enrollment's missing worker comes back on pages without enrollment controls; a revoked permission removes the enrollment", async ({ hub, hubContext }) => {
+  const key = createECDH("prime256v1"); key.generateKeys();
+  const subscription = { endpoint: "https://web.push.apple.com/reconcile-fixture", keys: { p256dh: key.getPublicKey().toString("base64url"), auth: randomBytes(16).toString("base64url") } };
+  // The permission is the page's Notification.permission, stood in for by a
+  // getter: Playwright can grant or reset a permission, but not deny one.
+  test.info().annotations.push({ type: "simulation", description: "PushManager and the permission state are simulated; no OS delivery claimed." });
+  await hubContext.addInitScript(value => {
+    Object.defineProperty(Notification, "permission", { configurable: true, get: () => localStorage.getItem("test:permission") || "default" });
+    Notification.requestPermission = async () => { localStorage.setItem("test:permission", "granted"); return "granted"; };
+    const existing = () => localStorage.getItem("test:subscription") ? {
+      toJSON: () => value,
+      unsubscribe: async () => { localStorage.removeItem("test:subscription"); return true; },
+    } as PushSubscription : null;
+    PushManager.prototype.getSubscription = async () => existing();
+    PushManager.prototype.subscribe = async () => { localStorage.setItem("test:subscription", "yes"); return existing()!; };
+  }, subscription);
+  const page = await hubContext.newPage();
+  await page.goto(`${hub.origin}/settings`);
+  const dialog = page.getByRole("dialog", { name: "Notifications", exact: true });
+  await page.getByRole("button", { name: "Notifications", exact: true }).first().click();
+  await expect(dialog.getByRole("button", { name: "Enable notifications", exact: true })).toBeEnabled();
+  await dialog.getByRole("checkbox", { name: "alpha", exact: true }).check();
+  await dialog.getByRole("button", { name: "Enable notifications", exact: true }).click();
+  await expect(dialog.getByRole("status")).toContainText("saved");
+
+  const workers = () => page.evaluate(async () => (await navigator.serviceWorker.getRegistrations())
+    .map(registration => registration.active ? new URL(registration.active.scriptURL).pathname : "not active yet"));
+  for (const location of [`${hub.origin}/`, hub.workspaces[0]!.sessionUrl]) {
+    // Another page's cleanup removed the worker; the enrollment is saved.
+    await page.evaluate(async () => {
+      for (const registration of await navigator.serviceWorker.getRegistrations()) await registration.unregister();
+    });
+    expect(await workers()).toEqual([]);
+    await page.goto(location);
+    await expect(page.getByRole("button", { name: "Notifications", exact: true })).toHaveCount(0);
+    await expect.poll(workers, { message: `the worker is restored on ${location}` }).toEqual(["/push-worker.js"]);
+  }
+
+  // Notifications blocked since: the next such page removes the enrollment.
+  const device = await page.evaluate(() => localStorage.getItem("uatu:push-device"));
+  expect(device).not.toBeNull();
+  const enrolled = () => page.evaluate(async device => {
+    const response = await fetch(`/api/hub/notifications?device=${encodeURIComponent(device!)}`);
+    return Boolean((await response.json() as { device?: unknown }).device);
+  }, device);
+  expect(await enrolled()).toBe(true);
+  await page.evaluate(() => localStorage.setItem("test:permission", "denied"));
+  await page.goto(`${hub.origin}/`);
+  await expect.poll(enrolled, { message: "the enrollment is removed" }).toBe(false);
+});
+
 // Last in the file: the workspace it registers stays in the worker's hub.
 test("all workspaces is a standing rule that outlives reload and a later-registered workspace", async ({ hub, hubContext }, testInfo) => {
   const key = createECDH("prime256v1"); key.generateKeys();
@@ -165,7 +222,7 @@ test("all workspaces is a standing rule that outlives reload and a later-registe
     PushManager.prototype.subscribe = async () => { localStorage.setItem("test:subscription", "yes"); return existing()!; };
   }, subscription);
   const page = await hubContext.newPage();
-  await page.goto(hub.workspaces[0]!.sessionUrl);
+  await page.goto(`${hub.origin}/settings`);
   const openDialog = async () => {
     await page.getByRole("button", { name: "Notifications", exact: true }).first().click();
     await expect(dialog.getByRole("button", { name: /Enable notifications|Save preferences/ })).toBeEnabled();
@@ -175,10 +232,11 @@ test("all workspaces is a standing rule that outlives reload and a later-registe
   const alpha = dialog.getByRole("checkbox", { name: "alpha", exact: true });
   const beta = dialog.getByRole("checkbox", { name: "beta", exact: true });
   await openDialog();
-  // Off by default; the current workspace is still the preselection.
+  // Off by default, and Settings preselects no workspace.
   await expect(all).not.toBeChecked();
-  await expect(alpha).toBeChecked();
+  await expect(alpha).not.toBeChecked();
   await expect(beta).not.toBeChecked();
+  await alpha.check();
   await captureScreenshot(page, testInfo, "notifications-selected-mode");
   // The rule stands in for the list without discarding the ticks.
   await all.check();
@@ -198,11 +256,7 @@ test("all workspaces is a standing rule that outlives reload and a later-registe
   // A workspace registered afterwards is covered by the rule, not appended to the selection.
   const folder = path.join(await mkdtemp(path.join(tmpdir(), "uatu-e2e-notify-")), "gamma");
   await mkdir(folder);
-  const created = await page.evaluate(async target => {
-    const response = await fetch("/api/hub/workspaces", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: target, init: true, start: false }) });
-    return { status: response.status, body: await response.json() as { id?: string } };
-  }, folder);
-  expect(created).toMatchObject({ status: 200, body: { id: "gamma" } });
+  expect(await registerHubFolder(page, folder)).toBe("gamma");
   const state = await page.evaluate(async () => {
     const response = await fetch(`/api/hub/notifications?device=${encodeURIComponent(localStorage.getItem("uatu:push-device")!)}`);
     return await response.json() as { device: { allWorkspaces: boolean; workspaceIds: string[]; active: boolean } };
@@ -223,10 +277,12 @@ test("all workspaces is a standing rule that outlives reload and a later-registe
   await expect(all).not.toBeChecked();
   await expect(alpha).toBeEnabled(); await expect(alpha).toBeChecked();
   await expect(gamma).not.toBeChecked();
-  // The dashboard shares the dialog.
-  await page.goto(hub.origin);
-  await page.getByRole("button", { name: "Notifications", exact: true }).click();
-  await expect(dialog.getByRole("button", { name: "Save preferences" })).toBeEnabled();
-  await expect(all).not.toBeChecked();
-  await captureScreenshot(page, testInfo, "notifications-dashboard");
+  // Enrollment is Settings' alone: the dashboard and Add workspace offer no
+  // Notifications button, and the enrollment's worker stays registered.
+  for (const pagePath of ["/", "/clone"]) {
+    await page.goto(`${hub.origin}${pagePath}`);
+    await expect(page.locator(".hub-nav")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Notifications", exact: true })).toHaveCount(0);
+  }
+  expect(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).map(reg => new URL(reg.active!.scriptURL).pathname))).toEqual(["/push-worker.js"]);
 });

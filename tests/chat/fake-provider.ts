@@ -186,7 +186,7 @@ export function normalizeRawPage(page: RawPage): ProviderHistoryPage {
   return {
     items: page.items.flatMap(message => normalizeProviderMessage(message)),
     accounting,
-    ...(page.configurationItems ? { completeItems: page.configurationItems.flatMap(message => normalizeProviderMessage(message)) } : {}),
+    ...(page.configurationItems ? { timeline: page.configurationItems.flatMap(message => normalizeProviderMessage(message)) } : {}),
     ...(page.nextCursor !== undefined ? { nextCursor: page.nextCursor } : {}),
   };
 }

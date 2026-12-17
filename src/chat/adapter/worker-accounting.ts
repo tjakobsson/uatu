@@ -144,8 +144,10 @@ export type AccountingHistoryStage = {
   /** Withdraw the cached associations the read's watches contradict, adding
    * this conversation's contradicted children to `revokedChildren`. */
   revokeContradicted(revokedChildren: Set<string>): void;
-  /** After the read reconciles its worker source: retire the tally of every revoked child. */
-  retireRevoked(revokedChildren: ReadonlySet<string>): void;
+  /** Retire the tally of every revoked child at once: after the read
+   * reconciles its worker source, and for the children a whole-timeline read
+   * (a changed revert visibility) reports contradicted. */
+  retireRevoked(revokedChildren: Iterable<string>): void;
   /** Attribute the page's launcher rows in place, reading each child's store
    * first where its tally is not yet squared against it. */
   attribute(items: ConversationItem[], read: {
@@ -931,7 +933,7 @@ export class WorkerAccounting {
       let origins: ProviderHistoryPage["workerOriginCoverage"];
       do {
         signal?.throwIfAborted();
-        const page = await this.ctx.provider.listMessages(childId, { cursor, limit: RECONSTRUCTION_READ_LIMIT, ...(signal ? { signal } : {}) });
+        const page = await this.ctx.provider.listMessages(childId, { cursor, limit: RECONSTRUCTION_READ_LIMIT, ...(signal ? { signal } : {}), ...(complete ? {} : { timeline: true }) });
         signal?.throwIfAborted();
         if (page.isWorkerSourceCurrent) {
           if (!page.isWorkerSourceCurrent()) throw new HistoryReadChangedError();
@@ -947,7 +949,7 @@ export class WorkerAccounting {
           if (reported.model) byModel.set(reported.messageId, { model: reported.model, createdAt: reported.createdAt, effort: reported.effort });
           if (reported.promptId) byPrompt.set(reported.messageId, reported.promptId);
         }
-        complete ??= page.completeItems;
+        complete ??= page.timeline;
         if (!complete) paged = [...page.items, ...paged];
         cursor = page.nextCursor;
       } while (cursor !== undefined);
@@ -1378,10 +1380,10 @@ export class WorkerAccounting {
       if (!current() || session?.parentId !== edge.upper) return;
     }
     for (const id of new Set(path.flatMap(edge => [edge.upper, edge.lower]))) {
-      const page = await this.ctx.provider.listMessages(id, { limit: RECONSTRUCTION_READ_LIMIT, signal });
-      if (!current() || !page.completeItems || !page.workerSource || page.isWorkerSourceCurrent && !page.isWorkerSourceCurrent()) return;
+      const page = await this.ctx.provider.listMessages(id, { limit: RECONSTRUCTION_READ_LIMIT, signal, timeline: true });
+      if (!current() || !page.timeline || !page.workerSource || page.isWorkerSourceCurrent && !page.isWorkerSourceCurrent()) return;
       sources.observe(page.workerSource);
-      pages.set(id, readChildTranscript(page.completeItems, new Set([id])));
+      pages.set(id, readChildTranscript(page.timeline, new Set([id])));
     }
     if (!current() || path.some(edge => transcriptSignature(pages.get(edge.lower)!) !== edge.signature)) return;
     const values = foldByTask(tasks, own?.prompts, usage, models, this.childPrompts.get(key));

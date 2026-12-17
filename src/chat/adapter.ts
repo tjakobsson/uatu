@@ -292,11 +292,11 @@ export class ChatAdapter {
       if (metadata.parentId) continue;
       if (this.provider.renameSession && isDefaultConversationTitle(session.title)) {
         try {
-          let page = await this.provider.listMessages(session.id, { limit: 100 });
-          let items = [...(page.completeItems ?? page.items)];
-          while (!page.completeItems && page.nextCursor) {
+          let page = await this.provider.listMessages(session.id, { limit: 100, timeline: true });
+          let items = [...(page.timeline ?? page.items)];
+          while (!page.timeline && page.nextCursor) {
             page = await this.provider.listMessages(session.id, { cursor: page.nextCursor, limit: 100 });
-            if (page.completeItems) items = [...page.completeItems];
+            if (page.timeline) items = [...page.timeline];
             else items.push(...page.items);
           }
           const firstUserMessage = items
@@ -362,6 +362,7 @@ export class ChatAdapter {
     const projection = this.projection(session.id);
     this.configurations.set(session.id, configuration);
     const reversibleHistory = await this.reversibleHistory.read(session.id);
+    const replayFloor = projection.replay.replayFloor();
     return {
       conversation: this.summary(session),
       configuration,
@@ -370,6 +371,7 @@ export class ChatAdapter {
       items: [],
       queued: [],
       ...(reversibleHistory ? { reversibleHistory } : {}),
+      ...(replayFloor > 0 ? { replayFloor } : {}),
     };
   }
 
@@ -398,6 +400,7 @@ export class ChatAdapter {
     const reversibleHistory = await this.reversibleHistory.read(id);
     const handoff = projection.replay.handoff(cursor => {
       const currentReversibleHistory = this.reversibleHistory.current(id) ?? reversibleHistory;
+      const replayFloor = projection.replay.replayFloor();
       return {
         conversation: this.summary(session, projection.status),
         configuration,
@@ -406,6 +409,7 @@ export class ChatAdapter {
         items: snapshotTurns(projection.items()),
         queued: this.dock.queued(id),
         ...(currentReversibleHistory ? { reversibleHistory: currentReversibleHistory } : {}),
+        ...(replayFloor > 0 ? { replayFloor } : {}),
       };
     }, options.cursor, options.signal);
     return { snapshot: handoff.snapshot, events: handoff.subscription };

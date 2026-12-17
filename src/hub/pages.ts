@@ -8,12 +8,16 @@
 
 import logoAssetPath from "../assets/uatu-logo.svg" with { type: "file" };
 
-import { Buffer } from "node:buffer";
-
 import { escapeHtml } from "../shared/html";
+import { cornerTopAllowance, keepClearOfCorners } from "../shared/corner-allowance";
+import { keepTextControlsZoomFree } from "../shared/zoom-free-text";
+import { BUILD } from "../shared/version";
+import { createHubReturnRules, writeWhileShown } from "../shared/hub-return";
+import { sessionBasePath } from "../session-contract/paths";
 import { PWA_ICON_VERSION } from "../pwa/icons";
 import { worktreeDialogScript } from "../shell/worktree-dialog";
 import { createDashboardGroups, dashboardGroupsStyle } from "./dashboard-groups";
+import { createHubReturnBarRules, HUB_STATE_EVENT, hubReturnBar, hubReturnKey, hubReturnStyle, hubUserScope, mountHubReturn, recordStoppedHubReturn } from "./hub-return";
 import { agentAccountsPaneStyle, createAgentAccountsPane } from "./agent-accounts-pane";
 import { createPersonalChatPreferencesPane } from "./personal-chat-preferences-pane";
 import { LOCAL_CREDENTIAL_ASSIGNMENT_WARNING, SCP_REMOTE_PATTERN } from "./credential-presentation";
@@ -67,7 +71,33 @@ const SHARED_STYLE = `
     font-display: swap;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font-size: 14px; line-height: 1.5; min-height: 100vh; }
+  /* An installed app covers the whole screen (the status bar style in the
+     head), so the page pads by the device's insets itself. They arrive in
+     screen points and are divided by the resting scale the head script
+     measures, as in the workspace page's styles.css. The strip keeps text
+     from scrolling through the status area. --corner-top is what a rounded
+     corner of the screen with no inset adds at the top; the head script
+     sets it (shared/corner-allowance.ts). */
+  :root {
+    --device-safe-top: calc(env(safe-area-inset-top, 0px) / var(--rest-scale, 1));
+    --device-safe-right: calc(env(safe-area-inset-right, 0px) / var(--rest-scale, 1));
+    --device-safe-bottom: calc(env(safe-area-inset-bottom, 0px) / var(--rest-scale, 1));
+    --device-safe-left: calc(env(safe-area-inset-left, 0px) / var(--rest-scale, 1));
+    --usable-top: max(var(--device-safe-top), var(--corner-top, 0px));
+    /* The other three, under the names the workspace page's stylesheet gives
+       them: the worktree dialog reads them on both. */
+    --usable-right: var(--device-safe-right);
+    --usable-bottom: var(--device-safe-bottom);
+    --usable-left: var(--device-safe-left);
+  }
+  body {
+    margin: 0; font-size: 14px; line-height: 1.5; min-height: 100vh;
+    padding: var(--usable-top) var(--device-safe-right) var(--device-safe-bottom) var(--device-safe-left);
+  }
+  body::before {
+    content: ""; position: fixed; z-index: 6; top: 0; left: 0; right: 0;
+    height: var(--usable-top); background: light-dark(#ffffff, #0d1117);
+  }
   a { color: var(--accent); text-decoration: none; }
   a:hover { text-decoration: underline; }
 
@@ -243,6 +273,17 @@ const SHARED_STYLE = `
     padding: 0.35rem 0.6rem;
     width: 100%;
   }
+  /* No text control zooms the page: iOS zooms on focus for text under 16px
+     and never zooms back. On a device with a touch screen a field no rule
+     names gets 16px, and the fields above keep the larger of 16px and their
+     own size. Where the page rests below scale 1 the line is higher, and
+     --zoom-free-text carries it (shared/zoom-free-text.ts, run from the
+     head). The session page's rule is the same (styles.css);
+     tests/e2e/text-control-zoom-hub.e2e.ts walks these pages. */
+  @media (any-pointer: coarse) {
+    :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="button"], [type="submit"], [type="reset"], [type="color"], [type="image"], [type="hidden"]), textarea, select, [contenteditable]:not([contenteditable="false"])) { font-size: var(--zoom-free-text, 16px); }
+    input[type="text"], input[type="password"], textarea, select { font-size: max(var(--zoom-free-text, 16px), 0.85rem); }
+  }
   textarea { min-height: 6rem; resize: vertical; font-family: var(--mono-font-family); }
   select { width: 100%; }
   input:focus-visible, button:focus-visible {
@@ -307,7 +348,10 @@ const SHARED_STYLE = `
   .assignment-pill button { border: 0; padding: 0 0.1rem; color: var(--danger); background: transparent; line-height: 1; }
   .workspace-assignment-form { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .workspace-assignment-form input:disabled { color: var(--text-subtle); background: var(--surface-muted); }
-  .credential-dialog { width: min(30rem, calc(100vw - 2rem)); padding: 0; color: var(--text-strong); background: var(--surface-raised); border: 1px solid var(--border-medium); border-radius: 0.5rem; box-shadow: 0 1rem 3rem rgba(0, 0, 0, 0.3); }
+  /* A modal dialog opens over the page, in the top layer, where the body's
+     padding does not reach: its own box is the usable area, and the browser
+     centres it there. */
+  .credential-dialog { inset: var(--usable-top) var(--usable-right) var(--usable-bottom) var(--usable-left); width: min(30rem, calc(100vw - var(--usable-left) - var(--usable-right) - 2rem)); max-height: calc(100dvh - var(--usable-top) - var(--usable-bottom) - 2rem); overflow: auto; padding: 0; color: var(--text-strong); background: var(--surface-raised); border: 1px solid var(--border-medium); border-radius: 0.5rem; box-shadow: 0 1rem 3rem rgba(0, 0, 0, 0.3); }
   .credential-dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
   .credential-dialog h2 { margin: 0; font-size: 0.9rem; }
   .credential-dialog .form-stack { padding: 1rem; }
@@ -407,6 +451,7 @@ const SHARED_STYLE = `
   @media (prefers-reduced-motion: reduce) { .nav-overlay-spinner { animation-duration: 2.4s; } }
   .nav-overlay-label { font-size: 0.85rem; color: var(--text-subtle); }
   [hidden] { display: none !important; }
+${hubReturnStyle}
 `;
 
 function page(title: string, body: string): string {
@@ -415,14 +460,19 @@ function page(title: string, body: string): string {
 <head>
 <meta charset="utf-8" />
 <meta name="uatu-hub" content="true" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
 <meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <link rel="manifest" href="/manifest.webmanifest" />
 <link rel="icon" type="image/png" sizes="192x192" href="/hub-assets/icon-192.png?v=${PWA_ICON_VERSION}" />
 <link rel="apple-touch-icon" sizes="192x192" href="/hub-assets/icon-192.png?v=${PWA_ICON_VERSION}" />
 <title>${escapeHtml(title)}</title>
 <style>${SHARED_STYLE}</style>
+<script data-zoom-free-text>(${keepTextControlsZoomFree.toString()})(document, window);</script>
+<script data-corner-allowance>(${keepClearOfCorners.toString()})(document, window, ${cornerTopAllowance.toString()});</script>
 </head>
 <body>
 <main>
@@ -441,19 +491,31 @@ function brandHeader(): string {
 
 type AuthenticatedPage = "dashboard" | "clone" | "settings";
 
-function authenticatedChrome(current: AuthenticatedPage): string {
+// Notification enrollment (the Notifications button and its dialog) lives on
+// Settings only. Every Hub page keeps an existing enrollment's push worker
+// registered, without prompting.
+function notificationsScript(current: AuthenticatedPage): string {
+  const options = `{ apiUrl: "/api/hub/notifications", stateUrl: "/api/hub/state", workerUrl: "/push-worker.js", hosts: ".hub-nav" }`;
+  const call = current === "settings" ? "mountNotifications" : "reconcileNotifications";
+  return `<script type="module">
+import { ${call} } from "/hub-assets/notifications.js";
+${call}(${options});
+</script>`;
+}
+
+// With the signed-in user known, the chrome carries the pinned Back control to
+// the workspace location this user last had open on this device (hub-return.ts).
+function authenticatedChrome(current: AuthenticatedPage, user?: string): string {
   const link = (pageName: AuthenticatedPage, href: string, label: string) =>
     `<a href="${href}"${current === pageName ? ' aria-current="page"' : ""}>${label}</a>`;
-  return `${brandHeader()}
+  return `${user === undefined ? "" : hubReturnBar}${brandHeader()}
 <nav class="hub-nav" aria-label="Hub">
   ${link("dashboard", "/", "Dashboard")}
   ${link("clone", "/clone", "Add workspace")}
   ${link("settings", "/settings", "Settings")}
   <form class="sign-out" method="post" action="/logout"><button type="submit">Sign out</button></form>
-</nav><script type="module">
-import { mountNotifications } from "/hub-assets/notifications.js";
-mountNotifications({ apiUrl: "/api/hub/notifications", stateUrl: "/api/hub/state", workerUrl: "/push-worker.js", hosts: ".hub-nav" });
-</script>`;
+</nav>${notificationsScript(current)}${user === undefined ? "" : `
+<script type="module">(${mountHubReturn.toString()})(document, window, ${JSON.stringify(hubReturnKey(user))}, ${JSON.stringify(HUB_STATE_EVENT)}, (${createHubReturnBarRules.toString()})(${sessionBasePath.toString()}));</script>`}`;
 }
 
 /** Shared server-rendered Hub shell; callers supply trusted presentation markup. */
@@ -497,7 +559,7 @@ export function loginPage(options: { error?: string; next?: string } = {}): stri
 // credential, device, and folder state stays current without a reload.
 function authenticatedPage(pageName: AuthenticatedPage, authenticatedUser: string): string {
   const sharedUidWarning = escapeHtml(LOCAL_CREDENTIAL_ASSIGNMENT_WARNING);
-  const sharedUidDismissalKey = JSON.stringify(`uatu.hub.notice.shared-uid-v1:${Buffer.from(authenticatedUser).toString("base64url")}`);
+  const sharedUidDismissalKey = JSON.stringify(`uatu.hub.notice.shared-uid-v1:${hubUserScope(authenticatedUser)}`);
   const sharedUidAdvisory = `<p class="advisory" data-shared-uid-warning><span>${sharedUidWarning}</span><button type="button" data-dismiss-shared-uid>Dismiss</button></p>`;
   const addFolder = `<section class="pane">
   <div class="pane-header"><h2>Add workspace</h2><span id="browse-path" class="pane-meta"></span></div>
@@ -736,9 +798,9 @@ function authenticatedPage(pageName: AuthenticatedPage, authenticatedUser: strin
   const content = pageName === "dashboard" ? dashboard : pageName === "clone" ? addFolder : settings;
   return page(
     pageName === "dashboard" ? "UatuCode Hub" : `UatuCode Hub — ${pageName === "clone" ? "Add workspace" : "Settings"}`,
-    `${authenticatedChrome(pageName)}
+    `${authenticatedChrome(pageName, authenticatedUser)}
 <div data-hub-page="${pageName}">
-<p id="hub-version" class="hub-version"></p>
+<p id="hub-version" class="hub-version" data-built="${escapeHtml(BUILD.buildTime ?? "")}"></p>
 <p id="action-error" class="error-text" hidden></p>
 ${content}
 </div>
@@ -1217,11 +1279,23 @@ async function credentialAction(id, action, body, button, busyLabel, errorTarget
     } catch (error) { setLocalError(errorTarget, error.message); }
   });
 }
+// Every read of the Hub's state on these pages goes through here, so the
+// pinned Back control (hub-return.ts) follows each one: a workspace stopped
+// or removed by any of the page's actions updates it at once. Null when the
+// Hub refused; a network failure rejects. \`requestedAt\` is taken just
+// before the request: the control orders reads by it.
+async function readHubState() {
+  const requestedAt = performance.now();
+  const response = await fetch("/api/hub/state");
+  if (!response.ok) return null;
+  const state = await response.json();
+  window.dispatchEvent(new CustomEvent(${JSON.stringify(HUB_STATE_EVENT)}, { detail: { requestedAt, state } }));
+  return state;
+}
 async function loadSettingsState() {
   try {
-    const response = await fetch("/api/hub/state");
-    if (!response.ok) throw new Error("Hub state could not be loaded.");
-    const state = await response.json();
+    const state = await readHubState();
+    if (!state) throw new Error("Hub state could not be loaded.");
     dashboardWorkspaces = state.workspaces || [];
     if (credentialsLoaded) renderCredentialCatalog();
   } catch (error) { showError(error.message); }
@@ -1516,9 +1590,8 @@ function childFolderPath(parent, name) {
   return parent + (parent.endsWith("/") || parent.endsWith("\\\\") ? "" : separator) + name;
 }
 async function refreshWorkspaceState() {
-  const response = await fetch("/api/hub/state");
-  if (!response.ok) return;
-  const state = await response.json();
+  const state = await readHubState();
+  if (!state) return;
   dashboardWorkspaces = state.workspaces || [];
   updateDefaultsFallbackNotice(state.workspaceDefaults);
 }
@@ -1724,10 +1797,9 @@ async function refresh(force) {
   if (!force && document.querySelector('dialog[open], [role="menu"][aria-label="Create worktree"]')) return;
   let state;
   try {
-    const stateResponse = await fetch("/api/hub/state");
-    if (!stateResponse.ok) return;
-    state = await stateResponse.json();
+    state = await readHubState();
   } catch { return; }
+  if (!state) return;
 
   // Capture at render time, not before the request: the user may have moved
   // focus while it was in flight. Rebuilt rows are matched by owner + action.
@@ -1739,7 +1811,10 @@ async function refresh(force) {
   const focusLabel = dashboardFocus && (focused.getAttribute('aria-label') || focused.textContent);
   const focusTag = dashboardFocus && focused.tagName;
 
-  document.getElementById("hub-version").textContent = state.version || "";
+  const versionLine = document.getElementById("hub-version");
+  const builtAt = new Date(versionLine.dataset.built || "");
+  const built = Number.isNaN(builtAt.getTime()) ? "" : builtAt.toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+  versionLine.textContent = (state.version || "") + (state.version && built ? " · built " + built : "");
   dashboardWorkspaces = state.workspaces || [];
 
   const running = state.workspaces.filter(w => w.running);
@@ -1825,7 +1900,7 @@ async function refresh(force) {
         // The JSON family's presence AND value: state.worktreeApi is both
         // the capability signal and the family's base path. Every worktree
         // view is rendered here by the same client module the in-workspace
-        // picker embeds; nothing navigates to a server-rendered page.
+        // switcher embeds; nothing navigates to a server-rendered page.
         const parent = workspacePolicyOwner(w);
         const target = {
           api: state.worktreeApi,
@@ -1876,21 +1951,15 @@ async function refresh(force) {
         // no Git inventory. Repository families retain the guarded dialog.
         // So does a row whose folder is gone (#504): with no .git left the
         // Hub cannot tell a repository from a docs folder, and either way the
-        // dialog's confirmation says that no files are changed.
-        const dependents = w.parentId ? 0 : dashboardWorkspaces.filter(child => child.parentId === w.id).length;
+        // dialog's confirmation says that no files are changed. The rule is
+        // the inlined module's worktreeRowActions, which the switcher's row
+        // menus use too.
+        const allowed = worktreeRowActions(w, dashboardWorkspaces, workspaceLabel(w));
         const checkout = workspaceIsCheckout(w, dashboardWorkspaces);
-        if (forget && (checkout || w.availability)) {
+        if (forget && allowed.forget) {
           forget.textContent = "Remove from Uatu";
           forget.setAttribute("aria-label", "Remove " + workspaceLabel(w) + " from Uatu");
-          // What the row knows travels with it: the dialog cannot read a
-          // repository whose folder is gone, and must not offer to remove a
-          // main workspace while worktrees still inherit its settings.
-          forget.onclick = () => openWorktreeDialog({
-            ...target, view: "forget", id: w.id, label: workspaceLabel(w),
-            ...(w.availability ? { availability: w.availability } : {}),
-            ...(w.parentId ? {} : { dependents }),
-            checkout,
-          }, forget);
+          forget.onclick = () => openWorktreeDialog({ ...target, ...allowed.forget }, forget);
         }
         if (w.availability) {
           // A top-level row with no worktree and no .git left may have been
@@ -1916,11 +1985,17 @@ async function refresh(force) {
           // checkout's title link was therefore never actually defused;
           // fix the selector so it is.
           const title = node.querySelector(".row-title a"); if (title) title.removeAttribute("href");
-          const retry = el("button", null, "Retry refresh"); retry.onclick = () => refresh(true); actions.append(retry);
+        }
+        // Retry refresh is the shared rule's, as in the switcher's row menus;
+        // the warning above is this row's own.
+        if (allowed.refresh) {
+          const retry = el("button", null, "Retry refresh");
+          retry.onclick = () => retryWorktreeRefresh(state.worktreeApi, w, () => refresh(true));
+          actions.append(retry);
         }
         if (w.parentId) {
-          // The same muted provenance rule the picker and the register list
-          // use (worktreeProvenanceLabel, from the inlined dialog module):
+          // The same muted provenance rule the register list uses
+          // (worktreeProvenanceLabel, from the inlined dialog module):
           // a tree Uatu did not create reads "External worktree", never
           // "origin unknown".
           const provenance = el("span", "worktree-provenance", worktreeProvenanceLabel(w));
@@ -1928,11 +2003,11 @@ async function refresh(force) {
           node.querySelector(".row-title").append(provenance);
           // F8: no inset. The Active-groups repository heading and the
           // main checkout's own row already place a child, exactly as
-          // the picker's group header does since F4, so every row in a
+          // the switcher's repository headings do, so every row in a
           // group shares one left edge and nothing is drawn as a tree.
           node.dataset.parent = w.parentId;
           const rename = actions.querySelector('[aria-label^="Rename workspace"]'); if (rename) rename.remove();
-          if (w.ownership === "uatu" && !w.availability) action("Delete worktree", "delete");
+          if (allowed.delete) action("Delete worktree", "delete");
         } else if (w.createWorktree === true) {
           const fork = el("button"); fork.setAttribute("aria-label", "Add worktree to " + workspaceLabel(w)); fork.setAttribute("aria-haspopup", "menu");
           fork.innerHTML = worktreeForkIcon;
@@ -2855,11 +2930,21 @@ export function settingsPage(authenticatedUser: string): string {
   return authenticatedPage("settings", authenticatedUser);
 }
 
-export function stoppedSessionPage(workspaceId: string, registered: boolean, displayName?: string): string {
-  const label = escapeHtml(displayName || workspaceId);
+export function stoppedSessionPage(
+  workspaceId: string,
+  registered: boolean,
+  displayName?: string,
+  returnContext?: { user: string; path: string },
+): string {
+  const name = displayName || workspaceId;
+  const label = escapeHtml(name);
   const detail = registered
     ? `The session for <strong>${label}</strong> is not running.`
     : `No workspace <strong>${escapeHtml(workspaceId)}</strong> is registered on this hub.`;
+  const jsonInScript = (value: unknown) => JSON.stringify(value).replaceAll("<", "\\u003c");
+  const recordReturn = registered && returnContext
+    ? `\n  <script type="module">(${recordStoppedHubReturn.toString()})(document, window, ${jsonInScript(hubReturnKey(returnContext.user))}, ${jsonInScript(workspaceId)}, ${jsonInScript(returnContext.path)}, ${jsonInScript(name)}, ${jsonInScript(sessionBasePath(encodeURIComponent(workspaceId)))}, (${createHubReturnRules.toString()})().hubReturnLocation, ${writeWhileShown.toString()});</script>`
+    : "";
   // A registered stopped workspace offers Start and Configure directly
   // instead of dead-ending on a link back to the dashboard.
   const actions = registered
@@ -2895,7 +2980,7 @@ export function stoppedSessionPage(workspaceId: string, registered: boolean, dis
         button.textContent = "Start";
       }
     };
-  </script>`
+  </script>${recordReturn}`
     : `<p class="empty"><a href="/">Back to the dashboard</a></p>`;
   return page(
     "UatuCode Hub — session unavailable",

@@ -23,7 +23,7 @@
 // A history read takes part through `stageHistory` (design D9).
 
 import { ChatQueueFullError, CommandSteeringError, InteractionConflictError, QueuedMessageNotHeldError, SendNowUnavailableError, SendNowUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerRefusedError, SteerWithdrawalUnconfirmedError } from "./errors";
-import type { ConversationProjection } from "./conversation-projection";
+import { inHistory, type ConversationProjection } from "./conversation-projection";
 import type { BackgroundRecovery } from "./background-recovery";
 import type { ReversibleHistory } from "./reversible-history";
 import { boundedSet } from "../../shared/bounded-map";
@@ -175,16 +175,17 @@ export type DockReadCoverage = { signal: AbortSignal; assertCurrent(): void };
  * A history read's part of the Dock (design D9). `correlate` restores the
  * request a native user row answers, from the read's pinned correlations
  * first; `reconcileInbox` (latest page only) replaces the pending steers from
- * the agent's own list, committing at once as it always has (an early effect,
- * design D9), since that list is the agent's and not the displayed
- * conversation; `addRefusalNotices` puts the steer refusals published here on
+ * the agent's own list, told whether a row is anywhere in the conversation
+ * (the page's best evidence, `inHistory`), committing at once as it always
+ * has (an early effect, design D9), since that list is the agent's and not
+ * the displayed conversation; `addRefusalNotices` puts the steer refusals published here on
  * the latest page, since the provider's history never holds them; `queued`
  * is the Dock as the snapshot carries it, read after the read's commit. The
  * Dock has nothing else to commit.
  */
 export type DockHistoryStage = {
   correlate(item: ConversationItem): ConversationItem;
-  reconcileInbox(history: readonly ConversationItem[], coverage?: DockReadCoverage): Promise<void>;
+  reconcileInbox(inHistory: (itemId: string) => boolean, coverage?: DockReadCoverage): Promise<void>;
   addRefusalNotices(items: ConversationItem[]): void;
   queued(): QueuedMessage[];
 };
@@ -502,7 +503,7 @@ export class Dock {
   stageHistory(conversationId: string, correlations?: ReadonlyMap<string, string>): DockHistoryStage {
     return {
       correlate: item => this.correlate(conversationId, item, correlations),
-      reconcileInbox: (history, coverage) => this.reconcileInbox(conversationId, history, coverage),
+      reconcileInbox: (inHistory, coverage) => this.reconcileInbox(conversationId, inHistory, coverage),
       addRefusalNotices: items => {
         for (const notice of this.steerRefusals.get(conversationId) ?? []) {
           if (!items.some(item => item.id === notice.id)) items.push(notice);
@@ -908,10 +909,10 @@ export class Dock {
     // authorizes an edit or conversion to submit it a second time.
     for (let read = 0; read < 20; read++) {
       const page = await bounded(this.ctx.provider.listMessages(conversationId, { cursor, limit: HISTORY_PAGE_SIZE }));
-      const items = page.completeItems ?? page.items;
-      if (items.some(item => item.id === rowId)) return "delivered";
+      if (inHistory(page)(rowId)) return "delivered";
       if (page.deliveryHistoryIncomplete) throw new SteerWithdrawalUnconfirmedError();
-      if (page.completeItems !== undefined) return "cancelled";
+      // Whole-conversation evidence settles it without paging.
+      if (page.timeline !== undefined || page.facts !== undefined) return "cancelled";
       const fingerprint = JSON.stringify(page.items.map(item => item.id));
       if (pages.has(fingerprint)) throw new SteerWithdrawalUnconfirmedError();
       pages.add(fingerprint);
@@ -1081,7 +1082,7 @@ export class Dock {
    * empty, and leaves the map as it stands. With no turn live, listed steers
    * are stranded until something wakes the agent.
    */
-  async reconcileInbox(conversationId: string, history: readonly ConversationItem[] = [], coverage?: DockReadCoverage): Promise<void> {
+  async reconcileInbox(conversationId: string, inHistory: (itemId: string) => boolean = () => false, coverage?: DockReadCoverage): Promise<void> {
     if (!this.ctx.provider.listPendingInbox || !this.ctx.capabilities().includes("steering")) return;
     if (this.disposed) return;
     // Attach may precede the service's pump. Own and observe that pump, then
@@ -1125,7 +1126,7 @@ export class Dock {
       if (reads.size === 0) this.inboxReads.delete(conversationId);
     }
     const projection = this.ctx.projection(conversationId);
-    const delivered = (id: string) => history.some(item => item.id === `message:${id}`) || projection.has(`message:${id}`) || this.deliveredSteers.has(steerKey(conversationId, id));
+    const delivered = (id: string) => inHistory(`message:${id}`) || projection.has(`message:${id}`) || this.deliveredSteers.has(steerKey(conversationId, id));
     for (const admission of this.admittingSteers.values()) {
       if (admission.conversationId === conversationId && delivered(admission.id)) admission.terminal = "delivered";
     }
@@ -1136,7 +1137,7 @@ export class Dock {
     const remaining = held.filter(entry => {
       const nativeId = entry.unconfirmedSteerId ?? [...this.admittingSteers.values()].find(admission => admission.conversationId === conversationId && admission.held === entry && !admission.retired)?.id;
       if (!nativeId || !listed.some(candidate => candidate.id === nativeId && candidate.delivery === "steer")
-        && !history.some(item => item.id === `message:${nativeId}`) && !projection.has(`message:${nativeId}`)) return true;
+        && !inHistory(`message:${nativeId}`) && !projection.has(`message:${nativeId}`)) return true;
       confirmedHeld.set(nativeId, entry);
       return false;
     });
@@ -1541,10 +1542,10 @@ export class Dock {
           // Foreground shells remain running tool rows, not background-task
           // rows. Read the same fresh parent history rather than waiting for
           // an event frame to reach the adapter or installing a later watcher.
-          const page = await this.ctx.provider.listMessages(conversationId, { limit: HISTORY_PAGE_SIZE });
+          const page = await this.ctx.provider.listMessages(conversationId, { limit: HISTORY_PAGE_SIZE, timeline: true });
           const current = this.ctx.projection(conversationId).items();
           const evidence = new Map(current.filter(item => item.type !== "background_task").map(item => [item.id, item]));
-          for (const item of page.completeItems ?? page.items) {
+          for (const item of page.timeline ?? page.items) {
             if (item.type !== "tool" && item.type !== "command") continue;
             const newer = current.find(candidate => candidate.id === item.id);
             evidence.set(item.id, item.status === "running" && newer && (newer.type === "tool" || newer.type === "command") && newer.status !== "running" && newer.status !== "pending" ? newer : item);
