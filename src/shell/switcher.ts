@@ -1420,7 +1420,6 @@ function rowAction(facts: ReturnType<typeof rowFacts>, key: string | null): stri
   if (key !== null) {
     const name = repositoryNameFor(key);
     if (facts.checkout) return `Choose: go to its worktree or view in ${name}`;
-    if (facts.pending > 0) return `View in ${name}`;
     return `Choose: view in ${name} or check out`;
   }
   if (facts.own) return facts.viewing ? "Go back to it" : "Shown when not viewing another";
@@ -1915,13 +1914,9 @@ function chosenPullRequest(number: number, key: string | null): ChosenPullReques
 export function choosePullRequest(number: number, repositoryKey: string | null = null): void {
   const pr = chosenPullRequest(number, repositoryKey);
   if (!pr) return;
+  // Another repository's: always the choice, in that repository (a pending
+  // review there is said on its View).
   if (repositoryKey !== null) {
-    const checkout = checkoutFor(pr, repositoryKey);
-    const pending = listFor(repositoryKey)?.pullRequests.find(item => item.number === number)?.viewerPendingComments ?? 0;
-    if (pending > 0 && checkout === null && !creationFor(number, repositoryKey)) {
-      viewIn(repositoryKey, number);
-      return;
-    }
     openChoice(pr, repositoryKey);
     return;
   }
@@ -2061,9 +2056,15 @@ function renderStep(element: HTMLElement, step: Step): void {
   // page goes to its running checkout.
   const viewTitle = key === null ? "View here" : `View in ${repository}`;
   const viewLabel = key === null ? `View #${pr.number} here` : `View #${pr.number} in ${repository}`;
+  // Another repository's pending review is finished in its view there.
+  const pending = key === null ? 0 : list?.pullRequests.find(item => item.number === pr.number)?.viewerPendingComments ?? 0;
   const viewLines = key === null
     ? [`Opens in Files and Preview, from GitHub`, `Terminal and agent stay on ${escapeHtml(workingBranch())}`]
-    : [`Goes to ${escapeHtml(other?.source?.name ?? repository)} and shows it in Files and Preview, from GitHub`, "Nothing is checked out; that checkout's own terminal and agent"];
+    : [
+      `Goes to ${escapeHtml(other?.source?.name ?? repository)} and shows it in Files and Preview, from GitHub`,
+      ...(pending > 0 ? [`✎ ${pending} pending in your review: finish it there`] : []),
+      "Nothing is checked out; that checkout's own terminal and agent",
+    ];
   if (step.kind === "choice") {
     const found = checkoutFor(pr, key);
     const view = choiceCard("view", viewTitle, viewLabel, viewLines, { primary: found === null });

@@ -473,6 +473,41 @@ test.describe("another repository's pull requests", () => {
     await expect(page.locator("#hub-toggle")).toHaveAccessibleName("Switch. Working in beacon, main. Viewing pull request 208.");
   });
 
+  test("another repository's pull request with pending comments and no worktree still offers View or Check out, View first and saying the review is pending there", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    // One pending comment on beacon's #208, through beacon's own API as its
+    // review composer would; the fake forgets it at the end.
+    const beacon = async (path: string, init?: { method: string; body: unknown }) => page.evaluate(async ({ path, init }) => {
+      const response = await fetch(`/s/beacon${path}`, init ? { method: init.method, headers: { "content-type": "application/json" }, body: JSON.stringify(init.body) } : undefined);
+      return { ok: response.ok, json: response.ok ? await response.json() : await response.text() };
+    }, { path, init });
+    try {
+      const repository = ((await beacon("/api/state")).json as { repositories: { id: string }[] }).repositories[0]!.id;
+      const detail = (await beacon(`/api/github/pull-request?repository=${encodeURIComponent(repository)}&number=208`)).json as { summary: { headRefOid: string } };
+      const written = await beacon("/api/github/review/threads", { method: "POST", body: { repository, number: 208, headOid: detail.summary.headRefOid, path: "src/styles.ts", line: 1, side: "RIGHT", body: "A pending note" } });
+      expect(written.ok, String(written.json)).toBe(true);
+      await openWorkspaceSwitcher(page);
+      await expander(page, "beacon").click();
+      const row = prRow(page, 208, "beacon");
+      await expect(row.locator(".switcher-row-line2")).toContainText("✎ 1 pending");
+      await expect(row).toHaveAccessibleName(/Choose: view in beacon or check out$/);
+      await row.click();
+      await expect(step(page).locator("#switcher-step-title")).toHaveText("beacon #208");
+      expect(new URL(page.url()).pathname.startsWith("/s/atlas/")).toBe(true);
+      const view = step(page).getByRole("button", { name: "View #208 in beacon" });
+      await expect(view).toBeFocused();
+      await expect(view).toHaveClass(/is-default/);
+      await expect(view).toContainText("✎ 1 pending in your review: finish it there");
+      await expect(step(page).getByRole("button", { name: "Check out #208 as a worktree in beacon…" })).toBeVisible();
+      await view.click();
+      await expect.poll(() => new URL(page.url()).pathname).toBe("/s/beacon/");
+      expect(new URL(page.url()).searchParams.get("pr")).toBe("208");
+    } finally {
+      await beacon("/api/github/dev/scenario", { method: "POST", body: { reset: true } });
+    }
+  });
+
   test("another repository's checkout that can't ask GitHub answers its last list: shown as stale, with Retry", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);

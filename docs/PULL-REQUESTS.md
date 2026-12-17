@@ -38,7 +38,9 @@ Diff, comment on lines and finish a review. Merging stays on GitHub.
   Preview in front on a phone) and
   **Check out as a worktree…**, which makes the new folder in that
   repository, fetching from the remote its list named when you chose the pull
-  request, even if that checkout stops before you confirm. A workspace that is a folder inside a repository, registered on
+  request, even if that checkout stops before you confirm. Both are offered
+  even when your review there has pending comments; View then says how many.
+  A workspace that is a folder inside a repository, registered on
   its own, keeps its own pull requests in the Pull requests section beside
   the groups. With GitHub off (`UATU_GITHUB=off`), no group lists pull
   requests. Search filters the lists

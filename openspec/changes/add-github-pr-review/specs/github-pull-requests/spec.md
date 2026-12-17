@@ -359,6 +359,7 @@ In a Hub, from any workspace whose session has not said GitHub is off, the switc
 - **THEN** the choice offers `View in beacon` and `Check out as a worktree…`, whose new folder is `in beacon`: View goes to beacon's running checkout on `?pr=208`, and Check out creates the worktree from beacon's main checkout with the remote beacon's list named when #208 was chosen, also if beacon's checkout stops or changes before Create or Retry; never a guessed `origin`
 - **AND** on touch, View lands with that page's Preview tab in front, whatever tab beacon's page last had; a reload there keeps the tab the reader is on
 - **AND** a pull request already checked out in beacon offers Go to its worktree first
+- **AND** with comments pending in the reviewer's review of #208 and no worktree of it, the same choice is offered (it never goes straight to View): View is first, focused, and says `✎ 1 pending in your review: finish it there`
 
 #### Scenario: Searching across the repositories' lists
 - **WHEN** the user types in the switcher's search
