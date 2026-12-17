@@ -818,14 +818,18 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
   // Sending paused or resumed while the dialog is open (a rate limit reset,
   // GitHub answering again): it is shown again with the controls that
   // follow, focus and the scroll kept where they were.
-  const unsubscribe = pullRequestStore.subscribe(() => {
-    if (!dialog.open || !shown || shown.pause === pauseState()) return;
-    if (body.querySelector("[data-review-submit]")?.textContent === "Submitting…") return;
+  // On resuming, the pending review is read again before anything is
+  // enabled: it may have changed on GitHub while sending was paused, and
+  // Submit and Discard act on GitHub's pending review as it is now. Until
+  // that read answers, the dialog stays as it was (paused); a failed read
+  // says so, and the next change of the store's facts tries again.
+  let rereading = false;
+  const rerender = (detail: PullRequestDetail) => {
     const active = document.activeElement instanceof HTMLElement && body.contains(document.activeElement) ? document.activeElement : null;
     const where = active ? focusPlace(active) : null;
     const selection = active instanceof HTMLTextAreaElement ? [active.selectionStart, active.selectionEnd] as const : null;
     const scroll = dialog.scrollTop;
-    render(shown.detail, "kept");
+    render(detail, "kept");
     const next = where ? body.querySelector<HTMLElement>(where) : null;
     if (next && !(next as HTMLButtonElement).disabled) {
       next.focus({ preventScroll: true });
@@ -835,6 +839,20 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
       return;
     }
     dialog.scrollTop = scroll;
+  };
+  const unsubscribe = pullRequestStore.subscribe(() => {
+    if (!dialog.open || !shown || shown.pause === pauseState() || rereading) return;
+    if (body.querySelector("[data-review-submit]")?.textContent === "Submitting…") return;
+    if (pauseState() !== "open") { rerender(shown.detail); return; }
+    rereading = true;
+    readDetail(target).then(detail => {
+      rereading = false;
+      if (dialog.open) rerender(detail);
+    }, error => {
+      rereading = false;
+      const line = dialog.open ? body.querySelector<HTMLElement>(".gh-dialog-error") : null;
+      if (line) showError(line, error);
+    });
   });
   dialog.addEventListener("close", unsubscribe, { once: true });
 

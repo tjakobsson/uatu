@@ -353,6 +353,35 @@ test.describe("desktop", () => {
     await expect(dialog.locator("[data-review-submit]")).toBeEnabled();
   });
 
+  test("a Finish review left open while sending is paused reads the pending review again when it resumes, before Submit or Discard act on it", async ({ page, request }) => {
+    await resetGithub(page, request);
+    await addPendingComment(page, 639, "docs/terminal.md", 5);
+    await page.goto("/?pr=639&path=docs/terminal.md");
+    await expect(page.locator("#preview h1", { hasText: "Terminal" })).toBeVisible();
+    await chooseScenario(page, "rate-limited");
+    await page.locator("#pr-view-review [data-review-finish]").click();
+    const dialog = reviewDialog(page);
+    await expect(dialog.locator("[data-review-paused]")).toBeVisible();
+    await expect(dialog.locator(".gh-pending-list li")).toHaveCount(1);
+    // GitHub answers again, and meanwhile the pending review gained a
+    // comment elsewhere (github.com, another tab): this page holds neither.
+    await page.evaluate(async () => {
+      await fetch("/api/github/dev/scenario", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ scenario: "ready" }) });
+    });
+    await addPendingComment(page, 639, "docs/terminal.md", 7, "RIGHT", "Added elsewhere");
+    await page.evaluate(() => {
+      const now = Date.now;
+      Date.now = () => now() + 60_000;
+      window.dispatchEvent(new Event("focus"));
+    });
+    await expect(dialog.locator("[data-review-paused]")).toHaveCount(0);
+    // What it shows, publishes and discards is GitHub's pending review now.
+    await expect(dialog.locator(".gh-pending-list li")).toHaveCount(2);
+    await expect(dialog.locator(".gh-pending-list")).toContainText("Added elsewhere");
+    await expect(dialog.locator(".gh-dialog-attribution")).toContainText("publishes 2 comments");
+    await expect(dialog.locator("[data-review-discard]")).toBeEnabled();
+  });
+
   test("a file open when sending pauses: the tabs row's Review says so; without a credential the sidebar keeps naming the viewed pull request", async ({ page, request }, testInfo) => {
     await resetGithub(page, request);
     await page.goto("/?pr=639&path=docs/terminal.md");
