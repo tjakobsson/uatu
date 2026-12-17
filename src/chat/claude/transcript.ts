@@ -526,109 +526,166 @@ export async function listTranscriptSessions(workspacePath: string, configDir: s
   let skippedFiles = 0;
   for (const name of names) {
     try {
-      const file = path.join(directory, name);
-      const info = await fs.stat(file);
-      // The head can be defeated by a single oversized first line — an
-      // image prompt's base64 easily exceeds it — and a session must not
-      // vanish from the chooser for that. Grow the window until at least
-      // one mainline entry parses (or the whole file has been read).
-      // A bounded streaming scan: sequential chunks, only the trailing
-      // partial line carried between them (as bytes, so multibyte
-      // characters split across a boundary survive). It stops as soon as
-      // the identity facts are in hand, and a file that yields no mainline
-      // entry within the scan limit — sidechain-only, corrupt — is skipped
-      // rather than read whole.
-      let wholeFileRead = false;
-      const mainline: TranscriptEntry[] = [];
-      {
-        const handle = await fs.open(file, "r");
-        try {
-          let residualParts: Buffer[] = [];
-          let residualBytes = 0;
-          let offset = 0;
-          let parsedBytes = 0;
-          let stopped = false;
-          const identityComplete = () =>
-            mainline.length > 0 && mainline.some(entry => entry.cwd)
-            && mainline.some(entry => entry.kind === "user" && promptText(entry) !== null);
-          while (
-            offset < info.size && !stopped
-            && parsedBytes < SUMMARY_PARSED_LIMIT_BYTES
-            && residualBytes < SUMMARY_RECORD_LIMIT_BYTES
-          ) {
-            const length = Math.min(SUMMARY_HEAD_BYTES, info.size - offset);
-            const chunk = Buffer.alloc(length);
-            await handle.read(chunk, 0, length, offset);
-            offset += length;
-            const atEnd = offset >= info.size;
-            // A record spanning many chunks accumulates without recopying:
-            // the concat happens once, when a delimiter finally arrives.
-            if (!atEnd && chunk.indexOf(0x0a) < 0) {
-              residualParts.push(chunk);
-              residualBytes += chunk.length;
-              continue;
-            }
-            let combined = Buffer.concat([...residualParts, chunk]);
-            residualParts = [];
-            residualBytes = 0;
-            if (!atEnd) {
-              const lastNewline = combined.lastIndexOf(0x0a);
-              residualParts = [combined.subarray(lastNewline + 1)];
-              residualBytes = residualParts[0]!.length;
-              combined = combined.subarray(0, lastNewline + 1);
-            }
-            parsedBytes += combined.length;
-            for (const line of combined.toString("utf8").split("\n")) {
-              if (!line.trim()) continue;
-              try {
-                const entry = validateEntry(JSON.parse(line));
-                if (entry && !entry.isSidechain) mainline.push(entry);
-              } catch {
-                // Unparseable lines contribute nothing to a summary.
-              }
-            }
-            if (atEnd) wholeFileRead = true;
-            // The first chunk parses in full so a small file keeps its
-            // deterministic timestamps; beyond it, stop once the identity
-            // facts are known.
-            else if (identityComplete()) stopped = true;
-          }
-        } finally {
-          await handle.close();
-        }
-      }
-      if (mainline.length === 0) {
-        skippedFiles += 1;
-        continue;
-      }
-      // The entries' recorded cwd is the confinement authority; the
-      // directory encoding is collision-prone ("/tmp/a-b" and "/tmp/a/b"
-      // encode alike), so a transcript that records no directory at all is
-      // unverifiable and is not offered.
-      const recordedCwd = mainline.find(entry => entry.cwd)?.cwd;
-      if (!recordedCwd || canonicalize(recordedCwd) !== canonicalWorkspace) {
-        skippedFiles += 1;
-        continue;
-      }
-      const firstUser = mainline.find(entry => entry.kind === "user" && promptText(entry) !== null);
-      const titles = await readTranscriptTitles(file);
-      sessions.push({
-        id: path.basename(name, ".jsonl"),
-        firstPrompt: firstUser ? promptText(firstUser) : null,
-        ...(titles.generatedTitle === undefined ? {} : { generatedTitle: titles.generatedTitle }),
-        ...(titles.customTitle === undefined ? {} : { customTitle: titles.customTitle }),
-        createdAt: mainline[0]!.timestamp,
-        // Deterministic from entries when the head covered the whole file;
-        // a file too large for that uses its mtime — recency is what the
-        // ordering needs, and reading the tail would defeat the bound.
-        updatedAt: wholeFileRead ? mainline[mainline.length - 1]!.timestamp : Math.round(info.mtimeMs),
-      });
+      const session = await summarizeTranscript(path.join(directory, name), path.basename(name, ".jsonl"), canonicalWorkspace);
+      if (session) sessions.push(session);
+      else skippedFiles += 1;
     } catch {
       skippedFiles += 1;
     }
   }
   sessions.sort((left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id));
   return { sessions, skippedFiles };
+}
+
+/**
+ * One session's summary, exactly as `listTranscriptSessions` would list it,
+ * or null where the listing would not offer it (no transcript, no mainline
+ * entry, a foreign recorded cwd). It reads that session's transcript alone,
+ * so a lookup per streamed event costs one file, not the project directory.
+ */
+export async function readTranscriptSession(workspacePath: string, sessionId: string, configDir: string = claudeConfigDir()): Promise<TranscriptSessionSummary | null> {
+  try {
+    return await summarizeTranscript(sessionTranscriptPath(workspacePath, sessionId, configDir), sessionId, canonicalize(workspacePath));
+  } catch {
+    return null;
+  }
+}
+
+/** A transcript's summary, or null when it is not offered for this workspace. Throws when unreadable. */
+async function summarizeTranscript(file: string, id: string, canonicalWorkspace: string): Promise<TranscriptSessionSummary | null> {
+  const facts = await readSummaryFacts(file);
+  if (!facts) return null;
+  // The entries' recorded cwd is the confinement authority; the directory
+  // encoding is collision-prone ("/tmp/a-b" and "/tmp/a/b" encode alike), so
+  // a transcript that records no directory at all is unverifiable and is not
+  // offered.
+  if (!facts.recordedCwd || canonicalize(facts.recordedCwd) !== canonicalWorkspace) return null;
+  const titles = await readTranscriptTitles(file);
+  return {
+    id,
+    firstPrompt: facts.firstPrompt,
+    ...(titles.generatedTitle === undefined ? {} : { generatedTitle: titles.generatedTitle }),
+    ...(titles.customTitle === undefined ? {} : { customTitle: titles.customTitle }),
+    createdAt: facts.createdAt,
+    updatedAt: facts.updatedAt,
+  };
+}
+
+type SummaryFacts = { recordedCwd: string | undefined; firstPrompt: string | null; createdAt: number; updatedAt: number };
+type SummaryScan = {
+  dev: number;
+  ino: number;
+  size: number;
+  mtimeMs: number;
+  /** Null for a file with no mainline entry. */
+  facts: SummaryFacts | null;
+  /** The end of the head-window chunk in which the identity facts (a
+   * mainline entry, a recorded cwd, a typed prompt) were all first found. A
+   * scan of the same file grown past it stops there with the same facts. */
+  identityEnd: number | undefined;
+};
+// The head scan's answer per file. An unchanged file is not read; a file that
+// only grew (same device and inode) past the chunk where its identity facts
+// were found keeps them — they are its first entries — and takes its mtime as
+// its recency, which is exactly what a fresh scan would answer. Anything else
+// scans again.
+const summaryCache = new Map<string, SummaryScan>();
+const SUMMARY_CACHE_LIMIT = 4_096;
+
+async function readSummaryFacts(file: string): Promise<SummaryFacts | null> {
+  const info = await fs.stat(file);
+  const cached = summaryCache.get(file);
+  if (cached && cached.dev === info.dev && cached.ino === info.ino) {
+    if (cached.size === info.size && cached.mtimeMs === info.mtimeMs) return cached.facts;
+    if (cached.facts && cached.identityEnd !== undefined && info.size > cached.size && info.size > cached.identityEnd) {
+      cached.facts = { ...cached.facts, updatedAt: Math.round(info.mtimeMs) };
+      cached.size = info.size;
+      cached.mtimeMs = info.mtimeMs;
+      return cached.facts;
+    }
+  }
+  // The head can be defeated by a single oversized first line — an image
+  // prompt's base64 easily exceeds it — and a session must not vanish from
+  // the chooser for that. Grow the window until at least one mainline entry
+  // parses (or the whole file has been read). A bounded streaming scan:
+  // sequential chunks, only the trailing partial line carried between them
+  // (as bytes, so multibyte characters split across a boundary survive). It
+  // stops as soon as the identity facts are in hand, and a file that yields
+  // no mainline entry within the scan limit — sidechain-only, corrupt — is
+  // skipped rather than read whole.
+  let wholeFileRead = false;
+  let identityEnd: number | undefined;
+  const mainline: TranscriptEntry[] = [];
+  const handle = await fs.open(file, "r");
+  countChatWork("claude-scan-opens", 1);
+  try {
+    let residualParts: Buffer[] = [];
+    let residualBytes = 0;
+    let offset = 0;
+    let parsedBytes = 0;
+    const identityComplete = () =>
+      mainline.length > 0 && mainline.some(entry => entry.cwd)
+      && mainline.some(entry => entry.kind === "user" && promptText(entry) !== null);
+    while (
+      offset < info.size && identityEnd === undefined
+      && parsedBytes < SUMMARY_PARSED_LIMIT_BYTES
+      && residualBytes < SUMMARY_RECORD_LIMIT_BYTES
+    ) {
+      const length = Math.min(SUMMARY_HEAD_BYTES, info.size - offset);
+      const chunk = Buffer.alloc(length);
+      await handle.read(chunk, 0, length, offset);
+      countChatWork("claude-scan-bytes", length);
+      offset += length;
+      const atEnd = offset >= info.size;
+      // A record spanning many chunks accumulates without recopying: the
+      // concat happens once, when a delimiter finally arrives.
+      if (!atEnd && chunk.indexOf(0x0a) < 0) {
+        residualParts.push(chunk);
+        residualBytes += chunk.length;
+        continue;
+      }
+      let combined = Buffer.concat([...residualParts, chunk]);
+      residualParts = [];
+      residualBytes = 0;
+      if (!atEnd) {
+        const lastNewline = combined.lastIndexOf(0x0a);
+        residualParts = [combined.subarray(lastNewline + 1)];
+        residualBytes = residualParts[0]!.length;
+        combined = combined.subarray(0, lastNewline + 1);
+      }
+      parsedBytes += combined.length;
+      for (const line of combined.toString("utf8").split("\n")) {
+        if (!line.trim()) continue;
+        try {
+          const entry = validateEntry(JSON.parse(line));
+          if (entry && !entry.isSidechain) mainline.push(entry);
+        } catch {
+          // Unparseable lines contribute nothing to a summary.
+        }
+      }
+      if (atEnd) wholeFileRead = true;
+      // The first chunk parses in full so a small file keeps its
+      // deterministic timestamps; beyond it, stop once the identity facts are
+      // known. Chunks start at multiples of the window, so the chunk's end in
+      // a file grown past it is the next multiple.
+      if (identityComplete()) identityEnd = Math.ceil(offset / SUMMARY_HEAD_BYTES) * SUMMARY_HEAD_BYTES;
+    }
+  } finally {
+    await handle.close();
+  }
+  const firstUser = mainline.find(entry => entry.kind === "user" && promptText(entry) !== null);
+  const facts: SummaryFacts | null = mainline.length === 0 ? null : {
+    recordedCwd: mainline.find(entry => entry.cwd)?.cwd,
+    firstPrompt: firstUser ? promptText(firstUser) : null,
+    createdAt: mainline[0]!.timestamp,
+    // Deterministic from entries when the head covered the whole file; a
+    // file too large for that uses its mtime — recency is what the ordering
+    // needs, and reading the tail would defeat the bound.
+    updatedAt: wholeFileRead ? mainline[mainline.length - 1]!.timestamp : Math.round(info.mtimeMs),
+  };
+  if (summaryCache.size >= SUMMARY_CACHE_LIMIT) summaryCache.clear();
+  summaryCache.set(file, { dev: info.dev, ino: info.ino, size: info.size, mtimeMs: info.mtimeMs, facts, identityEnd });
+  return facts;
 }
 
 /**

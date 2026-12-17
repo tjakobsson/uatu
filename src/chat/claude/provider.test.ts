@@ -203,6 +203,48 @@ test("Claude history is read incrementally, survives appends and reconciles nati
   } finally { globalThis.__uatuChatPerformance = previous; await provider.dispose(); }
 });
 
+test("looking up one Claude session reads only its own transcript, and only what was appended", async () => {
+  const { provider, configDir, workspace } = fixture();
+  const projectDir = claudeProjectDir(workspace, configDir);
+  const record = (value: Record<string, unknown>) => JSON.stringify(value) + "\n";
+  const prompt = (uuid: string, at: string, text: string, cwd: string = workspace) => record({ type: "user", uuid, parentUuid: null, isSidechain: false, timestamp: at, cwd, message: { role: "user", content: text } });
+  const reply = (uuid: string, at: string, text: string) => record({ type: "assistant", uuid, parentUuid: null, isSidechain: false, timestamp: at, cwd: workspace, message: { role: "assistant", content: [{ type: "text", text }] } });
+  // The conversation being streamed: larger than the summary's head window,
+  // so its identity is known from the head alone.
+  const activeId = "aaaaaaaa-1111-4222-8333-444444444444";
+  const active = path.join(projectDir, `${activeId}.jsonl`);
+  writeFileSync(active, prompt("u1", "2026-08-30T10:00:00.000Z", "the active question") + reply("a1", "2026-08-30T10:00:05.000Z", "x".repeat(600_000)));
+  for (let other = 0; other < 5; other++) {
+    writeFileSync(path.join(projectDir, `bbbbbbbb-1111-4222-8333-00000000000${other}.jsonl`), prompt(`o${other}`, `2026-08-29T10:0${other}:00.000Z`, `other ${other}`));
+  }
+  const foreignId = "cccccccc-1111-4222-8333-444444444444";
+  writeFileSync(path.join(projectDir, `${foreignId}.jsonl`), prompt("f1", "2026-08-30T09:00:00.000Z", "elsewhere", "/somewhere/else"));
+  const previous = globalThis.__uatuChatPerformance;
+  const work = globalThis.__uatuChatPerformance = { counts: {}, durations: {} } as NonNullable<typeof globalThis.__uatuChatPerformance>;
+  try {
+    const listed = async (id: string) => (await provider.listSessions()).find(session => session.id === id) ?? null;
+    expect(await provider.getSession(activeId)).toEqual(await listed(activeId));
+    expect(await provider.getSession(activeId)).toMatchObject({ title: "the active question", createdAt: Date.parse("2026-08-30T10:00:00.000Z") });
+    // Each appended event costs the appended bytes of one file, whatever the
+    // project directory holds.
+    for (let event = 0; event < 3; event++) {
+      const appended = reply(`a${event + 2}`, `2026-08-30T10:01:0${event}.000Z`, `streamed ${event}`)
+        + (event === 1 ? record({ type: "ai-title", aiTitle: "Streaming session", sessionId: activeId }) : "");
+      appendFileSync(active, appended);
+      const opens = work.counts["claude-scan-opens"] ?? 0, bytes = work.counts["claude-scan-bytes"] ?? 0;
+      const session = await provider.getSession(activeId);
+      expect((work.counts["claude-scan-opens"] ?? 0) - opens).toBeLessThanOrEqual(1);
+      expect((work.counts["claude-scan-bytes"] ?? 0) - bytes).toBe(appended.length);
+      expect(session).toEqual(await listed(activeId));
+      expect(session).toMatchObject({ title: event >= 1 ? "Streaming session" : "the active question", updatedAt: Math.round(statSync(active).mtimeMs) });
+    }
+    // Confinement and absence answer as the listing does.
+    expect(await provider.getSession(foreignId)).toBeNull();
+    expect(await provider.getSession("dddddddd-1111-4222-8333-444444444444")).toBeNull();
+    expect(await provider.getSession("bbbbbbbb-1111-4222-8333-000000000002")).toEqual(await listed("bbbbbbbb-1111-4222-8333-000000000002"));
+  } finally { globalThis.__uatuChatPerformance = previous; await provider.dispose(); }
+});
+
 test("a finished subagent's session and history share one transcript read", async () => {
   const { provider, configDir, workspace } = fixture();
   const parentId = "12345678-aaaa-4bbb-8ccc-dddddddddddd", agentId = "a0123456789abcdef";
@@ -5002,6 +5044,11 @@ describe("ClaudeProvider sessions", () => {
     const promptQuery = queries.at(-1)!;
     expect(promptQuery.input.options.resume).toBe(forkId);
     expect((await forking.listSessions()).map(session => session.id)).not.toContain(forkId);
+    // A lookup agrees with the listing: the fork is hidden, and the
+    // conversation is described by the fork's transcript.
+    expect(await forking.getSession(forkId)).toBeNull();
+    expect(await forking.getSession(storedId)).toEqual((await forking.listSessions()).find(session => session.id === storedId)!);
+    expect((await forking.getSession(storedId))!.updatedAt).toBe(Date.parse("2026-08-30T10:00:00.000Z"));
     expect((await forking.getReversibleHistoryState!(storedId)).staged).toBe(false);
     await forking.dispose();
   });

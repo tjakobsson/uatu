@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { appendFileSync, mkdtempSync, mkdirSync, writeFileSync, realpathSync, statSync, utimesSync } from "node:fs";
+import { appendFileSync, mkdtempSync, mkdirSync, renameSync, writeFileSync, realpathSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -443,6 +443,27 @@ describe("enumerating a workspace's sessions", () => {
     const { sessions, skippedFiles } = await listTranscriptSessions(workspace, configDir);
     expect(sessions.map(session => session.id)).toEqual(["good"]);
     expect(skippedFiles).toBe(1);
+  });
+
+  test("a transcript that grows between listings is summarized as a fresh scan would", async () => {
+    const { workspace, configDir, projectDir } = fixture();
+    const file = path.join(projectDir, "growing.jsonl");
+    writeFileSync(file, userLine("u1", "first question", "2026-08-22T10:00:00.000Z", { cwd: workspace }));
+    const summary = async () => (await listTranscriptSessions(workspace, configDir)).sessions[0];
+    expect(await summary()).toMatchObject({ createdAt: Date.parse("2026-08-22T10:00:00.000Z"), updatedAt: Date.parse("2026-08-22T10:00:00.000Z") });
+    // Still within the head window: read whole, its last entry is its recency.
+    appendFileSync(file, assistantLine("a1", "answer", "2026-08-22T10:00:05.000Z"));
+    expect(await summary()).toMatchObject({ firstPrompt: "first question", updatedAt: Date.parse("2026-08-22T10:00:05.000Z") });
+    // Grown past it: the head holds the identity, the mtime is its recency.
+    appendFileSync(file, assistantLine("a2", "x".repeat(300_000), "2026-08-22T10:00:09.000Z"));
+    expect(await summary()).toMatchObject({ firstPrompt: "first question", createdAt: Date.parse("2026-08-22T10:00:00.000Z"), updatedAt: Math.round(statSync(file).mtimeMs) });
+    appendFileSync(file, assistantLine("a3", "more", "2026-08-22T10:00:12.000Z"));
+    utimesSync(file, new Date(), new Date(Date.parse("2026-08-22T11:00:00.000Z")));
+    expect(await summary()).toMatchObject({ firstPrompt: "first question", updatedAt: Date.parse("2026-08-22T11:00:00.000Z") });
+    // A file replaced by a larger one is read afresh, not taken for growth.
+    writeFileSync(file + ".next", userLine("n1", "replaced", "2026-08-23T10:00:00.000Z", { cwd: workspace }) + assistantLine("n2", "y".repeat(400_000), "2026-08-23T10:00:01.000Z"));
+    renameSync(file + ".next", file);
+    expect(await summary()).toMatchObject({ firstPrompt: "replaced", createdAt: Date.parse("2026-08-23T10:00:00.000Z") });
   });
 
   test("a missing project directory is an empty list, not an error", async () => {

@@ -32,7 +32,7 @@ import { claudeToolInteraction, createClaudeEventMemory, describeSessionScopedUp
 import { ClaudeNotificationLifecycle } from "./notification-lifecycle";
 import { claudeAccountState, claudeLoginState, parseClaudeAccountInfo } from "./account";
 import { TranscriptIndexes, type TranscriptView } from "./transcript-index";
-import { listTranscriptSessions, readSessionTranscript, readTranscriptTitles, sessionTranscriptPath, subagentTranscriptPath, claudeConfigDir, transcriptCrons, reversibleTurnText, type ReversibleClaudeTurn, type TranscriptCron } from "./transcript";
+import { listTranscriptSessions, readTranscriptSession, readSessionTranscript, readTranscriptTitles, sessionTranscriptPath, subagentTranscriptPath, claudeConfigDir, transcriptCrons, reversibleTurnText, type ReversibleClaudeTurn, type TranscriptCron, type TranscriptSessionSummary } from "./transcript";
 
 /**
  * The slice of an SDK `Query` this provider drives. Narrow on purpose: tests
@@ -1310,21 +1310,25 @@ export class ClaudeProvider implements ChatProvider {
     // or later turns never update the chooser and a reverted first prompt
     // stays on as the title.
     const byNative = new Map(sessions.map(session => [session.id, session]));
-    const stored = sessions.filter(session => !this.hiddenNative.has(session.id)).map(session => {
-      const summary = byNative.get(this.nativeId(session.id)) ?? session;
-      return {
-        id: session.id,
-        // A UatuCode rename wins, then Claude Code's own generated title,
-        // then the first prompt (D12).
-        title: summary.customTitle ?? summary.generatedTitle ?? deriveTitle(summary.firstPrompt),
-        directory: this.workspacePath,
-        createdAt: summary.createdAt,
-        updatedAt: summary.updatedAt,
-      };
-    });
+    const stored = sessions.filter(session => !this.hiddenNative.has(session.id))
+      .map(session => this.storedSession(session.id, byNative.get(this.nativeId(session.id)) ?? session));
     const onDisk = new Set(stored.map(session => session.id));
     const fresh = [...this.pending.values()].filter(session => !onDisk.has(session.id));
     return [...fresh, ...stored];
+  }
+
+  /** A stored conversation as listed, described by `summary`: its own
+   * transcript's, or its fork's when the conversation was redirected. */
+  private storedSession(id: string, summary: TranscriptSessionSummary): ProviderSession {
+    return {
+      id,
+      // A UatuCode rename wins, then Claude Code's own generated title,
+      // then the first prompt (D12).
+      title: summary.customTitle ?? summary.generatedTitle ?? deriveTitle(summary.firstPrompt),
+      directory: this.workspacePath,
+      createdAt: summary.createdAt,
+      updatedAt: summary.updatedAt,
+    };
   }
 
   async newConversationConfiguration(): Promise<ConversationConfiguration> {
@@ -1394,7 +1398,16 @@ export class ClaudeProvider implements ChatProvider {
     }
     const fresh = this.pending.get(id);
     if (fresh) return fresh;
-    return (await this.listSessions()).find(session => session.id === id) ?? null;
+    // What listSessions would answer for this id, reading only its own
+    // transcript (and its fork's): the adapter checks confinement this way on
+    // every streamed event, so the cost must not grow with the project
+    // directory or the transcript's size.
+    if (this.hiddenNative.has(id)) return null;
+    const own = await readTranscriptSession(this.workspacePath, id, this.configDir);
+    if (!own) return null;
+    const native = this.nativeId(id);
+    const summary = native === id ? own : await readTranscriptSession(this.workspacePath, native, this.configDir) ?? own;
+    return this.storedSession(id, summary);
   }
 
   async getConversationConfiguration(sessionId: string): Promise<ConversationConfiguration> {
