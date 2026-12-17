@@ -136,10 +136,11 @@ for (const engine of ["chromium", "webkit"] as const) {
       const { scope, area } = await startPicking(page, "html");
       const closing = await box(scope, "#closing");
       const end = { x: area.x + area.width - 4, y: closing.y + closing.height + 4 };
-      // Each start's own block is cut by the box; the blocks below it are inside.
-      for (const [start, marks] of [["#link", "4 elements"], ["#img", "3 elements"], ["#btn", "2 elements"], ["#dragme", "p#closing"]] as const) {
+      // Each start sits near the top of its own block, which the box mostly
+      // covers, so that block is marked with the blocks below it.
+      for (const [start, marks] of [["#link", "5 elements"], ["#img", "4 elements"], ["#btn", "3 elements"], ["#dragme", "2 elements"]] as const) {
         const from = await box(scope, start);
-        await mouseDrag(page, { x: from.x + 5, y: from.y + from.height / 2 }, end);
+        await mouseDrag(page, { x: from.x + 5, y: from.y + 2 }, end);
         await expect(pickLabel(page), `a box from ${start}`).toHaveText(marks);
         expect(await selectionCollapsed(scope)).toBe(true);
         await clearMarks(page);
@@ -152,9 +153,9 @@ for (const engine of ["chromium", "webkit"] as const) {
       const { scope, area } = await startPicking(page, "md");
       const closing = await box(scope, "#preview p >> text=Closing");
       const end = { x: area.x + area.width - 4, y: closing.y + closing.height + 4 };
-      for (const [start, marks] of [["#preview a", "2 elements"], ["#preview img", "p"]] as const) {
+      for (const [start, marks] of [["#preview a", "3 elements"], ["#preview img", "2 elements"]] as const) {
         const from = await box(scope, start);
-        await mouseDrag(page, { x: from.x + 5, y: from.y + from.height / 2 }, end);
+        await mouseDrag(page, { x: from.x + 5, y: from.y + 2 }, end);
         await expect(pickLabel(page), `a box from ${start}`).toHaveText(marks);
         expect(await selectionCollapsed(page)).toBe(true);
         await clearMarks(page);
@@ -257,10 +258,10 @@ test.describe("drawing a box with real touch input in chromium", () => {
       const { scope, area } = await startPicking(page, kind, true);
       const closing = await box(scope, kind === "md" ? "#preview p >> text=Closing" : "#closing");
       const end = { x: area.x + area.width - 4, y: closing.y + closing.height + 4 };
-      const starts = kind === "md" ? [["#preview a", "2 elements"], ["#preview img", "p"]] : [["#link", "4 elements"], ["#img", "3 elements"]];
+      const starts = kind === "md" ? [["#preview a", "3 elements"], ["#preview img", "2 elements"]] : [["#link", "5 elements"], ["#img", "4 elements"]];
       for (const [start, marks] of starts) {
         const from = await box(scope, start!);
-        await cdpTouchBox(page, scope, { x: from.x + 5, y: from.y + from.height / 2 }, end, { extraHold: 600 });
+        await cdpTouchBox(page, scope, { x: from.x + 5, y: from.y + 2 }, end, { extraHold: 600 });
         await expect(pickLabel(page), `a box from ${start}`).toHaveText(marks!);
         await clearMarks(page, true);
       }

@@ -97,6 +97,21 @@ const BOX_TEXT = `<!doctype html>
 </html>
 `;
 
+// A box started in the middle of a paragraph: the paragraphs it covers by
+// half or more are marked, the heading it only brushes is not.
+const MID = "marking/mid.html";
+const MID_TEXT = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Mid</title></head>
+<body>
+<h1 id="head">Heading</h1>
+<p id="one">First paragraph, long enough to wrap over a few lines at a narrow width so that its middle is well away from its edges.</p>
+<p id="two">Second paragraph, also long enough to wrap over a few lines at a narrow width so that a box can end inside it.</p>
+<p id="three">Third paragraph that the box never reaches.</p>
+</body>
+</html>
+`;
+
 // Long enough to scroll at both sizes.
 const LONG = "marking/long.md";
 const LONG_TEXT = `# Long notes\n\n${Array.from({ length: 60 }, (_, index) => `Paragraph ${index + 1} of the long notes.`).join("\n\n")}\n`;
@@ -129,7 +144,7 @@ ${["one", "two", "three", "four"].map(name => `<div id="${name}" style="height: 
 `;
 
 const FIXTURES = {
-  [MD]: MD_TEXT, [ADOC]: ADOC_TEXT, [HTML]: HTML_TEXT, [DETAILS]: DETAILS_TEXT, [BOX]: BOX_TEXT, [LONG]: LONG_TEXT,
+  [MD]: MD_TEXT, [ADOC]: ADOC_TEXT, [HTML]: HTML_TEXT, [DETAILS]: DETAILS_TEXT, [BOX]: BOX_TEXT, [MID]: MID_TEXT, [LONG]: LONG_TEXT,
   [LONG_HTML]: LONG_HTML_TEXT, [TALL]: TALL_TEXT, [TALL_HTML]: TALL_HTML_TEXT,
 };
 
@@ -729,7 +744,7 @@ for (const size of SIZES) {
       }
     });
 
-    test("a box drawn over Markdown marks only the outermost elements inside it", async ({ page, request }, testInfo) => {
+    test("a box drawn over Markdown marks the blocks it covers", async ({ page, request }, testInfo) => {
       await selectSeededConversation(page, request, "");
       await openFile(page, MD);
       const root = await markdownRoot(page).boundingBox();
@@ -739,8 +754,7 @@ for (const size of SIZES) {
 
       await press(page, pickToggle(page));
       // From the gap above the second paragraph to just below the list, across
-      // the whole width (just inside the preview's edges, which a box near
-      // them reaches past): the paragraph and the list, not the list's items.
+      // the whole width: the paragraph and the list, not the list's items.
       await drag(page, { x: root!.x + 2, y: second!.y - 3 }, { x: root!.x + root!.width - 2, y: list!.y + list!.height + 3 });
       await expect(pickLabel(page)).toHaveText("2 elements");
       await expect(page.locator("uatu-picker-overlay .mark")).toHaveCount(2);
@@ -753,6 +767,46 @@ for (const size of SIZES) {
         "Element `p`, line 6:\n> Second paragraph.",
         "Element `ul`, lines 8–9:\n> Apple\n> Banana",
       ].join("\n\n")]);
+    });
+
+    test("a box started in the middle of a paragraph marks it and the blocks it covers by half, in Markdown", async ({ page, request }) => {
+      await selectSeededConversation(page, request, "");
+      await openFile(page, MD);
+      const first = (await page.locator("#preview p", { hasText: "First paragraph" }).boundingBox())!;
+      const second = (await page.locator("#preview p", { hasText: "Second paragraph." }).boundingBox())!;
+      const list = (await page.locator("#preview ul").boundingBox())!;
+      await press(page, pickToggle(page));
+      // From the middle of the first paragraph (60% of it below the start),
+      // inside its width, to 75% down the second: the two paragraphs.
+      await drag(page, { x: first.x + first.width / 2, y: first.y + first.height * 0.4 }, { x: first.x + first.width / 2 + 10, y: second.y + second.height * 0.75 });
+      await expect(pickLabel(page)).toHaveText("2 elements");
+      await press(page, pickBar(page).getByRole("button", { name: "Clear" }));
+      await expect(pickLabel(page)).toHaveText(/drag a box/);
+      // The box ends below the list: both paragraphs and the whole list.
+      await drag(page, { x: first.x + 20, y: first.y + first.height * 0.4 }, { x: first.x + 30, y: list.y + list.height + 2 });
+      await expect(pickLabel(page)).toHaveText("3 elements");
+      await addMarked(page, "Add 3 to chat");
+      await expect.poll(async () => (await stagedQuotes(page))[0]).toContain("> First paragraph line one");
+      expect((await stagedQuotes(page))[0]).toContain("Element `ul`");
+    });
+
+    test("a box started in the middle of a paragraph marks it and the blocks it covers by half, in rendered HTML", async ({ page, request }) => {
+      await selectSeededConversation(page, request, "");
+      await openFile(page, MID);
+      await expect(frame(page).locator("#three")).toBeVisible();
+      const one = (await frame(page).locator("#one").boundingBox())!;
+      const two = (await frame(page).locator("#two").boundingBox())!;
+      await press(page, pickToggle(page));
+      await expect(frame(page).locator("uatu-picker-overlay")).toHaveCount(1);
+      // From the middle of #one (60% of it below the start) to 75% down #two:
+      // the heading above and the paragraph below are not reached.
+      await drag(page, { x: one.x + one.width / 2, y: one.y + one.height * 0.4 }, { x: one.x + one.width / 2 + 10, y: two.y + two.height * 0.75 }, true);
+      await expect(pickLabel(page)).toHaveText("2 elements");
+      await addMarked(page, "Add 2 to chat");
+      await expect.poll(async () => (await stagedQuotes(page))[0]).toContain("Element `p#one`");
+      expect((await stagedQuotes(page))[0]).toContain("Element `p#two`");
+      expect((await stagedQuotes(page))[0]).not.toContain("p#three");
+      expect((await stagedQuotes(page))[0]).not.toContain("h1#head");
     });
 
     test("in rendered HTML, a box and taps build up the set inside the frame, and one combined quote is added", async ({ page, request }, testInfo) => {

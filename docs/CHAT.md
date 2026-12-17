@@ -1030,11 +1030,15 @@ preview instead of describing where they are.
   Hover an element to see its element path, and click or tap it to mark it;
   click or tap a marked element (or anything inside it) to unmark it. Drag
   with the mouse to draw a box; with a finger or a pen, press and hold until a circle
-  appears around it, then drag. The box marks the elements entirely inside
-  it, only the outermost (a list, not also its items). A box edge in the
-  preview's margin, or within 24 pixels of the edge of its content, reaches
-  past the preview's edge, so full-width blocks can be boxed: start a box at
-  the left end of a line, or in the margin, to take in whole paragraphs.
+  appears around it, then drag. The box marks the blocks it covers: a
+  paragraph, heading, list item, quote, code block, table row, image or, in
+  an HTML page, any element with a box of its own counts when the box
+  reaches it sideways by any amount and covers at least half of its height.
+  A container (a list, a section) is marked as one only when the box covers
+  all of its height; otherwise the blocks inside it that the box covers are
+  marked. So a box started in the middle of a paragraph and dragged down
+  marks that paragraph and each block it covers by half or more, and a
+  heading it only brushes stays unmarked.
   Dragging a box to the top or bottom of the preview scrolls it,
   faster the closer you get, and the box grows with the content. A box can
   start on a link, an image or a button and end outside the HTML frame. If

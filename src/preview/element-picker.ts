@@ -1,6 +1,6 @@
 // The element picker in the preview action bar: while on, a click or tap
 // marks an element (or unmarks a marked one) and a drag (on touch, after a
-// long press) draws a box that marks the elements inside it, building up one set (frame-bridge/picker.ts
+// long press) draws a box that marks the blocks it covers by half or more, building up one set (frame-bridge/picker.ts
 // and its rules in frame-bridge/mark-set.ts). The confirm bar shows the count
 // and adds the whole set as one quote ("Add N to chat"), or in review mode one
 // comment; Clear empties the set, and Cancel, Escape or the toggle end picking

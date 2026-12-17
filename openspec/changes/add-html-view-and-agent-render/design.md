@@ -239,12 +239,24 @@ page has an opaque origin wherever it is opened. Uatu never adds
   pure module (`frame-bridge/mark-set.ts`) shared by both. A press moving
   less than 8 px is a click or tap and toggles one element (a tap inside a
   marked element removes that element); a longer drag draws a box that marks
-  the visible, non-zero-size elements entirely inside it, keeping only the
-  outermost. A box edge in the picking area's padding, or within 24 px of
-  its content edge, reaches past the area's edge, since blocks often span
-  the full width and a drag must start inside the area (the desktop Markdown
-  pane has 45 px of padding, so measuring from its border edge left a box
-  started on a paragraph's first word unable to hold that paragraph). Taps and boxes build up one set of at most 10 elements in which
+  the blocks it covers. The candidates are the visible, non-zero-size
+  elements below the picking area's root that have a box of their own:
+  anything not `display: inline`, `contents`, `none` or `table-cell`, plus replaced media
+  (`img`, `svg`, `video`, `canvas`, `iframe`, `picture`, `object`, `embed`,
+  `math`), so paragraphs, headings, list items, quotes, `pre`, tables and
+  rows, figures and, in HTML, any block or flex/grid box count, while links,
+  emphasis and inline code do not (their paragraph is the unit) and Uatu's
+  own overlay is skipped. A candidate counts when the box overlaps it
+  horizontally by any amount and at least half of its height lies inside
+  the box vertically. A counted element is marked when it has no candidate
+  inside it, when the box covers it from top to bottom, or when none of the
+  candidates inside it counts; a counted container that is only partly covered
+  defers to the counted elements inside it, so a huge wrapper is never marked
+  just because half of it is covered. Only the outermost of the marked
+  elements stay. The old rule (entirely inside, with edges snapping to the
+  area's content edge) could not mark a paragraph from a press in its
+  middle; it is gone with its snap, since any horizontal overlap now
+  reaches a full-width block. Taps and boxes build up one set of at most 10 elements in which
   no element contains another. A mouse drag draws a box at once. A
   finger or pen keeps scrolling while the picker is on (browsers pan with a
   stylus too), so reading and marking mix; a touch or pen press held 350 ms without moving 8 px starts box mode (a 72 px ring

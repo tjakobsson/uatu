@@ -205,28 +205,35 @@ Clicks, taps and boxes SHALL build up one set of at most 10 marked elements, eac
 - **WHEN** the user chooses Clear with elements marked
 - **THEN** no element is marked and picking goes on
 
-### Requirement: A drawn box marks the elements inside it
-While the picker is on, a mouse press that moves 8 CSS pixels or more, or a touch or pen drag after a long press, SHALL draw a box instead of marking one element; on release the box SHALL add the elements entirely inside it to the set, keeping only the outermost and ignoring the page root and invisible or zero-size elements. A box edge in the picking area's padding, or within 24 CSS pixels of its content edge, SHALL count as reaching past the area's edge.
+### Requirement: A drawn box marks the blocks it covers
+While the picker is on, a mouse press that moves 8 CSS pixels or more, or a touch or pen drag after a long press, SHALL draw a box instead of marking one element; on release the box SHALL add the blocks it covers to the set, keeping only the outermost. It SHALL ignore the page root, Uatu's own overlay and invisible or zero-size elements.
 
-#### Scenario: A box marks the outermost elements inside it
-- **WHEN** the user drags a box over a paragraph and a list with its items
-- **THEN** the paragraph and the list are marked, not the list's items
-- **AND** elements only partly inside the box are not marked
+#### Scenario: A box started in the middle of a paragraph marks it
+- **WHEN** the user starts a box in the middle of a paragraph and drags down over the next paragraph past its middle
+- **THEN** both paragraphs are marked, with no need to start at an edge
 
-#### Scenario: A box near the preview's edge reaches past it
-- **WHEN** the user starts or ends a box in the picking area's padding or within 24 CSS pixels of its content edge
-- **THEN** that side of the box counts as reaching past the edge, so blocks spanning the full width can be marked
+### Requirement: A box counts a block by its covered height
+Candidates SHALL be elements with a box of their own: not inline text or table cells, but including images. A candidate SHALL count when the box overlaps it horizontally by any amount and covers at least half of its height. A counted element SHALL be marked when it holds no candidate, is covered top to bottom, or holds no counted candidate; otherwise the counted candidates inside it SHALL be marked instead.
+
+#### Scenario: A block barely touched is not marked
+- **WHEN** a box covers less than half of a heading's height
+- **THEN** the heading is not marked
+
+#### Scenario: A list is marked whole when covered whole
+- **WHEN** a box covers all of a list's height
+- **THEN** the list is marked, not its items
+- **AND** when the box covers only part of it, the items it covers by half or more are marked instead
 
 ### Requirement: A box can start on any element and end outside the frame
 A box SHALL be drawn wherever its press starts in the picking area, also on a link, an image, a button or a draggable element, without navigating, selecting text or dragging. A mouse released outside the HTML frame SHALL still end the box there.
 
 #### Scenario: A box can start on a link or an image
 - **WHEN** the picker is on and the user starts a box on a link, an image, a button or a draggable element
-- **THEN** the box is drawn and marks the elements inside it, and nothing navigates, is selected or is dragged
+- **THEN** the box is drawn and marks the blocks it covers, and nothing navigates, is selected or is dragged
 
 #### Scenario: A box released outside the HTML frame
 - **WHEN** the user draws a box with the mouse in a rendered HTML page and releases it outside the frame
-- **THEN** the box ends at the release point and marks the elements inside it
+- **THEN** the box ends at the release point and marks the blocks it covers
 
 ### Requirement: A finger scrolls while picking
 While the picker is on, a one-finger drag over the preview SHALL scroll it and mark nothing, and the marked set SHALL stay as it scrolls. A tap SHALL still mark an element, and the mouse wheel SHALL still scroll.
@@ -244,7 +251,7 @@ While the picker is on, a touch or pen press held 350 ms without moving 8 CSS pi
 
 #### Scenario: A long press and a drag draw a box
 - **WHEN** the user holds one finger still on the preview until the long-press mark shows, then drags
-- **THEN** a box is drawn, the preview does not scroll, and on release the box marks the outermost elements inside it
+- **THEN** a box is drawn, the preview does not scroll, and on release the box marks the blocks it covers
 
 #### Scenario: A long press released in place marks nothing
 - **WHEN** the user holds one finger still until the long-press mark shows and lifts it without moving
@@ -255,7 +262,7 @@ If the browser takes a touch in box mode and cancels its pointer, the box SHALL 
 
 #### Scenario: A box the browser takes over is not lost
 - **WHEN** the user drags after the long-press mark shows and the browser cancels the pointer to scroll
-- **THEN** the box follows the finger and, when it lifts, marks the elements inside it
+- **THEN** the box follows the finger and, when it lifts, marks the blocks it covers
 - **AND** when the touch itself is cancelled, the box drawn until then is marked
 
 ### Requirement: Picking suppresses text selection and the touch callout

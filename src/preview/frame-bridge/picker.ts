@@ -1,7 +1,7 @@
 // The element picker: while on, the element under a mouse or pen pointer is
 // outlined with its element path; a click or tap marks one element (or
 // unmarks a marked one) and a drag draws a box that marks the elements
-// inside it (mark-set.ts holds the rules). The marks build up one set, each
+// it covers by half or more (mark-set.ts holds the rules). The marks build up one set, each
 // marked element outlined, until the caller adds or cancels them; Escape
 // cancels. Shared by the frame bridge (rendered HTML, inside the sandboxed
 // page) and the in-page preview (rendered Markdown and AsciiDoc).
@@ -32,7 +32,7 @@
 // it, and the box keeps its start in the document, so it grows as the
 // content scrolls.
 
-import { addMarks, boxFromPoints, elementsInBox, snapToArea, toggleMark, type MarkPoint, type MarkRect } from "./mark-set";
+import { addMarks, boxFromPoints, elementsInBox, toggleMark, type MarkPoint, type MarkRect } from "./mark-set";
 import { cancelOutcome, edgeScrollStep, LONG_PRESS_MS, nextPressState, pressBlocksScroll, pressOutcome, type PressState } from "./press-rules";
 
 // The viewport the picking area scrolls in.
@@ -71,6 +71,8 @@ const STOPPED_EVENTS = ["mousedown", "mouseup", "dblclick", "auxclick", "context
 const PREVENTED_EVENTS = new Set(["mousedown", "mouseup", "dblclick", "auxclick", "contextmenu", "dragstart", "selectstart"]);
 // Elements a box looks at, at most: a bound on one drag's work.
 const MAX_BOX_CANDIDATES = 20_000;
+// Media that is a candidate for a box whatever its display.
+const REPLACED_TAGS = new Set(["img", "svg", "video", "canvas", "iframe", "picture", "object", "embed", "math"]);
 // The element path label's height before it has been laid out once.
 const LABEL_HEIGHT = 20;
 
@@ -266,19 +268,14 @@ export function startPicker(options: PickerOptions): Picker {
     if (pointerType === "touch") hover(marked.includes(element) ? element : null);
   };
 
-  // The picking area's content edges (inside its border and padding): the
-  // edges a box snaps to, so a box started on a paragraph's first word in a
-  // padded preview still reaches past its side.
-  const contentEdges = (element: Element): MarkRect => {
-    const rect = element.getBoundingClientRect();
-    const style = win.getComputedStyle(element);
-    const px = (value: string) => Number.parseFloat(value) || 0;
-    return {
-      left: rect.left + px(style.borderLeftWidth) + px(style.paddingLeft),
-      top: rect.top + px(style.borderTopWidth) + px(style.paddingTop),
-      right: rect.right - px(style.borderRightWidth) - px(style.paddingRight),
-      bottom: rect.bottom - px(style.borderBottomWidth) - px(style.paddingBottom),
-    };
+  // The elements a box can mark: those with a box of their own that is not
+  // a run of text. Inline elements (links, emphasis, inline code, spans) and
+  // table cells (their row is the unit) are left out; replaced media
+  // (images, svg, video, canvas, iframes) are in, though inline by default.
+  const isBlockLevel = (element: Element): boolean => {
+    if (REPLACED_TAGS.has(element.tagName.toLowerCase())) return true;
+    const display = win.getComputedStyle(element).display;
+    return display !== "inline" && display !== "contents" && display !== "none" && display !== "table-cell";
   };
 
   const markBox = (area: MarkRect) => {
@@ -287,14 +284,14 @@ export function startPicker(options: PickerOptions): Picker {
     const candidates: { node: Element; rect: MarkRect }[] = [];
     for (const element of scope.querySelectorAll("*")) {
       if (candidates.length >= MAX_BOX_CANDIDATES) break;
-      if (element === host) continue;
+      if (element === host || !isBlockLevel(element)) continue;
       candidates.push({ node: element, rect: element.getBoundingClientRect() });
     }
     const visible = (element: Element) => {
       const check = (element as Element & { checkVisibility?: (options?: object) => boolean }).checkVisibility;
       return check ? check.call(element, { visibilityProperty: true, opacityProperty: true }) : true;
     };
-    const inside = elementsInBox(candidates, snapToArea(area, contentEdges(root ?? doc.documentElement)), contains, visible);
+    const inside = elementsInBox(candidates, area, contains, visible);
     const result = addMarks(marked, inside, contains);
     setMarked(result.marked, result.limited);
   };
