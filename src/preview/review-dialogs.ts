@@ -199,7 +199,7 @@ function failureHtml(title: string, error: unknown): string {
 
 async function readDetail(target: Target): Promise<PullRequestDetail> {
   const detail = await githubApi.pullRequest({ repository: target.repositoryId, number: target.number });
-  pullRequestStore.applyDetail(detail);
+  pullRequestStore.applyDetail(detail, target.repositoryId);
   return detail;
 }
 

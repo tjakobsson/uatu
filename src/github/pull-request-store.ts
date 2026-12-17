@@ -379,20 +379,34 @@ export class PullRequestStore {
     try {
       detail = await githubApi.pullRequest({ repository: repositoryId, number });
     } catch (error) {
-      if (!this.details.has(number)) {
+      if (this.holds(repositoryId) && !this.details.has(number)) {
         this.detailFailures.set(number, { message: errorMessage(error), missing: pullRequestMissing(error) });
         this.emit();
       }
       throw error;
     }
-    this.details.set(number, detail);
-    this.emit();
+    if (this.holds(repositoryId)) {
+      this.details.set(number, detail);
+      this.emit();
+    }
     return detail;
+  }
+
+  // Whether an answer read for `repositoryId` may be kept: the number-keyed
+  // details stand for the active repository only (numbers repeat across
+  // repositories), so an answer that arrives after another became active is
+  // returned to its caller but not kept. With none active yet (a pull
+  // request URL at boot), the first snapshot clears whatever was kept.
+  private holds(repositoryId: string): boolean {
+    return this.state.repositoryId === null || this.state.repositoryId === repositoryId;
   }
 
   // A write answered with fresh detail: keep it, and refresh the summary when
   // it is the summary's pull request (pending count, reviewers, state).
-  applyDetail(detail: PullRequestDetail): void {
+  // `repositoryId`: the repository it was read for, when the caller knows it;
+  // an answer for another than the active one is not kept.
+  applyDetail(detail: PullRequestDetail, repositoryId?: string): void {
+    if (repositoryId !== undefined && !this.holds(repositoryId)) return;
     this.details.set(detail.summary.number, detail);
     this.knownPending.set(detail.summary.number, detail.pendingReview?.comments.length ?? 0);
     if (this.state.summary?.pullRequest?.number === detail.summary.number) {

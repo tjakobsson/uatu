@@ -337,6 +337,45 @@ describe("PullRequestStore repository choice", () => {
     }
   });
 
+  test("a detail read for one repository that answers after another became active is not kept for that number", async () => {
+    const { githubApi } = await import("./client");
+    const original = { summary: githubApi.summary, pullRequest: githubApi.pullRequest };
+    githubApi.summary = async repositoryId => repositoryId === "/docs" ? summary("octo-org", "docs") : summary("octo-org", "uatu");
+    const answers: Array<{ repository: string; settle: (outcome: "ok" | "missing") => void }> = [];
+    githubApi.pullRequest = target => new Promise((resolve, reject) => {
+      answers.push({
+        repository: target.repository,
+        settle: outcome => outcome === "ok"
+          ? resolve({ summary: { number: target.number, title: `${target.repository} #${target.number}` } } as unknown as PullRequestDetail)
+          : reject(new GithubRequestError(404, "No such pull request.", "missing")),
+      });
+    });
+    try {
+      const store = new PullRequestStore();
+      store.syncRepositories([snapshot("/uatu", "uatu", "main"), snapshot("/docs", "docs", "feat/search")]);
+      const found = store.loadDetail(7);
+      const missing = store.loadDetail(8);
+      store.chooseRepository("/docs");
+      answers[0]!.settle("ok");
+      answers[1]!.settle("missing");
+      // Its caller still gets the answer; the store keeps neither for /docs.
+      expect((await found).summary.title).toBe("/uatu #7");
+      await missing.catch(() => undefined);
+      expect(store.detail(7)).toBeNull();
+      expect(store.detailError(8)).toBeNull();
+      expect(store.detailMissing(8)).toBe(false);
+      // A write's answer named for /uatu is not kept either; one for /docs is.
+      store.applyDetail({ summary: { number: 9, title: "/uatu #9" } } as unknown as PullRequestDetail, "/uatu");
+      expect(store.detail(9)).toBeNull();
+      const docs = store.loadDetail(7);
+      answers[2]!.settle("ok");
+      await docs;
+      expect(store.detail(7)?.summary.title).toBe("/docs #7");
+    } finally {
+      Object.assign(githubApi, original);
+    }
+  });
+
   test("a session with no Git repository asks once whether it serves GitHub, and off turns the pull request surfaces off", async () => {
     const { githubApi } = await import("./client");
     const original = githubApi.availability;
