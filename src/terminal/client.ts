@@ -1,11 +1,11 @@
 import { appUrl } from "../shared/app-url";
+import { pageScroller } from "../shared/page-scroller";
 import { setSessionUrl } from "../shell/hub-return";
 import { Terminal, type IBuffer, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 
 import "@xterm/xterm/css/xterm.css";
-
 import {
   acquireKeyboardLockOnce,
   createOsc52Handler,
@@ -419,6 +419,17 @@ export async function readTerminalInventory(token: string | null, signal: AbortS
 // the pane has since abandoned — a retry, a suspend/resume, a user hide, a
 // takeover — cannot change what the pane shows, remove it, or attach it to
 // a PTY it no longer means to hold.
+/**
+ * In a stacked split, Preview takes the visible area while its find field is
+ * typed in, and the surface under it is hidden with next to no height
+ * (shell/split.ts stamps it). A terminal hidden that way keeps its grid: a
+ * fit there would tell the PTY it is a few rows tall, and a full-screen
+ * program would redraw for that. The pane's own size change refits it on return.
+ */
+function heldUnderPreview(): boolean {
+  return typeof document !== "undefined" && document.documentElement?.getAttribute?.("data-split-primary") === "hidden";
+}
+
 export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanelHandle {
   const clock = options.clock ?? defaultClock;
   let term: Terminal | null = null;
@@ -460,6 +471,7 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
   let selectionSheet: HTMLElement | null = null;
   let transcriptPreviousScrollY = 0;
   let transcriptParkedElements: HTMLElement[] = [];
+  let transcriptFooterObserver: ResizeObserver | null = null;
   // Connect-scoped fit-and-publish (it closes over that connection's
   // lastCols/lastRows and socket); the font-size setter calls it so a grid
   // change without a container resize still reaches the PTY.
@@ -479,6 +491,8 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
     if (!selectionSheet) return false;
     selectionSheet.remove();
     selectionSheet = null;
+    transcriptFooterObserver?.disconnect();
+    transcriptFooterObserver = null;
     document.body.classList.remove("terminal-transcript-open");
     for (const element of transcriptParkedElements) {
       element.inert = false;
@@ -490,7 +504,7 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
       term.element.inert = false;
       term.element.removeAttribute("aria-hidden");
     }
-    window.scrollTo(0, transcriptPreviousScrollY);
+    pageScroller().scrollTo(0, transcriptPreviousScrollY);
     document.dispatchEvent(new Event("uatu:terminal-selection-change"));
     if (restoreFocus) term?.focus();
     return true;
@@ -564,11 +578,14 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
     term.blur();
     term.element.inert = true;
     term.element.setAttribute("aria-hidden", "true");
-    transcriptPreviousScrollY = window.scrollY;
+    transcriptPreviousScrollY = pageScroller().scrollTop;
     selectionSheet = sheet;
     transcriptParkedElements = [
       document.querySelector<HTMLElement>(".app-shell"),
       document.querySelector<HTMLElement>(".touch-tab-bar"),
+      // The split's divider is a sibling of both and a Tab stop: under the
+      // transcript it would still take the arrow keys and resize the panes.
+      document.querySelector<HTMLElement>("#split-divider"),
     ].filter((element): element is HTMLElement => element !== null);
     for (const element of transcriptParkedElements) {
       element.inert = true;
@@ -576,10 +593,20 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
     }
     document.body.classList.add("terminal-transcript-open");
     document.body.append(sheet);
+    // Done's footer is fixed over the end of the page. The text keeps clear
+    // of it by the footer's own height, which the tab bar's does not give:
+    // a rail takes none, and the footer is as tall beside one.
+    const reserveFooter = () => sheet.style.setProperty("--terminal-transcript-nav-height", `${navigation.getBoundingClientRect().height}px`);
+    reserveFooter();
+    if (typeof ResizeObserver === "function") {
+      transcriptFooterObserver = new ResizeObserver(reserveFooter);
+      transcriptFooterObserver.observe(navigation);
+    }
     document.dispatchEvent(new Event("uatu:terminal-selection-change"));
     const revealLiveEnd = () => {
       if (selectionSheet !== sheet) return;
-      window.scrollTo(0, document.documentElement.scrollHeight);
+      const page = pageScroller();
+      page.scrollTo(0, page.scrollHeight);
     };
     requestAnimationFrame(() => {
       if (selectionSheet !== sheet) return;
@@ -919,6 +946,7 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
     // observer alone would leave the PTY rendering for the old dimensions.
     syncPtySize = () => {
       if (!term || !fit || !openDone) return;
+      if (heldUnderPreview()) return;
       try {
         fit.fit();
       } catch {
@@ -1488,7 +1516,7 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
   }
 
   function fitNow(): void {
-    if (!fit) return;
+    if (!fit || heldUnderPreview()) return;
     try {
       fit.fit();
     } catch {

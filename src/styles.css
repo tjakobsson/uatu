@@ -221,6 +221,18 @@ body {
   overflow: hidden;
 }
 
+/* An installed app on iOS can be laid out shorter than the screen its web view
+   covers, which leaves bare background under everything fixed to the bottom
+   and taps there undelivered. The large viewport unit still carries the real
+   height, and a root that tall makes the platform lay out for all of it.
+   Not in a browser tab: there the large viewport is taller than the visible
+   page, and the page would scroll. */
+@media (display-mode: standalone) {
+  html {
+    min-height: 100lvh;
+  }
+}
+
 .app-shell {
   display: grid;
   height: 100vh;
@@ -230,11 +242,44 @@ body {
 
 /* Physical safe areas apply in desktop mode too, even with a trackpad.
    The probe resolves env() to pixels for visual-viewport overlap accounting. */
+/* The one place that reads the device's safe-area insets:
+   shared/inset-discipline.test.ts fails on any other. The device reports insets in screen points. A page that
+   rests below scale 1 lays out in smaller pixels, so the insets are divided by
+   the resting scale (shared/zoom-free-text.ts sets --rest-scale there).
+   --usable-* is what touch rules and overlays pad by: where content may go.
+   shell/screen-edges-stamp.ts adds to it from the root's own style:
+   --corner-top where a rounded corner of the screen has no inset, and
+   --surface-top where the four surfaces start above the top inset, beside a
+   status cluster whose room on the right is --status-corner-width. */
 :root {
-  --device-safe-top: env(safe-area-inset-top, 0px);
-  --device-safe-right: env(safe-area-inset-right, 0px);
-  --device-safe-bottom: env(safe-area-inset-bottom, 0px);
-  --device-safe-left: env(safe-area-inset-left, 0px);
+  --device-safe-top: calc(env(safe-area-inset-top, 0px) / var(--rest-scale, 1));
+  --device-safe-right: calc(env(safe-area-inset-right, 0px) / var(--rest-scale, 1));
+  --device-safe-bottom: calc(env(safe-area-inset-bottom, 0px) / var(--rest-scale, 1));
+  --device-safe-left: calc(env(safe-area-inset-left, 0px) / var(--rest-scale, 1));
+  --corner-top: 0px;
+  --usable-top: max(var(--device-safe-top), var(--corner-top));
+  --surface-top: var(--usable-top);
+  --status-corner-width: 0px;
+  --status-corner-height: 0px;
+  --usable-right: var(--device-safe-right);
+  --usable-bottom: var(--device-safe-bottom);
+  --usable-left: var(--device-safe-left);
+  /* The screen's own insets, as the root has them. A pane in a split sets
+     --usable-* to 0 on the sides another pane clears, and everything in it
+     inherits that. A dialog in the top layer is laid out on the screen
+     whichever pane holds its element, and takes these back. */
+  --screen-usable-top: var(--usable-top);
+  --screen-usable-right: var(--usable-right);
+  --screen-usable-bottom: var(--usable-bottom);
+  --screen-usable-left: var(--usable-left);
+}
+
+/* Chat's dialogs are children of the Chat surface and open over the screen. */
+:is(.chat-aside-dialog, .chat-action-confirm) {
+  --usable-top: var(--screen-usable-top);
+  --usable-right: var(--screen-usable-right);
+  --usable-bottom: var(--screen-usable-bottom);
+  --usable-left: var(--screen-usable-left);
 }
 
 .desktop-safe-area-probe {
@@ -1355,6 +1400,18 @@ html[data-ui-mode="touch"] .switcher-row-more {
   display: none;
 }
 
+/* The build this page runs, and when it was made, after the links. */
+.switcher-footer { flex-wrap: wrap; align-items: center; }
+.switcher-build {
+  margin-left: auto;
+  /* A branch name has no place to break: on its own row it still wraps. */
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-subtle);
+  font-family: var(--mono-font-family);
+  font-size: 0.72rem;
+}
+
 .switcher-footer-link {
   display: inline-flex;
   align-items: center;
@@ -1374,7 +1431,7 @@ html[data-ui-mode="touch"] .switcher-row-more {
    sheet is open (shell/switcher.ts), so the software keyboard never covers
    it. A keyboard over the bottom edge also covers its safe area. */
 html[data-ui-mode="touch"] .switcher {
-  top: calc(var(--switcher-visual-top, 0px) + env(safe-area-inset-top) + 0.75rem);
+  top: calc(var(--switcher-visual-top, 0px) + var(--usable-top) + 0.75rem);
   left: 0;
   right: 0;
   bottom: var(--switcher-visual-bottom, 0px);
@@ -1383,7 +1440,11 @@ html[data-ui-mode="touch"] .switcher {
   border-radius: 1rem 1rem 0 0;
   border-bottom: 0;
   font-size: 1rem;
-  padding-bottom: max(0px, calc(env(safe-area-inset-bottom) - var(--switcher-visual-bottom, 0px)));
+  padding-bottom: max(0px, calc(var(--usable-bottom) - var(--switcher-visual-bottom, 0px)));
+  /* The sheet's background runs to both edges; its controls stay clear of a
+     status column or a notch on either side. */
+  padding-left: var(--usable-left);
+  padding-right: var(--usable-right);
 }
 
 html[data-ui-mode="touch"] .switcher-grab {
@@ -1411,10 +1472,10 @@ html[data-ui-mode="touch"] .switcher[data-short] :is(.switcher-status, .switcher
    the left and the lists on the right. */
 @media (max-height: 500px) {
   html[data-ui-mode="touch"] .switcher {
-    top: calc(var(--switcher-visual-top, 0px) + env(safe-area-inset-top));
+    top: calc(var(--switcher-visual-top, 0px) + var(--usable-top));
     border-radius: 0;
-    padding-left: env(safe-area-inset-left);
-    padding-right: env(safe-area-inset-right);
+    padding-left: var(--usable-left);
+    padding-right: var(--usable-right);
   }
   html[data-ui-mode="touch"] .switcher-grab {
     display: none;
@@ -1984,6 +2045,19 @@ h2 {
   box-shadow: 0 6px 20px rgb(0 0 0 / 18%);
 }
 
+/* In touch mode a surface is the whole screen, so the bar is never wider
+   than the surface it searches: the query field gives way (below) instead of
+   leaving through the left edge. Desktop panes are narrower than the window,
+   and there the bar may reach over the neighbouring pane as it always has. */
+html[data-ui-mode="touch"] .find-bar-inner {
+  box-sizing: border-box;
+  max-width: 100%;
+}
+
+html[data-ui-mode="touch"] #terminal-find-slot .find-bar-inner {
+  max-width: calc(100% - 1.2rem);
+}
+
 #terminal-find-slot .find-bar-inner {
   right: 0.6rem;
   border-color: rgb(255 255 255 / 18%);
@@ -2014,6 +2088,9 @@ h2 {
 
 .find-query {
   width: 15rem;
+  /* An input's automatic minimum is its width; let a narrow bar shrink it. */
+  flex: 0 1 15rem;
+  min-width: 4rem;
   padding: 0.25rem 0.45rem;
   border: 1px solid var(--border-medium);
   border-radius: 5px;
@@ -2036,6 +2113,37 @@ h2 {
   font-size: 0.78rem;
   font-variant-numeric: tabular-nums;
   text-align: right;
+}
+
+/* In touch mode Chat is the whole screen, or a whole pane, and its top is the
+   status area's: the bar hangs under Chat's header, inside the usable sides,
+   as the terminal's does. On a desktop it floats over the panel's top. */
+html[data-ui-mode="touch"] #chat-find-slot {
+  position: relative;
+}
+
+/* The room a bar has is its surface: the screen, less a rail, or a pane of a
+   split, which can be 320 px wide in a window of 1268. What the bar needs
+   grows with the text, every size in it being in rem. So the two rules below
+   go by the slot's width in rem: 480 and 360 px at the usual text size, and
+   twice that with the text doubled. */
+html[data-ui-mode="touch"] .find-slot {
+  container-type: inline-size;
+}
+
+/* At phone widths the count keeps only the room it uses, so the field keeps
+   enough to show what was typed. */
+@container (max-width: 30rem) {
+  html[data-ui-mode="touch"] .find-bar-inner { gap: 0.2rem; }
+  html[data-ui-mode="touch"] .find-status { flex: 0 0 auto; min-width: 0; white-space: nowrap; }
+  html[data-ui-mode="touch"] :is(.find-toggle, .find-nav-button) { flex: 0 0 auto; }
+}
+
+/* The narrowest have no room for the field beside six buttons: the field and
+   the count take the first row, the buttons the second. */
+@container (max-width: 22.5rem) {
+  html[data-ui-mode="touch"] .find-bar-inner { flex-wrap: wrap; justify-content: flex-end; row-gap: 0.25rem; }
+  html[data-ui-mode="touch"] .find-query { flex: 1 1 8rem; }
 }
 
 .find-status[data-state="invalid"],
@@ -2471,8 +2579,8 @@ html:not([data-ui-mode="touch"]) .app-shell:has(.terminal-panel[data-dock="right
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
-  padding: calc(env(safe-area-inset-top) + 0.7rem) max(1rem, env(safe-area-inset-right)) 0.7rem
-    max(1rem, env(safe-area-inset-left));
+  padding: calc(var(--usable-top) + 0.7rem) max(1rem, var(--usable-right)) 0.7rem
+    max(1rem, var(--usable-left));
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
 }
 
@@ -2489,9 +2597,11 @@ html:not([data-ui-mode="touch"]) .app-shell:has(.terminal-panel[data-dock="right
   font-size: 0.72rem;
 }
 
+/* The bottom padding clears Done's fixed footer by its measured height
+   (terminal/client.ts). The tab bar's room stands in until it is measured. */
 .terminal-transcript-text {
-  padding: 1rem max(1rem, env(safe-area-inset-right)) calc(var(--tab-bar-total) + 1.5rem)
-    max(1rem, env(safe-area-inset-left));
+  padding: 1rem max(1rem, var(--usable-right))
+    calc(var(--terminal-transcript-nav-height, var(--tab-bar-total)) + 1.5rem) max(1rem, var(--usable-left));
   color: inherit;
   font-family: var(--terminal-font-family);
   line-height: 1.35;
@@ -2515,8 +2625,8 @@ html:not([data-ui-mode="touch"]) .app-shell:has(.terminal-panel[data-dock="right
   display: flex;
   justify-content: center;
   min-height: var(--tab-bar-height);
-  padding: 0.4rem max(0.75rem, env(safe-area-inset-right)) calc(0.4rem + env(safe-area-inset-bottom))
-    max(0.75rem, env(safe-area-inset-left));
+  padding: 0.4rem max(0.75rem, var(--usable-right)) calc(0.4rem + var(--usable-bottom))
+    max(0.75rem, var(--usable-left));
   border-top: 1px solid var(--border-soft);
   background: color-mix(in srgb, var(--surface) 96%, transparent);
   backdrop-filter: blur(14px);
@@ -3603,7 +3713,9 @@ html:not([data-ui-mode="touch"]) .app-shell:has(.terminal-panel[data-dock="right
   padding: 0.3rem 0.75rem;
   border-bottom: 1px solid var(--border-soft);
 }
-.files-toolbar .files-pane-filter { flex: 0 0 auto; }
+/* In a pane too narrow for its three modes on one line (large text in a
+   320 px pane) the filter takes the row's width and its modes wrap. */
+.files-toolbar .files-pane-filter { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; }
 .files-query-control { position: relative; display: flex; flex: 1 1 7rem; min-width: 7rem; }
 .files-query-control input {
   width: 100%; min-width: 0; border: 1px solid var(--border-soft); border-radius: 0.3rem;
@@ -4878,8 +4990,8 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
   position: absolute;
   left: 50%;
   transform: translateX(-50%) scale(calc(1 / var(--page-zoom)));
-  max-width: calc(100% * var(--page-zoom) - env(safe-area-inset-left) - env(safe-area-inset-right) - 2rem);
-  margin-left: calc((env(safe-area-inset-left) - env(safe-area-inset-right)) / 2 / var(--page-zoom));
+  max-width: calc(100% * var(--page-zoom) - var(--media-viewer-safe-left) - var(--media-viewer-safe-right) - 2rem);
+  margin-left: calc((var(--media-viewer-safe-left) - var(--media-viewer-safe-right)) / 2 / var(--page-zoom));
   box-sizing: border-box;
   background: var(--surface-raised);
   border: 1px solid var(--border-soft);
@@ -4894,9 +5006,14 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
      gives way first, down to nothing; past that the toolbar comes first:
      it stays in view, over the caption. The room is the dialog's height
      less the margins, scaled back by the page zoom as the element is. */
-  /* The device's safe-area insets, through properties of their own. */
-  --media-viewer-safe-top: env(safe-area-inset-top);
-  --media-viewer-safe-bottom: env(safe-area-inset-bottom);
+  /* The usable area's insets, through properties of their own, in the
+     points this chrome is laid out in. `--usable-*` are CSS pixels, a third
+     larger on a page that rests at 0.75, and every length here is on the
+     far side of the scale above: an 84-point inset is 84 here, not 112. */
+  --media-viewer-safe-top: calc(var(--usable-top) * var(--rest-scale, 1));
+  --media-viewer-safe-right: calc(var(--usable-right) * var(--rest-scale, 1));
+  --media-viewer-safe-bottom: calc(var(--usable-bottom) * var(--rest-scale, 1));
+  --media-viewer-safe-left: calc(var(--usable-left) * var(--rest-scale, 1));
   /* One budget for the dialog's height, shared by every band in it: the
      safe areas, which never give way; a caption's band, while one shows (its
      top margin, its one line at least, and the gap below it); and a row of
@@ -5850,7 +5967,12 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
   border-radius: 0;
   box-shadow: none;
   background: var(--surface);
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  /* The surface box is already between the side insets: the shell it is
+     measured from pads for them. The top is the scrollport's, which in touch
+     mode starts at the screen's edge: the sheet pads for the top inset there.
+     In a split's pane it can start part of the way down the inset, or under
+     an open find bar and clear of it, and pads for what is left. */
+  padding: max(0px, calc(var(--usable-top) - var(--outline-surface-top, 0px))) 0 0;
 }
 
 /* No resize handle in the sheet: it is sized to the surface rather than to the
@@ -5866,7 +5988,7 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
    to now an open outline was merely OCCLUDED behind the fixed Files and
    Terminal surfaces, which outranked its `z-index: 3`. The sheet outranks them
    instead, so the tie has to be stated rather than won by luck of stacking. */
-html[data-ui-mode="touch"]:not([data-active-tab="preview"]) .uatu-outline {
+html[data-ui-mode="touch"]:not([data-active-tab="preview"], [data-split="side"], [data-split="stacked"]) .uatu-outline {
   display: none;
 }
 
@@ -6001,7 +6123,9 @@ html[data-ui-mode="touch"]:not([data-active-tab="preview"]) .uatu-outline {
 /* Stale-client notice — the client-freshness handshake's terminal state:
    this bundle mismatches the server and one automatic reload didn't fix it.
    Fixed to the viewport bottom so it survives any pane layout, and never
-   auto-dismisses. Created by shell/freshness.ts. */
+   auto-dismisses. Created by shell/freshness.ts. Its background runs to the
+   screen's edges, or to the rail when the tab bar is one; the message and
+   Reload stay inside the usable area. */
 .stale-client-notice {
   position: fixed;
   bottom: 0;
@@ -6012,7 +6136,8 @@ html[data-ui-mode="touch"]:not([data-active-tab="preview"]) .uatu-outline {
   align-items: center;
   justify-content: center;
   gap: 0.75rem;
-  padding: 0.5rem 1.5rem;
+  padding: 0.5rem calc(1.5rem + var(--usable-right)) calc(0.5rem + var(--usable-bottom))
+    calc(1.5rem + var(--usable-left));
   background: var(--notice-warn-bg);
   border-top: 1px solid var(--notice-warn-border);
   color: light-dark(#6f4e00, #eac54f);
@@ -8012,7 +8137,7 @@ html[data-ui-mode="desktop"][data-notification-chat] .chat-expand-strip {
 .chat-shell-window .chat-shell-actions { flex-shrink: 0; margin: 0; }
 .chat-shell-window .chat-shell-actions:has(button:not([hidden]):not(.chat-shell-popout)) { margin-bottom: 6px; }
 .chat-shell-window-resize { align-self: flex-end; cursor: nwse-resize; touch-action: none; padding: 4px 8px 0; }
-.chat-shell-window.is-full-area { border-radius: 0; padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }
+.chat-shell-window.is-full-area { border-radius: 0; padding: max(8px, var(--usable-top)) max(8px, var(--usable-right)) max(8px, var(--usable-bottom)) max(8px, var(--usable-left)); }
 .chat-shell-window.is-full-area .chat-shell-window-move { cursor: default; }
 
 /* SGR styling as the converter (`chat/ansi.ts`) emits it. Bold draws in the
@@ -8370,7 +8495,7 @@ html[data-ui-mode="desktop"][data-notification-chat] .chat-expand-strip {
   container: chat-composer / inline-size;
   position: relative;
   flex: 0 0 auto;
-  padding: 0.75rem max(1rem, calc((100% - 52rem) / 2)) calc(0.75rem + env(safe-area-inset-bottom));
+  padding: 0.75rem max(1rem, calc((100% - 52rem) / 2)) calc(0.75rem + var(--usable-bottom));
   border-top: 1px solid var(--border-soft);
   background: var(--surface-raised);
 }
@@ -9570,8 +9695,11 @@ html[data-ui-mode="touch"] .plan-meter {
    -------------------------------------------------------------------------- */
 
 :root {
-  --tab-bar-height: 56px;
-  --tab-bar-total: calc(var(--tab-bar-height) + var(--device-safe-bottom, env(safe-area-inset-bottom)));
+  /* The bar on a screen taller than 500 px. A keyboard that shortens the
+     window makes the bar slim for a while; the split is still judged by this. */
+  --tab-bar-height-rest: 56px;
+  --tab-bar-height: var(--tab-bar-height-rest);
+  --tab-bar-total: calc(var(--tab-bar-height) + var(--usable-bottom));
 }
 
 /* The bar renders in touch mode only. Fixed to the LAYOUT viewport's bottom
@@ -9595,7 +9723,7 @@ html[data-ui-mode="touch"] .touch-tab-bar {
   bottom: 0;
   z-index: 60;
   height: var(--tab-bar-total);
-  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  padding: 0 var(--usable-right) var(--usable-bottom) var(--usable-left);
   background: var(--surface-raised);
   border-top: 1px solid var(--border-soft);
 }
@@ -9730,10 +9858,54 @@ html[data-ui-mode="touch"]:not([data-active-tab="preview"]) body {
   overflow: hidden;
 }
 
+/* In an installed app the body scrolls and the window does not. After a fold
+   or an unfold the platform can stop moving what is fixed with the window's
+   scroll, and the tab bar and Preview's header then leave with the document.
+   Under a root that clips, the body's overflow is its own: the window stays
+   where it is and nothing fixed can be taken along. The root's scroll padding
+   is for whatever scrolls the page, so the body takes it.
+   shell/screen-edges-stamp.ts writes the attribute, shared/page-scroller.ts
+   is how code finds the scroller. */
+html[data-ui-mode="touch"][data-installed] {
+  overflow: hidden;
+}
+
+html[data-ui-mode="touch"][data-installed] body {
+  overscroll-behavior: contain;
+  scroll-padding-top: inherit;
+  scroll-padding-bottom: inherit;
+}
+
+/* The shell's padding is Preview's: the other three surfaces are fixed boxes
+   that pad themselves. Preview scrolls the page, so its header sticks below
+   the top inset and a strip in the page's colour covers the status area,
+   where the document would otherwise scroll through the clock. */
 html[data-ui-mode="touch"] .app-shell {
   display: block;
   height: auto;
-  padding-bottom: var(--tab-bar-total);
+  padding: var(--surface-top) var(--usable-right) var(--tab-bar-total) var(--usable-left);
+}
+
+html[data-ui-mode="touch"] .preview-header {
+  top: var(--surface-top);
+}
+
+/* The find bar hangs from its slot. Under a status cluster the slot stops at
+   the cluster's lower edge, so the bar has the pane's whole width below it
+   and none of it is beside the cluster, where a narrow pane leaves too little. */
+html[data-ui-mode="touch"] #preview-find-slot {
+  top: calc(var(--surface-top) + var(--status-corner-height));
+}
+
+html[data-ui-mode="touch"][data-active-tab="preview"]:not(.uatu-desktop-host) body::before {
+  content: "";
+  position: fixed;
+  z-index: 4;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--surface-top);
+  background: light-dark(#fbfcfd, #0d1117);
 }
 
 html[data-ui-mode="touch"] .chat-collapse-button {
@@ -9764,15 +9936,20 @@ html[data-ui-mode="touch"][data-active-tab="files"] .sidebar {
   flex-direction: column;
   position: fixed;
   inset: 0;
-  bottom: var(--tab-bar-total);
+  /* Files has no viewport controller of its own. Where the split view lays
+     the screen out, a keyboard gives it the visible area's top and bottom
+     (shell/split.ts), so a search field stays in view and its results end at
+     the keyboard. Absent, these are the screen's top and the tab bar. */
+  top: var(--split-visual-top, 0px);
+  bottom: var(--split-primary-bottom, var(--tab-bar-total));
   z-index: 30;
   margin: 0;
   border: 0;
   overflow: hidden;
   max-height: none;
   background: var(--surface);
-  padding: calc(env(safe-area-inset-top) + 0.75rem) calc(env(safe-area-inset-right) + 1.25rem) 0
-    calc(env(safe-area-inset-left) + 1.25rem);
+  padding: calc(var(--surface-top) + 0.75rem) calc(var(--usable-right) + 1.25rem) 0
+    calc(var(--usable-left) + 1.25rem);
 }
 
 /* Inside the fixed-height Files surface the desktop flex allocation works;
@@ -9911,7 +10088,7 @@ html[data-ui-mode="touch"] .sidebar-menu-toggle { display: inline-flex; }
 html[data-ui-mode="touch"] .sidebar-mode-row {
   position: absolute;
   top: var(--sidebar-menu-top, 4rem);
-  right: calc(env(safe-area-inset-right) + 0.75rem);
+  right: calc(var(--usable-right) + 0.75rem);
   z-index: 40;
   width: min(16rem, calc(100% - 1.5rem));
   box-sizing: border-box;
@@ -9938,7 +10115,7 @@ html[data-ui-mode="touch"] .sidebar-body { margin-top: 0.5rem; }
     grid-template-rows: auto minmax(0, 1fr);
     align-items: center;
     column-gap: 0.75rem;
-    padding-top: calc(env(safe-area-inset-top) + 0.25rem);
+    padding-top: calc(var(--surface-top) + 0.25rem);
   }
   html[data-ui-mode="touch"] .sidebar-header { grid-column: 1 / -1; grid-row: 1; min-height: 44px; }
   html[data-ui-mode="touch"] :is(.sidebar-body, .sidebar-terminal-row) { grid-column: 1 / -1; }
@@ -9954,13 +10131,32 @@ html[data-ui-mode="touch"] .sidebar-body { margin-top: 0.5rem; }
 /* Preview surface: the main-stack as-is, hidden while another tab is
    active. The terminal panel escapes this via position: fixed, so only the
    preview shell itself swaps out. */
-html[data-ui-mode="touch"]:not([data-active-tab="preview"]) .preview-shell {
+html[data-ui-mode="touch"]:not([data-active-tab="preview"], [data-split="side"], [data-split="stacked"]) .preview-shell {
   display: none;
 }
 
 html[data-ui-mode="touch"] .preview-shell {
   overflow: visible;
   height: auto;
+}
+
+/* Preview alone with Source and Rendered both open: the two panes scroll and
+   the page does not, so the shell takes the height the page leaves it, as its
+   pane does in a split. At its content's height it had none to give them, and
+   the document did not show. */
+html[data-ui-mode="touch"]:not([data-split="side"], [data-split="stacked"]) .preview-shell:has(> .preview.is-split) {
+  height: calc(100dvh - var(--surface-top) - max(var(--tab-bar-total), var(--media-bottom-inset, 0px)));
+}
+
+/* The shell clips there and does not scroll, so its header has nothing to
+   stick against: the offset that keeps it under the top inset while the page
+   scrolls would push it that far down, over the layout chooser. */
+html[data-ui-mode="touch"]:not([data-split="side"], [data-split="stacked"]) .preview-shell:has(> .preview.is-split) .preview-header {
+  top: 0;
+}
+
+html[data-ui-mode="touch"]:not([data-split="side"], [data-split="stacked"]) .preview-shell:has(> .preview.is-split) #preview-find-slot {
+  top: var(--status-corner-height);
 }
 
 html[data-ui-mode="touch"]:not([data-active-tab="chat"]) .chat-surface {
@@ -9975,9 +10171,9 @@ html[data-ui-mode="touch"][data-active-tab="chat"] .chat-surface {
   height: var(--chat-visual-height, 100%);
   overflow: clip;
   z-index: 35;
-  padding-top: env(safe-area-inset-top);
-  padding-left: env(safe-area-inset-left);
-  padding-right: env(safe-area-inset-right);
+  padding-top: var(--surface-top);
+  padding-left: var(--usable-left);
+  padding-right: var(--usable-right);
 }
 
 /* Answering while the keyboard is already open: the surface grows to the
@@ -10005,9 +10201,9 @@ html[data-ui-mode="touch"] .chat-drilldown {
   border: 0;
   border-radius: 0;
   box-shadow: none;
-  padding-top: env(safe-area-inset-top);
-  padding-left: env(safe-area-inset-left);
-  padding-right: env(safe-area-inset-right);
+  padding-top: var(--surface-top);
+  padding-left: var(--usable-left);
+  padding-right: var(--usable-right);
   animation: chat-drilldown-push 180ms ease-out;
 }
 
@@ -10173,7 +10369,7 @@ html[data-ui-mode="touch"] .chat-command-menu {
   left: 0;
   right: 0;
   bottom: calc(100% + 0.35rem);
-  max-height: min(19rem, calc(var(--chat-visual-height, 45rem) * 0.42));
+  max-height: min(19rem, calc(var(--chat-pane-height, var(--chat-visual-height, 45rem)) * 0.42));
 }
 
 html[data-ui-mode="touch"] .chat-composer textarea {
@@ -10320,7 +10516,7 @@ html[data-ui-mode="touch"]:has(#chat-input:focus) .touch-tab-bar {
    so the error is taken in the safe direction. */
 html[data-ui-mode="touch"] {
   --preview-scroll-inset: 11.5rem;
-  scroll-padding-top: var(--preview-scroll-inset);
+  scroll-padding-top: calc(var(--preview-scroll-inset) + var(--surface-top));
 }
 
 /* Terminal surface: the panel renders only while its tab is active, and
@@ -10346,9 +10542,9 @@ html[data-ui-mode="touch"] .terminal-panel[data-display="fullscreen"] {
   height: var(--terminal-visual-height, calc(100dvh - var(--tab-bar-total))) !important;
   width: auto !important;
   z-index: 40;
-  padding-top: env(safe-area-inset-top);
-  padding-left: env(safe-area-inset-left);
-  padding-right: env(safe-area-inset-right);
+  padding-top: var(--surface-top);
+  padding-left: var(--usable-left);
+  padding-right: var(--usable-right);
 }
 
 /* Geometry controls are meaningless in touch mode (minimize too — tab
@@ -10433,12 +10629,20 @@ html[data-ui-mode="touch"] .terminal-pane[data-active] {
   flex-direction: column;
   gap: 0.6rem;
   max-height: 80%;
-  padding: 0.9rem 1rem calc(0.9rem + env(safe-area-inset-bottom));
+  padding: 0.9rem 1rem calc(0.9rem + var(--usable-bottom));
   background: var(--terminal-bg, #0d1117);
   border-top: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 0.75rem 0.75rem 0 0;
   color: var(--terminal-fg, #e6edf3);
   box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.45);
+}
+
+/* Placed on the panel's padding box, the sheet would reach under a status
+   column and under the tab rail, which is stacked above Terminal and would
+   take a tap meant for Kill. It keeps to the panel's content at the sides. */
+html[data-ui-mode="touch"] .terminal-switcher {
+  left: var(--usable-left);
+  right: var(--usable-right);
 }
 
 .terminal-switcher-heading {
@@ -10566,6 +10770,19 @@ body.terminal-transcript-open .touch-tab-bar {
   pointer-events: none !important;
 }
 
+/* The transcript scrolls the page, so a strip in its colour covers the top
+   inset, where its lines would otherwise scroll through the clock. */
+body.terminal-transcript-open::after {
+  content: "";
+  position: fixed;
+  z-index: 105;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--usable-top);
+  background: var(--terminal-bg, #0b1220);
+}
+
 /* The provider's hidden suffix stays reachable while a boundary is staged.
    Like the queue, this dock sits beside the composer rather than pretending
    reverted turns are still part of the active transcript. */
@@ -10656,7 +10873,7 @@ body.terminal-transcript-open .touch-tab-bar {
   padding: 0.5rem max(1rem, calc((100% - 52rem) / 2)) 0;
   border-top: 1px solid var(--border-soft);
   background: var(--surface-raised);
-  max-height: min(calc(var(--chat-panel-height, var(--chat-visual-height, 0px)) * 0.4), 25rem);
+  max-height: min(calc(var(--chat-panel-height, var(--chat-pane-height, var(--chat-visual-height, 0px))) * 0.4), 25rem);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -10668,7 +10885,7 @@ html[data-ui-mode="touch"] .chat-work-dock {
   grid-auto-rows: max-content;
   flex: 0 1 auto;
   min-height: 0;
-  max-height: calc(var(--chat-visual-height) * 0.4);
+  max-height: calc(var(--chat-pane-height, var(--chat-visual-height)) * 0.4);
   overflow: auto;
   overscroll-behavior: contain;
 }
@@ -11363,8 +11580,10 @@ html[data-ui-mode="touch"][data-chat-answering] #chat-drilldown-timeline {
   text-decoration-color: var(--accent);
 }
 
+/* A modal dialog is centred in its inset box, which is the usable area. */
 .chat-action-confirm {
-  width: min(28rem, calc(100vw - 2rem));
+  inset: var(--usable-top) var(--usable-right) var(--usable-bottom) var(--usable-left);
+  width: min(28rem, calc(100vw - 2rem - var(--usable-left) - var(--usable-right)));
   padding: 1.25rem;
   border: 1px solid var(--border-medium);
   border-radius: 0.75rem;
@@ -11840,7 +12059,42 @@ html[data-ui-mode="touch"] .chat-group-dot {
 
 /* Keep the rail's strip clear of content so dots never overlay bubbles. */
 html[data-ui-mode="touch"] .chat-surface[data-chat-rail] .chat-timeline {
-  padding-right: 1.5rem;
+  padding-right: calc(1.5rem + var(--chat-rail-clear, 0px));
+}
+
+/* Side by side, the divider's strip takes the touches over the surface's
+   last 14 px. The dots are a control, so the rail stands clear of it. */
+html[data-ui-mode="touch"][data-split="side"] .chat-surface {
+  --chat-rail-clear: 14px;
+}
+
+/* The surface runs under a side inset and pads for it. The rail is placed
+   from the surface's edge, so it steps in by the same amount. */
+html[data-ui-mode="touch"] .chat-prompt-rail {
+  right: calc(var(--usable-right) + var(--chat-rail-clear, 0px) + 0.2rem);
+  /* Centred on the surface, a long rail on a short one, as with a keyboard
+     up, reached over the header or the composer, and under the clock where
+     the status cluster has the corner. It stays on the transcript and below
+     the top inset: chat/ui.ts gives the transcript's edges from the surface's
+     top and the number of dots, 1.15rem each and 0.1rem between. With less
+     room than that its dots close up, each still its own target, and under
+     their least height the oldest are cut off at the top. */
+  --chat-rail-top: max(var(--usable-top), var(--chat-rail-ceiling, 0px));
+  --chat-rail-room: calc(var(--chat-rail-floor, 100%) - var(--chat-rail-top));
+  --chat-rail-height: min(calc(var(--chat-rail-dots, 0) * 1.25rem - 0.1rem), var(--chat-rail-room));
+  top: clamp(calc(var(--chat-rail-top) + var(--chat-rail-height) / 2), 50%, calc(var(--chat-rail-floor, 100%) - var(--chat-rail-height) / 2));
+  max-height: var(--chat-rail-height);
+  justify-content: flex-end;
+  overflow: hidden;
+}
+
+html[data-ui-mode="touch"] .chat-prompt-rail .chat-prompt-dot {
+  min-height: 0.6rem;
+}
+
+html[data-ui-mode="touch"] .chat-prompt-rail-label {
+  right: calc(var(--usable-right) + var(--chat-rail-clear, 0px) + 1.9rem);
+  max-width: min(70vw, 22rem, calc(100% - var(--usable-left) - var(--usable-right) - var(--chat-rail-clear, 0px) - 2.4rem));
 }
 
 /* Scrub support: the rail owns its touches (no page scroll while sliding),
@@ -11859,7 +12113,9 @@ html[data-ui-mode="touch"] .chat-surface[data-chat-rail] .chat-timeline {
   right: 1.9rem;
   transform: translateY(-50%);
   z-index: 4;
-  max-width: min(70vw, 22rem);
+  /* No wider than the surface it is drawn in, less the rail's strip and a
+     margin at the far edge, so a long prompt loses its end and not its start. */
+  max-width: min(70vw, 22rem, calc(100% - 2.4rem));
   padding: 0.4rem 0.6rem;
   border: 1px solid var(--border-medium);
   border-radius: 0.5rem;
@@ -12055,12 +12311,12 @@ html[data-ui-mode="touch"] .chat-surface[data-chat-rail] .chat-timeline {
 .attention-notices {
   position: fixed;
   z-index: 95;
-  left: calc(1rem + env(safe-area-inset-left));
-  bottom: calc(1rem + env(safe-area-inset-bottom));
+  left: calc(1rem + var(--usable-left));
+  bottom: calc(1rem + var(--usable-bottom));
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
-  width: min(20rem, calc(100vw - 2rem - env(safe-area-inset-left) - env(safe-area-inset-right)));
+  width: min(20rem, calc(100vw - 2rem - var(--usable-left) - var(--usable-right)));
   pointer-events: none;
 }
 
@@ -12145,8 +12401,8 @@ html[data-ui-mode="touch"] .chat-surface[data-chat-rail] .chat-timeline {
 
 /* Touch mode: full width above the tab bar, 44px targets. */
 html[data-ui-mode="touch"] .attention-notices {
-  left: calc(0.75rem + env(safe-area-inset-left));
-  right: calc(0.75rem + env(safe-area-inset-right));
+  left: calc(0.75rem + var(--usable-left));
+  right: calc(0.75rem + var(--usable-right));
   bottom: calc(var(--tab-bar-total) + 0.75rem);
   width: auto;
 }
@@ -12167,27 +12423,32 @@ html[data-ui-mode="touch"] .attention-notice-dismiss {
    bottom: its top is the hub switcher. */
 html[data-ui-mode="touch"][data-active-tab="chat"] .attention-notices,
 html[data-ui-mode="touch"][data-active-tab="terminal"] .attention-notices {
-  top: calc(env(safe-area-inset-top) + 0.5rem);
+  top: calc(var(--usable-top) + 0.5rem);
   bottom: auto;
 }
 
 /* One shared chrome budget; the transcript owns the remaining visual band. */
 html[data-ui-mode="touch"][data-chat-editing]:not([data-chat-keyboard]) .chat-composer {
-  padding-bottom: calc(0.45rem + env(safe-area-inset-bottom));
+  padding-bottom: calc(0.45rem + var(--usable-bottom));
 }
 html[data-ui-mode="touch"][data-chat-editing]:not([data-chat-keyboard]) .chat-work-dock:not([data-work-content-expanded]) {
-  --chat-work-budget: min(calc(var(--chat-visual-height) * 0.24), var(--chat-work-available, 100vh));
+  --chat-work-budget: min(calc(var(--chat-pane-height, var(--chat-visual-height)) * 0.24), var(--chat-work-available, 100vh));
   max-height: var(--chat-work-budget);
 }
 html[data-ui-mode="touch"] .chat-work-dock {
   flex-shrink: 0;
-  --chat-work-budget: min(calc(var(--chat-visual-height) * 0.35), var(--chat-work-available, 100vh));
+  --chat-work-budget: min(calc(var(--chat-pane-height, var(--chat-visual-height)) * 0.35), var(--chat-work-available, 100vh));
   max-height: var(--chat-work-budget);
 }
 @media (min-width: 48rem) {
   html[data-ui-mode="touch"] .chat-work-dock {
-    --chat-work-budget: min(calc(var(--chat-visual-height) * 0.25), var(--chat-work-available, 100vh));
+    --chat-work-budget: min(calc(var(--chat-pane-height, var(--chat-visual-height)) * 0.25), var(--chat-work-available, 100vh));
   }
+}
+
+/* Keep the first row of controls below the stacked divider's touch strip. */
+html[data-ui-mode="touch"][data-split="stacked"] .chat-header {
+  padding-block: max(14px, 0.45rem) 0.35rem;
 }
 
 html[data-ui-mode="touch"][data-chat-short] .chat-header {
@@ -12493,8 +12754,8 @@ html[data-ui-mode="touch"][data-chat-keyboard] .chat-composer-chips:not(:has(> .
 /* The readout hangs below the header line in the header (its containing
    block), or above the composer from there; either way it may use only the
    visible band, scrolling inside beyond that. */
-html[data-ui-mode="touch"] .chat-composer-actions .chat-plan-readout { bottom: 100%; max-height: min(60vh, 32rem, calc(var(--chat-visual-height, 100dvh) - 100% - 0.5rem)); }
-html[data-ui-mode="touch"] .chat-identity .chat-plan-readout { top: 100%; bottom: auto; right: 0.5rem; max-height: min(60vh, 32rem, calc(var(--chat-visual-height, 100dvh) - 100% - 0.5rem)); }
+html[data-ui-mode="touch"] .chat-composer-actions .chat-plan-readout { bottom: 100%; max-height: min(60vh, 32rem, calc(var(--chat-pane-height, var(--chat-visual-height, 100dvh)) - 100% - 0.5rem)); }
+html[data-ui-mode="touch"] .chat-identity .chat-plan-readout { top: 100%; bottom: auto; right: 0.5rem; max-height: min(60vh, 32rem, calc(var(--chat-pane-height, var(--chat-visual-height, 100dvh)) - 100% - 0.5rem)); }
 /* Staged images collapse to a count while the software keyboard is open on a
    phone, at any band height (an iPhone 13's 460px band sits just over the
    compact line), and in the compact state on any device. A phone is a
@@ -12583,6 +12844,15 @@ html[data-ui-mode="touch"] .chat-surface:has(#chat-work-dock > details[open]:not
   pointer-events: none;
 }
 
+/* Renaming over a keyboard keeps the header, so the transcript is the short
+   one: the rail is centred on it and would reach up over the form and the
+   status area. Nobody steps through prompts while naming the conversation.
+   Find over a keyboard keeps the header too, and steps through its matches. */
+html[data-ui-mode="touch"][data-chat-keyboard] .chat-surface:has(.chat-rename-form:not([hidden]), #chat-find-slot .find-bar:not([hidden])) #chat-prompt-rail {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 /* 28px overview rows/headers are the explicitly approved density exception.
    Worker mutations retain their independent 44px target and 8px gap. */
 #chat-compact-workers-items ul { gap: 0; }
@@ -12635,7 +12905,9 @@ html[data-ui-mode="touch"] .chat-surface:has(#chat-work-dock > details[open]:not
 .chat-worker-row:has(.chat-worker-dismiss) .chat-worker-inspect { min-height: 44px; }
 .chat-aside-dialog { position: fixed; top: var(--chat-aside-top, 12px); left: 50%; bottom: auto; margin: 0; transform: translateX(-50%); box-sizing: border-box; width: min(42rem, calc(100vw - 24px)); max-width: calc(100vw - 24px); max-height: var(--chat-aside-height, calc(100dvh - 24px)); overflow: auto; overscroll-behavior: contain; color: var(--text); background: var(--surface-raised); border: 1px solid var(--border-soft); border-radius: 12px; padding: 16px; overflow-wrap: anywhere; }
 .chat-aside-dialog::backdrop { background: #0006; }
-.chat-aside-dialog { top: max(var(--chat-aside-top, 12px), env(safe-area-inset-top)); max-height: max(0px, min(var(--chat-aside-height, calc(100dvh - 24px)), calc(var(--chat-aside-bottom, calc(100dvh - 12px)) - max(var(--chat-aside-top, 12px), env(safe-area-inset-top)) - env(safe-area-inset-bottom)))); }
+.chat-aside-dialog { top: max(var(--chat-aside-top, 12px), var(--usable-top)); max-height: max(0px, min(var(--chat-aside-height, calc(100dvh - 24px)), calc(var(--chat-aside-bottom, calc(100dvh - 12px)) - max(var(--chat-aside-top, 12px), var(--usable-top)) - var(--usable-bottom)))); }
+/* Centred between the side insets, and no wider than the room between them. */
+.chat-aside-dialog { left: calc(50% + (var(--usable-left) - var(--usable-right)) / 2); width: min(42rem, calc(100vw - 24px - var(--usable-left) - var(--usable-right))); max-width: calc(100vw - 24px - var(--usable-left) - var(--usable-right)); }
 .chat-aside-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .chat-aside-header h2 { margin: 0; font-size: 1.125rem; }
 .chat-aside-header button { flex: 0 0 auto; }
@@ -12662,12 +12934,12 @@ html[data-ui-mode="touch"] .chat-surface:has(#chat-work-dock > details[open]:not
 .chat-aside-dialog[data-presentation="window"] {
   z-index: 110;
   left: auto;
-  right: max(24px, env(safe-area-inset-right));
+  right: max(24px, var(--usable-right));
   transform: none;
-  top: max(var(--chat-aside-top, 12px), 48px, env(safe-area-inset-top));
+  top: max(var(--chat-aside-top, 12px), 48px, var(--usable-top));
   width: min(56rem, calc(100vw - 48px));
   max-width: calc(100vw - 48px);
-  max-height: max(0px, min(68dvh, calc(var(--chat-aside-window-height, calc(100dvh - 72px)) - env(safe-area-inset-bottom))));
+  max-height: max(0px, min(68dvh, calc(var(--chat-aside-window-height, calc(100dvh - 72px)) - var(--usable-bottom))));
   box-shadow: 0 12px 36px rgb(0 0 0 / 22%);
 }
 .chat-keyboard-hint { display: none; margin: 0; color: var(--text-subtle); font-size: 0.75rem; line-height: 1rem; }
@@ -12803,7 +13075,7 @@ html[data-ui-mode="touch"] diffs-container {
    (shell/narrow-layout-offer.ts): one small bar at the bottom, offering
    touch layout; nothing behind it is blocked. */
 .layout-offer {
-  position: fixed; left: 50%; bottom: max(0.75rem, env(safe-area-inset-bottom)); z-index: 40; transform: translateX(-50%);
+  position: fixed; left: 50%; bottom: max(0.75rem, var(--usable-bottom)); z-index: 40; transform: translateX(-50%);
   display: flex; align-items: center; gap: 0.5rem; max-width: calc(100vw - 1.5rem); box-sizing: border-box;
   padding: 0.4rem 0.45rem 0.4rem 0.8rem; border: 1px solid var(--border-medium); border-radius: 0.7rem;
   background: var(--surface); color: var(--text-strong); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25); font-size: 0.85rem;
@@ -12821,3 +13093,514 @@ html[data-ui-mode="touch"] diffs-container {
 html[data-layout-offer] .preview-shell { min-height: calc(100dvh - var(--titlebar-inset, 0px) - var(--layout-offer-reserve, 0px)); box-sizing: border-box; }
 html[data-layout-offer][data-ui-mode="desktop"] .app-shell { padding-bottom: calc(var(--device-safe-bottom, 0px) + var(--layout-offer-reserve, 0px)); }
 .layout-offer button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* No text control zooms the page (touch-navigation). iOS zooms on focus for
+   any text control whose text is under 16px and never zooms back, which on a
+   small screen leaves the app magnified until a pinch undoes it. So wherever
+   the device has a touch screen (touch mode, desktop mode on a tablet, a
+   tablet with a trackpad) every text control has at least that size. A
+   computer with no touch screen keeps its denser sizes.
+
+   Two parts. A control no rule names gets 16px in place of the browser's own
+   13px; `:where()` has no specificity, so any rule that names a control still
+   decides for it. And every rule that asks for less is raised here, to the
+   larger of 16px and what it asked for, so text sizes above the line (enlarged
+   text, touch mode's own 16px and 1rem rules) are exactly what they were.
+   Each raise repeats its rule's selector: same specificity, later in the
+   file. A new rule that sizes a text control under 16px, or at a fixed
+   16px, needs a line here;
+   tests/e2e/text-control-zoom.e2e.ts walks the app and fails without it. A
+   rule in another stylesheet is raised beside itself (media/browsing.css),
+   since that sheet loads after this one, and the Hub's pages carry their own
+   copy (hub/pages.ts).
+
+   The line is 16 points on the glass, which is 16px only on a page that
+   rests at scale 1. `--zoom-free-text` is the size for this device, set on
+   the root where the page rests lower (shared/zoom-free-text.ts): an iPhone
+   Duo rests at 0.75, and the size there is 21.34px. */
+@media (any-pointer: coarse) {
+  :where(
+    input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="button"], [type="submit"], [type="reset"], [type="color"], [type="image"], [type="hidden"]),
+    textarea,
+    select,
+    [contenteditable]:not([contenteditable="false"])
+  ) {
+    font-size: var(--zoom-free-text, 16px);
+  }
+
+  /* `font: inherit` controls: 1em is the size they inherited. */
+  .chat-conversation-controls select,
+  .chat-composer textarea,
+  .chat-configuration-dialog input,
+  .chat-configuration-dialog select,
+  .chat-request input[type="text"],
+  .chat-rename-form input {
+    font-size: max(var(--zoom-free-text, 16px), 1em);
+  }
+
+  .files-query-control input,
+  .pane-select {
+    font-size: max(var(--zoom-free-text, 16px), 0.72rem);
+  }
+
+  .uatu-outline-filter { font-size: max(var(--zoom-free-text, 16px), 0.78rem); }
+  .search-query { font-size: max(var(--zoom-free-text, 16px), 0.82rem); }
+  .find-query,
+  .terminal-auth-input {
+    font-size: max(var(--zoom-free-text, 16px), 0.85rem);
+  }
+  .switcher-search input { font-size: max(var(--zoom-free-text, 16px), 0.95rem); }
+
+  /* Touch mode's own 16px and 1rem rules are on the line only where the page
+     rests at scale 1. They name the mode, so their raises do too. */
+  html[data-ui-mode="touch"] .switcher-search input,
+  html[data-ui-mode="touch"] .files-query-control input,
+  html[data-ui-mode="touch"] .chat-composer textarea,
+  html[data-ui-mode="touch"] .chat-configuration-dialog input,
+  html[data-ui-mode="touch"] .chat-configuration-dialog select,
+  html[data-ui-mode="touch"] .chat-question-custom-editor input {
+    font-size: var(--zoom-free-text, 16px);
+  }
+  html[data-ui-mode="touch"] .chat-conversation-controls select {
+    font-size: max(var(--zoom-free-text, 16px), 1rem);
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Touch mode's split view (touch-split-view). On a viewport with room for two
+   panes, Preview shows beside the active surface. shell/split.ts measures and
+   stamps <html>: data-split says what shows now, data-split-roomy that the
+   viewport has room, and four properties place the panes.
+
+   The active surface keeps its own fixed box and gives up one side of it:
+   its right edge side by side, its top stacked. Preview becomes a fixed box
+   that scrolls inside itself, where alone it scrolls the page.
+   -------------------------------------------------------------------------- */
+
+/* Resolves the insets the surfaces lay out by to pixels for shell/split.ts. */
+.usable-area-probe {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  padding: var(--surface-top) var(--usable-right) var(--usable-bottom) var(--usable-left);
+  /* What the bottom tab bar reserves when it shows, hidden or not, and what
+     it reserves on a screen that is not short. */
+  margin-bottom: var(--tab-bar-total);
+  margin-top: calc(var(--tab-bar-height-rest) + var(--usable-bottom));
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.touch-split-toggle,
+.split-divider {
+  display: none;
+}
+
+/* The split control: after the four tabs, before the switcher. Not a tab. */
+html[data-ui-mode="touch"] .touch-split-toggle:not([hidden]) {
+  position: relative;
+  display: flex;
+  flex: 0 0 4.5rem;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.2rem;
+  min-width: 44px;
+  border: 0;
+  border-left: 1px solid var(--border-soft);
+  padding: 0;
+  background: none;
+  color: var(--text-subtle);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html[data-ui-mode="touch"] .touch-split-toggle[aria-pressed="true"] {
+  color: var(--accent);
+}
+
+/* The glyph shows the arrangement this viewport takes. */
+html[data-split-roomy="side"] .touch-split-glyph-stacked,
+html[data-split-roomy="stacked"] .touch-split-glyph-side {
+  display: none;
+}
+
+/* Its label is set as a tab's label is, and hides with them on a short screen. */
+.touch-split-label {
+  font-size: 0.62rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+@media (max-height: 500px) {
+  html[data-ui-mode="touch"] .touch-split-toggle::before { content: ""; position: absolute; inset: -5px 0 0; }
+  html[data-ui-mode="touch"] .touch-split-label {
+    position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap;
+  }
+}
+
+/* Side by side: the active surface ends at the divider. The side inset is
+   Preview's to clear now, so the surface pads for none on that side. A status
+   cluster in the top right corner is over Preview too, whose pane is never
+   narrower than the cluster's box, so the surface's header keeps no room for it. */
+html[data-ui-mode="touch"][data-split="side"] :is(.sidebar, .chat-surface, .chat-drilldown, .terminal-panel[data-display="fullscreen"]) {
+  right: var(--split-primary-right);
+  --usable-right: 0px;
+  --status-corner-width: 0px;
+  --status-corner-height: 0px;
+}
+
+/* Stacked: the active surface starts under Preview, at the divider or past
+   the hinge of a fold the platform reports, so the top inset is Preview's. Chat and Terminal keep the bottom edge their own
+   viewport controllers give them, keyboard included. */
+html[data-ui-mode="touch"][data-split="stacked"] :is(.sidebar, .chat-surface, .chat-drilldown, .terminal-panel[data-display="fullscreen"]) {
+  --usable-top: 0px;
+  --surface-top: 0px;
+  --status-corner-width: 0px;
+  --status-corner-height: 0px;
+}
+
+html[data-ui-mode="touch"][data-split="stacked"][data-active-tab="files"] .sidebar {
+  top: var(--split-primary-top);
+}
+
+/* A player docked above the tab bar still takes its room from Files. */
+html[data-media-player][data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"])[data-active-tab="files"] .sidebar {
+  bottom: max(var(--split-primary-bottom, var(--tab-bar-total)), var(--media-bottom-inset, 0px));
+}
+
+html[data-ui-mode="touch"][data-split="stacked"] :is(.chat-surface, .chat-drilldown) {
+  top: max(var(--chat-visual-top, 0px), var(--split-primary-top));
+  height: calc(var(--chat-visual-top, 0px) + var(--chat-visual-height, 100%) - max(var(--chat-visual-top, 0px), var(--split-primary-top)));
+}
+
+/* What sizes itself by Chat's visible height sizes by the pane's here, which
+   is the surface's height above and not the screen's: the slash-command
+   list and the Plan usage readout, cut at the pane's edge where no scroll
+   reaches, and the shares the question panel and the work dock take. */
+html[data-ui-mode="touch"][data-split="stacked"] .chat-surface {
+  --chat-pane-height: calc(var(--chat-visual-top, 0px) + var(--chat-visual-height, 100dvh) - max(var(--chat-visual-top, 0px), var(--split-primary-top)));
+}
+
+html[data-ui-mode="touch"][data-split="stacked"] .terminal-panel[data-display="fullscreen"] {
+  top: max(var(--terminal-visual-top, 0px), var(--split-primary-top));
+  height: calc(var(--terminal-visual-top, 0px) + var(--terminal-visual-height, calc(100dvh - var(--tab-bar-total))) - max(var(--terminal-visual-top, 0px), var(--split-primary-top))) !important;
+}
+
+/* Typing in Preview's own field, its find bar, with no room above the
+   keyboard for two panes: Preview has the visible area, and the surface
+   under it waits out of sight for the keyboard to close. */
+html[data-ui-mode="touch"][data-split="stacked"][data-split-primary="hidden"] :is(.sidebar, .chat-surface, .chat-drilldown, .terminal-panel[data-display="fullscreen"]) {
+  visibility: hidden;
+}
+
+/* Preview's pane. It clears the insets on its outer edges by its position,
+   so nothing inside pads for them again. */
+html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .preview-shell {
+  position: fixed;
+  z-index: 20;
+  /* A keyboard can move the visible area down the page: the pane goes with it. */
+  top: calc(var(--surface-top) + var(--split-visual-top, 0px));
+  left: var(--split-preview-left);
+  right: var(--usable-right);
+  bottom: var(--split-preview-bottom);
+  height: auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: light-dark(#fbfcfd, #0d1117);
+  scroll-padding-top: var(--preview-scroll-inset);
+}
+
+/* On the pane's children, not the pane: its own position reads the insets. */
+html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .preview-shell > * {
+  --usable-top: 0px;
+  --surface-top: 0px;
+  --usable-right: 0px;
+  --usable-left: 0px;
+}
+
+html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .preview-header {
+  top: 0;
+}
+
+html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) #preview-find-slot {
+  top: var(--status-corner-height);
+}
+
+/* A pane of phone width lays Preview out as a phone does: the header's
+   toolbar on its own row, no card around the content. The same rules as the
+   two `max-width: 640px` blocks above, keyed on the pane and not the window. */
+html[data-split-preview="narrow"] .preview-shell { padding: 0 0.75rem 1rem; }
+html[data-split-preview="narrow"] .preview-header {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.6rem;
+  padding: 0.7rem 0.75rem 0.6rem;
+  margin: 0 -0.75rem;
+  border-bottom: 1px solid var(--border-soft);
+}
+html[data-split-preview="narrow"] .preview-toolbar { flex-wrap: wrap; }
+html[data-split-preview="narrow"] .preview-header::before {
+  bottom: 0;
+  background: light-dark(#fbfcfd, #0d1117);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+html[data-split-preview="narrow"] .preview { margin-top: 0.75rem; padding: 0; border: 0; border-radius: 0; background: none; }
+
+/* The outline hangs off the main stack, beside the pane, so it has to be
+   lifted over it. The pane is its own stacking context and holds the find
+   bar, which the sheet would then cover: the sheet starts under an open bar,
+   which outline.ts measures. */
+html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .uatu-outline {
+  z-index: 21;
+  /* The sheet is as wide as the pane, which clears the side insets by its
+     position: padding for them again would leave a blank strip. */
+  --usable-right: 0px;
+  --usable-left: 0px;
+}
+
+/* A player docked above the tab bar takes its room from both panes. */
+html[data-media-player][data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .preview-shell {
+  bottom: max(var(--split-preview-bottom), var(--media-bottom-inset, 0px));
+}
+
+/* The divider: a strip wide enough for a finger, drawn as a line with a
+   grip. Above the panes, under the tab bar and every sheet. */
+html[data-ui-mode="touch"] .split-divider:not([hidden]) {
+  display: block;
+  position: fixed;
+  z-index: 45;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html[data-ui-mode="touch"][data-split="side"] .split-divider {
+  top: calc(var(--surface-top) + var(--split-visual-top, 0px));
+  bottom: var(--split-preview-bottom);
+  left: calc(var(--split-divider) - 14px);
+  width: 28px;
+  cursor: col-resize;
+}
+
+html[data-ui-mode="touch"][data-split="stacked"] .split-divider {
+  left: var(--usable-left);
+  right: var(--usable-right);
+  top: calc(var(--split-divider) - 14px);
+  height: 28px;
+  cursor: row-resize;
+}
+
+.split-divider::before,
+.split-divider::after {
+  content: "";
+  position: absolute;
+}
+
+/* The line. */
+.split-divider::before { background: var(--border-medium); }
+html[data-split="side"] .split-divider::before { top: 0; bottom: 0; left: 50%; width: 1px; }
+html[data-split="stacked"] .split-divider::before { left: 0; right: 0; top: 50%; height: 1px; }
+
+/* The grip. */
+.split-divider::after {
+  top: 50%;
+  left: 50%;
+  border-radius: 999px;
+  background: var(--border-medium);
+  transform: translate(-50%, -50%);
+}
+html[data-split="side"] .split-divider::after { width: 5px; height: 2.75rem; }
+html[data-split="stacked"] .split-divider::after { width: 2.75rem; height: 5px; }
+
+.split-divider:is(:focus-visible, [data-dragging])::before,
+.split-divider:is(:focus-visible, [data-dragging])::after {
+  background: var(--accent);
+}
+.split-divider:focus-visible { outline: none; }
+.split-divider[aria-disabled] { cursor: default; }
+.split-divider[aria-disabled]::after { display: none; }
+
+/* --------------------------------------------------------------------------
+   The tab bar as a rail (touch-navigation). shell/screen-edges-stamp.ts
+   stamps data-tab-bar on <html>. A side inset wide enough to hold the tabs,
+   such as an iPhone Duo's status column, gets them: stacked, anchored to the
+   bottom safe edge, under the system's status cluster. The rail takes no
+   strip along the bottom, so --tab-bar-total is the bottom inset alone and
+   every surface that ends at it runs down to the safe edge.
+
+   The rail has no background: the surface beside it already paints under
+   the column, and the cluster above sits on the same colour.
+   -------------------------------------------------------------------------- */
+html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-left"]) {
+  --tab-bar-height: 0px;
+  --tab-bar-height-rest: 0px;
+  --rail-cell: 56px;
+}
+
+html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-left"]) .touch-tab-bar {
+  flex-direction: column;
+  top: auto;
+  bottom: 0;
+  height: auto;
+  padding: 0 0 var(--device-safe-bottom);
+  border-top: 0;
+  background: none;
+}
+
+html[data-ui-mode="touch"][data-tab-bar="rail-right"] .touch-tab-bar {
+  left: auto;
+  right: 0;
+  width: var(--device-safe-right);
+}
+
+html[data-ui-mode="touch"][data-tab-bar="rail-left"] .touch-tab-bar {
+  left: 0;
+  right: auto;
+  width: var(--device-safe-left);
+}
+
+html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-left"]) .touch-tab-list {
+  flex: 0 0 auto;
+  flex-direction: column;
+}
+
+html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-left"]) :is(.touch-tab, .touch-split-toggle:not([hidden]), .touch-switcher:not([hidden])) {
+  flex: 0 0 var(--rail-cell);
+  min-height: 44px;
+  border-left: 0;
+}
+
+/* The selected tab's cell is filled: a colour change alone is easy to miss
+   in a column of five. */
+html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-left"]) .touch-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 3px 0.5rem;
+  z-index: -1;
+  border-radius: 0.75rem;
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+}
+
+/* A short screen: each cell is its 44px tap box and no more. The bottom
+   bar's upward reach would overlap the cell above. */
+@media (max-height: 500px) {
+  html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-left"]) { --rail-cell: 44px; }
+  html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-left"]) :is(.touch-tab, .touch-split-toggle, .touch-switcher)::before { inset: 0; }
+  /* The slim bottom bar is icons alone. A rail's cell still holds the icon
+     and the name, closer together, so the names stay. */
+  html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-left"]) .touch-tab-label {
+    position: static; width: auto; height: auto; margin: 0; overflow: visible; clip: auto; line-height: 1.1;
+  }
+  html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-left"]) .touch-tab { gap: 0.1rem; }
+}
+
+/* --------------------------------------------------------------------------
+   The status cluster's corner (touch-navigation). Unfolded in portrait an
+   iPhone Duo reports a tall top inset across the screen and draws only a
+   clock and a ring at its right end. shell/screen-edges-stamp.ts stamps
+   data-status-corner there: the surfaces start in the band, at --surface-top,
+   and what is in their first rows keeps --status-corner-width free on the
+   right for as far down as the inset reaches, which is --status-corner-height
+   below the surface's top. Sheets, dialogs and notices keep --usable-top.
+   -------------------------------------------------------------------------- */
+html[data-ui-mode="touch"][data-status-corner] .sidebar-header {
+  box-sizing: border-box;
+  min-height: max(0px, calc(var(--status-corner-height) - 0.75rem));
+  padding-right: max(0px, calc(var(--status-corner-width) - 1.25rem));
+}
+
+html[data-ui-mode="touch"][data-status-corner] .chat-header {
+  min-height: max(3.5rem, var(--status-corner-height));
+  padding-right: max(0.75rem, var(--status-corner-width));
+}
+
+html[data-ui-mode="touch"][data-status-corner] .chat-drilldown-header {
+  min-height: max(3rem, var(--status-corner-height));
+  padding-right: max(0.65rem, var(--status-corner-width));
+}
+
+html[data-ui-mode="touch"][data-status-corner] .terminal-panel-header {
+  box-sizing: border-box;
+  min-height: var(--status-corner-height);
+  padding-right: max(0.5rem, var(--status-corner-width));
+}
+
+html[data-ui-mode="touch"][data-status-corner] .preview-header {
+  box-sizing: border-box;
+  min-height: var(--status-corner-height);
+  padding-right: max(1.75rem, var(--status-corner-width));
+}
+
+/* Under a rail the surfaces end at the bottom safe edge, where the bottom
+   bar used to paint. Each one's own colour runs on to the screen's edge
+   there, drawn outside its box so no measurement changes. */
+html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-left"]) :is(.sidebar, .chat-surface, .chat-drilldown) {
+  box-shadow: 0 var(--device-safe-bottom) 0 0 var(--surface);
+}
+
+html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-left"]) .terminal-panel[data-display="fullscreen"] {
+  box-shadow: 0 var(--device-safe-bottom) 0 0 var(--terminal-bg, #0b1220);
+}
+
+/* The outline's sheet ends there too, over a page that scrolls on under it. */
+html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-left"]) .uatu-outline[data-presentation="sheet"] {
+  box-shadow: 0 var(--device-safe-bottom) 0 0 var(--surface);
+}
+
+/* The player ends where the surfaces do: beside the rail, not under it. */
+html[data-ui-mode="touch"][data-tab-bar="rail-right"] .media-dock {
+  right: var(--device-safe-right);
+  --usable-right: 0px;
+}
+
+html[data-ui-mode="touch"][data-tab-bar="rail-left"] .media-dock {
+  left: var(--device-safe-left);
+  --usable-left: 0px;
+}
+
+/* So does the stale-client notice: the rail's tabs stay in reach beside it. */
+html[data-ui-mode="touch"][data-tab-bar="rail-right"] .stale-client-notice {
+  right: var(--device-safe-right);
+  --usable-right: 0px;
+}
+
+html[data-ui-mode="touch"][data-tab-bar="rail-left"] .stale-client-notice {
+  left: var(--device-safe-left);
+  --usable-left: 0px;
+}
+
+/* --- While typing, the transcript gets the room (data-chat-typing-room) ---
+   With the keyboard open and a Chat field focused, a transcript the header
+   would leave under 240 px takes the header's place (chat/viewport.ts). The
+   transcript then runs to the top of the visible area, under the top inset,
+   and fades out where the system draws its status. Controls stay out of the
+   inset: only transcript text goes there. */
+html[data-ui-mode="touch"][data-chat-typing-room] .chat-header {
+  display: none;
+}
+html[data-ui-mode="touch"][data-chat-typing-room][data-active-tab="chat"]:not([data-status-corner]) .chat-surface {
+  padding-top: 0;
+}
+html[data-ui-mode="touch"][data-chat-typing-room]:not([data-status-corner]) .chat-transcript-area {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--surface-top));
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--surface-top));
+}
+/* Beside a status cluster the surface already starts in the band, so there
+   is no row to run under: the transcript takes the header's place and fades
+   out in the cluster's corner, as the header kept clear of it. */
+html[data-ui-mode="touch"][data-chat-typing-room][data-status-corner] .chat-transcript-area {
+  --typing-fade: linear-gradient(to bottom, transparent calc(var(--status-corner-height) - 1rem), #000 var(--status-corner-height));
+  -webkit-mask-image: linear-gradient(#000, #000), var(--typing-fade);
+  mask-image: linear-gradient(#000, #000), var(--typing-fade);
+  -webkit-mask-size: calc(100% - var(--status-corner-width)) 100%, var(--status-corner-width) 100%;
+  mask-size: calc(100% - var(--status-corner-width)) 100%, var(--status-corner-width) 100%;
+  -webkit-mask-position: left top, right top;
+  mask-position: left top, right top;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}

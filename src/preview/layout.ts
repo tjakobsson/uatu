@@ -121,8 +121,6 @@ export function attachSplitResizer(resizer: HTMLElement): void {
     const renderedPane = previewElement.querySelector<HTMLElement>(".preview-pane-rendered");
     if (!sourcePane || !renderedPane) return;
     event.preventDefault();
-    resizer.setPointerCapture(event.pointerId);
-    resizer.classList.add("is-dragging");
     // Auto-stack mode keeps the stored `is-split-h` class but renders as a
     // column visually; treat it as vertical for drag math so clientY drives
     // the resize instead of clientX.
@@ -136,6 +134,11 @@ export function attachSplitResizer(resizer: HTMLElement): void {
     const resizerRect = resizer.getBoundingClientRect();
     const resizerExtent = orientation === "h" ? resizerRect.width : resizerRect.height;
     const usable = Math.max(1, total - resizerExtent);
+    // No room for two panes at their minimum: there is nowhere to drag to,
+    // and the one ratio the clamp allows must not replace the reader's own.
+    if (usable < 2 * MIN_PANE_SIZE) return;
+    resizer.setPointerCapture(event.pointerId);
+    resizer.classList.add("is-dragging");
     const startPos = orientation === "h" ? event.clientX : event.clientY;
     const startRatio = appState.splitRatio[orientation];
     const sourceStart = startRatio * usable;

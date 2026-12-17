@@ -1,4 +1,4 @@
-import { createVisualViewportSizer, type VisualViewportLike } from "../shared/visual-viewport";
+import { createVisualViewportSizer, layoutViewportSize, screenViewportFrom, type VisualViewportLike } from "../shared/visual-viewport";
 import { onUiModeChange, uiMode, type UiMode } from "./ui-mode";
 
 export type SafeAreaInsets = { top: number; right: number; bottom: number; left: number };
@@ -10,18 +10,19 @@ export type DesktopViewportGeometry = LayoutSize & {
 
 // Insets describe the layout viewport's unsafe edges. A keyboard or viewport
 // pan can already exclude an edge; only its remaining overlap needs padding.
-// Pinch zoom is browser-owned: retain the last normal-scale layout, rather
-// than reflowing the workspace to the magnified viewport on every pan.
+// A zoomed page keeps the layout it has unzoomed (screenViewportFrom): the
+// workspace does not reflow to the magnified viewport or follow its pans,
+// and a keyboard that opens or closes meanwhile still resizes it.
 export function desktopViewportGeometry(
   viewport: Pick<DesktopVisualViewport, "height" | "offsetTop" | "width" | "offsetLeft" | "scale"> | null,
   layout: LayoutSize,
   safe: SafeAreaInsets,
-): DesktopViewportGeometry | null {
-  if (viewport && Math.abs((viewport.scale ?? 1) - 1) > 0.01) return null;
-  const top = Math.max(0, viewport?.offsetTop ?? 0);
-  const left = Math.max(0, viewport?.offsetLeft ?? 0);
-  const width = Math.max(0, viewport?.width ?? layout.width);
-  const height = Math.max(0, viewport?.height ?? layout.height);
+): DesktopViewportGeometry {
+  const screen = screenViewportFrom(viewport, layout);
+  const top = Math.max(0, screen.top);
+  const left = Math.max(0, screen.left);
+  const width = Math.max(0, screen.width);
+  const height = Math.max(0, screen.height);
   const rightGap = Math.max(0, layout.width - left - width);
   const bottomGap = Math.max(0, layout.height - top - height);
   return {
@@ -62,7 +63,6 @@ export function createDesktopViewportController(options: {
     frame = null;
     if (!active) return;
     const geometry = desktopViewportGeometry(options.viewport, options.layout(), options.insets());
-    if (!geometry) return;
     const values = [geometry.top, geometry.left, geometry.width, geometry.height,
       geometry.safe.top, geometry.safe.right, geometry.safe.bottom, geometry.safe.left];
     PROPERTIES.forEach((name, index) => {
@@ -116,7 +116,7 @@ export function initDesktopViewport(): () => void {
     root: document.documentElement,
     viewport: window.visualViewport ?? null,
     window,
-    layout: () => ({ width: window.innerWidth, height: window.innerHeight }),
+    layout: () => layoutViewportSize(),
     insets: () => {
       const style = getComputedStyle(probe);
       return { top: parseFloat(style.paddingTop) || 0, right: parseFloat(style.paddingRight) || 0,

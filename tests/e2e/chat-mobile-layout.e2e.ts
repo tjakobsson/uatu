@@ -250,8 +250,9 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`mobile layo
     await expectWorkTranscriptBudget(page, scene.visual);
     if (scene.visual === 230) {
       // Both closed headers (30 + 30), their 8px gap and 4px bottom padding
-      // plus the 44px app header and the composer leave the remainder, not
-      // the usual 92. The composer's input keeps its two-line minimum.
+      // and the composer leave the remainder. The conversation header is not
+      // in the sum: with this little left for the transcript it yields while
+      // the keyboard is up. The composer's input keeps its two-line minimum.
       // Two lines fit here (closed cards, 100% text): no fallback, and the
       // input is two whole lines tall, not just its current min-height.
       await expect(page.locator("#chat-surface")).not.toHaveAttribute("data-chat-input-one-line");
@@ -261,7 +262,9 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`mobile layo
       });
       expect(input.height, JSON.stringify(input)).toBeGreaterThanOrEqual(input.twoLines - 0.5);
       const composer = await page.locator("#chat-composer").evaluate(element => element.getBoundingClientRect().height);
-      await expect.poll(() => page.locator("#chat-timeline").evaluate(element => element.clientHeight)).toBeCloseTo(230 - 44 - 72 - composer, -0.5);
+      await expect.poll(() => page.locator("#chat-timeline").evaluate(element => element.clientHeight)).toBeCloseTo(230 - 72 - composer, -0.5);
+      await expect(page.locator("html")).toHaveAttribute("data-chat-typing-room", "");
+      await expect(page.locator(".chat-header")).toBeHidden();
       await expectWorkControlVisible(page.locator("#chat-compact-workers > summary"));
       await expectWorkControlVisible(page.locator("[data-pending-toggle]"));
     }

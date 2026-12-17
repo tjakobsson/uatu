@@ -2007,6 +2007,37 @@ test.describe("inline zoom on touch", () => {
   });
 });
 
+// In an installed app the body scrolls the document, not the window.
+test.describe("inline zoom on touch in an installed app", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test.beforeEach(async ({ page, request }) => {
+    await page.addInitScript(() => Object.defineProperty(Navigator.prototype, "standalone", { configurable: true, get: () => true }));
+    await seed(page, request);
+  });
+
+  test("a one-finger pan that reaches the zoomed media's edge goes on scrolling the document", async ({ page }) => {
+    await openTouchFile(page, "media.md");
+    await expect(page.locator("html")).toHaveAttribute("data-installed", "");
+    const frame = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > img[alt="photo"])');
+    await expectLaidOut(frame);
+    const scrolled = () => page.evaluate(() => document.body.scrollTop);
+    const cdp = await page.context().newCDPSession(page);
+    await pinch(cdp, await centreOf(frame), 40, 80);
+    const zoomed = (await readInlineTransform(frame))!;
+    expect(zoomed.scale).toBeGreaterThan(1.3);
+    const box = (await frame.boundingBox())!;
+    const before = await scrolled();
+    // Up by far more than the media has left below its box.
+    const reach = -(box.height * zoomed.scale - box.height + zoomed.ty);
+    await touchDrag(cdp, await centreOf(frame), 0, reach - 150, 16);
+    const panned = (await readInlineTransform(frame))!;
+    expect(panned.ty).toBeCloseTo(box.height - box.height * panned.scale, 0);
+    await expect.poll(scrolled).toBeGreaterThan(before + 100);
+    expect(await pageScrollY(page)).toBe(0);
+  });
+});
+
 test.describe("narrow media at the right edge on touch", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
