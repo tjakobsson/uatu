@@ -67,6 +67,7 @@ import { checkOutPullRequest } from "./pull-request-checkout";
 import type { PullRequestBlock, PullRequestForBranch } from "./switcher-checkouts";
 import {
   filterPullRequests,
+  listReadKeepsList,
   LOOKUP_DELAY_MS,
   lookupText,
   matchesSearch,
@@ -1284,8 +1285,9 @@ async function loadList(manual: boolean): Promise<void> {
     pullRequestStore.applyList(list);
   } catch (failure) {
     if (!current()) return;
-    // A failed re-read keeps the repository's last list on screen.
-    if (state.listRepositoryId !== repositoryId) state.list = null;
+    // A passing failure keeps the repository's last list on screen; a
+    // refusal (the credential, or its access) drops it.
+    if (state.listRepositoryId !== repositoryId || !listReadKeepsList(failure instanceof GithubRequestError ? failure.status : 0)) state.list = null;
     state.listRepositoryId = repositoryId;
     state.listError = errorMessage(failure);
     state.listNoCredential = failure instanceof GithubRequestError && failure.status === 401;
@@ -1341,15 +1343,17 @@ async function loadOtherList(repository: RepositoryPullRequests, options: { refr
     return;
   }
   if (list) entry.list = list;
-  // A credential refusal drops the earlier list (that checkout can no longer
-  // read GitHub): its rows, checkout labels and search matches go with it.
+  // A refusal (the credential, or its access to the repository) drops the
+  // earlier list: its rows, checkout labels and search matches go with it.
   // A passing outage keeps it.
-  else if (error && refusedRead(error)) entry.list = null;
+  else if (error && !listReadKeepsList(error.status)) entry.list = null;
   entry.error = error;
   if (root === document_) renderIfOpen();
 }
 
-const refusedRead = (error: NonNullable<OtherList["error"]>) => error.status === 401 || error.state === "no-credential";
+// The checkout's credential refused: Connect in Settings is the way on.
+const credentialRefused = (error: NonNullable<OtherList["error"]>) => error.status === 401 || error.state === "no-credential";
+const refusedRead = (error: NonNullable<OtherList["error"]>) => credentialRefused(error) || !listReadKeepsList(error.status);
 
 // The list, when it is the current repository's.
 function currentList(): PullRequestList | null {
@@ -1684,12 +1688,13 @@ function otherListModel(repository: RepositoryPullRequests, expanded: boolean): 
   const refused = failure !== null && refusedRead(failure);
   const failureNote = (): ListNote => {
     if (!failure) return { html: "" };
-    if (refused) return { html: `<strong>GitHub isn't connected</strong> for ${escapeHtml(repository.source!.name)}.`, connect: true };
+    if (credentialRefused(failure)) return { html: `<strong>GitHub isn't connected</strong> for ${escapeHtml(repository.source!.name)}.`, connect: true };
     if (failure.state === "not-github") return { html: `${escapeHtml(repository.name)} isn't on GitHub.` };
     return { html: escapeHtml(failure.message), kind: "error", retry: "space" };
   };
-  // A credential refusal lists nothing, not even an earlier read (that
-  // checkout can no longer read GitHub); a passing outage keeps it.
+  // A refusal lists nothing, not even an earlier read (that checkout can no
+  // longer read it: no credential, or no access, as single sign-on not
+  // authorized); a passing outage keeps it.
   const list = refused ? null : entry?.list ?? null;
   if (!list) {
     if (failure) return noteOnly([failureNote()]);

@@ -265,3 +265,13 @@ export function nextListSelection<T>(keys: readonly T[], selected: T | null, key
   if (index === -1) return key === "ArrowDown" ? keys[0]! : keys.at(-1)!;
   return keys[(index + (key === "ArrowDown" ? 1 : keys.length - 1)) % keys.length]!;
 }
+
+// Whether a failed read of a pull request list keeps the list read before
+// (by the HTTP status it failed with; 0: no answer at all). Only a passing
+// failure keeps it: no answer, the rate limit, GitHub or the checkout
+// unreachable (5xx). A refusal drops it, its rows, checkout labels and search
+// matches with it: the credential refused (401) or its access to the
+// repository (403, forbidden or single sign-on), or the repository gone.
+export function listReadKeepsList(status: number): boolean {
+  return status === 0 || status === 429 || status >= 500;
+}

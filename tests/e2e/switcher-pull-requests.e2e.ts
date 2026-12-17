@@ -637,6 +637,42 @@ test.describe("another repository's pull requests", () => {
     }
   });
 
+  test("another repository's checkout whose credential loses access (single sign-on) lists none of the pull requests it read before, and says why with Retry", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    // beacon's #208 is on feat/search, its stopped worktree: that checkout's
+    // row is named by it once beacon's list is read. Then GitHub refuses the
+    // credential's access as the real service answers it: 403 with its words.
+    let refuse = false;
+    const sso = "GitHub requires single sign-on authorization for this credential: Resource protected by organization SAML enforcement.";
+    await page.route(/\/s\/beacon\/api\/github\/pull-requests$/, async route => {
+      if (refuse) { await route.fulfill({ status: 403, json: { error: sso } }); return; }
+      const answer = await route.fetch();
+      const list = await answer.json() as { pullRequests: { number: number; headRefName: string }[] };
+      for (const item of list.pullRequests) if (item.number === 208) item.headRefName = "feat/search";
+      await route.fulfill({ response: answer, json: list });
+    });
+    const worktreeRow = page.locator('#switcher-checkouts [data-workspace-id="feat-search"]');
+    await openWorkspaceSwitcher(page);
+    await expander(page, "beacon").click();
+    await expect(prRows(page, "beacon")).toHaveCount(3);
+    await expect(worktreeRow.locator(".switcher-row-line1")).toContainText("#208");
+    await page.keyboard.press("Escape");
+    refuse = true;
+    const read = page.waitForResponse(response => response.url().endsWith("/s/beacon/api/github/pull-requests"));
+    await openWorkspaceSwitcher(page);
+    await expander(page, "beacon").click();
+    expect((await read).status()).toBe(403);
+    const notes = block(page, "beacon").locator(".switcher-pr-notes");
+    await expect(notes).toContainText(sso);
+    await expect(block(page, "beacon").locator('[data-pr-action="retry"]')).toBeVisible();
+    await expect(block(page, "beacon").locator('[data-pr-action="connect"]')).toHaveCount(0);
+    await expect(prRows(page, "beacon")).toHaveCount(0);
+    await expect(worktreeRow.locator(".switcher-row-line1")).not.toContainText("#208");
+    await search(page).fill("sprites");
+    await expect(worktreeRow).toHaveCount(0);
+  });
+
   test("the list follows the checkout it is read through: another checkout running instead, or Start after the last one stopped, reads it again", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);

@@ -335,6 +335,7 @@ In a Hub, from any workspace whose session has not said GitHub is off, the switc
 - **THEN** the group says `No checkout of beacon is running.` and offers `Start beacon to list its pull requests`, which starts beacon's main checkout without leaving the page; once the Hub says it runs, the list is read and shown
 - **AND** a failure to read the list (no credential, rate limit, GitHub unreachable, not on GitHub) is said inside that group, with Retry or Connect in Settings where they help
 - **AND** when GitHub refuses the checkout's credential, the group lists no pull requests, not even those read before, and offers Connect in Settings; no checkout row keeps a pull request's number and title from that earlier list, and a search no longer finds a checkout by them
+- **AND** when GitHub refuses that credential access to the repository (forbidden, or an organization's single sign-on not authorized for it), the group likewise lists none of them, keeps no checkout row's name or search match from them, and says GitHub's reason with Retry; only a passing failure (rate limit, GitHub unreachable) keeps the last list
 
 #### Scenario: A stale list from another repository's checkout
 - **WHEN** beacon's checkout is rate-limited or can't reach GitHub and answers the last list it read

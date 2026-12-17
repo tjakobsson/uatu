@@ -33,7 +33,9 @@ Diff, comment on lines and finish a review. Merging stays on GitHub.
   is rate-limited or can't reach GitHub, the group shows the last list it read
   with the time and Retry, which asks GitHub again through that checkout; if GitHub refuses that checkout's credential, the
   group lists none (nor names a checkout row by one) and offers **Connect in
-  Settings ↗**. Its pull requests
+  Settings ↗**. If GitHub refuses that credential access to the repository
+  (forbidden, or single sign-on not authorized for it), the group lists none
+  either, says GitHub's reason and offers Retry for after you authorize it. Its pull requests
   offer **View in <repository>** (that checkout, on the pull request, with
   Preview in front on a phone) and
   **Check out as a worktree…**, which makes the new folder in that

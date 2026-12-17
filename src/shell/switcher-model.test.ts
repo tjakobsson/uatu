@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import type { PullRequestListItem } from "../shared/github-contract";
 import {
+  listReadKeepsList,
   distinguishingTails,
   filterPullRequests,
   lookupText,
@@ -224,3 +225,13 @@ describe("morePullRequestsOnGithub", () => {
   });
 });
 
+describe("listReadKeepsList", () => {
+  test("a passing failure keeps the list read before", () => {
+    for (const status of [0, 429, 502, 503, 504]) expect(listReadKeepsList(status)).toBe(true);
+  });
+
+  test("a refused credential or refused access drops it", () => {
+    // 401 no credential; 403 forbidden or single sign-on; 404 not visible.
+    for (const status of [401, 403, 404, 422]) expect(listReadKeepsList(status)).toBe(false);
+  });
+});
