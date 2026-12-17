@@ -236,15 +236,30 @@ A box SHALL be drawn wherever its press starts in the picking area, also on a li
 - **THEN** the box ends at the release point and marks the blocks it covers
 
 ### Requirement: A finger scrolls while picking
-While the picker is on, a one-finger drag over the preview SHALL scroll it and mark nothing, and the marked set SHALL stay as it scrolls. A tap SHALL still mark an element, and the mouse wheel SHALL still scroll.
+While the picker is on, a one-finger or pen drag over the preview SHALL scroll it and mark nothing, and the marked set SHALL stay as it scrolls. The content SHALL follow the finger within the scroll bounds and, after the lift, fling on with the finger's velocity, slowing until it stops or another press stops it; a tap that stops a fling SHALL only stop it. A tap SHALL still mark an element, and the mouse wheel SHALL still scroll.
 
 #### Scenario: A one-finger drag scrolls while picking
 - **WHEN** the picker is on and the user drags one finger over the preview without holding first
 - **THEN** the preview scrolls, nothing is marked, and elements already marked stay marked
 
+#### Scenario: A flick flings on
+- **WHEN** the picker is on and the user flicks one finger over the preview and lifts it
+- **THEN** the preview keeps scrolling after the lift, slowing down until it stops
+
 #### Scenario: A tap still marks
 - **WHEN** the picker is on and the user taps an element
 - **THEN** the element is marked
+
+### Requirement: Uatu scrolls the picking area itself
+While the picker is on with touch input, Uatu SHALL do the picking area's scrolling itself, so the browser never pans it and cannot take a touch before the long press decides what it is: the area SHALL be `touch-action: none` and its touchmoves SHALL be prevented, and pinch zoom SHALL be off there. Turning the picker off, or picking ending because the page reloaded or another file opened, SHALL restore the area's own touch behavior.
+
+#### Scenario: The browser does not pan while picking
+- **WHEN** the picker is on with touch input
+- **THEN** the picking area is `touch-action: none` and pinch zoom is off there
+
+#### Scenario: Ending picking restores native scrolling
+- **WHEN** the user turns the picker off, or a reloaded page or another file ends picking
+- **THEN** the area's own touch-action is back and the browser scrolls it again
 
 ### Requirement: A long press starts a box on touch and pen
 While the picker is on, a touch or pen press held 350 ms without moving 8 CSS pixels SHALL start box mode: a mark SHALL show around the press point, large enough to be seen around the finger, the device SHALL vibrate briefly where it can, and the drag that follows SHALL draw a box and SHALL NOT scroll. Moving before then SHALL scroll instead. A long press released without moving SHALL mark nothing.

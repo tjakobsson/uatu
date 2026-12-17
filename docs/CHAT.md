@@ -1042,16 +1042,22 @@ preview instead of describing where they are.
   Dragging a box to the top or bottom of the preview scrolls it,
   faster the closer you get, and the box grows with the content. A box can
   start on a link, an image or a button and end outside the HTML frame. If
-  the browser takes a held finger for a scroll anyway, the box follows the
-  finger and is marked when you lift it. Marks
+  the browser takes a held finger anyway (to drag a link), the box follows
+  the finger and is marked when you lift it. Marks
   build up a set of at most 10 elements, each outlined. The bar at the bottom
   shows how many are marked (for one, its element path); **Add N to chat**
   adds them all as one quote and ends picking, **Clear** unmarks everything,
   and **Cancel** or Escape ends picking without adding anything. While the
   picker is on, a one-finger drag and the mouse wheel still scroll, and the
-  marks stay as you scroll; a long press opens no text selection, callout
-  menu or link or image drag, and a selection already in the preview is
-  cleared. The page's own click handlers do not run while you pick.
+  marks stay as you scroll. On a touch screen Uatu does that scrolling
+  itself, so the browser cannot mistake a long press for a scroll: a flick
+  keeps scrolling after you lift your finger, and a tap stops it without
+  marking. While picking, the preview scrolls only up and down (wide
+  content and scrolling boxes inside a page stay put) and pinch zoom is off;
+  turning the picker off brings both back. A long press opens no text
+  selection, callout menu or link or image drag, and a selection already in
+  the preview is cleared. The page's own click handlers do not run while
+  you pick.
 
 Each addition attaches one quote to the selected conversation's draft. It
 shows as a chip in the composer, beside any staged images, naming the file

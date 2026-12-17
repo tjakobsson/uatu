@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
 import { DRAG_THRESHOLD_PX } from "./mark-set";
-import { cancelOutcome, EDGE_SCROLL_MAX_PX, EDGE_SCROLL_ZONE_PX, edgeScrollStep, nextPressState, pressBlocksScroll, pressOutcome, type PressEvent, type PressState } from "./press-rules";
+import {
+  cancelOutcome, EDGE_SCROLL_MAX_PX, EDGE_SCROLL_ZONE_PX, edgeScrollStep, FLING_DECAY_PER_MS, FLING_MAX_VELOCITY, FLING_MIN_VELOCITY,
+  FLING_VELOCITY_WINDOW_MS, flingStep, flingVelocity, nextPressState, pressOutcome, type PressEvent, type PressState,
+} from "./press-rules";
 
 const origin = { x: 100, y: 100 };
 const still: PressEvent = { kind: "move", from: origin, to: { x: 103, y: 104 } };
@@ -16,32 +19,33 @@ describe("touch presses", () => {
     const state = run([still], true);
     expect(state).toBe("pending");
     expect(pressOutcome(state)).toBe("tap");
-    expect(pressBlocksScroll(state)).toBe(false);
+  });
+
+  test("a tap that stops a fling only stops it", () => {
+    expect(pressOutcome(run([still], true), true)).toBe("none");
+    expect(pressOutcome(run([longPress, moved], true), true)).toBe("box");
   });
 
   test("moving before the long press scrolls and marks nothing; a later long press changes nothing", () => {
     const state = run([moved, longPress], true);
     expect(state).toBe("scroll");
     expect(pressOutcome(state)).toBe("none");
-    expect(pressBlocksScroll(state)).toBe(false);
   });
 
-  test("a long press arms box mode and holds off scrolling; released in place it marks nothing", () => {
+  test("a long press arms box mode; released in place it marks nothing", () => {
     const state = run([still, longPress, still], true);
     expect(state).toBe("armed");
-    expect(pressBlocksScroll(state)).toBe(true);
     expect(pressOutcome(state)).toBe("none");
   });
 
   test("a long press and then a drag draws a box", () => {
     const state = run([longPress, moved, still], true);
     expect(state).toBe("box");
-    expect(pressBlocksScroll(state)).toBe(true);
     expect(pressOutcome(state)).toBe("box");
   });
 });
 
-describe("mouse and pen presses", () => {
+describe("mouse presses", () => {
   test("a drag draws a box at once; a long press is ignored", () => {
     expect(run([moved], false)).toBe("box");
     expect(run([longPress], false)).toBe("pending");
@@ -95,5 +99,80 @@ describe("edgeScrollStep", () => {
     expect(edgeScrollStep(130, 100, 160)).toBe(0);
     expect(edgeScrollStep(160, 100, 160)).toBe(EDGE_SCROLL_MAX_PX);
     expect(edgeScrollStep(100, 100, 100)).toBe(0);
+  });
+});
+
+describe("flingVelocity", () => {
+  const flick = (from: number, step: number, count: number, every = 10) =>
+    Array.from({ length: count }, (_, index) => ({ t: from + index * every, y: 500 + index * step }));
+
+  test("is the finger's move over the last window, measured to the lift", () => {
+    // Up 20 px every 10 ms; lifted 10 ms after the last move: the window
+    // holds the moves from t = 1010 to 1100, 180 px over 100 ms.
+    const samples = flick(1000, -20, 11);
+    expect(flingVelocity(samples, 1110)).toBeCloseTo(-180 / 100);
+    expect(flingVelocity(flick(1000, 20, 11), 1110)).toBeCloseTo(180 / 100);
+  });
+
+  test("ignores moves older than the window", () => {
+    const old = [{ t: 0, y: 0 }, { t: 10, y: 900 }];
+    const recent = [{ t: 1000, y: 900 }, { t: 1050, y: 850 }];
+    expect(flingVelocity([...old, ...recent], 1050)).toBeCloseTo(-50 / 50);
+  });
+
+  test("is 0 for a finger that rested before lifting, a single sample, or a crawl", () => {
+    expect(flingVelocity(flick(1000, -20, 11), 1100 + FLING_VELOCITY_WINDOW_MS + 1)).toBe(0);
+    expect(flingVelocity([{ t: 1000, y: 0 }], 1000)).toBe(0);
+    expect(flingVelocity([], 1000)).toBe(0);
+    expect(flingVelocity([{ t: 1000, y: 0 }, { t: 1100, y: 1 }], 1100)).toBe(0);
+    expect(flingVelocity([{ t: 1000, y: 0 }, { t: 1000, y: 40 }], 1000)).toBe(0);
+  });
+
+  test("is at most the fastest fling either way", () => {
+    expect(flingVelocity([{ t: 1000, y: 0 }, { t: 1002, y: 400 }], 1002)).toBe(FLING_MAX_VELOCITY);
+    expect(flingVelocity([{ t: 1000, y: 400 }, { t: 1002, y: 0 }], 1002)).toBe(-FLING_MAX_VELOCITY);
+  });
+});
+
+describe("flingStep", () => {
+  test("travels the integral of the decaying velocity and leaves the decayed velocity", () => {
+    const { distance, velocity } = flingStep(2, 16);
+    const decay = FLING_DECAY_PER_MS ** 16;
+    expect(velocity).toBeCloseTo(2 * decay);
+    expect(distance).toBeCloseTo((2 * (1 - decay)) / -Math.log(FLING_DECAY_PER_MS));
+    // A little less than the full speed for the whole step.
+    expect(distance).toBeLessThan(2 * 16);
+    expect(distance).toBeGreaterThan(2 * 16 * decay);
+    expect(flingStep(-2, 16).distance).toBeCloseTo(-distance);
+  });
+
+  test("two steps go as far as one step of their total length", () => {
+    const first = flingStep(3, 10);
+    const second = flingStep(first.velocity, 6);
+    const whole = flingStep(3, 16);
+    expect(first.distance + second.distance).toBeCloseTo(whole.distance);
+    expect(second.velocity).toBeCloseTo(whole.velocity);
+  });
+
+  test("halves its velocity in about 350 ms and stops below the slowest fling", () => {
+    expect(flingStep(1, 350).velocity).toBeCloseTo(0.5, 1);
+    expect(flingStep(FLING_MIN_VELOCITY * 1.01, 16).velocity).toBe(0);
+    expect(flingStep(1, 0)).toEqual({ distance: 0, velocity: 1 });
+    expect(flingStep(1, -5)).toEqual({ distance: 0, velocity: 1 });
+  });
+
+  test("a full fling from the fastest velocity ends within a few seconds and a few screens", () => {
+    let velocity = FLING_MAX_VELOCITY;
+    let travelled = 0;
+    let frames = 0;
+    while (velocity !== 0 && frames < 10_000) {
+      const step = flingStep(velocity, 16);
+      travelled += step.distance;
+      velocity = step.velocity;
+      frames++;
+    }
+    expect(frames * 16).toBeLessThan(4_000);
+    expect(travelled).toBeLessThan(FLING_MAX_VELOCITY / -Math.log(FLING_DECAY_PER_MS));
+    expect(travelled).toBeGreaterThan(2_000);
   });
 });

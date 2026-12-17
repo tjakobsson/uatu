@@ -176,7 +176,7 @@ src/
 │                   with mark-set (the picker's pure box and set rules: the
 │                   blocks a box covers by half or more, tap to toggle, at most
 │                   10) and press-rules (tap, scroll or long-press box,
-│                   and edge auto-scroll speed);
+│                   the finger scroll's fling, and edge auto-scroll speed);
 │                   its snapshot (bounded outline with per-load refs),
 │                   actions (click/fill/press/scroll, contained to the token
 │                   path), screenshot (html-to-image, bounded) and render-ops

@@ -6,14 +6,16 @@
 // area is cleared, so a long press on a phone opens no drag, callout or
 // selection handles.
 //
-// On touch, a long press then a drag draws a box. A browser may still take
-// the touch after the long press (iOS Safari pans when an earlier small move
-// went unrefused) and cancel the pointer: the box then follows the finger's
-// touch events and is marked when it lifts. A cancelled touch marks the box
-// drawn so far. Chromium drives real touch input through CDP; Playwright's
-// WebKit offers no touch drag, so there the picker gets synthetic touch
-// pointer and touch events, which check its logic in WebKit, not WebKit's
-// own gesture handling (that needs a real iPhone).
+// On touch, a long press then a drag draws a box, and a quick drag is
+// scrolled by the picker (the picking area is `touch-action: none` while
+// picking, so the browser never pans it). A browser may still take the touch
+// after the long press (a link lifted for a native drag) and cancel the
+// pointer: the box then follows the finger's touch events and is marked when
+// it lifts. A cancelled touch marks the box drawn so far. Chromium drives
+// real touch input through CDP; Playwright's WebKit offers no touch drag, so
+// there the picker gets synthetic touch pointer and touch events, which check
+// its logic and styles in WebKit, not WebKit's own gesture handling (that
+// needs a real iPhone).
 
 import type { APIRequestContext, Page } from "@playwright/test";
 import { expect, standardBeforeEach, test as base } from "./fixtures";
@@ -53,8 +55,19 @@ const HTML_TEXT = `<!doctype html>
 </body></html>
 `;
 
+// Long enough to scroll at the touch size.
+const LONG_MD = "drag/long.md";
+const LONG_MD_TEXT = `# Long notes\n\n${Array.from({ length: 60 }, (_, index) => `Paragraph ${index + 1} of the long notes.`).join("\n\n")}\n`;
+const LONG_HTML = "drag/long.html";
+const LONG_HTML_TEXT = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Long</title></head>
+<body>
+${Array.from({ length: 60 }, (_, index) => `<p id="p${index + 1}">Paragraph ${index + 1} of the long page.</p>`).join("\n")}
+</body></html>
+`;
+
 const FIXTURES = {
-  [MD]: MD_TEXT, [HTML]: HTML_TEXT, "drag/pic.svg": SVG,
+  [MD]: MD_TEXT, [HTML]: HTML_TEXT, [LONG_MD]: LONG_MD_TEXT, [LONG_HTML]: LONG_HTML_TEXT, "drag/pic.svg": SVG,
   "drag/other.md": "# Other\n", "drag/other.html": "<!doctype html><p id=\"other\">Other page</p>",
 };
 
@@ -350,8 +363,9 @@ test.describe("drawing a box with synthetic touch input in webkit", () => {
       const to = local({ x: area.x + area.width - 4, y: closing.y + closing.height + 4 });
       const all = kind === "md" ? "5 elements" : "7 elements";
 
-      // A quick drag is the browser's scroll: no touchmove is refused.
-      expect(await syntheticTouchBox(scope, from, to, { hold: 0 })).toEqual(Array(8).fill(false));
+      // A quick drag scrolls (here, nothing above the top) and marks
+      // nothing; the browser gets no touchmove to pan with.
+      expect(await syntheticTouchBox(scope, from, to, { hold: 0 })).toEqual(Array(8).fill(true));
       await expect(pickLabel(page)).toHaveText(/drag a box/);
 
       // After the long press every touchmove is refused and the box is marked.
@@ -364,6 +378,43 @@ test.describe("drawing a box with synthetic touch input in webkit", () => {
       await expect(pickLabel(page)).not.toHaveText(/drag a box/);
       expect(await pickLabel(page).textContent()).not.toBe(all);
       await expect(scope.locator("uatu-picker-overlay .drag")).toBeHidden();
+    });
+  }
+
+  for (const kind of ["md", "html"] as const) {
+    test(`in rendered ${kind === "md" ? "Markdown" : "HTML"}, the picking area is touch-action none while picking and restored after, and a quick drag scrolls it with a fling`, async ({ page }) => {
+      await openFile(page, kind === "md" ? LONG_MD : LONG_HTML);
+      const scope: Scope = kind === "md" ? page : frame(page);
+      const paragraph = scope.locator(kind === "md" ? "#preview p >> nth=2" : "#p3");
+      await expect(paragraph).toBeVisible();
+      const touchAction = () => paragraph.evaluate(element => getComputedStyle(element).touchAction);
+      const scrolled = () => scope.locator("body").evaluate(() => document.scrollingElement?.scrollTop ?? 0);
+      const ownTouchAction = await touchAction();
+      expect(ownTouchAction).not.toBe("none");
+
+      await pickToggle(page).tap();
+      await expect(scope.locator("uatu-picker-overlay")).toHaveCount(1);
+      expect(await touchAction()).toBe("none");
+
+      // Up from low in the area to near its top, in the document's own
+      // coordinates; WebKit's own pan cannot be driven, so the picker's is.
+      const area = (await (kind === "md" ? markdownRoot(page) : frameElement(page)).boundingBox())!;
+      const origin = kind === "md" ? { x: 0, y: 0 } : { x: area.x, y: area.y };
+      const x = area.x + area.width / 2 - origin.x;
+      const height = page.viewportSize()!.height;
+      const from = { x, y: Math.min(area.y + area.height, height - 220) - origin.y };
+      const to = { x, y: Math.max(area.y, 0) + 60 - origin.y };
+      expect(await scrolled()).toBe(0);
+      expect(await syntheticTouchBox(scope, from, to, { hold: 0 })).toEqual(Array(8).fill(true));
+      const atLift = await scrolled();
+      expect(atLift).toBeGreaterThan(0);
+      await expect.poll(scrolled, { message: "the scroll flings on after the lift" }).toBeGreaterThan(atLift);
+      await expect(pickLabel(page)).toHaveText(/drag a box/);
+      await expect(scope.locator("uatu-picker-overlay .mark")).toHaveCount(0);
+
+      await pickToggle(page).tap();
+      await expect(scope.locator("uatu-picker-overlay")).toHaveCount(0);
+      expect(await touchAction()).toBe(ownTouchAction);
     });
   }
 });

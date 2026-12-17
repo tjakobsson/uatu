@@ -261,30 +261,53 @@ page has an opaque origin wherever it is opened. Uatu never adds
   finger or pen keeps scrolling while the picker is on (browsers pan with a
   stylus too), so reading and marking mix; a touch or pen press held 350 ms without moving 8 px starts box mode (a 72 px ring
   around the press point, wide enough to show around a fingertip, and
-  `navigator.vibrate?.(10)`, which iOS lacks), and from then a non-passive
-  `touchmove` listener prevents scrolling until the finger lifts. The
-  listener is on the window from picker start, before any touch begins: iOS
-  Safari ignores `preventDefault` from a listener added during the touch.
-  `touch-action` cannot change in the middle of a gesture, so the picking
-  area keeps its own. A long press released in place marks nothing.
-  A browser can still take the touch after the long press: iOS Safari sends
-  `touchmove`s from the first pixel and decides at about 9 px, so a small
-  unrefused move during the hold followed by a quick start pans anyway, and
-  a long-pressed link or image can be lifted for a native drag. Either
-  cancels the pointer. The touch's own events keep coming until the finger
+  `navigator.vibrate?.(10)`, which iOS lacks). A long press released in
+  place marks nothing.
+  Uatu scrolls for the finger itself while picking. The first design left
+  panning to the browser and refused `touchmove`s only once box mode
+  started; on a real iPhone a long press and drag then scrolled instead of
+  drawing. iOS Safari can commit a touch to its own pan before the long
+  press fires (it sends `touchmove`s from the first pixel and decides at
+  about 9 px), after which `touchmove` is no longer cancelable or the pointer
+  is cancelled, and `touch-action` cannot change in the middle of a gesture;
+  Chromium's e2e did not show it. So on touch input (`maxTouchPoints > 0` or
+  `any-pointer: coarse`) the picking area and everything in it are
+  `touch-action: none` while picking (which turns pinch zoom off there, an
+  accepted loss), and a non-passive window `touchmove` listener, in place
+  from picker start since iOS ignores one added during the touch, prevents
+  every `touchmove` aimed inside the area. A drag that moves 8 px before the
+  long press scrolls the same viewport edge scrolling uses by the finger's
+  move (whole pixels, the fraction carried over) and, on release, flings
+  on: velocity from the finger's moves in the last 100 ms, measured to the
+  lift and capped at 6 px/ms, decaying by 0.998 per millisecond (iOS's
+  normal deceleration, half speed in about 350 ms) each animation frame
+  until it falls below 0.02 px/ms or the viewport stops moving. Any press
+  stops a fling, and a tap that stopped one only stops it. A second finger
+  ends the press and is otherwise ignored; there is no rubber-banding. The
+  scroll is vertical only: horizontal overflow and scrollers nested in the
+  content do not scroll by touch while picking. A pen-only device without
+  a touch screen keeps `touch-action: manipulation`, so its browser may
+  still take a pen drag (cancelling the press). Everything is keyed to an
+  attribute and a style element that stopping the picker removes; a
+  reloaded frame starts a new document, and a new file or reload ends
+  picking.
+  A browser can still take the touch after the long press: a long-pressed
+  link or image can be lifted for a native drag, which cancels the pointer.
+  The touch's own events keep coming until the finger
   lifts, so a touch in box mode whose pointer is cancelled follows its
   `touchmove`s and marks the box at `touchend`; a `touchcancel`, or a
   cancelled mouse or pen box, marks the box drawn so far (`cancelOutcome`
   in `press-rules.ts`). Mouse and touch keep their pointer when it leaves the
   pressed element or the frame (implicit capture, verified in Chromium and
   WebKit), so no explicit `setPointerCapture` is used. The
-  press rules and the edge-scroll speed are a pure module
-  (`frame-bridge/press-rules.ts`) holding the numbers as named constants.
+  press rules, the fling's velocity and decay, and the edge-scroll speed are
+  a pure module (`frame-bridge/press-rules.ts`) holding the numbers as named
+  constants.
   While picking, the picking area gets `-webkit-touch-callout: none`,
-  `user-select: none`, `-webkit-user-drag: none` and `touch-action:
-  manipulation` (a style element keyed to an attribute on the area, in this
-  page and inside the frame), so a long press opens no loupe, callout or
-  drag and a double tap does not zoom; a selection already in the area is
+  `user-select: none`, `-webkit-user-drag: none` and `touch-action: none`
+  on touch input, `manipulation` otherwise (a style element keyed to an
+  attribute on the area, in this page and inside the frame), so a long
+  press opens no loupe, callout or drag and a double tap does not zoom; a selection already in the area is
   cleared at picker start, so no selection handles take the touch. A box drag within 40 px of the scrolling viewport's top or bottom
   edge scrolls it each animation frame, up to 20 px a frame at the edge,
   and the box keeps its start in document space so it grows as the content

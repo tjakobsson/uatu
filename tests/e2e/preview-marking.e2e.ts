@@ -7,13 +7,17 @@
 // one opens first. The picker keeps the page's own click handlers from
 // running; its clicks, taps and drawn boxes build up a set of elements that
 // the confirm bar adds as one combined quote. While it is on, a one-finger
-// drag still scrolls; a finger draws a box after a long press, and a box
-// dragged to the viewport's edge scrolls it.
+// drag still scrolls, by the picker rather than the browser (the picking area
+// is `touch-action: none` on touch, so iOS Safari cannot take the touch for
+// its own pan) with a fling after the lift; a finger draws a box after a long
+// press, and a box dragged to the viewport's edge scrolls it.
 
+import fs from "node:fs/promises";
 import type { APIRequestContext, Page } from "@playwright/test";
 
 import { openChatPanel } from "./chat-helpers";
 import { captureScreenshot } from "./evidence";
+import { workspacePath } from "./config";
 import { expect, standardBeforeEach, test } from "./fixtures";
 import { expectTouchTarget } from "./touch-target-helpers";
 import { openTreeFile } from "./tree-helpers";
@@ -295,6 +299,17 @@ async function scrollSettled(read: () => Promise<number>): Promise<void> {
 // How far the preview is scrolled: the preview shell on desktop, the page in
 // touch mode.
 const previewScroll = (page: Page) => page.evaluate(() => (document.querySelector(".preview-shell")?.scrollTop ?? 0) + (document.scrollingElement?.scrollTop ?? 0));
+
+// A one-finger flick while picking: the picker scrolls the content with the
+// finger (`read` grows) and flings on after the lift.
+async function pickingFlick(page: Page, from: Point, to: Point, read: () => Promise<number>): Promise<void> {
+  const before = await read();
+  await touchGesture(page, from, to);
+  const atLift = await read();
+  expect(atLift).toBeGreaterThan(before);
+  await expect.poll(read, { message: "the scroll flings on after the lift" }).toBeGreaterThan(atLift);
+  await scrollSettled(read);
+}
 
 // The rendered Markdown's picking area (the rendered pane, or the preview).
 const markdownRoot = (page: Page) => page.locator("#preview > .preview-pane-rendered").or(page.locator("#preview:not(:has(> .preview-pane-rendered))"));
@@ -848,33 +863,45 @@ for (const size of SIZES) {
       const x = root.x + root.width / 2;
       const top = Math.max(root.y, 0) + 40;
       const bottom = Math.min(root.y + root.height, viewport.height - (touch ? 220 : 40));
-      // Scrolls with one finger on touch, the wheel on desktop.
-      const scroll = async () => {
+      // Scrolls down with one finger on touch, the wheel on desktop; while
+      // picking, a finger's scroll flings on after the lift. With the picker
+      // off, a finger scrolls back up (the flings may have reached the end).
+      const scroll = async (picking: boolean) => {
+        if (touch && picking) return pickingFlick(page, { x, y: bottom }, { x, y: top }, () => previewScroll(page));
         const before = await previewScroll(page);
-        if (touch) await touchGesture(page, { x, y: bottom }, { x, y: top });
-        else {
+        if (touch) {
+          await touchGesture(page, { x, y: top }, { x, y: bottom });
+          await expect.poll(() => previewScroll(page)).toBeLessThan(before);
+        } else {
           await page.mouse.move(x, top);
           await page.mouse.wheel(0, 300);
+          await expect.poll(() => previewScroll(page)).toBeGreaterThan(before);
         }
-        await expect.poll(() => previewScroll(page)).toBeGreaterThan(before);
         await scrollSettled(() => previewScroll(page));
       };
+      const touchAction = () => page.locator("#preview p", { hasText: /^Paragraph 3 of/ }).evaluate(element => getComputedStyle(element).touchAction);
       expect(await previewScroll(page)).toBe(0);
+      const ownTouchAction = await touchAction();
 
       await press(page, pickToggle(page));
-      await scroll();
+      // On touch input the browser does not pan the picking area; the picker
+      // scrolls it.
+      expect(await touchAction()).toBe(touch ? "none" : "manipulation");
+      await scroll(true);
       await expect(pickLabel(page)).toHaveText(/drag a box/);
       await expect(page.locator("uatu-picker-overlay .mark")).toHaveCount(0);
       expect(await page.evaluate(() => document.getSelection()?.isCollapsed ?? true)).toBe(true);
       await press(page, page.locator("#preview p", { hasText: /^Paragraph 12 of/ }));
       await expect(pickLabel(page)).toHaveText("p");
-      await scroll();
+      await scroll(true);
       await expect(pickLabel(page)).toHaveText("p");
       await expect(page.locator("uatu-picker-overlay .mark")).toHaveCount(1);
 
+      // Turned off, the area's own touch-action is back and the browser scrolls.
       await press(page, pickToggle(page));
       await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "false");
-      await scroll();
+      expect(await touchAction()).toBe(ownTouchAction);
+      await scroll(false);
       await expect(quoteChips(page)).toHaveCount(0);
     });
 
@@ -885,16 +912,17 @@ for (const size of SIZES) {
       await expect(frame(page).locator("#p1")).toBeVisible();
       const frameBox = (await page.locator("#preview > iframe.uatu-html-frame").boundingBox())!;
       const x = frameBox.x + frameBox.width / 2;
-      const swipe = async () => {
-        const before = await frameScroll(page);
-        // From above the confirm bar, which covers the frame's bottom.
-        await touchGesture(page, { x, y: frameBox.y + frameBox.height - 160 }, { x, y: frameBox.y + 40 });
-        await expect.poll(() => frameScroll(page)).toBeGreaterThan(before);
-        await scrollSettled(() => frameScroll(page));
-      };
+      // From above the confirm bar, which covers the frame's bottom.
+      const from = { x, y: frameBox.y + frameBox.height - 160 };
+      const to = { x, y: frameBox.y + 40 };
+      const swipe = () => pickingFlick(page, from, to, () => frameScroll(page));
+      const touchAction = () => frame(page).locator("#p3").evaluate(element => getComputedStyle(element).touchAction);
+      const ownTouchAction = await touchAction();
 
       await press(page, pickToggle(page));
       await expect(frame(page).locator("uatu-picker-overlay")).toHaveCount(1);
+      expect(await touchAction()).toBe("none");
+      expect(await frame(page).locator("html").evaluate(element => getComputedStyle(element).touchAction)).toBe("none");
       await swipe();
       await expect(pickLabel(page)).toHaveText(/drag a box/);
       await expect(frame(page).locator("uatu-picker-overlay .mark")).toHaveCount(0);
@@ -903,6 +931,42 @@ for (const size of SIZES) {
       await swipe();
       await expect(pickLabel(page)).toHaveText("p#p14");
       await expect(frame(page).locator("uatu-picker-overlay .mark")).toHaveCount(1);
+
+      // Turned off, the page's own touch-action is back and the browser
+      // scrolls the frame (back up: the flings may have reached the end).
+      await press(page, pickToggle(page));
+      await expect(frame(page).locator("uatu-picker-overlay")).toHaveCount(0);
+      expect(await touchAction()).toBe(ownTouchAction);
+      const before = await frameScroll(page);
+      expect(before).toBeGreaterThan(0);
+      await touchGesture(page, to, from);
+      await expect.poll(() => frameScroll(page)).toBeLessThan(before);
+    });
+
+    test("picking ended by a reloaded HTML page or by opening another file leaves no touch-action none behind", async ({ page, request }) => {
+      test.skip(size.name !== "touch", "touch input only");
+      await selectSeededConversation(page, request, "");
+      await openFile(page, LONG_HTML);
+      await expect(frame(page).locator("#p3")).toBeVisible();
+      await press(page, pickToggle(page));
+      await expect(frame(page).locator("uatu-picker-overlay")).toHaveCount(1);
+      expect(await frame(page).locator("#p3").evaluate(element => getComputedStyle(element).touchAction)).toBe("none");
+
+      // Edited on disk, the page reloads and picking ends.
+      await fs.writeFile(workspacePath(LONG_HTML), LONG_HTML_TEXT.replace("Paragraph 3 of", "Edited paragraph 3 of"), "utf8");
+      await expect(frame(page).locator("#p3")).toHaveText(/^Edited paragraph 3 of/);
+      await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "false");
+      expect(await frame(page).locator("#p3").evaluate(element => getComputedStyle(element).touchAction)).not.toBe("none");
+
+      // Opening another file while picking Markdown ends it, with the style gone.
+      await openFile(page, LONG);
+      const paragraph = page.locator("#preview p", { hasText: /^Paragraph 3 of/ });
+      await press(page, pickToggle(page));
+      expect(await paragraph.evaluate(element => getComputedStyle(element).touchAction)).toBe("none");
+      await openFile(page, MD);
+      await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "false");
+      await expect(page.locator("uatu-picker-overlay, style[data-uatu-picker], [data-uatu-picking]")).toHaveCount(0);
+      expect(await page.locator("#preview p").first().evaluate(element => getComputedStyle(element).touchAction)).not.toBe("none");
     });
 
     for (const kind of ["Markdown", "HTML"] as const) {
