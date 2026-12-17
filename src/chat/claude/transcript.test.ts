@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { CRON_EXPIRY_MS, transcriptCrons, claudeProjectDir, foldCommandMarkup, listTranscriptSessions, parseTaskNotification, promptText, readSessionTranscript, readTranscriptTitles, sessionTranscriptPath } from "./transcript";
 import { normalizeTranscriptEntries } from "./normalization";
+import { compactWorkerEvidence } from "../worker-dismissal-evidence";
 import spikeWakeups from "../../../tests/fixtures/claude-sdk/spike-wakeups.json";
 import spikeRevival from "../../../tests/fixtures/claude-sdk/spike-cron-revival.json";
 import { nextCronFire } from "./cron";
@@ -148,6 +149,29 @@ describe("reading one transcript", () => {
     const { sessions } = await listTranscriptSessions(workspace, configDir);
     expect(sessions).toHaveLength(1);
     expect(sessions[0]!.firstPrompt).toBe("what happened?");
+  });
+
+  test("a task notification delivered mid-turn as a queued_command attachment settles the same task row as the user record", async () => {
+    const { workspace, configDir, projectDir } = fixture();
+    const notification = "<task-notification>\n<task-id>bp1</task-id>\n<tool-use-id>toolu_bg</tool-use-id>\n<status>completed</status>\n<summary>Background command \"CI\" completed (exit code 0)</summary>\n</task-notification>";
+    const launch = line({ type: "assistant", uuid: "a1", parentUuid: "u1", isSidechain: false, timestamp: "2026-09-09T04:47:01.000Z", message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_bg", name: "Bash", input: { command: "gh run watch", description: "CI", run_in_background: true } }] } });
+    const attachment = (type: string, prompt: string) => line({ type: "attachment", uuid: "n1", parentUuid: "a1", isSidechain: false, timestamp: "2026-09-09T04:47:02.000Z", attachment: { type, prompt, commandMode: "task-notification" } });
+    const read = async (name: string, ...rest: string[]) => {
+      const file = path.join(projectDir, `${name}.jsonl`);
+      writeFileSync(file, [userLine("u1", "go", "2026-09-09T04:47:00.000Z", { origin: { kind: "human" }, cwd: workspace }), launch, ...rest].join(""));
+      return normalizeTranscriptEntries((await readSessionTranscript(file)).entries).items.filter(item => item.type === "background_task");
+    };
+    const viaUser = await read("user", userLine("n1", notification, "2026-09-09T04:47:02.000Z", { parentUuid: "a1", origin: { kind: "task-notification" } }));
+    const viaAttachment = await read("attached", attachment("queued_command", notification));
+    expect(viaUser).toEqual([expect.objectContaining({ id: "task:bp1", taskId: "bp1", toolUseId: "toolu_bg", status: "completed" })]);
+    expect(viaAttachment).toEqual(viaUser);
+    // The Hub's dismissal check reads this evidence: the finished worker the
+    // live stream shows must be in it, or a batch containing it is refused.
+    const evidence = compactWorkerEvidence(viaAttachment);
+    expect(evidence.filter(entry => entry.dismissible).map(entry => entry.executionId).sort())
+      .toEqual(["worker-dismissal:task:bp1", "worker-dismissal:tool:toolu_bg"]);
+    // Other attachments and queued commands that are not notifications render nothing.
+    expect(await read("other", attachment("queued_command", "hello"), attachment("todo_reminder", notification))).toEqual([]);
   });
 
   test("a legacy notification is not a session's first prompt, but a person's envelope is", async () => {

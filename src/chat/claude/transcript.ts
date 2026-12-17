@@ -146,7 +146,7 @@ export function parseTranscriptLine(line: string): { entry: TranscriptEntry } | 
 
 function validateEntry(value: unknown): TranscriptEntry | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
+  const record = queuedNotificationAsUser(value as Record<string, unknown>);
   const compaction = record.type === "system" && record.subtype === "compact_boundary";
   const localCommand = record.type === "system" && record.subtype === "local_command" && typeof record.content === "string";
   const turnComplete = record.type === "system" && record.subtype === "turn_duration";
@@ -187,6 +187,21 @@ function validateEntry(value: unknown): TranscriptEntry | null {
     ...(typeof record.turnOrigin === "string" && record.turnOrigin ? { turnOrigin: record.turnOrigin } : {}),
     ...(typeof record.error === "string" && record.error ? { error: record.error } : {}),
   };
+}
+
+/**
+ * A task notification the CLI delivers while a turn runs is stored as an
+ * `attachment` of type `queued_command`, not as the user record a settled
+ * idle session gets. It is the same notification, so it is admitted as that
+ * user record; every other attachment stays out of the timeline.
+ */
+function queuedNotificationAsUser(record: Record<string, unknown>): Record<string, unknown> {
+  if (record.type !== "attachment") return record;
+  const attachment = record.attachment;
+  if (!attachment || typeof attachment !== "object" || Array.isArray(attachment)) return record;
+  const { type, prompt } = attachment as { type?: unknown; prompt?: unknown };
+  if (type !== "queued_command" || typeof prompt !== "string" || parseTaskNotification(prompt) === null) return record;
+  return { ...record, type: "user", origin: { kind: TASK_NOTIFICATION_ORIGIN }, message: { role: "user", content: prompt } };
 }
 
 function originKind(value: unknown): string | undefined {
