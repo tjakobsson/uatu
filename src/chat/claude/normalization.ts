@@ -788,7 +788,8 @@ function normalizeMessage(
     if (record.isMeta === true) return { ...frame, outcome: "ignored" };
     // The store keeps no task edges; what it keeps of a background task is
     // the notification the model was sent when the task settled, as a
-    // user record. That becomes the same settled row the live stream
+    // user record (or, mid-turn, a queued_command attachment the transcript
+    // reader turns into the same user record). That becomes the same settled row the live stream
     // builds from its `task_notification` — never a bubble of markup.
     //
     // Authorship decides, and the envelope's shape only stands in where the

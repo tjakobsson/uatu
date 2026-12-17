@@ -199,8 +199,11 @@ function queuedNotificationAsUser(record: Record<string, unknown>): Record<strin
   if (record.type !== "attachment") return record;
   const attachment = record.attachment;
   if (!attachment || typeof attachment !== "object" || Array.isArray(attachment)) return record;
-  const { type, prompt } = attachment as { type?: unknown; prompt?: unknown };
+  const { type, prompt, commandMode } = attachment as { type?: unknown; prompt?: unknown; commandMode?: unknown };
   if (type !== "queued_command" || typeof prompt !== "string" || parseTaskNotification(prompt) === null) return record;
+  // A person's queued typed prompt (`commandMode: "prompt"`) stays theirs,
+  // whatever it pastes; only an absent mode falls back to the envelope.
+  if (commandMode !== undefined && commandMode !== TASK_NOTIFICATION_ORIGIN) return record;
   return { ...record, type: "user", origin: { kind: TASK_NOTIFICATION_ORIGIN }, message: { role: "user", content: prompt } };
 }
 
@@ -263,10 +266,11 @@ export type ReversibleClaudeTurn = { uuid: string; text: string; entryIndex: num
 
 /**
  * The prompt text of a mainline entry that opens a reversible turn, or null.
- * Interrupt markers are recorded as user entries but are not prompts: no
- * checkpoint is keyed to them and no draft is worth restoring.
+ * Interrupt markers and task notifications are recorded as user entries but
+ * are not prompts: no checkpoint is keyed to them and no draft is worth
+ * restoring.
  */
-export function reversibleTurnText(entry: { kind: string; message: Record<string, unknown> }): string | null {
+export function reversibleTurnText(entry: { kind: string; origin?: string; message: Record<string, unknown> }): string | null {
   if (entry.kind !== "user") return null;
   const content = entry.message.content;
   const text = typeof content === "string"
@@ -274,7 +278,9 @@ export function reversibleTurnText(entry: { kind: string; message: Record<string
     : Array.isArray(content) && !content.some(block => (block as { type?: string })?.type === "tool_result")
       ? content.filter(block => (block as { type?: string })?.type === "text").map(block => (block as { text?: string }).text ?? "").join("\n")
       : "";
-  return text.trim() && !/^\[Request interrupted/.test(text.trim()) ? text : null;
+  if (!text.trim() || /^\[Request interrupted/.test(text.trim())) return null;
+  // A settled task's notification is the CLI's, not a prompt to return to.
+  return readsAsTaskNotification(entry.origin, text) ? null : text;
 }
 
 /** A cron the transcript says the CLI will rebuild when the session resumes. */

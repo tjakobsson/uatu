@@ -302,3 +302,11 @@ test("the reversible turn count and hidden suffix come without copying every tur
   expect(reading.turnsFrom(1).map(turn => turn.uuid)).toEqual(["p2", "p3"]);
   expect(reading.entries).toEqual({ count: 3, firstAt: Date.parse("2026-09-01T12:00:00Z"), lastAt: Date.parse("2026-09-01T12:00:00Z") });
 });
+
+test("a mid-turn task notification never becomes the last reversible turn", async () => {
+  const envelope = "<task-notification>\n<task-id>bp1</task-id>\n<status>completed</status>\n<summary>done</summary>\n</task-notification>";
+  const attachment = JSON.stringify({ type: "attachment", uuid: "n1", parentUuid: "p1", isSidechain: false, timestamp: "2026-09-01T12:00:01Z", attachment: { type: "queued_command", prompt: envelope, commandMode: "task-notification" } }) + "\n";
+  const file = transcriptFile(row("p1", "go") + attachment);
+  const reading = await new TranscriptIndex().read(source(file));
+  expect(reading.turns().map(turn => turn.uuid)).toEqual(["p1"]);
+});

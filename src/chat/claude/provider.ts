@@ -4934,7 +4934,7 @@ function parseSubagentId(id: string): { parentSessionId: string; agentId: string
 }
 
 /** Visible user turns, in order, with their transcript positions. */
-function reversibleTurns(entries: Array<{ kind: string; uuid: string; message: Record<string, unknown> }>): ReversibleClaudeTurn[] {
+function reversibleTurns(entries: Array<{ kind: string; origin?: string; uuid: string; message: Record<string, unknown> }>): ReversibleClaudeTurn[] {
   const turns: ReversibleClaudeTurn[] = [];
   entries.forEach((entry, index) => {
     const text = reversibleTurnText(entry);

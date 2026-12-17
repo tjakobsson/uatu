@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { CRON_EXPIRY_MS, transcriptCrons, claudeProjectDir, foldCommandMarkup, listTranscriptSessions, parseTaskNotification, promptText, readSessionTranscript, readTranscriptTitles, sessionTranscriptPath } from "./transcript";
+import { CRON_EXPIRY_MS, transcriptCrons, claudeProjectDir, foldCommandMarkup, listTranscriptSessions, parseTaskNotification, promptText, readSessionTranscript, readTranscriptTitles, reversibleTurnText, sessionTranscriptPath } from "./transcript";
 import { normalizeTranscriptEntries } from "./normalization";
 import { compactWorkerEvidence } from "../worker-dismissal-evidence";
 import spikeWakeups from "../../../tests/fixtures/claude-sdk/spike-wakeups.json";
@@ -172,6 +172,26 @@ describe("reading one transcript", () => {
       .toEqual(["worker-dismissal:task:bp1", "worker-dismissal:tool:toolu_bg"]);
     // Other attachments and queued commands that are not notifications render nothing.
     expect(await read("other", attachment("queued_command", "hello"), attachment("todo_reminder", notification))).toEqual([]);
+  });
+
+  test("a queued_command the person typed is not a task notification, even when it pastes an envelope", async () => {
+    const { workspace, projectDir } = fixture();
+    const envelope = "<task-notification>\n<task-id>bp1</task-id>\n<status>completed</status>\n<summary>done</summary>\n</task-notification>";
+    const file = path.join(projectDir, "typed.jsonl");
+    writeFileSync(file, [
+      userLine("u1", "go", "2026-09-09T04:47:00.000Z", { origin: { kind: "human" }, cwd: workspace }),
+      line({ type: "attachment", uuid: "n1", parentUuid: "u1", isSidechain: false, timestamp: "2026-09-09T04:47:02.000Z", attachment: { type: "queued_command", prompt: envelope, commandMode: "prompt" } }),
+    ].join(""));
+    const { entries } = await readSessionTranscript(file);
+    expect(entries.map(entry => entry.uuid)).toEqual(["u1"]);
+    expect(normalizeTranscriptEntries(entries).items.filter(item => item.type === "background_task")).toEqual([]);
+  });
+
+  test("a task notification is never a reversible turn", () => {
+    const envelope = "<task-notification>\n<task-id>b1</task-id>\n</task-notification>";
+    expect(reversibleTurnText({ kind: "user", message: { content: "go" } })).toBe("go");
+    expect(reversibleTurnText({ kind: "user", origin: "task-notification", message: { content: "anything" } })).toBeNull();
+    expect(reversibleTurnText({ kind: "user", message: { content: envelope } })).toBeNull();
   });
 
   test("a legacy notification is not a session's first prompt, but a person's envelope is", async () => {
