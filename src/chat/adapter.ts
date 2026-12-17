@@ -183,7 +183,7 @@ export class ChatAdapter {
       projections: this.projections,
       accountingReadTimeoutMs: options.accountingReadTimeoutMs ?? 1_000,
       revertInFlight: conversationId => this.reversibleHistory.revertInFlight(conversationId),
-      stream: () => this.pumpController?.signal,
+      streamSignal: () => this.pumpController?.signal,
       coalescer: () => this.eventCoalescer,
     });
     this.interactions = new Interactions({
@@ -209,7 +209,7 @@ export class ChatAdapter {
       requireSession: conversationId => this.requireSession(conversationId),
       isInWorkspace: session => this.isInWorkspace(session),
       revertInFlight: conversationId => this.reversibleHistory.revertInFlight(conversationId),
-      stream: () => this.pumpController?.signal,
+      streamSignal: () => this.pumpController?.signal,
       workerSources: signal => this.accounting.workerSources(signal),
       activityMayHaveChanged: () => this.activityMayHaveChanged(),
     });
@@ -235,7 +235,7 @@ export class ChatAdapter {
         reconcile: (conversationId, isCurrent) => this.reversibleHistory.reconcile(conversationId, isCurrent),
       },
       background: this.background,
-      stream: () => this.pumpController,
+      streamController: () => this.pumpController,
       ensureStream: () => { if (!this.pumpPromise) void this.startEventPump().catch(() => undefined); },
     });
     this.reversibleHistory = new ReversibleHistory({
@@ -263,7 +263,7 @@ export class ChatAdapter {
       taskScheduler: this.taskScheduler,
       historyReadTimeoutMs,
       generation: this.generation,
-      stream: () => this.pumpController,
+      streamController: () => this.pumpController,
       disposed: () => this.disposed,
       requireSession: conversationId => this.requireSession(conversationId),
       configuration: conversationId => this.configuration(conversationId),

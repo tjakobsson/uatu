@@ -169,7 +169,7 @@ function harness(provider: FakeProvider, options: HarnessOptions = {}) {
         await agent.backgroundBlockingWork(conversationId);
       },
     },
-    stream: () => stream,
+    streamController: () => stream,
     ensureStream: () => { if (!pump) void fixture.startEventPump().catch(() => undefined); },
   });
   const reversible: ReversibleHistory = new ReversibleHistory({

@@ -209,7 +209,7 @@ export type WorkerAccountingContext = {
   accountingReadTimeoutMs: number;
   revertInFlight(conversationId: string): boolean;
   /** The running event stream's signal; undefined while no stream runs. */
-  stream(): AbortSignal | undefined;
+  streamSignal(): AbortSignal | undefined;
   /** The pump's coalescer while one runs. */
   coalescer(): Coalescer | null;
 };
@@ -680,8 +680,8 @@ export class WorkerAccounting {
     // Retain evidence through queued publication, within the same native
     // optional budget. Ancestor queries cannot extend reconstruction's window.
     const lifetime = new AbortController();
-    const stream = this.ctx.stream();
-    const signal = AbortSignal.any([lifetime.signal, ...(stream ? [stream] : [])]);
+    const streamSignal = this.ctx.streamSignal();
+    const signal = AbortSignal.any([lifetime.signal, ...(streamSignal ? [streamSignal] : [])]);
     const sources = this.ctx.provider.watchWorkerAssociations ? new WorkerSourceRead(signal) : undefined;
     const timer = sources ? setTimeout(() => lifetime.abort(), this.ctx.accountingReadTimeoutMs) : undefined;
     try {

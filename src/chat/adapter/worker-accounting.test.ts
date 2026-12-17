@@ -36,7 +36,7 @@ function harness(provider: FakeProvider, options: { coalesceWindowMs?: number; m
     projections: store,
     accountingReadTimeoutMs: 1_000,
     revertInFlight: () => false,
-    stream: () => controller?.signal,
+    streamSignal: () => controller?.signal,
     coalescer: () => coalescer,
   });
   store.attach({

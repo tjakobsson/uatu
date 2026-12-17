@@ -219,8 +219,8 @@ export type DockContext = {
   reversibleHistory: Pick<ReversibleHistory, "pausesDelivery" | "reconcile">;
   /** Automatic background follow-up after an accepted steer. */
   background: Pick<BackgroundRecovery, "automaticTimeoutMs" | "requestBlockingWork">;
-  /** The event pump's current stream; `ensureStream` starts the pump when none runs. */
-  stream(): AbortController | null;
+  /** The event pump's current stream controller; `ensureStream` starts the pump when none runs. */
+  streamController(): AbortController | null;
   ensureStream(): void;
 };
 
@@ -1089,7 +1089,7 @@ export class Dock {
     // await its actual transport handshake, not generator construction. A
     // connected read reuses the same subscription; V1/Claude need no barrier.
     if (this.ctx.provider.waitForEventStream) this.ctx.ensureStream();
-    const stream = this.ctx.provider.waitForEventStream ? this.ctx.stream() : null;
+    const stream = this.ctx.provider.waitForEventStream ? this.ctx.streamController() : null;
     const lifetime = new AbortController();
     const signal = AbortSignal.any([lifetime.signal, ...(stream ? [stream.signal] : []), ...(coverage ? [coverage.signal] : [])]);
     let unavailable!: () => void;
@@ -1110,7 +1110,7 @@ export class Dock {
         return this.ctx.provider.listPendingInbox!(conversationId, { signal });
       })(), expired]);
       // A late response belongs only to the connection that covered its read.
-      if (signal.aborted || this.disposed || stream && this.ctx.stream() !== stream) throw new Error("Inbox recovery unavailable");
+      if (signal.aborted || this.disposed || stream && this.ctx.streamController() !== stream) throw new Error("Inbox recovery unavailable");
       coverage?.assertCurrent();
     } catch {
       // Native recovery needs both stream coverage and a successful list:

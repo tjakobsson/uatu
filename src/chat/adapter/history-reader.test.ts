@@ -61,7 +61,7 @@ function coordinator(provider: FakeProvider & { waitForEventStream?: (signal: Ab
   };
   const accounting = new WorkerAccounting({
     provider, projections: store, accountingReadTimeoutMs: 1_000, revertInFlight: () => false,
-    stream: () => controller?.signal, coalescer: () => coalescer,
+    streamSignal: () => controller?.signal, coalescer: () => coalescer,
   });
   const interactions = new Interactions({
     provider, projections: store, taskScheduler: undefined, onNotification: options.onNotification,
@@ -70,7 +70,7 @@ function coordinator(provider: FakeProvider & { waitForEventStream?: (signal: Ab
   const background = new BackgroundRecovery({
     provider, projections: store, taskScheduler: undefined, historyReadTimeoutMs: 15_000, automaticBackgroundTimeoutMs: 15_000,
     interactions, receipt: (key, operation) => receipts.run(key, operation), admit, requireSession,
-    isInWorkspace: async () => true, revertInFlight: () => false, stream: () => controller?.signal,
+    isInWorkspace: async () => true, revertInFlight: () => false, streamSignal: () => controller?.signal,
     workerSources: signal => accounting.workerSources(signal), activityMayHaveChanged: () => {},
   });
   const projection = (id: string) => store.open(id);
@@ -86,7 +86,7 @@ function coordinator(provider: FakeProvider & { waitForEventStream?: (signal: Ab
   });
   const reader: HistoryReader = new HistoryReader({
     provider, projections: store, taskScheduler: undefined, historyReadTimeoutMs: 25_000, generation: "g",
-    stream: () => controller, disposed: () => disposed, requireSession,
+    streamController: () => controller, disposed: () => disposed, requireSession,
     configuration: id => provider.getConversationConfiguration(id), knownConfiguration: () => undefined,
     summary: (session, status) => ({ id: session.id, title: session.title, createdAt: session.createdAt, updatedAt: session.updatedAt, status }),
     turnLive: id => liveTurns.has(id), reversibleHistoryOffered: () => reversibleHistory.available(),
@@ -235,7 +235,7 @@ describe("stage commits", () => {
     });
     const context: HistoryReaderContext = {
       provider, projections: store, taskScheduler: undefined, historyReadTimeoutMs: 25_000, generation: "g",
-      stream: () => null, disposed: () => false,
+      streamController: () => null, disposed: () => false,
       requireSession: async id => (await provider.getSession(id))!,
       configuration: async () => ({}), knownConfiguration: () => undefined,
       summary: (session, status) => ({ id: session.id, title: session.title, createdAt: session.createdAt, updatedAt: session.updatedAt, status }),

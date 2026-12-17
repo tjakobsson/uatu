@@ -239,7 +239,7 @@ export type BackgroundRecoveryContext = {
   isInWorkspace(session: Pick<ProviderSession, "id" | "directory">): Promise<boolean>;
   revertInFlight(conversationId: string): boolean;
   /** The running event stream's signal; undefined while no stream runs. */
-  stream(): AbortSignal | undefined;
+  streamSignal(): AbortSignal | undefined;
   /** Fresh worker-source leases for one recovery read. */
   workerSources(signal: AbortSignal): RecoveryWorkerSources;
   activityMayHaveChanged(): void;
@@ -610,7 +610,7 @@ export class BackgroundRecovery {
       let recovered: BackgroundTaskItem[];
       let recoverySources: WorkerRecoverySource[] = [];
       try {
-        if (this.ctx.stream() && !this.connected) {
+        if (this.ctx.streamSignal() && !this.connected) {
           await this.ready;
           if (!this.connected) throw new Error("Background stream is disconnected");
         }
@@ -1083,8 +1083,8 @@ export class BackgroundRecovery {
       const fence = readProjection.beginHistoryRead();
       const lifetime = new AbortController();
       recovery.readLifetime = lifetime;
-      const stream = this.ctx.stream();
-      const signal = AbortSignal.any([lifetime.signal, ...(stream ? [stream] : [])]);
+      const streamSignal = this.ctx.streamSignal();
+      const signal = AbortSignal.any([lifetime.signal, ...(streamSignal ? [streamSignal] : [])]);
       const workerSources = this.ctx.workerSources(signal);
       let sourceDeadline: ReturnType<typeof setTimeout> | undefined;
       const pending = chatTask(this.ctx.taskScheduler, `background.recovery:${id}`, () => this.ctx.requireSession(id).then(() => {

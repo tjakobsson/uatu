@@ -57,8 +57,9 @@ export type HistoryReaderContext = {
   /** Total deadline for one covered read's transcript, inbox and stream handoff. */
   historyReadTimeoutMs: number;
   generation: string;
-  /** The running event stream; null while none runs. */
-  stream(): AbortController | null;
+  /** The running event stream's controller, null while none runs: its
+   * identity names the stream a read belongs to, its signal ends with it. */
+  streamController(): AbortController | null;
   disposed(): boolean;
   requireSession(conversationId: string): Promise<ProviderSession>;
   configuration(conversationId: string): Promise<ConversationConfiguration>;
@@ -89,7 +90,7 @@ export class HistoryReader {
   /** A display page. Without a cursor or size, concurrent callers on one stream share one read. */
   history(id: string, options: { cursor?: string; limit?: number } = {}): Promise<ConversationSnapshot> {
     if (!this.ctx.provider.waitForEventStream) return this.read(id, options);
-    const stream = this.ctx.stream();
+    const stream = this.ctx.streamController();
     const reusable = !options.cursor && options.limit === undefined;
     const pending = this.reusable.get(id);
     if (reusable && pending?.stream === stream) return pending.promise;
@@ -137,7 +138,7 @@ export class HistoryReader {
   markDirty(id: string, replacementsOnly = false): boolean {
     let marked = false;
     for (const owner of this.owners.get(id) ?? []) {
-      if (owner.stream !== this.ctx.stream() || replacementsOnly && !owner.replacement) continue;
+      if (owner.stream !== this.ctx.streamController() || replacementsOnly && !owner.replacement) continue;
       owner.recovery.dirty = true;
       marked = true;
     }
@@ -209,7 +210,7 @@ export class HistoryReader {
     // before the reread; a restore, in contrast, puts those ids back in the
     // complete visible source. Released with this bounded read, not cached.
     const revertExclusions = new Set<string>();
-    const stream = this.ctx.stream();
+    const stream = this.ctx.streamController();
     const owner: CoveredOwner = { stream, recovery, replacement: replacement !== undefined };
     let owners = this.owners.get(id);
     if (!owners) this.owners.set(id, owners = new Set());
@@ -239,7 +240,7 @@ export class HistoryReader {
         for (const [nativeId, requestId] of this.ctx.dock.steerCorrelations(id)) steerCorrelations.set(nativeId, requestId);
         const generation = this.ctx.background.generation();
         const assertCurrent = () => {
-          if (signal.aborted || this.ctx.disposed() || this.ctx.stream() !== stream || generation !== this.ctx.background.generation()
+          if (signal.aborted || this.ctx.disposed() || this.ctx.streamController() !== stream || generation !== this.ctx.background.generation()
             || replacement?.isCurrent && !replacement.isCurrent()) throw new Error("Inbox recovery unavailable");
         };
         // A delivery whose enqueue predates this subscription has no native

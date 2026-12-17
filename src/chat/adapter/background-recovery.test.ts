@@ -166,7 +166,7 @@ function harness(provider: FakeProvider, options: HarnessOptions = {}) {
     requireSession,
     isInWorkspace,
     revertInFlight: () => false,
-    stream: () => controller?.signal,
+    streamSignal: () => controller?.signal,
     workerSources: signal => new WorkerSources(signal),
     activityMayHaveChanged,
   });
