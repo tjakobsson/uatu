@@ -334,7 +334,7 @@ In a Hub, from any workspace whose session has not said GitHub is off, the switc
 - **WHEN** no checkout of beacon runs and the user expands its `Pull requests`
 - **THEN** the group says `No checkout of beacon is running.` and offers `Start beacon to list its pull requests`, which starts beacon's main checkout without leaving the page; once the Hub says it runs, the list is read and shown
 - **AND** a failure to read the list (no credential, rate limit, GitHub unreachable, not on GitHub) is said inside that group, with Retry or Connect in Settings where they help
-- **AND** when GitHub refuses the checkout's credential, the group lists no pull requests, not even those read before, and offers Connect in Settings
+- **AND** when GitHub refuses the checkout's credential, the group lists no pull requests, not even those read before, and offers Connect in Settings; no checkout row keeps a pull request's number and title from that earlier list, and a search no longer finds a checkout by them
 
 #### Scenario: A stale list from another repository's checkout
 - **WHEN** beacon's checkout is rate-limited or can't reach GitHub and answers the last list it read
@@ -356,7 +356,7 @@ In a Hub, from any workspace whose session has not said GitHub is off, the switc
 
 #### Scenario: Viewing or checking out another repository's pull request
 - **WHEN** the user chooses beacon's #208 from atlas
-- **THEN** the choice offers `View in beacon` and `Check out as a worktree…`, whose new folder is `in beacon`: View goes to beacon's running checkout on `?pr=208`, and Check out creates the worktree from beacon's main checkout with the remote beacon's list names
+- **THEN** the choice offers `View in beacon` and `Check out as a worktree…`, whose new folder is `in beacon`: View goes to beacon's running checkout on `?pr=208`, and Check out creates the worktree from beacon's main checkout with the remote beacon's list named when #208 was chosen, also if beacon's checkout stops or changes before Create or Retry; never a guessed `origin`
 - **AND** on touch, View lands with that page's Preview tab in front, whatever tab beacon's page last had; a reload there keeps the tab the reader is on
 - **AND** a pull request already checked out in beacon offers Go to its worktree first
 
@@ -488,6 +488,7 @@ Choosing **View here** for a pull request SHALL make it what Files and Preview s
 - **AND** when the page never saw viewing begin (the viewed pull request was opened by URL or reload), the preview gives way to the branch's own pull request, else the workspace's default document
 - **AND** after Back, the browser's Back to the viewed pull request and then its `← Back` return to the same location viewing began from: the location belongs to that viewing's history entries, not to one use
 - **AND** viewing another pull request from a viewed one (View here on #631 while viewing #639) carries the same location on, so the second one's `← Back` returns there too
+- **AND** following an in-page link in one of its files (a table of contents) keeps that location too
 
 #### Scenario: Touch mode
 - **WHEN** the user views a pull request on a touch device

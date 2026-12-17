@@ -30,11 +30,13 @@ Diff, comment on lines and finish a review. Merging stays on GitHub.
   credential; when none runs, the group offers to start one. If that checkout
   is rate-limited or can't reach GitHub, the group shows the last list it read
   with the time and Retry; if GitHub refuses that checkout's credential, the
-  group lists none and offers **Connect in Settings ↗**. Its pull requests
+  group lists none (nor names a checkout row by one) and offers **Connect in
+  Settings ↗**. Its pull requests
   offer **View in <repository>** (that checkout, on the pull request, with
   Preview in front on a phone) and
   **Check out as a worktree…**, which makes the new folder in that
-  repository. A workspace that is a folder inside a repository, registered on
+  repository, fetching from the remote its list named when you chose the pull
+  request, even if that checkout stops before you confirm. A workspace that is a folder inside a repository, registered on
   its own, keeps its own pull requests in the Pull requests section beside
   the groups. With GitHub off (`UATU_GITHUB=off`), no group lists pull
   requests. Search filters the lists
@@ -182,6 +184,8 @@ sending to GitHub is paused (rate-limited, unreachable), the tabs row's
 Review and the Pull request pane's carry a pause sign that says why; a
 paused Finish review opens the review dialog read-only, saying until when
 sending waits, with nothing in it that can change your pending comments.
+When sending resumes with it open, it reads your pending review again before
+Submit and Discard come back, so it shows what GitHub would publish.
 A desktop preview narrower than 760px (with Chat open beside it,
 say) folds the bar the same way. A wider one shows the whole bar but keeps
 Single / Side by side / Stacked in **File details** (⋯) too.

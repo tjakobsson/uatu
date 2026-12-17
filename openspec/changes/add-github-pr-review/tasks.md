@@ -233,6 +233,15 @@ Tasks marked **(provisional: Q1)** or **(provisional: Q2)** depend on the open s
 - [x] 20.7 Detail read failures are cleared with the details when the pull request repository changes. Verify with `pull-request-store.test.ts` ("not said for that number in another").
 - Not done (rejected): binding the current group to its own repository while another of the session's Git repositories is chosen. A Hub session serves one folder (`sessionServeArgv`), and repositories are one per watched root (`detectRepositoryGroups`), so a Hub session has at most one Git repository and the choice cannot arise there.
 
+## 21. Code review r4 (PR #659)
+
+- [x] 21.1 Checking out another repository's pull request uses the remote its list reported when it was chosen, kept for Retry, even once that repository's checkout stopped; with none known it is refused, never `origin`. Verify with `switcher-pull-requests.e2e.ts` ("uses the remote its list reported").
+- [x] 21.2 Checkout rows' pull request names and search use another repository's list as its group shows it: through its current source, and none after a credential refusal. Verify with `switcher-pull-requests.e2e.ts` ("loses its GitHub credential").
+- [x] 21.3 A Finish review left open while sending is paused reads the pending review again when sending resumes, before Submit, Discard and Edit are enabled. The server's submit and discard act on GitHub's current pending review without comparing it to what the dialog showed. Verify with `pull-request-read.e2e.ts` ("reads the pending review again").
+- [x] 21.4 A pull request detail (or its failure) read for one repository is kept only while that repository is the active one. Verify with `pull-request-store.test.ts` ("answers after another became active").
+- [x] 21.5 An in-page link in a pull request file keeps the viewing on its history entry, so the Viewing Back returns to where viewing began. Verify with `pull-request-file.e2e.ts` ("an in-page link in a pull request file").
+- Not done (rejected): updating the URL when Conversation is clicked while the unavailable card replaces a file. While that card shows, the tabs row is hidden (`setHeaderDetail(null, { tabs: false })`) and the title row's number button is gone, so no Conversation control exists; recovery reopens the file the URL names.
+
 ## Workflow follow-up
 
 - Archive the change after review and merge, then verify that the archived specs contain the new capabilities and the modified requirements.
