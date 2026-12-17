@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { promises as fs, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { measureChatWork } from "../performance";
+import { countChatWork, measureChatWork } from "../performance";
 import { nextCronFire } from "./cron";
 
 /**
@@ -384,16 +384,30 @@ export type TranscriptTitles = { generatedTitle?: string; customTitle?: string }
 
 // Title entries land wherever the CLI appended them — after the first turn
 // for `ai-title`, at rename time for `custom-title` — so neither the head
-// nor the tail alone can be trusted to hold them. The whole file is scanned
-// for the two markers (a byte search, parsing only the lines that carry
-// one), and the answer is cached by size and mtime so a listing pays the
-// scan once per change, not once per read.
+// nor the tail alone can be trusted to hold them. The file is scanned for the
+// two markers (a byte search, parsing only the lines that carry one). The
+// answer is cached per file with how far the scan reached: an unchanged file
+// is not read, and a file that only grew (same device and inode, larger) is
+// scanned from the last complete line on, its titles written over the cached
+// ones, so a streaming session pays for what it appended, not for its size.
+// Anything else — shrunk, replaced, rewritten at the same size — rescans.
 const TITLE_MARKERS: Array<[Buffer, "generatedTitle" | "customTitle", string]> = [
   [Buffer.from('"type":"ai-title"'), "generatedTitle", "aiTitle"],
   [Buffer.from('"type":"custom-title"'), "customTitle", "customTitle"],
 ];
 const TITLE_SCAN_CHUNK = 1 << 16;
-const titleCache = new Map<string, { size: number; mtimeMs: number; titles: TranscriptTitles }>();
+type TitleScan = {
+  dev: number;
+  ino: number;
+  size: number;
+  mtimeMs: number;
+  /** End of the last complete line scanned; `complete` holds its titles. */
+  offset: number;
+  complete: TranscriptTitles;
+  /** `complete` with any incomplete last line's title written over it. */
+  titles: TranscriptTitles;
+};
+const titleCache = new Map<string, TitleScan>();
 
 /** The last title each marker names within `bytes` (whole lines only), written over `titles`. */
 function scanTitleLines(bytes: Buffer, titles: TranscriptTitles): void {
@@ -427,26 +441,39 @@ export async function readTranscriptTitles(file: string): Promise<TranscriptTitl
     return {};
   }
   const cached = titleCache.get(file);
-  if (cached && cached.size === info.size && cached.mtimeMs === info.mtimeMs) return cached.titles;
-  const titles: TranscriptTitles = {};
+  const sameFile = cached !== undefined && cached.dev === info.dev && cached.ino === info.ino;
+  if (sameFile && cached.size === info.size && cached.mtimeMs === info.mtimeMs) return cached.titles;
+  const resume = sameFile && info.size > cached.size ? cached : undefined;
+  const complete: TranscriptTitles = { ...resume?.complete };
+  let offset = resume?.offset ?? 0;
+  let titles: TranscriptTitles;
   try {
     // Chunked, never the whole file: a listing scans every candidate
     // transcript, and one can run to hundreds of megabytes. Complete lines
     // are searched as each chunk lands; the trailing partial line carries
-    // over, so a marker split across chunks is still seen whole.
+    // over, so a marker split across chunks is still seen whole. The scan
+    // stops at the size the stat found; later bytes belong to the next read.
     const handle = await fs.open(file, "r");
+    countChatWork("claude-scan-opens", 1);
     try {
       const chunk = Buffer.allocUnsafe(TITLE_SCAN_CHUNK);
       let carry: Buffer = Buffer.alloc(0);
-      for (;;) {
-        const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
-        const eof = bytesRead === 0;
-        const buffer = eof ? carry : carry.length ? Buffer.concat([carry, chunk.subarray(0, bytesRead)]) : chunk.subarray(0, bytesRead);
-        const complete = eof ? buffer.length : buffer.lastIndexOf(0x0a) + 1;
-        scanTitleLines(buffer.subarray(0, complete), titles);
-        if (eof) break;
-        carry = Buffer.from(buffer.subarray(complete));
+      let position = offset;
+      while (position < info.size) {
+        const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, info.size - position), position);
+        if (bytesRead === 0) break;
+        countChatWork("claude-scan-bytes", bytesRead);
+        position += bytesRead;
+        const buffer = carry.length ? Buffer.concat([carry, chunk.subarray(0, bytesRead)]) : chunk.subarray(0, bytesRead);
+        const lineEnd = buffer.lastIndexOf(0x0a) + 1;
+        scanTitleLines(buffer.subarray(0, lineEnd), complete);
+        offset += lineEnd;
+        carry = Buffer.from(buffer.subarray(lineEnd));
       }
+      // A last line without its newline counts as far as it parses; the next
+      // scan reads it again from its start.
+      titles = { ...complete };
+      scanTitleLines(carry, titles);
     } finally {
       await handle.close();
     }
@@ -454,7 +481,7 @@ export async function readTranscriptTitles(file: string): Promise<TranscriptTitl
     return {};
   }
   if (titleCache.size >= TITLE_CACHE_LIMIT) titleCache.clear();
-  titleCache.set(file, { size: info.size, mtimeMs: info.mtimeMs, titles });
+  titleCache.set(file, { dev: info.dev, ino: info.ino, size: info.size, mtimeMs: info.mtimeMs, offset, complete, titles });
   return titles;
 }
 

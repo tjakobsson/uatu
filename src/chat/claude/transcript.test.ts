@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, realpathSync } from "node:fs";
+import { appendFileSync, mkdtempSync, mkdirSync, writeFileSync, realpathSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -509,5 +509,47 @@ describe("transcript titles (D12)", () => {
       JSON.stringify({ type: "custom-title", customTitle: "Split", sessionId: "large" }),
     ].join("\n") + "\n");
     expect(await readTranscriptTitles(large)).toEqual({ generatedTitle: "Past the chunk", customTitle: "Split" });
+  });
+
+  test("a grown transcript's titles scan only the bytes appended since the last scan", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "uatu-transcript-titles-"));
+    const file = path.join(root, "grown.jsonl");
+    writeFileSync(file, [
+      JSON.stringify({ type: "user", uuid: "u1", message: { role: "user", content: "x".repeat(300_000) } }),
+      JSON.stringify({ type: "ai-title", aiTitle: "First", sessionId: "grown" }),
+    ].join("\n") + "\n");
+    const previous = globalThis.__uatuChatPerformance;
+    const work = globalThis.__uatuChatPerformance = { counts: {}, durations: {} } as NonNullable<typeof globalThis.__uatuChatPerformance>;
+    const scanned = () => work.counts["claude-scan-bytes"] ?? 0;
+    try {
+      expect(await readTranscriptTitles(file)).toEqual({ generatedTitle: "First" });
+      expect(scanned()).toBe(statSync(file).size);
+      // A title record whose first half lands now and second half later: the
+      // half is no title yet, and the whole record is one once it completes.
+      const split = JSON.stringify({ type: "custom-title", customTitle: "Split across appends", sessionId: "grown" });
+      const half = split.slice(0, 30);
+      let before = scanned();
+      appendFileSync(file, half);
+      expect(await readTranscriptTitles(file)).toEqual({ generatedTitle: "First" });
+      expect(scanned() - before).toBe(half.length);
+      const rest = `${split.slice(30)}\n${JSON.stringify({ type: "ai-title", aiTitle: "Second", sessionId: "grown" })}\n`;
+      before = scanned();
+      appendFileSync(file, rest);
+      // A later marker wins, as in a whole-file scan.
+      expect(await readTranscriptTitles(file)).toEqual({ generatedTitle: "Second", customTitle: "Split across appends" });
+      // The appended bytes, plus the incomplete line read again: never the file.
+      expect(scanned() - before).toBe(half.length + rest.length);
+      // An unchanged file is not read at all.
+      before = scanned();
+      expect(await readTranscriptTitles(file)).toEqual({ generatedTitle: "Second", customTitle: "Split across appends" });
+      expect(scanned()).toBe(before);
+      // A file that shrank is scanned from the start: no title it lost survives.
+      writeFileSync(file, `${JSON.stringify({ type: "ai-title", aiTitle: "Rewritten", sessionId: "grown" })}\n`);
+      expect(await readTranscriptTitles(file)).toEqual({ generatedTitle: "Rewritten" });
+      // So is one rewritten in place at the same size.
+      writeFileSync(file, `${JSON.stringify({ type: "ai-title", aiTitle: "Overwrote", sessionId: "grown" })}\n`);
+      utimesSync(file, new Date(), new Date(Date.now() + 5_000));
+      expect(await readTranscriptTitles(file)).toEqual({ generatedTitle: "Overwrote" });
+    } finally { globalThis.__uatuChatPerformance = previous; }
   });
 });
