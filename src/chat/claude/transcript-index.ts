@@ -268,11 +268,16 @@ export const TRANSCRIPT_RETENTION_COUNT = 256;
  * retained while it is the one being read. A subagent transcript is read on
  * behalf of its parent, so reading it names the parent as related, which is
  * kept too — a parent over the budget then retains just the subagent being
- * read beside it, while its other subagent readings come and go.
+ * read beside it, while its other subagent readings come and go. The
+ * conversation most recently read for itself (no related parent) is kept as
+ * well, so reading some other conversation's subagent transcript never costs
+ * the conversation in front a rebuild from byte 0; reading another
+ * conversation for itself moves that exemption to it.
  */
 export class TranscriptIndexes {
   readonly work: TranscriptWork = { reads: 0, rebuilds: 0, bytesRead: 0, entriesNormalized: 0 };
   private readonly indexes = new Map<string, TranscriptIndex>();
+  private latestPrimary: string | undefined;
   private disposed = false;
 
   constructor(private readonly byteLimit = TRANSCRIPT_RETENTION_BYTES, private readonly countLimit = TRANSCRIPT_RETENTION_COUNT) {}
@@ -284,6 +289,7 @@ export class TranscriptIndexes {
     const index = this.indexes.get(key) ?? new TranscriptIndex(this.work);
     this.indexes.delete(key);
     this.indexes.set(key, index);
+    if (related === undefined) this.latestPrimary = key;
     const companion = related === undefined ? undefined : this.indexes.get(related);
     if (companion) {
       this.indexes.delete(related!);
@@ -295,7 +301,7 @@ export class TranscriptIndexes {
       if (this.indexes.get(key) === index) this.indexes.delete(key);
       throw error;
     } finally {
-      this.trim(new Set([key, ...(related === undefined ? [] : [related])]));
+      this.trim(new Set([key, ...[related, this.latestPrimary].filter(kept => kept !== undefined)]));
     }
   }
 
@@ -307,7 +313,7 @@ export class TranscriptIndexes {
   }
 
   /** Drops least recently used indexes beyond the bounds, never the one just
-   * read or the parent it was read for. */
+   * read, the parent it was read for, or the latest read for itself. */
   private trim(kept: ReadonlySet<string>): void {
     let bytes = 0;
     for (const index of this.indexes.values()) bytes += index.retainedBytes;

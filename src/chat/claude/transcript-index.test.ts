@@ -240,6 +240,23 @@ test("a parent larger than the budget keeps the subagent just read retained", as
   expect(indexes.work.rebuilds).toBe(rebuilds + 1);
 });
 
+test("a conversation larger than the budget stays retained while transcripts read for others come and go", async () => {
+  const big = transcriptFile(row("p", "p".repeat(3_000)));
+  const [child, other] = ["x", "y"].map(name => transcriptFile(row(name, name.repeat(500))));
+  const indexes = new TranscriptIndexes(1_500, 10);
+  await indexes.read("big", source(big));
+  const rebuilds = indexes.work.rebuilds;
+  // A subagent transcript read on behalf of another conversation does not
+  // evict the conversation last read for itself.
+  await indexes.read("sub:other:1", source(child!, { sidechains: true }), "other");
+  await indexes.read("big", source(big));
+  expect(indexes.work.rebuilds).toBe(rebuilds + 1);
+  // Reading another conversation for itself moves that exemption to it.
+  await indexes.read("other", source(other!));
+  await indexes.read("big", source(big));
+  expect(indexes.work.rebuilds).toBe(rebuilds + 3);
+});
+
 test("same-size and early in-place rewrites rebuild the reading", async () => {
   const file = transcriptFile(row("one", "first") + row("two", "second") + row("three", "third"));
   const index = new TranscriptIndex();
