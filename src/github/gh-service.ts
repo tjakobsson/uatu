@@ -41,7 +41,7 @@ import {
   statusForFailure,
 } from "./classify";
 import { GitHubApi } from "./api";
-import { GithubError, pendingReviewChanged } from "./error";
+import { assertShownPendingReview, GithubError } from "./error";
 import { READ_ONLY_REASON } from "./availability";
 import { PULL_REQUEST_CONVERSATION, parseConversation } from "./ops/conversation";
 import { FILES_PAGE_LIMIT, filesPath, parseFilesPage, PATCH_BYTES_LIMIT, PULL_REQUEST_FILES } from "./ops/files";
@@ -95,7 +95,6 @@ import {
   type PullRequestFile,
   type PullRequestList,
   type PullRequestSummary,
-  samePendingReview,
   type ShownPendingReview,
 } from "../shared/github-contract";
 
@@ -539,7 +538,7 @@ export class GhGithubService implements GithubService {
   submitReview(repositoryId: string, number: number, input: SubmitReviewInput): Promise<PullRequestDetail> {
     return this.write(repositoryId, number, {}, async (pre, context) => {
       // What the dialog showed is what is published, or nothing is.
-      if (!samePendingReview(input.shown, pre.pending)) throw pendingReviewChanged();
+      assertShownPendingReview(input.shown, pre.pending);
       if (pre.viewer.toLowerCase() === pre.author.toLowerCase() && input.event !== "COMMENT") {
         throw new GithubError(422, "You can't approve or request changes on your own pull request.");
       }
@@ -558,7 +557,7 @@ export class GhGithubService implements GithubService {
   // GitHub deletes a pending review whatever the pull request's state.
   discardReview(repositoryId: string, number: number, shown: ShownPendingReview): Promise<PullRequestDetail> {
     return this.write(repositoryId, number, { anyState: true }, async (pre, context) => {
-      if (!samePendingReview(shown, pre.pending)) throw pendingReviewChanged();
+      assertShownPendingReview(shown, pre.pending);
       if (pre.pending) await this.mutate(context, DISCARD_REVIEW, { pullRequestReviewId: pre.pending.id });
     });
   }

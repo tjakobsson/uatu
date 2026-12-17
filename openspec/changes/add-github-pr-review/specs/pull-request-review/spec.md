@@ -384,6 +384,11 @@ The reviewer SHALL be able to submit the pending review as Comment, Approve, or 
 - **AND** the dialog says `The pending review changed on GitHub. Reload to see its current comments.` with a Reload button (focused, 44px on touch); Reload shows the pending review as GitHub has it now, and Submit or Discard then goes through
 - **AND** the review bar's Discard review sends the pending review it counted the same way; refused, it says why and reads the pull request again, so the bar shows GitHub's count
 
+#### Scenario: A pending review too large to check is finished on GitHub
+- **WHEN** GitHub reports more pending comments in the reviewer's pending review than the 100 it lists, and the reviewer chooses Submit or confirms Discard review
+- **THEN** the server refuses the write without comparing the listed page alone: nothing is published or deleted
+- **AND** the dialog says `This pending review has more comments than uatu can check (over 100). Finish it on GitHub.`
+
 #### Scenario: Pending comments name their side and code
 - **WHEN** the reviewer has pending comments on the old and the new side of line 1 of `links.ts`
 - **THEN** Finish review lists them as `links.ts:1 (old)` and `links.ts:1 (new)`, each with its line's code on one line, and the Files changed cards say `Line 1 (old)` and `Line 1 (new)`

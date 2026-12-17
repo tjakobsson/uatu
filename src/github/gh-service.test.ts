@@ -14,7 +14,7 @@ import { GitHubApi } from "./api";
 import { FakeGithubService } from "./fake";
 import { GhGithubService, SUMMARY_MIN_INTERVAL_MS, type GithubWriteMode } from "./gh-service";
 import { githubServiceFromEnvironment, githubSetting } from "./service";
-import { PENDING_CHANGED_MESSAGE, PENDING_CHANGED_STATE, shownPendingReview } from "../shared/github-contract";
+import { PENDING_CHANGED_MESSAGE, PENDING_CHANGED_STATE, PENDING_UNVERIFIABLE_MESSAGE, shownPendingReview } from "../shared/github-contract";
 
 const roots: string[] = [];
 afterAll(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
@@ -391,6 +391,28 @@ describe("writes (design D9)", () => {
     expect(now.pendingReview?.comments.map(comment => comment.body)).toEqual(["Seen", "Added elsewhere"]);
     const submitted = await service.submitReview("repo", 42, { event: "COMMENT", body: "", shown: shownPendingReview(now.pendingReview) });
     expect(submitted.pendingReview).toBeNull();
+  });
+
+  test("Submit and Discard refuse a pending review with more comments than GitHub lists, writing nothing", async () => {
+    const { fake, service } = harness(await repository());
+    const added = await service.addReviewThread("repo", 42, { headOid: head, path: "src/login.ts", line: 13, side: "RIGHT", body: "First" });
+    const pending = fake.record(42).pending!;
+    for (let index = 1; index < 100; index += 1) pending.comments.push({ ...pending.comments[0]!, id: `PRRC_page_${index}` });
+    // The dialog lists GitHub's page: the first 100.
+    const shown = shownPendingReview((await service.pullRequest("repo", 42)).pendingReview);
+    expect(shown?.commentIds).toHaveLength(100);
+    expect(added.pendingReview?.id).toBe(shown?.id);
+    // One more lands past the page, elsewhere: the page still matches.
+    pending.comments.push({ ...pending.comments[0]!, id: "PRRC_past_the_page", body: "Unseen" });
+    const before = fake.operations().length;
+    for (const write of [
+      () => service.submitReview("repo", 42, { event: "COMMENT", body: "", shown }),
+      () => service.discardReview("repo", 42, shown),
+    ]) {
+      await expect(write()).rejects.toMatchObject({ httpStatus: 409, message: PENDING_UNVERIFIABLE_MESSAGE });
+    }
+    expect(fake.operations().slice(before).every(name => name === "UatuPullRequestWriteCheck")).toBe(true);
+    expect(fake.record(42).pending?.comments).toHaveLength(101);
   });
 
   test("own pull request: approve and request changes are refused before GitHub is asked", async () => {

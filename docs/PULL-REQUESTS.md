@@ -237,7 +237,9 @@ continues here.
   changed on GitHub since (a comment added in another tab or on
   github.com), uatu refuses and publishes or deletes nothing: "The pending
   review changed on GitHub. Reload to see its current comments." **Reload**
-  shows it as it is now.
+  shows it as it is now. A pending review of more than 100 comments can't
+  be checked that way (GitHub lists 100), so uatu refuses to submit or
+  discard it and asks you to finish it on GitHub.
 - **Resolve conversation** applies on GitHub at once, outside your review.
   On a phone a thread's Resolve sits beside its **Reply…** field and says
   "Applies now".

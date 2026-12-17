@@ -7,7 +7,7 @@ import path from "node:path";
 import { countLineChanges, FakeGithubService, reviewBlockers } from "./fake";
 import { GithubError } from "./error";
 import { githubServiceFromEnvironment } from "./service";
-import { PENDING_CHANGED_MESSAGE, PENDING_CHANGED_STATE, shownPendingReview } from "../shared/github-contract";
+import { PENDING_CHANGED_MESSAGE, PENDING_CHANGED_STATE, PENDING_UNVERIFIABLE_MESSAGE, shownPendingReview } from "../shared/github-contract";
 
 const REPO = "/repo";
 
@@ -125,6 +125,27 @@ describe("FakeGithubService", () => {
     expect(submitted.pendingReview).toBeNull();
     // Shown a pending review that is gone by now: refused too.
     expect((await refusal(() => service.discardReview(REPO, 642, shown))).state).toBe(PENDING_CHANGED_STATE);
+  });
+
+  test("Submit and Discard refuse a pending review with more comments than GitHub lists (100)", async () => {
+    const { service } = fake();
+    const head = (await service.pullRequest(REPO, 642)).summary.headRefOid;
+    let detail = await service.addReviewThread(REPO, 642, { headOid: head, path: "README.md", line: 1, side: "RIGHT", body: "c0" });
+    for (let index = 1; index < 100; index += 1) detail = await service.addReviewThread(REPO, 642, { headOid: head, path: "README.md", line: 1, side: "RIGHT", body: `c${index}` });
+    const shown = shownPendingReview(detail.pendingReview);
+    // 100 comments: checked in full, so Discard of what was shown would act.
+    await service.addReviewThread(REPO, 642, { headOid: head, path: "README.md", line: 2, side: "RIGHT", body: "past the page" });
+    // GitHub's page of the 101 still lists the 100 shown; the total gives it away.
+    const pageShown = shown && { id: shown.id, commentIds: shown.commentIds.slice(0, 100) };
+    for (const write of [
+      () => service.submitReview(REPO, 642, { event: "COMMENT", body: "", shown: pageShown }),
+      () => service.discardReview(REPO, 642, pageShown),
+    ]) {
+      const refused = await refusal(write);
+      expect(refused.httpStatus).toBe(409);
+      expect(refused.message).toBe(PENDING_UNVERIFIABLE_MESSAGE);
+    }
+    expect((await service.pullRequest(REPO, 642)).pendingReview?.comments).toHaveLength(101);
   });
 
   test("refuses inline comments on a stale head, an unknown file or a line outside it", async () => {

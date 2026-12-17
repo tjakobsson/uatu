@@ -30,6 +30,7 @@ import {
   type GithubFakeScenario,
   type GithubSummary,
   type PendingReview,
+  type PendingReviewOnGithub,
   type PullRequestDetail,
   type PullRequestFile,
   type PullRequestList,
@@ -39,12 +40,10 @@ import {
   type ReviewDecision,
   type ReviewerState,
   type ReviewThread,
-  samePendingReview,
-  shownPendingReview,
   type ShownPendingReview,
   type TimelineItem,
 } from "../shared/github-contract";
-import { GithubError, pendingReviewChanged } from "./error";
+import { assertShownPendingReview, GithubError } from "./error";
 import { FAKE_VIEWER, type SeedCheck, type SeedPullRequest } from "./fake-data";
 import { FAKE_REPOSITORIES, fakeRepositoryFor, type FakeRepositorySeed } from "./fake-repositories";
 import { baseRemoteName, detectionInput, parseRemoteUrl, readRepositoryGitFacts } from "./remote";
@@ -252,7 +251,7 @@ export class FakeGithubService implements GithubService {
 
   async submitReview(repositoryId: string, number: number, input: SubmitReviewInput): Promise<PullRequestDetail> {
     const record = await this.writable(repositoryId, number);
-    if (!samePendingReview(input.shown, shownPendingReview(record.pendingReview))) throw pendingReviewChanged();
+    assertShownPendingReview(input.shown, onGithub(record.pendingReview));
     if (record.seed.author === FAKE_VIEWER && input.event !== "COMMENT") {
       throw new GithubError(422, "You can't approve or request changes on your own pull request.");
     }
@@ -294,7 +293,7 @@ export class FakeGithubService implements GithubService {
   // left on a pull request merged on GitHub can still be discarded here.
   async discardReview(repositoryId: string, number: number, shown: ShownPendingReview): Promise<PullRequestDetail> {
     const record = await this.writable(repositoryId, number, { anyState: true });
-    if (!samePendingReview(shown, shownPendingReview(record.pendingReview))) throw pendingReviewChanged();
+    assertShownPendingReview(shown, onGithub(record.pendingReview));
     record.pendingReview = null;
     return this.toDetail(record);
   }
@@ -631,4 +630,10 @@ export function countLineChanges(before: string, after: string): { additions: nu
   }
   const common = lengths[0]![0]!;
   return { additions: b.length - common, deletions: a.length - common };
+}
+
+// The pending review as GitHub's write check reads it: one page (100) of its
+// comment ids and their total.
+function onGithub(review: PendingReview | null): PendingReviewOnGithub {
+  return review ? { id: review.id, commentIds: review.comments.slice(0, 100).map(comment => comment.id), commentCount: review.comments.length } : null;
 }

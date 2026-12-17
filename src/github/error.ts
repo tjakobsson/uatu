@@ -1,4 +1,4 @@
-import { PENDING_CHANGED_MESSAGE, PENDING_CHANGED_STATE } from "../shared/github-contract";
+import { checkPendingReview, PENDING_CHANGED_MESSAGE, PENDING_CHANGED_STATE, PENDING_UNVERIFIABLE_MESSAGE, type PendingReviewOnGithub, type ShownPendingReview } from "../shared/github-contract";
 
 // A refusal the /api/github/* routes turn into an HTTP status plus a short,
 // user-facing message. Nothing else (stack, stderr, environment) reaches a
@@ -18,4 +18,13 @@ export class GithubError extends Error {
 // (another comment, one gone, another review): refused before any write.
 export function pendingReviewChanged(): GithubError {
   return new GithubError(409, PENDING_CHANGED_MESSAGE, PENDING_CHANGED_STATE);
+}
+
+// Submit's and Discard's check, before any write: refused when the pending
+// review changed, or has more comments than GitHub listed (then a Reload
+// wouldn't help, so the refusal says to finish it on GitHub).
+export function assertShownPendingReview(shown: ShownPendingReview, actual: PendingReviewOnGithub): void {
+  const check = checkPendingReview(shown, actual);
+  if (check === "changed") throw pendingReviewChanged();
+  if (check === "unverifiable") throw new GithubError(409, PENDING_UNVERIFIABLE_MESSAGE);
 }

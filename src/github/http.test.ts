@@ -63,7 +63,7 @@ describe("githubRouteHandlers", () => {
     const discard = (body: unknown) => handlers.discardReview(new Request("http://127.0.0.1/api/github/review", { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
     const target = { repository: "r", number: 642 };
     // Missing, or not a pending review's shape: refused before the service runs.
-    for (const pending of [undefined, "PRR_1", { id: "" , commentIds: [] }, { id: "PRR_1" }, { id: "PRR_1", commentIds: [1] }, { id: "PRR_1", commentIds: "c" }]) {
+    for (const pending of [undefined, "PRR_1", { id: "" , commentIds: [] }, { id: "PRR_1" }, { id: "PRR_1", commentIds: [1] }, { id: "PRR_1", commentIds: "c" }, { id: "PRR_1", commentIds: Array.from({ length: 101 }, (_, index) => `c${index}`) }]) {
       expect((await handlers.submitReview(post("/review/submit", { ...target, event: "APPROVE", pending }))).status).toBe(400);
       expect((await discard({ ...target, pending })).status).toBe(400);
     }

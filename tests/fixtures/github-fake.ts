@@ -320,7 +320,7 @@ export class FakeGitHub implements GitHubTransport {
   private view(pr: PullRequestRecord): Json {
     const { files: _files, pending, ...node } = structuredClone(pr);
     const pendingNodes = pending
-      ? [{ id: pending.id, commit: { oid: pending.commitOid }, comments: { totalCount: pending.comments.length, nodes: pending.comments } }]
+      ? [{ id: pending.id, commit: { oid: pending.commitOid }, comments: { totalCount: pending.comments.length, nodes: pending.comments.slice(0, 100) } }]
       : [];
     return { ...node, viewerPending: { nodes: pendingNodes }, pendingReviews: { nodes: pendingNodes } };
   }

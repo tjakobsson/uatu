@@ -377,14 +377,14 @@ function sideParam(value: unknown): DiffSide {
 }
 
 // The pending review a Submit or Discard was shown (ShownPendingReview):
-// required, null when it showed none.
+// required, null when it showed none; at most GitHub's page of 100 comments.
 function shownParam(value: unknown): ShownPendingReview {
   if (value === null) return null;
   const shown = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
   const id = shown?.id;
   const commentIds = shown?.commentIds;
   const validId = (candidate: unknown): candidate is string => typeof candidate === "string" && candidate !== "" && candidate.length <= 256;
-  if (!validId(id) || !Array.isArray(commentIds) || commentIds.length > 1000 || !commentIds.every(validId)) {
+  if (!validId(id) || !Array.isArray(commentIds) || commentIds.length > 100 || !commentIds.every(validId)) {
     throw new BadRequest("pending must name the pending review shown (id and commentIds), or be null");
   }
   return { id, commentIds: [...commentIds] };

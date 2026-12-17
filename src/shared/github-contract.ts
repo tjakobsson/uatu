@@ -142,22 +142,32 @@ export type PendingReview = {
 // null for none. Submit and Discard send it, and the server refuses them
 // (409, `pending-changed`) when GitHub's pending review is no longer that
 // one with those comments, so neither acts on comments the reviewer didn't
-// see. Over 100 pending comments only the first 100 are compared (GitHub's
-// page; the dialog lists those).
+// see. GitHub lists at most a page (100) of a review's comments; a pending
+// review with more can't be checked, so Submit and Discard refuse it and
+// say to finish it on GitHub (PENDING_UNVERIFIABLE_MESSAGE).
 export type ShownPendingReview = { id: string; commentIds: string[] } | null;
+
+// GitHub's pending review as the write check read it: the ids it listed
+// and the total it reported.
+export type PendingReviewOnGithub = { id: string; commentIds: readonly string[]; commentCount: number } | null;
 
 export const PENDING_CHANGED_STATE = "pending-changed";
 export const PENDING_CHANGED_MESSAGE = "The pending review changed on GitHub. Reload to see its current comments.";
+export const PENDING_UNVERIFIABLE_MESSAGE = "This pending review has more comments than uatu can check (over 100). Finish it on GitHub.";
 
 export function shownPendingReview(review: PendingReview | null): ShownPendingReview {
   return review ? { id: review.id, commentIds: review.comments.map(comment => comment.id) } : null;
 }
 
-export function samePendingReview(shown: ShownPendingReview, actual: { id: string; commentIds: readonly string[] } | null): boolean {
-  if (shown === null || actual === null) return shown === actual;
-  if (shown.id !== actual.id || shown.commentIds.length !== actual.commentIds.length) return false;
+// `unverifiable`: GitHub reported more comments than it listed, so a comment
+// added elsewhere could hide past the page.
+export function checkPendingReview(shown: ShownPendingReview, actual: PendingReviewOnGithub): "same" | "changed" | "unverifiable" {
+  if (shown === null || actual === null) return shown === actual ? "same" : "changed";
+  if (shown.id !== actual.id) return "changed";
+  if (actual.commentCount > actual.commentIds.length) return "unverifiable";
+  if (shown.commentIds.length !== actual.commentIds.length) return "changed";
   const listed = new Set(shown.commentIds);
-  return actual.commentIds.every(id => listed.has(id));
+  return actual.commentIds.every(id => listed.has(id)) ? "same" : "changed";
 }
 
 export type TimelineItem =
