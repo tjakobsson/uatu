@@ -29,7 +29,7 @@ import { liveChannel, registerRecoveryWork } from "../shell/live";
 import { personalTopic } from "../shell/personal-live";
 import { appState } from "../shell/state";
 import { findDocumentById, findDocumentByRelativePath } from "../shell/storage";
-import { tabBarBottomInset } from "../shell/tab-bar";
+import { previewOverlayInsets } from "../shell/split";
 import { uiMode } from "../shell/ui-mode";
 import { contextualAppUrl } from "../shell/watch-context";
 import { currentHtmlFramePage, onHtmlFramePageChange } from "./html-frame";
@@ -416,17 +416,21 @@ function syncToggle(): void {
 
 function place(): void {
   if (uiMode() === "touch") {
+    // Over Preview: above the tab bar, or along its pane's bottom in a split.
+    const { left, right, bottom } = previewOverlayInsets();
     panel.dataset.presentation = "sheet";
     panel.style.top = "";
-    panel.style.right = "";
     panel.style.maxHeight = "";
-    panel.style.bottom = `${tabBarBottomInset()}px`;
+    panel.style.left = `${left}px`;
+    panel.style.right = `${right}px`;
+    panel.style.bottom = `${bottom}px`;
     return;
   }
   panel.dataset.presentation = "popover";
   const anchor = toggle.hidden ? null : toggle.getBoundingClientRect();
   const top = Math.round(anchor ? anchor.bottom + 6 : 64);
   panel.style.bottom = "";
+  panel.style.left = "";
   panel.style.top = `${top}px`;
   // Right-aligned under the toggle, but never past the window's left edge
   // (a narrow window puts the toggle near it) or its bottom.

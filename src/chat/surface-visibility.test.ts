@@ -29,6 +29,17 @@ describe("chatSurfaceInView", () => {
     expect(chatSurfaceInView(docWith({ "data-ui-mode": "touch", "data-active-tab": "preview" }))).toBe(false);
   });
 
+  test("touch mode: a Chat hidden under Preview's find is not in view", () => {
+    // A stacked split with the keyboard up for Preview's find field: Chat is
+    // still the active tab, and nothing of it is on screen.
+    const hidden = { "data-ui-mode": "touch", "data-active-tab": "chat", "data-split": "stacked", "data-split-primary": "hidden" };
+    expect(chatSurfaceInView(docWith(hidden))).toBe(false);
+    // Beside or under Preview, showing: in view.
+    expect(chatSurfaceInView(docWith({ "data-ui-mode": "touch", "data-active-tab": "chat", "data-split": "stacked" }))).toBe(true);
+    // Desktop mode has no such state, whatever a stale stamp says.
+    expect(chatSurfaceInView(docWith({ "data-ui-mode": "desktop", "data-chat-panel": "open", "data-split-primary": "hidden" }))).toBe(true);
+  });
+
   test("desktop follows the chat panel attribute", () => {
     expect(chatSurfaceInView(docWith({ "data-ui-mode": "desktop", "data-chat-panel": "open" }))).toBe(true);
     expect(chatSurfaceInView(docWith({ "data-ui-mode": "desktop", "data-chat-panel": "collapsed" }))).toBe(false);

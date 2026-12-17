@@ -6,7 +6,7 @@
 // page's selection arrives from its frame bridge with its rectangle in the
 // frame's viewport, translated here to this page's.
 
-import { tabBarBottomInset } from "../shell/tab-bar";
+import { previewOverlayInsets } from "../shell/split";
 import type { BridgeSelection } from "./frame-bridge/host";
 import { readSelection } from "./frame-bridge/selection";
 import { subscribeHtmlFrame } from "./html-frame";
@@ -25,11 +25,13 @@ function place(anchor: DOMRect): void {
   button.hidden = false;
   const width = button.offsetWidth;
   const height = button.offsetHeight;
-  const bottomLimit = window.innerHeight - tabBarBottomInset() - EDGE;
+  // Within Preview: the screen above the tab bar, or its pane in a split.
+  const pane = previewOverlayInsets();
+  const bottomLimit = window.innerHeight - pane.bottom - EDGE;
   let top = anchor.bottom + GAP;
   if (top + height > bottomLimit) top = anchor.top - GAP - height;
   top = Math.max(EDGE, Math.min(top, bottomLimit - height));
-  const left = Math.max(EDGE, Math.min(anchor.left + anchor.width / 2 - width / 2, window.innerWidth - width - EDGE));
+  const left = Math.max(pane.left + EDGE, Math.min(anchor.left + anchor.width / 2 - width / 2, window.innerWidth - pane.right - width - EDGE));
   button.style.top = `${Math.round(top)}px`;
   button.style.left = `${Math.round(left)}px`;
 }

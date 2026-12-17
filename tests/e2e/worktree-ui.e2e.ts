@@ -142,6 +142,21 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     expect(toastBox.y).toBeLessThan(viewport.height / 3);
     // Centered, within a pixel of the viewport's middle.
     expect(Math.abs((toastBox.x + toastBox.width / 2) - viewport.width / 2)).toBeLessThan(2);
+    // Where the device reports insets, it keeps to the usable area: below
+    // the top one, centred between the side ones and clear of both.
+    const reportInsets = (insets: { top: string; right: string } | null) => page.evaluate(insets => {
+      const root = document.documentElement.style;
+      if (insets) { root.setProperty("--device-safe-top", insets.top); root.setProperty("--device-safe-right", insets.right); }
+      else { root.removeProperty("--device-safe-top"); root.removeProperty("--device-safe-right"); }
+    }, insets);
+    await reportInsets({ top: "60px", right: "100px" });
+    await expect.poll(async () => Math.round((await toast.boundingBox())!.y)).toBe(Math.round(toastBox.y + 60));
+    const inset = (await toast.boundingBox())!;
+    expect(Math.abs((inset.x + inset.width / 2) - (viewport.width - 100) / 2)).toBeLessThan(2);
+    expect(inset.x).toBeGreaterThanOrEqual(16 - 0.5);
+    expect(inset.x + inset.width).toBeLessThanOrEqual(viewport.width - 100 - 16 + 0.5);
+    await reportInsets(null);
+    await expect.poll(async () => Math.round((await toast.boundingBox())!.y)).toBe(Math.round(toastBox.y));
     expect(new URL(page.url()).pathname.startsWith(`/s/${parentId}/`)).toBe(true);
     const child = await rowFor(page, parentId, "feature/dialog");
     expect(child.running).toBe(false);

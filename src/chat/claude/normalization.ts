@@ -868,20 +868,36 @@ function normalizeMessage(
   return { ...base, outcome: INTENTIONALLY_IGNORED.has(type) ? "ignored" : "unrecognized" };
 }
 
-/** Stored transcript entries → timeline items, in entry order. */
-export function normalizeTranscriptEntries(entries: TranscriptEntry[], parentSessionId?: string, resolveModel?: (id: string) => string): {
-  items: ConversationItem[];
-  accounting: Array<{ messageId: string; createdAt: number; usage?: TokenUsage; model?: string }>;
-} {
-  const finish = measureChatWork("claude-normalize");
-  const memory = createClaudeEventMemory();
-  // Stored history joins on the same catalog aliases as the live stream —
-  // otherwise a resync would swap a translated model id for the raw one and
-  // detach the context gauge from its window.
-  if (resolveModel) memory.resolveModel = resolveModel;
-  const items: ConversationItem[] = [];
-  const accounting: Array<{ messageId: string; createdAt: number; usage?: TokenUsage; model?: string }> = [];
-  for (const entry of entries) {
+export type TranscriptAccounting = { messageId: string; createdAt: number; usage?: TokenUsage; model?: string };
+
+/**
+ * Stored transcript entries → timeline items, one entry at a time. The event
+ * memory persists across calls, so feeding a transcript in several batches
+ * yields exactly what one pass over the whole transcript yields — which is
+ * what lets the transcript index normalize only appended lines.
+ *
+ * An upsert replaces the item with its id where it first appeared; new ids
+ * append. Positions therefore never move once assigned.
+ */
+export class TranscriptNormalizer {
+  readonly items: ConversationItem[] = [];
+  private readonly positions = new Map<string, number>();
+  private readonly memory = createClaudeEventMemory();
+
+  constructor(
+    private readonly parentSessionId?: string,
+    resolveModel?: (id: string) => string,
+    // Told about every applied upsert: its position and whether it is new.
+    private readonly onUpsert?: (item: ConversationItem, position: number, added: boolean) => void,
+    private readonly onAccounting?: (entry: TranscriptAccounting) => void,
+  ) {
+    // Stored history joins on the same catalog aliases as the live stream —
+    // otherwise a resync would swap a translated model id for the raw one and
+    // detach the context gauge from its window.
+    if (resolveModel) this.memory.resolveModel = resolveModel;
+  }
+
+  add(entry: TranscriptEntry): void {
     const normalized = normalizeClaudeMessage(
       {
         type: entry.kind,
@@ -897,29 +913,44 @@ export function normalizeTranscriptEntries(entries: TranscriptEntry[], parentSes
         ...(entry.turnOrigin ? { turnOrigin: entry.turnOrigin } : {}),
         ...(entry.error ? { error: entry.error } : {}),
       },
-      memory,
+      this.memory,
       "stored",
-      parentSessionId,
+      this.parentSessionId,
     );
     for (const update of normalized.updates) {
       if (update.kind !== "upsert") continue;
-      const existingIndex = items.findIndex(item => item.id === update.item.id);
-      if (existingIndex >= 0) items[existingIndex] = update.item;
-      else items.push(update.item);
+      const existing = this.positions.get(update.item.id);
+      const position = existing ?? this.items.length;
+      if (existing === undefined) this.positions.set(update.item.id, position);
+      this.items[position] = update.item;
+      this.onUpsert?.(update.item, position, existing === undefined);
     }
+    // The window-fill carrier for a stored assistant message rides its
+    // updates, exactly as it does live — one producer for both sources.
     if (normalized.assistantUsage) {
-      accounting.push({
+      this.onAccounting?.({
         messageId: normalized.assistantUsage.messageId,
         createdAt: entry.timestamp,
         usage: normalized.assistantUsage.usage,
         ...(normalized.assistantModel ? { model: normalized.assistantModel.model } : {}),
       });
     }
-    // The window-fill carrier for a stored assistant message rides its
-    // updates, exactly as it does live — one producer for both sources.
   }
+
+  position(id: string): number | undefined { return this.positions.get(id); }
+}
+
+/** Stored transcript entries → timeline items, in entry order. */
+export function normalizeTranscriptEntries(entries: TranscriptEntry[], parentSessionId?: string, resolveModel?: (id: string) => string): {
+  items: ConversationItem[];
+  accounting: TranscriptAccounting[];
+} {
+  const finish = measureChatWork("claude-normalize");
+  const accounting: TranscriptAccounting[] = [];
+  const normalizer = new TranscriptNormalizer(parentSessionId, resolveModel, undefined, entry => accounting.push(entry));
+  for (const entry of entries) normalizer.add(entry);
   finish();
-  return { items, accounting };
+  return { items: normalizer.items, accounting };
 }
 
 type Envelope = { uuid: string; createdAt: number; reportedAt?: number };

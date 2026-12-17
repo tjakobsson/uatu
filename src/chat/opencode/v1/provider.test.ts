@@ -940,13 +940,13 @@ describe("history across both OpenCode message stores", () => {
     const legacy = [classic("prompt", 1), reply("tool-step", "prompt", 2, "tool-calls"),
       classic("steer", 4), reply("steered-step", "steer", 5, "tool-calls"), reply("stop", "steer", 7, "stop")];
     const provider = new OpenCodeV1Provider(client([{ data: [] }], legacy), "/workspace");
-    const page = await provider.listMessages("ses_history", { limit: 1 });
+    const page = await provider.listMessages("ses_history", { timeline: true, limit: 1 });
     expect(page.items.find(item => item.id === "part:stop-text")).toMatchObject({ completedAt: 8 });
-    expect(page.completeItems?.every(item => executionLive(item) === undefined)).toBe(true);
-    const older = await provider.listMessages("ses_history", { limit: 2, cursor: page.nextCursor });
+    expect(page.timeline?.every(item => executionLive(item) === undefined)).toBe(true);
+    const older = await provider.listMessages("ses_history", { timeline: true, limit: 2, cursor: page.nextCursor });
     expect(older.items.find(item => item.id === "part:steered-step-text")).toMatchObject({ completedAt: 6 });
     expect(older.items.every(item => executionLive(item) === undefined)).toBe(true);
-    expect((await provider.listMessages("ses_history", { limit: 100 })).accounting).toEqual([]);
+    expect((await provider.listMessages("ses_history", { timeline: true, limit: 100 })).accounting).toEqual([]);
   });
 
   test("cold classic completed tool-call history keeps the conservative sealed fallback through history and attach", async () => {
@@ -982,7 +982,7 @@ describe("history across both OpenCode message stores", () => {
 
   test("reads the classic store when the v2 store is empty for a session", async () => {
     const provider = new OpenCodeV1Provider(client([{ data: [] }], [classic("msg_b", 2), classic("msg_a", 1)]), "/workspace");
-    const page = await provider.listMessages("ses_legacy", { limit: 50 });
+    const page = await provider.listMessages("ses_legacy", { timeline: true, limit: 50 });
     expect(page.items.map(messageId)).toEqual(["msg_a", "msg_b"]);
     expect(page.nextCursor).toBeUndefined();
   });
@@ -995,16 +995,16 @@ describe("history across both OpenCode message stores", () => {
     const named = { info: { id: "msg_2", role: "assistant", parentID: "msg_1", time: { created: 2 }, tokens: { input: 2 }, cost: 0.01 }, parts: [] };
     // The fake serves its v2 pages once, so each read gets its own provider.
     const fresh = () => new OpenCodeV1Provider(client([{ data: [modern("msg_4", 4), reply("msg_5", 5), reply("msg_3", 3)] }], [classic("msg_1", 1), named]), "/workspace");
-    const all = await fresh().listMessages("ses_mixed", { limit: 50 });
+    const all = await fresh().listMessages("ses_mixed", { timeline: true, limit: 50 });
     expect(all.accounting.map(entry => [entry.messageId, entry.promptId])).toEqual([["msg_2", "msg_1"], ["msg_3", "msg_1"], ["msg_5", "msg_4"]]);
     // The newest page holds only the second task's reply; its prompt is on the page before.
-    const newest = await fresh().listMessages("ses_mixed", { limit: 1 });
+    const newest = await fresh().listMessages("ses_mixed", { timeline: true, limit: 1 });
     expect(newest.accounting.map(entry => [entry.messageId, entry.promptId])).toEqual([["msg_5", "msg_4"]]);
   });
 
   test("merges both stores, deduplicates by id, and orders by creation", async () => {
     const provider = new OpenCodeV1Provider(client([{ data: [modern("msg_new", 3)] }], [classic("msg_old", 1), classic("msg_new", 3)]), "/workspace");
-    const page = await provider.listMessages("ses_mixed", { limit: 50 });
+    const page = await provider.listMessages("ses_mixed", { timeline: true, limit: 50 });
     expect(page.items).toHaveLength(2);
     expect(page.items.map(messageId)).toEqual(["msg_old", "msg_new"]);
   });
@@ -1012,17 +1012,17 @@ describe("history across both OpenCode message stores", () => {
   test("pages locally from the newest message backwards", async () => {
     const legacy = [classic("msg_1", 1), classic("msg_2", 2), classic("msg_3", 3)];
     const provider = new OpenCodeV1Provider(client([{ data: [] }], legacy), "/workspace");
-    const newest = await provider.listMessages("ses_legacy", { limit: 2 });
+    const newest = await provider.listMessages("ses_legacy", { timeline: true, limit: 2 });
     expect(newest.items.map(messageId)).toEqual(["msg_2", "msg_3"]);
-    expect(newest.completeItems?.map(messageId)).toEqual(["msg_1", "msg_2", "msg_3"]);
+    expect(newest.timeline?.map(messageId)).toEqual(["msg_1", "msg_2", "msg_3"]);
     expect(newest.nextCursor).toEqual(expect.any(String));
 
-    const older = await provider.listMessages("ses_legacy", { limit: 2, cursor: newest.nextCursor });
+    const older = await provider.listMessages("ses_legacy", { timeline: true, limit: 2, cursor: newest.nextCursor });
     expect(older.items.map(messageId)).toEqual(["msg_1"]);
     expect(older.nextCursor).toBeUndefined();
   });
 
-  test("shares concurrent traversal, but rereads both stores and rejects obsolete page versions", async () => {
+  test("shares concurrent traversal, rereads both stores, keeps cursors across appends and rejects rewritten history", async () => {
     const native = [modern("msg_2", 2), modern("msg_3", 3)];
     const legacy = [classic("msg_1", 1)];
     let nativeReads = 0;
@@ -1037,23 +1037,26 @@ describe("history across both OpenCode message stores", () => {
     }) as unknown as typeof sdk.v2.session.messages;
     sdk.session.messages = (async () => { legacyReads++; return { data: legacy }; }) as unknown as typeof sdk.session.messages;
     const provider = new OpenCodeV1Provider(sdk, "/workspace");
-    const a = provider.listMessages("ses_mixed", { limit: 1 });
-    const b = provider.listMessages("ses_mixed", { limit: 1 });
+    const a = provider.listMessages("ses_mixed", { timeline: true, limit: 1 });
+    const b = provider.listMessages("ses_mixed", { timeline: true, limit: 1 });
     release();
     const [first, second] = await Promise.all([a, b]);
-    expect(first).toEqual(second);
+    expect({ ...first, facts: undefined }).toEqual({ ...second, facts: undefined });
     expect([nativeReads, legacyReads]).toEqual([1, 1]);
-    const older = await provider.listMessages("ses_mixed", { limit: 1, cursor: first.nextCursor });
+    const older = await provider.listMessages("ses_mixed", { timeline: true, limit: 1, cursor: first.nextCursor });
     expect(older.items.map(messageId)).toEqual(["msg_2"]);
     expect([nativeReads, legacyReads]).toEqual([2, 2]);
-    // External classic-store edits have no stream invalidation or reliable revision.
+    // External classic-store edits have no stream invalidation or reliable
+    // revision. An append keeps the older-page cursor's position.
     legacy.push(classic("msg_4", 4));
-    await expect(provider.listMessages("ses_mixed", { limit: 1, cursor: first.nextCursor })).rejects.toThrow("Conversation history changed");
-    const fresh = await provider.listMessages("ses_mixed", { limit: 1 });
+    expect((await provider.listMessages("ses_mixed", { timeline: true, limit: 1, cursor: first.nextCursor })).items.map(messageId)).toEqual(["msg_2"]);
+    const fresh = await provider.listMessages("ses_mixed", { timeline: true, limit: 1 });
     expect(fresh.items.map(messageId)).toEqual(["msg_4"]);
     native.splice(0, native.length);
-    const truncated = await provider.listMessages("ses_mixed", { limit: 10 });
+    const truncated = await provider.listMessages("ses_mixed", { timeline: true, limit: 10 });
     expect(truncated.items.map(messageId)).toEqual(["msg_1", "msg_4"]);
+    // The history before the cursor changed: it refuses.
+    await expect(provider.listMessages("ses_mixed", { timeline: true, limit: 1, cursor: first.nextCursor })).rejects.toThrow("Conversation history changed");
   });
 
   test("never combines order with a cursor, which OpenCode rejects", async () => {
@@ -1082,7 +1085,7 @@ describe("history across both OpenCode message stores", () => {
     } as unknown as OpencodeClient;
 
     const provider = new OpenCodeV1Provider(paging, "/workspace");
-    expect((await provider.listMessages("ses_paged", { limit: 10 })).items).toHaveLength(2);
+    expect((await provider.listMessages("ses_paged", { timeline: true, limit: 10 })).items).toHaveLength(2);
     expect(calls[0]).toEqual({ sessionID: "ses_paged", order: "asc", limit: 100 });
     expect(calls[1]).toEqual({ sessionID: "ses_paged", limit: 100, cursor: "page-2" });
   });
@@ -1096,7 +1099,7 @@ describe("history across both OpenCode message stores", () => {
       } },
     } as unknown as OpencodeClient;
     const provider = new OpenCodeV1Provider(modernOnly, "/workspace");
-    expect((await provider.listMessages("ses_v2", { limit: 10 })).items).toHaveLength(1);
+    expect((await provider.listMessages("ses_v2", { timeline: true, limit: 10 })).items).toHaveLength(1);
   });
 });
 
@@ -1230,7 +1233,7 @@ describe("reversible history across both OpenCode stores", () => {
       const fixture = reversibleClient(store, turns, "msg_a");
       const provider = new OpenCodeV1Provider(fixture.client, "/workspace");
 
-      const newest = await provider.listMessages(`ses_${store}`, { limit: 1 });
+      const newest = await provider.listMessages(`ses_${store}`, { timeline: true, limit: 1 });
       // Pagination walks stored messages; the newest is an assistant skeleton
       // with no renderable parts, so it yields no timeline items — but the
       // page boundary and cursor still advance past it.
@@ -1238,13 +1241,13 @@ describe("reversible history across both OpenCode stores", () => {
       // The reverted suffix (msg_a and beyond) is filtered before
       // normalization: only the visible user turn survives into the
       // complete items.
-      expect(newest.completeItems?.map(messageId)).toEqual(["msg_z"]);
+      expect(newest.timeline?.map(messageId)).toEqual(["msg_z"]);
       expect(await provider.getConversationConfiguration(`ses_${store}`)).toEqual({
         model: { providerId: "openai", modelId: "visible" },
         mode: "build",
       });
       expect(newest.nextCursor).toEqual(expect.any(String));
-      const older = await provider.listMessages(`ses_${store}`, { limit: 1, cursor: newest.nextCursor });
+      const older = await provider.listMessages(`ses_${store}`, { timeline: true, limit: 1, cursor: newest.nextCursor });
       expect(older.items.map(messageId)).toEqual(["msg_z"]);
       expect(older.nextCursor).toBeUndefined();
     }
@@ -1255,9 +1258,9 @@ describe("reversible history across both OpenCode stores", () => {
     const clear = reversibleClient("native", turns);
     const missing = reversibleClient("native", turns, "msg_already_hidden");
 
-    expect((await new OpenCodeV1Provider(clear.client, "/workspace").listMessages("ses_native", { limit: 10 })).items.map(messageId))
+    expect((await new OpenCodeV1Provider(clear.client, "/workspace").listMessages("ses_native", { timeline: true, limit: 10 })).items.map(messageId))
       .toEqual(["msg_1", "msg_2"]);
-    expect((await new OpenCodeV1Provider(missing.client, "/workspace").listMessages("ses_native", { limit: 10 })).items.map(messageId))
+    expect((await new OpenCodeV1Provider(missing.client, "/workspace").listMessages("ses_native", { timeline: true, limit: 10 })).items.map(messageId))
       .toEqual(["msg_1", "msg_2"]);
   });
 
@@ -1286,7 +1289,7 @@ describe("reversible history across both OpenCode stores", () => {
       outcome: "changed",
       restoredDraft: { text: "third", attachments: [{ name: "missing.png", mimeType: "image/png" }] },
     }));
-    expect((await provider.listMessages("ses_native", { limit: 10 })).items.map(messageId))
+    expect((await provider.listMessages("ses_native", { timeline: true, limit: 10 })).items.map(messageId))
       .toEqual(["msg_1", "msg_2"]);
     expect(await provider.undo("ses_native")).toEqual(expect.objectContaining({
       restoredDraft: { text: "second", attachments: [{ id: availableId, name: "available.png", mimeType: "image/png" }] },

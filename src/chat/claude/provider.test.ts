@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { claudeHistoryWorkload } from "../../../tests/fixtures/chat-performance";
 import { notificationPipeline } from "../../../tests/notification-pipeline";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { promises as fsPromises } from "node:fs";
@@ -14,27 +15,41 @@ import { createClaudeEventMemory, markTasksBackgrounded, normalizeClaudeMessage,
 import { CHAT_TEXT_SEAL, CHAT_TURN, type ChatTurnIdentity } from "../turn-liveness";
 import { CHAT_TEXT_BLOCKS, CHAT_VISUAL_MESSAGE } from "../visual-identity";
 import { SIGTERM_GRACE_MS } from "../../session-contract/spawn";
-import { ClaudeProvider, SDK_CLOSE_BUDGET_MS, SHUTDOWN_FLUSH_MARGIN_MS, SHUTDOWN_GRACE_MS, normalizePlanUtilization, normalizeSessionTotals, taskOutputKey, wakeupPromptMatches, WAKEUP_PAUSED_MESSAGE, WAKEUP_PAUSED_ONCE_MESSAGE, type ClaudeProviderOptions, type ClaudeQueryHandle, type ClaudeQueryInput, type ClaudeUserEnvelope } from "./provider";
+import { ClaudeProvider, presentationHookCommand, SDK_CLOSE_BUDGET_MS, SHUTDOWN_FLUSH_MARGIN_MS, SHUTDOWN_GRACE_MS, normalizePlanUtilization, normalizeSessionTotals, taskOutputKey, wakeupPromptMatches, WAKEUP_PAUSED_MESSAGE, WAKEUP_PAUSED_ONCE_MESSAGE, type ClaudeProviderOptions, type ClaudeQueryHandle, type ClaudeQueryInput, type ClaudeUserEnvelope } from "./provider";
 import type { QuestionRequest } from "../types";
 import { BackgroundTaskUnavailableError, ReleaseUnavailableError, ScheduledWakeupUnavailableError } from "../provider";
 import { claudeProjectDir } from "./transcript";
 import { contextReadout } from "../context-readout";
 import { CHAT_PRESENTATION_GUIDANCE } from "../presentation-guidance";
-import type { SessionStartHookInput, SyncHookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import { UatuToolRegistry } from "../uatu-tools/registry";
 import { claudeUatuAllowRule } from "./uatu-tools";
 
-async function presentationContext(query: FakeQuery, source: SessionStartHookInput["source"]): Promise<void> {
+// The SDK's in-process SessionStart callback fires only for compaction: the
+// CLI runs startup/resume/fork hooks before the callbacks are registered
+// (#656). A flag-tier command hook is in force before any hook, so it is the
+// one carrier, and running its command shows what the model receives.
+async function presentationContext(query: FakeQuery, expected = CHAT_PRESENTATION_GUIDANCE): Promise<void> {
   const options = query.input.options;
   // Imported sessions may carry a recorded custom prompt and appends unknown
   // to Uatu. Leave their selection and snapshot policy entirely to the CLI.
   for (const field of ["systemPrompt", "appendSystemPrompt", "systemPromptSnapshot"]) {
     expect(options).not.toHaveProperty(field);
   }
-  const input: SessionStartHookInput = { hook_event_name: "SessionStart", source, session_id: "native-custom-session", transcript_path: "/native/transcript", cwd: "/workspace" };
-  const output: SyncHookJSONOutput = await options.hooks!.SessionStart![0]!.hooks[0]!(input, undefined, { signal: new AbortController().signal });
-  expect(output).toEqual({ continue: true, hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: CHAT_PRESENTATION_GUIDANCE } });
+  // One carrier: a callback too would add the guidance twice after compaction.
+  expect(options.hooks).not.toHaveProperty("SessionStart");
+  const matchers = options.settings?.hooks?.SessionStart;
+  expect(matchers).toHaveLength(1);
+  // No matcher: every source (startup, resume, clear, compact, fork).
+  expect(matchers![0]).not.toHaveProperty("matcher");
+  expect(matchers![0]!.hooks).toHaveLength(1);
+  const hook = matchers![0]!.hooks[0]!;
+  expect(hook.type).toBe("command");
+  // Exec form: no shell parses the guidance text.
+  expect(hook.args).toBeArray();
+  const run = Bun.spawnSync([hook.command, ...hook.args]);
+  expect(run.exitCode).toBe(0);
+  expect(JSON.parse(run.stdout.toString())).toEqual({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: expected } });
 }
 
 class FakeQuery implements ClaudeQueryHandle {
@@ -154,36 +169,92 @@ function collect(provider: ClaudeProvider): { events: NormalizedProviderEvent[];
   return { events, stop: () => abort.abort() };
 }
 
-test("verified Claude history avoids repeated processing and reconciles native file mutations", async () => {
+test("Claude history is read incrementally, survives appends and reconciles native file mutations", async () => {
   const { provider, configDir, workspace, queries } = fixture();
   const file = path.join(claudeProjectDir(workspace, configDir), "reuse-session.jsonl");
   const row = (id: string, text: string) => JSON.stringify({ type: "user", uuid: id, parentUuid: null, isSidechain: false, timestamp: "2026-09-01T12:00:00Z", message: { role: "user", content: text } }) + "\n";
   writeFileSync(file, row("one", "first") + row("two", "second"));
   const previous = globalThis.__uatuChatPerformance;
-  globalThis.__uatuChatPerformance = { counts: {}, durations: {} };
+  const work = globalThis.__uatuChatPerformance = { counts: {}, durations: {} } as NonNullable<typeof globalThis.__uatuChatPerformance>;
   try {
     const first = await provider.listMessages("reuse-session", { limit: 1 });
     const older = await provider.listMessages("reuse-session", { limit: 1, cursor: first.nextCursor });
     expect(older.items).toMatchObject([{ text: "first" }]);
-    expect(globalThis.__uatuChatPerformance.counts["claude-read"]).toBe(1);
-    expect(globalThis.__uatuChatPerformance.counts["claude-normalize"]).toBe(1);
+    // The older page processed nothing again.
+    expect(work.counts["claude-transcript-entries"]).toBe(2);
+    expect(work.counts["claude-transcript-bytes"]).toBe(Buffer.byteLength(row("one", "first") + row("two", "second")));
     const appended = row("three", "third");
     appendFileSync(file, appended.slice(0, 30));
     expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toHaveLength(2);
     appendFileSync(file, appended.slice(30));
     expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toHaveLength(3);
-    await expect(provider.listMessages("reuse-session", { limit: 1, cursor: first.nextCursor })).rejects.toThrow("history changed");
+    expect(work.counts["claude-transcript-entries"]).toBe(3);
+    // An append keeps the older-page cursor: it continues where the page stopped.
+    expect((await provider.listMessages("reuse-session", { limit: 1, cursor: first.nextCursor })).items).toMatchObject([{ text: "first" }]);
     writeFileSync(file, row("one", "edited"));
     expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toMatchObject([{ text: "edited" }]);
     writeFileSync(file + ".replacement", row("replacement", "replaced"));
     renameSync(file + ".replacement", file);
     expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toMatchObject([{ text: "replaced" }]);
+    // The history before the cursor was rewritten: the cursor refuses.
+    await expect(provider.listMessages("reuse-session", { limit: 1, cursor: first.nextCursor })).rejects.toThrow("history changed");
     writeFileSync(file, "");
     expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toEqual([]);
     rmSync(file);
     await expect(provider.listMessages("reuse-session", { limit: 10 })).rejects.toThrow("unknown Claude conversation");
     expect(queries).toHaveLength(0);
   } finally { globalThis.__uatuChatPerformance = previous; await provider.dispose(); }
+});
+
+test("a finished subagent's session and history share one transcript read", async () => {
+  const { provider, configDir, workspace } = fixture();
+  const parentId = "12345678-aaaa-4bbb-8ccc-dddddddddddd", agentId = "a0123456789abcdef";
+  const line = (uuid: string, at: string, sidechain: boolean) => JSON.stringify({ type: "user", uuid, parentUuid: null, isSidechain: sidechain, timestamp: at, cwd: workspace, message: { role: "user", content: uuid } }) + "\n";
+  writeFileSync(path.join(claudeProjectDir(workspace, configDir), `${parentId}.jsonl`), line("p1", "2026-08-30T10:00:00.000Z", false));
+  const dir = path.join(claudeProjectDir(workspace, configDir), parentId, "subagents");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, `agent-${agentId}.jsonl`), line("c1", "2026-08-30T10:01:00.000Z", true) + line("c2", "2026-08-30T10:02:00.000Z", true));
+  const previous = globalThis.__uatuChatPerformance;
+  const work = globalThis.__uatuChatPerformance = { counts: {}, durations: {} } as NonNullable<typeof globalThis.__uatuChatPerformance>;
+  try {
+    const id = `sub:${parentId}:${agentId}`;
+    for (let read = 0; read < 3; read++) {
+      expect(await provider.getSession(id)).toMatchObject({ parentId, createdAt: Date.parse("2026-08-30T10:01:00.000Z"), updatedAt: Date.parse("2026-08-30T10:02:00.000Z") });
+      expect((await provider.listMessages(id, { limit: 10 })).items).toHaveLength(2);
+    }
+    // One read of the child file (and none of the parent's): the rest are
+    // answered by the transcript index without reading again.
+    expect(work.counts["claude-read"]).toBe(1);
+  } finally { globalThis.__uatuChatPerformance = previous; await provider.dispose(); }
+});
+
+test("Claude history reads succeed while the transcript is being appended to", async () => {
+  const { provider, configDir, workspace } = fixture();
+  const file = path.join(claudeProjectDir(workspace, configDir), "busy-session.jsonl");
+  const lines = claudeHistoryWorkload(2_000).split(/(?<=\n)/);
+  writeFileSync(file, lines.slice(0, 1_500).join(""));
+  let next = 1_500;
+  // A writer that appends a line (sometimes half a line) between every read.
+  const writer = setInterval(() => {
+    const line = lines[next];
+    if (!line) return;
+    appendFileSync(file, line.slice(0, Math.ceil(line.length / 2)));
+    appendFileSync(file, line.slice(Math.ceil(line.length / 2)));
+    next++;
+  }, 1);
+  try {
+    let cursor: string | undefined;
+    const seen = new Set<string>();
+    for (let read = 0; read < 40; read++) {
+      const page = await provider.listMessages("busy-session", { limit: 20, ...(cursor ? { cursor } : {}) });
+      for (const item of page.items) seen.add(item.id);
+      // Page older and older while the session grows.
+      cursor = page.nextCursor;
+      await new Promise(resolve => setTimeout(resolve, 2));
+    }
+    expect(seen.size).toBeGreaterThan(100);
+    expect(next).toBeGreaterThan(1_500);
+  } finally { clearInterval(writer); await provider.dispose(); }
 });
 
 test("native turn metadata survives provider history pagination and cached reads", async () => {
@@ -1021,20 +1092,48 @@ describe("catalog hydration probe", () => {
   });
 });
 
+describe("presentationHookCommand", () => {
+  const json = JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: CHAT_PRESENTATION_GUIDANCE } });
+  const decode = (args: string[]) => {
+    expect(args.slice(0, 3)).toEqual(["-NoProfile", "-NonInteractive", "-EncodedCommand"]);
+    const script = Buffer.from(args[3]!, "base64").toString("utf16le");
+    const match = /^\[Console\]::Out\.Write\('([\s\S]*)'\)$/.exec(script);
+    expect(match).not.toBeNull();
+    return match![1]!.replaceAll("''", "'");
+  };
+
+  test("uses exec-form printf outside Windows", () => {
+    expect(presentationHookCommand("linux", json)).toEqual({ command: "printf", args: ["%s", json] });
+  });
+
+  test("carries the guidance through PowerShell on Windows", () => {
+    const hook = presentationHookCommand("win32", json);
+    expect(hook.command).toBe("powershell.exe");
+    expect(JSON.parse(decode(hook.args))).toEqual({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: CHAT_PRESENTATION_GUIDANCE } });
+  });
+
+  test("round-trips apostrophes on Windows", () => {
+    const payload = JSON.stringify({ text: "don't ''stop'' \u00e9" });
+    expect(decode(presentationHookCommand("win32", payload).args)).toBe(payload);
+  });
+});
+
 describe("ClaudeProvider sessions", () => {
-  test("adds presentation context through SessionStart without changing native prompts, user text, or permissions", async () => {
+  test("adds presentation context through a flag-tier SessionStart command hook without changing native prompts, user text, or permissions", async () => {
     const { provider, queries } = fixture();
     try {
       const session = await provider.createSession("visuals");
       const text = "  Show ![plot](plots/result.svg)\nexactly as requested.  ";
       await provider.prompt(session.id, { id: "visual-prompt", text, delivery: "queue" });
       const input = queries[0]!.input;
-      for (const source of ["startup", "resume", "compact", "clear", "fork"] as const) await presentationContext(queries[0]!, source);
+      await presentationContext(queries[0]!);
       expect(input.options.canUseTool).toBeFunction();
       expect(input.options.permissionMode).toBe("auto");
       const envelope = await input.prompt[Symbol.asyncIterator]().next();
       expect(envelope.value?.message.content).toEqual([{ type: "text", text }]);
-      expect(input.options).not.toHaveProperty("settings");
+      // The flag tier carries only the guidance hook.
+      expect(Object.keys(input.options.settings!)).toEqual(["hooks"]);
+      expect(Object.keys(input.options.settings!.hooks!)).toEqual(["SessionStart"]);
     } finally { await provider.dispose(); }
   });
 
@@ -1067,7 +1166,7 @@ describe("ClaudeProvider sessions", () => {
     await provider.prompt(storedId, { id: "req-2", text: "continue", delivery: "queue" });
     expect(queries).toHaveLength(2);
     expect(queries[1]!.input.options.resume).toBe(storedId);
-    await presentationContext(queries[1]!, "resume");
+    await presentationContext(queries[1]!);
     expect(queries[1]!.input.options.sessionId).toBeUndefined();
     await provider.dispose();
   });
@@ -4183,8 +4282,12 @@ describe("ClaudeProvider sessions", () => {
     writeFileSync(path.join(subagentDir, `agent-${agentId}.jsonl`), turn);
     // The parent fails workspace confinement, so its child is unreachable
     // through the synthetic id too.
-    expect(await provider.getSession(`sub:${foreignId}:${agentId}`)).toBeNull();
-    await expect(provider.listMessages(`sub:${foreignId}:${agentId}`, { limit: 10 })).rejects.toThrow("unknown Claude subagent");
+    const foreignChild = `sub:${foreignId}:${agentId}`;
+    expect(await provider.getSession(foreignChild)).toBeNull();
+    await expect(provider.listMessages(foreignChild, { limit: 10 })).rejects.toThrow("unknown Claude subagent");
+    expect(await provider.getReversibleHistoryState(foreignChild)).toEqual({ staged: false, canUndo: false, canRedo: false, revertedMessages: [] });
+    expect(await provider.undo(foreignChild)).toEqual({ outcome: "nothing-to-undo", state: { staged: false, canUndo: false, canRedo: false, revertedMessages: [] } });
+    expect(await provider.listPausedWakeups(foreignChild)).toEqual([]);
     await provider.dispose();
   });
 
@@ -5749,6 +5852,10 @@ describe("ClaudeProvider sessions", () => {
     expect(childPage.items.map(item => item.type)).toEqual(["user_message", "assistant_message"]);
     expect(childPage.items[1]).toEqual(expect.objectContaining({ markdown: "Two findings, both fixed." }));
     await expect(provider.prompt(childId, { id: "r1", text: "no", delivery: "queue" })).rejects.toThrow("read-only");
+    // Subagent transcripts are non-reversible and carry no paused wakeups.
+    expect(await provider.getReversibleHistoryState(childId)).toEqual({ staged: false, canUndo: false, canRedo: false, revertedMessages: [] });
+    expect(await provider.undo(childId)).toEqual({ outcome: "nothing-to-undo", state: { staged: false, canUndo: false, canRedo: false, revertedMessages: [] } });
+    expect(await provider.listPausedWakeups(childId)).toEqual([]);
 
     // Children never enter the inventory.
     expect((await provider.listSessions()).map(session => session.id)).not.toContain(childId);
@@ -5768,9 +5875,9 @@ describe("ClaudeProvider sessions", () => {
     expect(page.items.map(item => item.id)).toEqual(["message:u1", "message:a1", "usage:a1"]);
     expect(page.accounting).toEqual([expect.objectContaining({ messageId: "a1", usage: expect.objectContaining({ input: 10, output: 3 }), model: "claude-opus-5" })]);
 
-    const newest = await provider.listMessages(storedId, { limit: 1 });
+    const newest = await provider.listMessages(storedId, { limit: 1, timeline: true });
     expect(newest.items.map(item => item.id)).toEqual(["usage:a1"]);
-    expect(newest.completeItems?.length).toBe(3);
+    expect(newest.timeline?.length).toBe(3);
     expect(newest.nextCursor).toEqual(expect.any(String));
     const older = await provider.listMessages(storedId, { limit: 10, cursor: newest.nextCursor });
     expect(older.items.map(item => item.id)).toEqual(["message:u1", "message:a1"]);
@@ -6714,8 +6821,14 @@ describe("scheduled wakeups hold, fire, release, and lose (claude-scheduled-wake
     // Writes the setup queued finish first: one still in flight would race
     // the directory below (EEXIST) instead of failing.
     await settledWrites(provider);
-    // The state file's temporary path is a directory: every write fails.
-    mkdirSync(path.join(workspace, ".uatu-test-state.json.tmp"));
+    // The state file's temporary path is a directory: every write fails. A
+    // write queued after the settle above may already have left its file
+    // there (EEXIST), so clear it first; the swap is synchronous, so no write
+    // can slip in between, and one that already wrote its file fails at its
+    // rename instead.
+    const temporary = path.join(workspace, ".uatu-test-state.json.tmp");
+    rmSync(temporary, { recursive: true, force: true });
+    mkdirSync(temporary);
     await expect(provider.cancelWakeup(session.id, "c1")).rejects.toThrow();
     await expect(provider.release(session.id)).rejects.toThrow();
     expect(events.some(event => event.eventType === "wakeup.cancelled" || event.eventType === "session.released")).toBe(false);
@@ -7507,7 +7620,7 @@ describe("scheduled wakeups hold, fire, release, and lose (claude-scheduled-wake
     await provider.release(session.id);
     await provider.prompt(session.id, { id: "r2", text: "keep going", delivery: "queue" });
     const resumed = queries[1]!;
-    await presentationContext(resumed, "resume");
+    await presentationContext(resumed);
     expect(await promptHook(resumed, { prompt: "keep going", prompt_id: "typed-2" })).toEqual({ continue: true });
     // Another wakeup keeps this session up, so the cancelled cron can fire in it.
     const other = { id: "o1", schedule: "*/10 * * * *", recurring: true, prompt: "OTHER check" };
@@ -7638,19 +7751,19 @@ describe("scheduled wakeups hold, fire, release, and lose (claude-scheduled-wake
       const { provider } = transcriptProvider("delete", () => 0);
       const { events, stop } = collect(provider);
       const [paused] = await provider.listPausedWakeups("resumable");
-      const readFile = fsPromises.readFile;
+      const openFile = fsPromises.open;
       let looking: (() => void) | undefined;
       const lookupStarted = new Promise<void>(resolve => { looking = resolve; });
       let release: (() => void) | undefined;
       // The cancel's transcript lookup is held until shutdown has started.
-      fsPromises.readFile = (async (...args: Parameters<typeof readFile>) => {
+      fsPromises.open = (async (...args: Parameters<typeof openFile>) => {
         if (String(args[0]).endsWith("resumable.jsonl")) {
-          fsPromises.readFile = readFile;
+          fsPromises.open = openFile;
           looking!();
           await new Promise<void>(resolve => { release = resolve; });
         }
-        return readFile(...args);
-      }) as typeof readFile;
+        return openFile(...args);
+      }) as typeof openFile;
       const stateFile = path.join((provider as unknown as { workspacePath: string }).workspacePath, ".uatu-test-state.json");
       let cancelling: Promise<void>;
       let recordedByDispose = "";
@@ -7663,7 +7776,7 @@ describe("scheduled wakeups hold, fire, release, and lose (claude-scheduled-wake
         // Recorded before dispose returned.
         recordedByDispose = existsSync(stateFile) ? readFileSync(stateFile, "utf8") : "";
       } finally {
-        fsPromises.readFile = readFile;
+        fsPromises.open = openFile;
       }
       await cancelling;
       expect(recordedByDispose).toContain(paused!.wakeupId);
@@ -9326,12 +9439,8 @@ describe("ClaudeProvider Uatu tools", () => {
     try {
       const session = await provider.createSession("x");
       await provider.prompt(session.id, { id: "r1", text: "go", delivery: "queue" });
-      const options = queries[0]!.input.options;
-      const output = await options.hooks!.SessionStart![0]!.hooks[0]!({}, undefined, { signal: new AbortController().signal });
-      const context = (output as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
-      expect(context.startsWith(CHAT_PRESENTATION_GUIDANCE)).toBe(true);
-      expect(context).toContain(tools.guidance());
-      expect(context).toContain("`uatu-fixture`: Echoes words for tests.");
+      expect(tools.guidance()).toContain("`uatu-fixture`: Echoes words for tests.");
+      await presentationContext(queries[0]!, `${CHAT_PRESENTATION_GUIDANCE}\n\n${tools.guidance()}`);
     } finally { await provider.dispose(); }
   });
 
@@ -9343,7 +9452,7 @@ describe("ClaudeProvider Uatu tools", () => {
       await provider.prompt(session.id, { id: "r1", text: "go", delivery: "queue" });
       expect(queries[0]!.input.options).not.toHaveProperty("mcpServers");
       expect(queries[0]!.input.options).not.toHaveProperty("allowedTools");
-      await presentationContext(queries[0]!, "startup");
+      await presentationContext(queries[0]!);
     } finally { await provider.dispose(); }
   });
 });

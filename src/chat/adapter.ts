@@ -7,12 +7,12 @@ import { boundedSet } from "../shared/bounded-map";
 import { ProviderUpdateCoalescer } from "./coalescer";
 import { chatNow, chatTimeout, clearChatTimeout, type ChatTaskScheduler } from "./task-scheduler";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
-import type { InboxDelta, NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle, StoredMessageAccounting, ProviderHistoryPage, WorkerSourceGuard, WorkerResultFallback, WorkerRecoverySource, WorkerAssociationWatch } from "./provider";
+import type { InboxDelta, NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle, StoredMessageAccounting, ProviderHistoryPage, ConversationHistoryFacts, WorkerSourceGuard, WorkerResultFallback, WorkerRecoverySource, WorkerAssociationWatch } from "./provider";
 import { describeToolDetail } from "./tool-detail";
 import { mergeAssistantMessage, sameUsage, TOKEN_USAGE_COMPONENTS, totalTokens } from "./usage";
 import { InterruptNotAppliedError, OperationOutcomeUnknownError, ReversibleHistoryTargetError, UnsupportedVariantSelectionError, type ChatProvider, type SteerConfirmation, type ProviderAttachment, type ProviderPermissionReply, type ProviderSession } from "./provider";
 import { IdempotencyReceipts } from "./receipts";
-import { ConversationReplay, type ReplaySubscription } from "./replay";
+import { ConversationReplay, decodeReplayCursor, type ReplaySubscription } from "./replay";
 import { ProviderTextReconciler } from "./text-reconciler";
 import { activeInteractionRequests, PermissionQueueOrder } from "./interaction-order";
 import { parsePromptSlashCommand, sideQuestionOperation } from "./slash-commands";
@@ -1042,11 +1042,11 @@ export class ChatAdapter {
       if (metadata.parentId) continue;
       if (this.provider.renameSession && isDefaultConversationTitle(session.title)) {
         try {
-          let page = await this.provider.listMessages(session.id, { limit: 100 });
-          let items = [...(page.completeItems ?? page.items)];
-          while (!page.completeItems && page.nextCursor) {
+          let page = await this.provider.listMessages(session.id, { limit: 100, timeline: true });
+          let items = [...(page.timeline ?? page.items)];
+          while (!page.timeline && page.nextCursor) {
             page = await this.provider.listMessages(session.id, { cursor: page.nextCursor, limit: 100 });
-            if (page.completeItems) items = [...page.completeItems];
+            if (page.timeline) items = [...page.timeline];
             else items.push(...page.items);
           }
           const firstUserMessage = items
@@ -1114,6 +1114,7 @@ export class ChatAdapter {
     const projection = this.projection(session.id);
     this.configurations.set(session.id, configuration);
     const reversibleHistory = await this.readReversibleHistoryState(session.id);
+    const replayFloor = projection.replay.replayFloor();
     return {
       conversation: this.summary(session),
       configuration,
@@ -1122,6 +1123,7 @@ export class ChatAdapter {
       items: [],
       queued: [],
       ...(reversibleHistory ? { reversibleHistory } : {}),
+      ...(replayFloor > 0 ? { replayFloor } : {}),
     };
   }
 
@@ -1290,7 +1292,15 @@ export class ChatAdapter {
     const attributionOwner = parentId ? this.projections.get(parentId) : undefined;
     const inspectionKey = parentId ? attributionKey(parentId, id) : undefined;
     const inspectionEpoch = inspectionKey ? this.attributionReadEpoch(inspectionKey) : undefined;
-    let page = await this.provider.listMessages(id, { cursor: cursor?.provider, limit: options.limit ?? DEFAULT_PAGE_SIZE, ...(coverage ? { signal: coverage.signal } : {}) });
+    // Ordinary pages read the provider's named facts. Reads that must see
+    // every visible row ask for the whole timeline: worker evidence, covered
+    // replacement, and covered reads while a revert may change which rows are
+    // visible (first read, or a known staged boundary). A boundary that first
+    // appears in a steady read fetches the timeline under the same owner.
+    const knownVisibility = coverage?.projection.reconciledHistoryVisibility;
+    const revertInPlay = coverage !== undefined && (!knownVisibility || knownVisibility.boundaryId !== null || knownVisibility.state.staged);
+    const timeline = Boolean(options.workers || coverage?.replacement || revertInPlay);
+    let page = await this.provider.listMessages(id, { cursor: cursor?.provider, limit: options.limit ?? DEFAULT_PAGE_SIZE, ...(coverage ? { signal: coverage.signal } : {}), ...(timeline ? { timeline } : {}) });
     coverage?.assertCurrent();
     // A separate provider veto is not the guard's replaceable outcome scope.
     // Preserve it even when continuity/inventory supplies a qualified view.
@@ -1307,13 +1317,13 @@ export class ChatAdapter {
     // outside this page. Only an actual page message establishes its frontier.
     const firstMessage = page.items.find(item => item.type === "user_message" || item.type === "assistant_message" && item.markdown !== "");
     const historyStart = firstMessage ? { id: this.correlateSteerMessage(id, firstMessage, coverage?.steerCorrelations).id, createdAt: firstMessage.createdAt } : undefined;
-    if (options.workers && !page.completeItems) {
+    if (options.workers && !page.timeline) {
       // The compact read requires complete coverage, not a cached projection.
-      // Native providers supply completeItems in one read. Legacy providers may
+      // Native providers supply the timeline in one read. Legacy providers may
       // page under the original bounded fallback; no transcript bytes cross HTTP.
       const requireRowOnlyPage = (source: ProviderHistoryPage) => {
         // Association/origin/revert/accounting facts are source-scoped, not
-        // independently unionable page decorations. Without completeItems we
+        // independently unionable page decorations. Without the timeline we
         // cannot prove one combined provenance view. Refuse rather than drop
         // older counterproof (or misapply first-page authority to older rows).
         const rowKeys = ["items", "accounting", "nextCursor", "isWorkerSourceCurrent"];
@@ -1336,16 +1346,16 @@ export class ChatAdapter {
         if (older.isWorkerSourceCurrent) guards.push(older.isWorkerSourceCurrent.bind(older));
         items.unshift(...older.items); next = older.nextCursor;
       }
-      page = { ...page, completeItems: items, nextCursor: undefined, isWorkerSourceCurrent: () => guards.every(current => current()) };
+      page = { ...page, timeline: items, nextCursor: undefined, isWorkerSourceCurrent: () => guards.every(current => current()) };
     }
     // Current-source assertions must precede liveness normalization, recovery
     // indexing and any row-id collapse. Otherwise a terminal duplicate could
     // erase positive activity before the final compact evidence fold sees it.
-    const workerSource = options.workers ? validatedWorkerDismissalSource(page.completeItems ?? page.items, page.items) : undefined;
+    const workerSource = options.workers ? validatedWorkerDismissalSource(page.timeline ?? page.items, page.items) : undefined;
     const workerStrength = workerSource && workerDismissalSourceStrength(workerSource);
-    if (coverage?.replacement && !page.completeItems) {
+    if (coverage?.replacement && !page.timeline) {
       // Replacement needs the whole visible transcript, not just its newest
-      // page. V2 normally supplies completeItems; other covered providers may
+      // page. V2 normally supplies the timeline; other covered providers may
       // instead require paging under the same owner and native boundary.
       page = { ...page, items: [...page.items], accounting: [...page.accounting],
         ...(page.workerResultFallbacks ? { workerResultFallbacks: [...page.workerResultFallbacks] } : {}),
@@ -1361,7 +1371,7 @@ export class ChatAdapter {
         if (older.revertVisibility) page.revertVisibility!.excludedItemIds.push(...older.revertVisibility.excludedItemIds);
         next = older.nextCursor;
       }
-      page.completeItems = page.items;
+      page.timeline = page.items;
     }
     if (coverage && page.revertVisibility && this.provider.getHistoryRevertBoundary) {
       for (const itemId of page.revertVisibility.excludedItemIds) if (this.projection(id).has(itemId)) coverage.revertExclusions.add(itemId);
@@ -1377,7 +1387,7 @@ export class ChatAdapter {
     // A missing-payload delivery only requires a newer transcript. The inbox
     // already reconciled under coverage keeps its newer ordered live deltas.
     if (!cursor && !coverage?.inboxReconciled) {
-      await this.reconcilePendingSteers(id, page.completeItems ?? page.items, coverage);
+      await this.reconcilePendingSteers(id, inHistory(page), coverage);
       coverage?.markInboxReconciled();
     }
     coverage?.assertCurrent();
@@ -1385,7 +1395,7 @@ export class ChatAdapter {
     // that complete source for recovery, never the bounded visible page.
     const configuration = await this.configuration(id);
     coverage?.assertCurrent();
-    const items = (workerSource ?? (coverage?.replacement ? page.completeItems ?? page.items : page.items))
+    const items = (workerSource ?? (coverage?.replacement ? page.timeline ?? page.items : page.items))
       .filter(item => !options.workers || item.type === "tool" || item.type === "background_task")
       .map(item => this.correlateSteerMessage(id, item, coverage?.steerCorrelations));
     if (options.workers && items.length > WORKER_EVIDENCE_LIMIT) throw new WorkerEvidenceError("capacity", "worker dismissal source capacity reached");
@@ -1430,7 +1440,8 @@ export class ChatAdapter {
           ? hiddenReports.has(item.resultId) && !positiveReports.has(item.resultId) && page.workerOriginCoverage && sourceProjection.workerLaunchOriginPresent(item, page.workerOriginCoverage)
           : resetReports.has(item.id))) {
           resetReports.add(item.id);
-          const prefix = page.completeItems?.find(candidate => candidate.id === item.id && candidate.type === "background_task" && !candidate.resultId);
+          const known = page.timeline ? page.timeline.find(candidate => candidate.id === item.id) : page.facts?.item(item.id);
+          const prefix = known?.type === "background_task" && !known.resultId ? known : undefined;
           const base = prefix?.type === "background_task" ? prefix : item;
           const { resultId: _result, summary: _summary, terminalReportedAt: _terminal, workerSession: _session, usage: _usage, activity: _activity, ...launch } = base;
           retained.push({ ...launch, status: "running", stateUncertain: true, activity: { kind: "unavailable" }, control: { available: false, reason: "Visible launch has no current execution proof" } });
@@ -1561,16 +1572,17 @@ export class ChatAdapter {
     // attribution pass below gives them their child's aggregate like any
     // row on the page. They render, as an out-of-page background task
     // already does, and merge in place when their page loads.
-    if (page.completeItems && !cursor) {
+    const outOfPage = page.timeline ?? (page.facts ? [...page.facts.pricedCarriers, ...page.facts.launchers] : undefined);
+    if (outOfPage && !cursor) {
       const held = new Set(items.map(item => item.id));
+      // Without the timeline, the readings and resets that matter to the
+      // meter are the page's own rows, the priced carriers and the
+      // compactions, in the order the client will sort them.
+      const readings = page.timeline ?? [...items, ...page.facts!.pricedCarriers, ...(page.facts!.compactions ?? [])]
+        .filter((item, index) => index < items.length || !held.has(item.id))
+        .sort((left, right) => left.createdAt - right.createdAt);
       let carriedPrice = false;
-      let boundary: NoticeItem | undefined;
-      for (const item of page.completeItems) {
-        if (item.type === "notice" && item.code === CONTEXT_COMPACTED_NOTICE_CODE) boundary = item;
-        // A newer reading already on its way to the client makes the old
-        // summary unnecessary. Leave it on its own page.
-        if (boundary && item.type === "assistant_message" && item.usage
-          && (held.has(item.id) || item.usage.costUsd !== undefined) && totalTokens(item.usage) > 0) boundary = undefined;
+      for (const item of outOfPage) {
         if (held.has(item.id)) continue;
         const pricedCarrier = item.type === "assistant_message" && item.markdown === "" && item.usage?.costUsd !== undefined;
         const launcher = item.type === "tool" && item.childConversationId !== undefined;
@@ -1579,7 +1591,8 @@ export class ChatAdapter {
       }
       // Out-of-page prices also carry context usage. Keep the latest reset
       // with them so the meter cannot reach back past a hidden compaction.
-      if (carriedPrice && boundary && !held.has(boundary.id)) items.push(boundary);
+      const boundary = carriedPrice ? unreadCompaction(readings, held) : undefined;
+      if (boundary) items.push(boundary);
     }
     // A foreground run's row (a typed command's review, design D13) exists
     // only as a live row: the store keeps no record of it, and it is not
@@ -1663,15 +1676,16 @@ export class ChatAdapter {
       const currentIds = options.workers ? new Set(items.map(item => item.id)) : undefined;
       // A current page's explicit report also replaces a retained report-free
       // row (an inference or withheld outcome); a report-free page row never
-      // displaces a retained report. On the latest page the complete source
-      // also discharges a withheld off-page row backfilled by an earlier read.
-      const settledSources = !cursor && page.completeItems ? [...items, ...page.completeItems] : items;
+      // displaces a retained report. On the latest page the provider's facts
+      // also discharge a withheld off-page row backfilled by an earlier read.
+      const pageItem = (itemId: string) => page.facts?.item(itemId) ?? page.timeline?.find(candidate => candidate.id === itemId);
+      const isSettledWorker = (item: ConversationItem | undefined) => item?.type === "background_task" && item.status !== "running" && !item.stateUncertain;
       const retainedRows = this.projection(id).items().filter(known => {
-        const discharged = known.type === "background_task" && (items.some(item => item.type === "background_task" && item.id === known.id
-          && item.resultId !== undefined && known.resultId === undefined)
-          || known.outcomeWithheld && settledSources.some(item => item.type === "background_task" && item.id === known.id
-            && item.status !== "running" && !item.stateUncertain));
-        if (discharged && !items.some(item => item.id === known.id)) revokedRows.add(known.id);
+        const inPage = items.find(item => item.id === known.id);
+        const discharged = known.type === "background_task" && (inPage?.type === "background_task"
+          && inPage.resultId !== undefined && known.resultId === undefined
+          || known.outcomeWithheld && (isSettledWorker(inPage) || !cursor && isSettledWorker(pageItem(known.id))));
+        if (discharged && !inPage) revokedRows.add(known.id);
         return !discharged;
       }).map(known => {
         // Rows another publication changed during this read keep the
@@ -1679,15 +1693,16 @@ export class ChatAdapter {
         if (known.type !== "background_task" || coverage?.changed(known.id)) return known;
         // Off-page counterpart of the explicit-report discharge: on the latest
         // page the complete source's report replaces a retained report-free row.
-        const reported = !cursor && known.resultId === undefined && !items.some(item => item.id === known.id)
-          ? page.completeItems?.find(item => item.type === "background_task" && item.id === known.id && item.resultId !== undefined)
+        const candidate = !cursor && known.resultId === undefined && !items.some(item => item.id === known.id)
+          ? pageItem(known.id)
           : undefined;
+        const reported = candidate?.type === "background_task" && candidate.resultId !== undefined ? candidate : undefined;
         if (reported) return reported;
         // A covered running row for the same execution withdraws a retained
         // report-free inference before indexing, even without inventory: a
         // child revert can hide the idle the inference rested on.
         if (!coverage) return known;
-        const source = page.workerSource && page.completeItems?.find(item => item.id === known.id);
+        const source = page.workerSource ? pageItem(known.id) : undefined;
         return replacesHistoryOnlyOutcome(known, source) ? source as BackgroundTaskItem : known;
       });
       // A fresh page can discharge a prior inference veto even when the
@@ -1716,12 +1731,10 @@ export class ChatAdapter {
         // the current complete source's positive or nondismissible evidence.
         byId.set(known.id, known.status === "running" && !currentIds?.has(known.id) ? unverifyWorkerTask(known) : known);
       }
-      const coveredWorkerRows = coverage && page.workerSource && page.completeItems
-        ? new Map(page.completeItems.flatMap(item => item.type === "background_task" && item.status === "running" ? [[item.id, item] as const] : []))
-        : undefined;
       for (const task of byId.values()) {
         const index = items.findIndex(item => item.id === task.id);
-        const witness = recoveredWorkerIds.has(task.id) ? coveredWorkerRows?.get(task.id) : undefined;
+        const sourceTask = coverage && page.workerSource && recoveredWorkerIds.has(task.id) ? pageItem(task.id) : undefined;
+        const witness = sourceTask?.type === "background_task" && sourceTask.status === "running" ? sourceTask : undefined;
         // Inventory already selects this row, even when the display slice
         // doesn't contain its covered launcher. Keep only the private witness.
         if (witness?.activity?.launchRef) recoveryLaunchWitnesses.set(task.id, witness);
@@ -1820,7 +1833,12 @@ export class ChatAdapter {
     for (const [row, child] of nativeToolChildren) if (child) rememberCohort(child, row);
     for (const known of sourceProjection.items()) if (known.type === "tool" && known.childConversationId) rememberCohort(known.childConversationId, known.id);
     const allocationPublications = new Map<string, AllocationPublication>();
-    const accountingItems = page.completeItems?.map(item => {
+    // Attribution orders a child's launchers across the whole conversation.
+    // Without the timeline, the rows that matter here are the launchers and
+    // the subagent tool rows a native origin or the projection associates.
+    const accountingSource = page.timeline ?? (page.facts ? accountingCandidates(page.facts, [...nativeToolChildren.keys(),
+      ...sourceProjection.filter(known => known.type === "tool" && known.childConversationId !== undefined).map(known => known.id)]) : undefined);
+    const accountingItems = accountingSource?.map(item => {
       const retained = item.type === "tool" ? retainToolAssociation(item, sourceProjection) : item;
       // Optional enrichment stripped this exact launcher's child before the
       // first-page carrier pass. Admit its restored current-history copy, not
@@ -2113,36 +2131,71 @@ export class ChatAdapter {
       ? visibility.state
       : await this.readReversibleHistoryState(id);
     coverage?.assertCurrent();
+    const changedVisibility = () => {
+      const reconciled = this.projection(id).reconciledHistoryVisibility;
+      const previous = reconciled?.state ?? this.reversibleHistory.get(id);
+      return Boolean(visibility && (reconciled?.boundaryId !== undefined
+        ? reconciled.boundaryId !== visibility.boundaryId
+        : previous && reversibleHistory && (previous.staged || reversibleHistory.staged) && !sameReversibleHistory(previous, reversibleHistory)));
+    };
+    // A changed revert visibility can make rows outside this page current
+    // again. Read the whole timeline under this same owner and boundary.
+    let visibleTimeline = page.timeline;
+    let wholeSourceCurrent: (() => boolean) | undefined;
+    if (coverage && !visibleTimeline && changedVisibility()) {
+      const whole = await this.provider.listMessages(id, { limit: 1, signal: coverage.signal, timeline: true });
+      coverage.assertCurrent();
+      const independentWhole = whole.isWorkerSourceCurrent && whole.isWorkerSourceCurrent !== whole.workerSource?.isCurrent
+        ? whole.isWorkerSourceCurrent.bind(whole) : undefined;
+      if (whole.workerSource) {
+        const guard = coverage.workerSources.observe(whole.workerSource) ?? whole.workerSource;
+        wholeSourceCurrent = () => guard.isCurrent() && (independentWhole?.() ?? true);
+      } else {
+        wholeSourceCurrent = independentWhole;
+      }
+      if (wholeSourceCurrent && !wholeSourceCurrent()) throw new HistoryReadChangedError();
+      if (!whole.timeline || whole.revertVisibility?.boundaryId !== page.revertVisibility?.boundaryId) throw new HistoryReadChangedError();
+      for (const child of whole.workerAssociationContradictions ?? []) {
+        revokedChildren.add(child);
+        this.revokeChildAttribution(id, child);
+      }
+      // The rows restored from this timeline are judged by its evidence too.
+      for (const resultId of whole.hiddenWorkerResultIds ?? []) hiddenReports.add(resultId);
+      fallbackRelations.push(...whole.workerResultFallbacks ?? []);
+      visibleTimeline = whole.timeline;
+    }
     if (coverage && (coverage.dirty() || visibility && visibility.boundaryId !== currentBoundary)) {
       // The page and boundary no longer describe one view. Do not publish its
       // rows or exclusions; reread within the existing bounded stream owner.
       throw new HistoryReadChangedError();
     }
     if (page.isWorkerSourceCurrent && !page.isWorkerSourceCurrent()) throw new HistoryReadChangedError();
+    if (wholeSourceCurrent && !wholeSourceCurrent()) throw new HistoryReadChangedError();
     coverage?.workerSources.assertCurrent();
     const projection = this.projection(id);
     const reconciledVisibility = projection.reconciledHistoryVisibility;
     const previousReversibleHistory = reconciledVisibility?.state ?? this.reversibleHistory.get(id);
-    const visibilityChanged = visibility && (reconciledVisibility?.boundaryId !== undefined
-      ? reconciledVisibility.boundaryId !== visibility.boundaryId
-      : previousReversibleHistory && reversibleHistory && (previousReversibleHistory.staged || reversibleHistory.staged)
-        && !sameReversibleHistory(previousReversibleHistory, reversibleHistory));
-    if (coverage && visibilityChanged && page.completeItems) {
+    const visibilityChanged = changedVisibility();
+    // The visibility changed after the timeline read above was decided: the
+    // owner rereads, this time with the timeline.
+    if (coverage && visibilityChanged && !visibleTimeline) throw new HistoryReadChangedError();
+    if (coverage && visibilityChanged && visibleTimeline) {
       // A restore may make rows outside the requested page current again.
       // Complete provider coverage, not this page, supplies those rows.
       const held = new Set(items.map(item => item.id));
-      for (const item of page.completeItems) if (!held.has(item.id)) items.push(this.correlateSteerMessage(id, item, coverage.steerCorrelations));
+      for (const item of visibleTimeline) if (!held.has(item.id)) items.push(this.correlateSteerMessage(id, item, coverage.steerCorrelations));
     }
     // A newer native row can replace its correlated history copy in the
     // change fence. Reapply only the read-owned native-ID correlation, keeping
     // that row's newer contents even after its old cache/projection departed.
+    const pageItem = (itemId: string) => page.facts?.item(itemId) ?? page.timeline?.find(candidate => candidate.id === itemId);
     if (coverage) {
       // A live activity patch can retain an old inferred terminal status and
       // mark the row changed while this read waits for interactions. Keep the
       // newer row, but not that inherited outcome, when both covered sources
       // withdraw it for the exact same report-free execution.
       const withdrawals = new Map(items.flatMap(item => item.type === "background_task" && item.status === "running" && coverage.changed(item.id)
-        && replacesHistoryOnlyOutcome(projection.get(item.id), page.workerSource && page.completeItems?.find(source => source.id === item.id))
+        && replacesHistoryOnlyOutcome(projection.get(item.id), page.workerSource ? pageItem(item.id) : undefined)
         ? [[item.id, item] as const] : []));
       items.splice(0, items.length, ...coverage.merge(items).filter(item => {
         const removal = historyRemovals.get(item.id);
@@ -2167,7 +2220,7 @@ export class ChatAdapter {
       // A covered current occurrence can withdraw a history-only outcome.
       // Retained completion is not a parent report, and sparse upsert merging
       // must not restore it after the provider withholds that exact inference.
-      const source = page.workerSource && page.completeItems?.find(candidate => candidate.id === item.id);
+      const source = page.workerSource ? pageItem(item.id) : undefined;
       if (coverage && replacesHistoryOnlyOutcome(current, source)) {
         revokedRows.add(item.id);
         continue;
@@ -2192,7 +2245,7 @@ export class ChatAdapter {
       // through the live merge. Current scoped denial also governs that copy.
       reconcileRetainedAccounting(projection);
       let removed = false;
-      const visible = new Set(page.completeItems?.map(item => item.id));
+      const visible = inHistory(page);
       // The revalidated CURRENT marker is direct exclusion authority, even
       // for a late update of that same discarded row. Earlier-marker evidence
       // survives a commit only against complete coverage and the live fence.
@@ -2207,8 +2260,8 @@ export class ChatAdapter {
         if (known.type === "notice" && !positiveFallbacks.has(known.id) && !coverage.changed(known.id)
           && projection.workerFallbackOriginAbsent(known, page.workerOriginCoverage)) excluded.add(known.id);
       }
-      if (visibility && page.completeItems) for (const itemId of coverage!.revertExclusions) {
-        if (!visible.has(itemId) && !coverage!.changed(itemId)) excluded.add(itemId);
+      if (visibility && (page.timeline || page.facts)) for (const itemId of coverage!.revertExclusions) {
+        if (!visible(itemId) && !coverage!.changed(itemId)) excluded.add(itemId);
       }
       // Only the separately recovered live inventory can override a task-row
       // exclusion. Its hidden user/tool transcript remains excluded as before.
@@ -2294,10 +2347,11 @@ export class ChatAdapter {
       // or reopen; quiet and terminal off-page rows stay off the page. A row
       // another publication changed or removed during this read keeps the
       // merged current state; the stale page copy cannot restore it.
-      if (!cursor && page.completeItems) {
+      if (!cursor) {
         const held = new Set(items.map(item => item.id));
-        for (const item of page.completeItems) {
-          if (item.type !== "background_task" || held.has(item.id) || historyRemovals.has(item.id)
+        const backgroundTasks = page.facts?.backgroundTasks ?? page.timeline?.filter((item): item is BackgroundTaskItem => item.type === "background_task") ?? [];
+        for (const item of backgroundTasks) {
+          if (held.has(item.id) || historyRemovals.has(item.id)
             || coverage?.changed(item.id) || visibility?.excludedItemIds.includes(item.id)) continue;
           const projected = projectWorker(item);
           if (projected === item || projected.type !== "background_task" || !(projected.status === "running" || projected.outcomeWithheld)) continue;
@@ -2436,6 +2490,11 @@ export class ChatAdapter {
       // Likewise a session held for its wakeups is scheduled, not idle.
       projection.statusUpdate("scheduled");
     }
+    const replayFloor = projection.replay.replayFloor();
+    // That earlier cursor is not a fence: name where the read finished, so a
+    // client can tell which replayed text deltas these rows may already hold.
+    const finished = decodeReplayCursor(projection.replay.latestCursor())!.sequence;
+    const readThrough = !coverage && finished > decodeReplayCursor(replayCursor)!.sequence ? finished : undefined;
     return {
       conversation: projection.withVisualStatus({ ...(coverage?.conversation() ?? this.summary(session, projection.status)), status: projection.status }),
       configuration: coverage ? this.configurations.get(id) ?? configuration : configuration,
@@ -2454,6 +2513,8 @@ export class ChatAdapter {
       ...(reversibleHistory ? { reversibleHistory } : {}),
       olderCursor: page.nextCursor ? encodeHistoryCursor({ provider: page.nextCursor }) : undefined,
       ...(historyStart ? { historyStart } : {}),
+      ...(replayFloor > 0 ? { replayFloor } : {}),
+      ...(readThrough !== undefined ? { readThrough } : {}),
     };
   }
 
@@ -2467,6 +2528,7 @@ export class ChatAdapter {
     const reversibleHistory = await this.readReversibleHistoryState(id);
     const handoff = projection.replay.handoff(cursor => {
       const currentReversibleHistory = this.reversibleHistory.get(id) ?? reversibleHistory;
+      const replayFloor = projection.replay.replayFloor();
       return {
         conversation: this.summary(session, projection.status),
         configuration,
@@ -2475,6 +2537,7 @@ export class ChatAdapter {
         items: snapshotTurns(projection.items()),
         queued: this.queuedMessages(id),
         ...(currentReversibleHistory ? { reversibleHistory: currentReversibleHistory } : {}),
+        ...(replayFloor > 0 ? { replayFloor } : {}),
       };
     }, options.cursor, options.signal);
     return { snapshot: handoff.snapshot, events: handoff.subscription };
@@ -3175,10 +3238,10 @@ export class ChatAdapter {
     // authorizes an edit or conversion to submit it a second time.
     for (let read = 0; read < 20; read++) {
       const page = await bounded(this.provider.listMessages(conversationId, { cursor, limit: DEFAULT_PAGE_SIZE }));
-      const items = page.completeItems ?? page.items;
-      if (items.some(item => item.id === rowId)) return "delivered";
+      if (inHistory(page)(rowId)) return "delivered";
       if (page.deliveryHistoryIncomplete) throw new SteerWithdrawalUnconfirmedError();
-      if (page.completeItems !== undefined) return "cancelled";
+      // Whole-conversation evidence settles it without paging.
+      if (page.timeline !== undefined || page.facts !== undefined) return "cancelled";
       const fingerprint = JSON.stringify(page.items.map(item => item.id));
       if (pages.has(fingerprint)) throw new SteerWithdrawalUnconfirmedError();
       pages.add(fingerprint);
@@ -3342,7 +3405,7 @@ export class ChatAdapter {
    * empty, and leaves the map as it stands. With no turn live, listed steers
    * are stranded until something wakes the agent.
    */
-  private async reconcilePendingSteers(conversationId: string, history: readonly ConversationItem[] = [], coverage?: HistoryCoverage): Promise<void> {
+  private async reconcilePendingSteers(conversationId: string, inHistory: (itemId: string) => boolean = () => false, coverage?: HistoryCoverage): Promise<void> {
     if (!this.provider.listPendingInbox || !this.agent().capabilities.includes("steering")) return;
     if (this.disposed) return;
     // Attach may precede the service's pump. Own and observe that pump, then
@@ -3386,7 +3449,7 @@ export class ChatAdapter {
       if (reads.size === 0) this.inboxReads.delete(conversationId);
     }
     const projection = this.projection(conversationId);
-    const delivered = (id: string) => history.some(item => item.id === `message:${id}`) || projection.has(`message:${id}`) || this.deliveredSteers.has(steerKey(conversationId, id));
+    const delivered = (id: string) => inHistory(`message:${id}`) || projection.has(`message:${id}`) || this.deliveredSteers.has(steerKey(conversationId, id));
     for (const admission of this.admittingSteers.values()) {
       if (admission.conversationId === conversationId && delivered(admission.id)) admission.terminal = "delivered";
     }
@@ -3397,7 +3460,7 @@ export class ChatAdapter {
     const remaining = held.filter(entry => {
       const nativeId = entry.unconfirmedSteerId ?? [...this.admittingSteers.values()].find(admission => admission.conversationId === conversationId && admission.held === entry && !admission.retired)?.id;
       if (!nativeId || !listed.some(candidate => candidate.id === nativeId && candidate.delivery === "steer")
-        && !history.some(item => item.id === `message:${nativeId}`) && !projection.has(`message:${nativeId}`)) return true;
+        && !inHistory(`message:${nativeId}`) && !projection.has(`message:${nativeId}`)) return true;
       confirmedHeld.set(nativeId, entry);
       return false;
     });
@@ -4536,10 +4599,10 @@ export class ChatAdapter {
           // Foreground shells remain running tool rows, not background-task
           // rows. Read the same fresh parent history rather than waiting for
           // an event frame to reach the adapter or installing a later watcher.
-          const page = await this.provider.listMessages(conversationId, { limit: DEFAULT_PAGE_SIZE });
+          const page = await this.provider.listMessages(conversationId, { limit: DEFAULT_PAGE_SIZE, timeline: true });
           const current = this.projection(conversationId).items();
           const evidence = new Map(current.filter(item => item.type !== "background_task").map(item => [item.id, item]));
-          for (const item of page.completeItems ?? page.items) {
+          for (const item of page.timeline ?? page.items) {
             if (item.type !== "tool" && item.type !== "command") continue;
             const newer = current.find(candidate => candidate.id === item.id);
             evidence.set(item.id, item.status === "running" && newer && (newer.type === "tool" || newer.type === "command") && newer.status !== "running" && newer.status !== "pending" ? newer : item);
@@ -4909,7 +4972,7 @@ export class ChatAdapter {
       let origins: ProviderHistoryPage["workerOriginCoverage"];
       do {
         signal?.throwIfAborted();
-        const page = await this.provider.listMessages(childId, { cursor, limit: RECONSTRUCTION_READ_LIMIT, ...(signal ? { signal } : {}) });
+        const page = await this.provider.listMessages(childId, { cursor, limit: RECONSTRUCTION_READ_LIMIT, ...(signal ? { signal } : {}), ...(complete ? {} : { timeline: true }) });
         signal?.throwIfAborted();
         if (page.isWorkerSourceCurrent) {
           if (!page.isWorkerSourceCurrent()) throw new HistoryReadChangedError();
@@ -4925,7 +4988,7 @@ export class ChatAdapter {
           if (reported.model) byModel.set(reported.messageId, { model: reported.model, createdAt: reported.createdAt, effort: reported.effort });
           if (reported.promptId) byPrompt.set(reported.messageId, reported.promptId);
         }
-        complete ??= page.completeItems;
+        complete ??= page.timeline;
         if (!complete) paged = [...page.items, ...paged];
         cursor = page.nextCursor;
       } while (cursor !== undefined);
@@ -5357,10 +5420,10 @@ export class ChatAdapter {
       if (!current() || session?.parentId !== edge.upper) return;
     }
     for (const id of new Set(path.flatMap(edge => [edge.upper, edge.lower]))) {
-      const page = await this.provider.listMessages(id, { limit: RECONSTRUCTION_READ_LIMIT, signal });
-      if (!current() || !page.completeItems || !page.workerSource || page.isWorkerSourceCurrent && !page.isWorkerSourceCurrent()) return;
+      const page = await this.provider.listMessages(id, { limit: RECONSTRUCTION_READ_LIMIT, signal, timeline: true });
+      if (!current() || !page.timeline || !page.workerSource || page.isWorkerSourceCurrent && !page.isWorkerSourceCurrent()) return;
       sources.observe(page.workerSource);
-      pages.set(id, readChildTranscript(page.completeItems, new Set([id])));
+      pages.set(id, readChildTranscript(page.timeline, new Set([id])));
     }
     if (!current() || path.some(edge => transcriptSignature(pages.get(edge.lower)!) !== edge.signature)) return;
     const values = foldByTask(tasks, own?.prompts, usage, models, this.childPrompts.get(key));
@@ -8332,6 +8395,44 @@ function mergeInteraction(current: ConversationItem | undefined, incoming: Conve
 }
 
 type HistoryCursor = { provider: string };
+
+/**
+ * The latest completed compaction no newer context reading follows, when it
+ * is not already on the page. A reading counts when it is on its way to the
+ * client: a row on the page or a priced carrier. Otherwise the old summary is
+ * unnecessary and stays on its own page.
+ */
+function unreadCompaction(readings: readonly ConversationItem[], held: ReadonlySet<string>): NoticeItem | undefined {
+  let boundary: NoticeItem | undefined;
+  for (const item of readings) {
+    if (item.type === "notice" && item.code === CONTEXT_COMPACTED_NOTICE_CODE) boundary = item;
+    else if (boundary && item.type === "assistant_message" && item.usage
+      && (held.has(item.id) || item.usage.costUsd !== undefined) && totalTokens(item.usage) > 0) boundary = undefined;
+  }
+  return boundary && !held.has(boundary.id) ? boundary : undefined;
+}
+
+/** Whether a row is anywhere in the conversation, from the page's best evidence:
+ * the timeline, the provider's lookup, or (lacking both) the page alone. */
+function inHistory(page: ProviderHistoryPage): (itemId: string) => boolean {
+  if (page.timeline) {
+    const ids = new Set(page.timeline.map(item => item.id));
+    return itemId => ids.has(itemId);
+  }
+  const facts = page.facts;
+  if (facts) return itemId => facts.item(itemId) !== undefined;
+  return itemId => page.items.some(item => item.id === itemId);
+}
+
+/** The launchers plus the named rows, once each. */
+function accountingCandidates(facts: ConversationHistoryFacts, ids: readonly string[]): ConversationItem[] {
+  const rows = new Map(facts.launchers.map(item => [item.id, item]));
+  for (const id of ids) {
+    const item = rows.has(id) ? undefined : facts.item(id);
+    if (item) rows.set(id, item);
+  }
+  return [...rows.values()];
+}
 
 function encodeHistoryCursor(cursor: HistoryCursor): string {
   return Buffer.from(JSON.stringify({ v: 1, p: cursor.provider })).toString("base64url");

@@ -1999,14 +1999,17 @@ describe("the committed-operation confirmation sits at the top, in success colou
     return h;
   }
 
-  test("it renders at the top, offset by the titlebar inset, centered and above the app header", async () => {
+  test("it renders at the top, offset by the titlebar inset and the usable area, centered and above the app header", async () => {
     const h = await created();
     const toast = h.document.querySelector<HTMLElement>("[data-worktree-confirmation]")!;
     const style = toast.getAttribute("style") ?? "";
-    expect(style).toContain("top:calc(16px + var(--titlebar-inset,0px))");
+    expect(style).toContain("top:calc(16px + var(--titlebar-inset,0px) + var(--usable-top,0px))");
     expect(style).not.toContain("bottom:");
-    expect(style).toContain("left:50%");
+    // Centred in the usable area: half the difference of the side insets
+    // moves the middle, and with no insets this is the plain 50%.
+    expect(style).toContain("left:calc(50% + (var(--usable-left,0px) - var(--usable-right,0px)) / 2)");
     expect(style).toContain("transform:translateX(-50%)");
+    expect(style).toContain("max-width:calc(100vw - 32px - var(--usable-left,0px) - var(--usable-right,0px))");
     expect(style).toContain("z-index:2100");
   });
 

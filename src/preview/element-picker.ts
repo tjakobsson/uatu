@@ -11,7 +11,8 @@
 // pane as the root; rendered HTML through the frame bridge's picker, which
 // keeps the set inside the frame and reports it.
 
-import { tabBarBottomInset } from "../shell/tab-bar";
+import { previewScrollRoot, scrollportRect } from "../shell/preview-scroll-root";
+import { previewOverlayInsets } from "../shell/split";
 import { uiMode } from "../shell/ui-mode";
 import type { BridgeElement } from "./frame-bridge/host";
 import { MARK_SET_MAX } from "./frame-bridge/mark-set";
@@ -36,32 +37,24 @@ let confirmAdd: HTMLButtonElement;
 let confirmClear: HTMLButtonElement;
 let session: Session | null = null;
 
-// Where the rendered pane scrolls: its nearest scrolling ancestor (the
-// preview shell on desktop, the pane itself in a split) or the page (touch
-// mode, the stacked layout). Its visible part starts below the sticky preview
-// header and ends above the touch tab bar.
-function scrollerOf(root: HTMLElement): HTMLElement | null {
-  for (let element: HTMLElement | null = root; element && element !== document.body; element = element.parentElement) {
-    const overflow = getComputedStyle(element).overflowY;
-    if ((overflow === "auto" || overflow === "scroll") && element.scrollHeight > element.clientHeight) return element;
-  }
-  return null;
-}
-
-function previewViewport(root: HTMLElement): PickerViewport {
-  const page = () => document.scrollingElement ?? document.documentElement;
+// Where the rendered pane scrolls: the shell's one answer (the preview shell
+// on desktop and in a touch split's pane, a Source and Rendered split's
+// rendered pane, else the page's scroller, which in an installed app in touch
+// mode is the body). Its visible part starts below the sticky preview header
+// and ends where Preview does: above the touch tab bar, or at its pane's
+// bottom in a split.
+function previewViewport(): PickerViewport {
   return {
     edges() {
-      const scroller = scrollerOf(root);
-      const rect = scroller ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+      const rect = scrollportRect(previewScrollRoot());
       let top = Math.max(rect.top, 0);
       const header = document.querySelector<HTMLElement>(".preview-header")?.getBoundingClientRect();
-      const bottom = Math.min(rect.bottom, window.innerHeight - tabBarBottomInset());
+      const bottom = Math.min(rect.bottom, window.innerHeight - previewOverlayInsets().bottom);
       if (header && header.height > 0 && header.bottom > top && header.bottom < bottom) top = header.bottom;
       return { top, bottom };
     },
-    offset: () => (scrollerOf(root) ?? page()).scrollTop,
-    scrollBy: dy => (scrollerOf(root) ?? page()).scrollBy(0, dy),
+    offset: () => previewScrollRoot().scrollTop,
+    scrollBy: dy => previewScrollRoot().scrollBy(0, dy),
   };
 }
 
@@ -73,12 +66,17 @@ function syncToggle(): void {
   toggle.title = label;
 }
 
-// The bar's distance from the bottom: above the touch tab bar and, while it
-// is open, above review mode's touch sheet, so the sheet's controls stay
-// reachable while picking.
-function confirmBottom(): number {
+// The bar is centred over Preview (the screen, or its pane in a split) and
+// sits above the touch tab bar or the pane's bottom and, while it is open,
+// above review mode's touch sheet, so the sheet's controls stay reachable
+// while picking.
+function placeConfirm(): void {
+  const { left, right, bottom } = previewOverlayInsets();
   const sheet = document.querySelector<HTMLElement>('#preview-review-panel[data-presentation="sheet"]:not([hidden])');
-  return tabBarBottomInset() + (sheet ? sheet.getBoundingClientRect().height : 0) + 16;
+  confirmBar.style.left = `${left}px`;
+  confirmBar.style.right = `${right}px`;
+  confirmBar.style.bottom = `${bottom + (sheet ? sheet.getBoundingClientRect().height : 0) + 16}px`;
+  confirmBar.style.maxWidth = `calc(100vw - ${left + right}px - 2rem)`;
 }
 
 // Follows the review sheet opening, closing and resizing while picking.
@@ -98,7 +96,7 @@ function syncConfirm(): void {
   confirmAdd.textContent = markingActionLabel(count);
   confirmAdd.disabled = count === 0;
   confirmClear.hidden = count === 0;
-  confirmBar.style.bottom = `${confirmBottom()}px`;
+  placeConfirm();
   confirmBar.hidden = false;
 }
 
@@ -157,7 +155,7 @@ function startPicking(): void {
       label: element => elementPath(element, root),
       onChange: (marked, limited) => marksChanged(marked.map(element => describeElement(element, root)), limited),
       onCancel: stopPicking,
-      viewport: previewViewport(root),
+      viewport: previewViewport(),
     });
   } else {
     target.bridge.setPicker(true);
@@ -206,6 +204,9 @@ export function initElementPicker(): void {
   const cancel = button("preview-pick-confirm__cancel", "Cancel", stopPicking);
   confirmBar.append(confirmLabel, confirmAdd, confirmClear, cancel);
   document.body.append(confirmBar);
+  // A rotation, or a touch split laid out again (shell/split.ts announces it
+  // as a resize), moves Preview: the bar follows.
+  window.addEventListener("resize", () => { if (session) placeConfirm(); });
 
   subscribeHtmlFrame({
     onMarks: (elements, limited) => {

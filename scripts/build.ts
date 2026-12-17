@@ -42,6 +42,7 @@ const versionOverride = readFlag(argv, "--version");
 const git = readGitBuildInfo(versionOverride ?? PACKAGE_VERSION);
 const buildInfo: BuildInfo = {
   ...git,
+  buildTime: new Date().toISOString(),
   release: true,
 };
 

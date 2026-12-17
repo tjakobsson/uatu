@@ -13,7 +13,8 @@ import { chatSurfaceInView } from "../chat/surface-visibility";
 import { addQuotesToChat } from "../chat/draft-insert";
 import { getSelectedDestination } from "../shell/selection";
 import { appState } from "../shell/state";
-import { setActiveTab, tabBarBottomInset } from "../shell/tab-bar";
+import { previewOverlayInsets } from "../shell/split";
+import { setActiveTab } from "../shell/tab-bar";
 import { uiMode } from "../shell/ui-mode";
 import type { BridgeElement, BridgeRect, FrameBridgeConnection } from "./frame-bridge/host";
 import { currentHtmlFrameBridge, currentHtmlFrameElement, currentHtmlFramePage } from "./html-frame";
@@ -189,7 +190,12 @@ export function showConfirmation(): void {
   // The chat already in front (the desktop panel open, the Chat tab) needs
   // no way there.
   view.action.hidden = chatSurfaceInView();
-  view.root.style.bottom = `${tabBarBottomInset() + 16}px`;
+  // Centred over Preview: the screen, or its pane in a split.
+  const { left, right, bottom } = previewOverlayInsets();
+  view.root.style.left = `${left}px`;
+  view.root.style.right = `${right}px`;
+  view.root.style.bottom = `${bottom + 16}px`;
+  view.root.style.maxWidth = `calc(100vw - ${left + right}px - 2rem)`;
   view.root.hidden = false;
   window.clearTimeout(view.timer);
   view.timer = window.setTimeout(hideConfirmation, CONFIRMATION_MS);

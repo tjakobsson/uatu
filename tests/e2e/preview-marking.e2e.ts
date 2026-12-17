@@ -19,6 +19,7 @@ import { openChatPanel } from "./chat-helpers";
 import { captureScreenshot } from "./evidence";
 import { workspacePath } from "./config";
 import { expect, standardBeforeEach, test } from "./fixtures";
+import { DUO, onDisplay, pageScrollTop, type Display } from "./foldable-helpers";
 import { expectTouchTarget } from "./touch-target-helpers";
 import { openTreeFile } from "./tree-helpers";
 
@@ -1143,3 +1144,114 @@ for (const size of SIZES) {
     });
   });
 }
+
+// The iPhone Duo (foldable-helpers.ts) is an installed app, so in touch mode
+// the body scrolls the page, not the window; unfolded in landscape, Preview
+// shows in a phone-width pane beside Chat and scrolls inside it. The picker
+// scrolls whichever it is, and its bar sits over Preview.
+test.describe("preview marking on an iPhone Duo", () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  async function bootOn(page: Page, request: APIRequestContext, display: Display): Promise<void> {
+    await request.post("/__e2e/reset", { data: { extras: FIXTURES } });
+    await onDisplay(page, display);
+    await page.goto("/");
+    await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
+    await brokerWorkspaceCookie(page, request);
+  }
+
+  const shellBox = async (page: Page) => (await page.locator(".preview-shell").boundingBox())!;
+
+  async function expectOverPreview(page: Page, locator: ReturnType<Page["locator"]>): Promise<void> {
+    const shell = await shellBox(page);
+    const box = (await locator.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(shell.x - 0.5);
+    expect(box.x + box.width).toBeLessThanOrEqual(shell.x + shell.width + 0.5);
+    expect(box.y + box.height).toBeLessThanOrEqual(shell.y + shell.height + 0.5);
+  }
+
+  test.afterEach(async ({ request }) => {
+    await request.post("/__e2e/reset");
+  });
+
+  test("folded, a finger's scroll while picking scrolls the page the body scrolls", async ({ page, request }) => {
+    await bootOn(page, request, DUO.folded);
+    await selectSeededConversation(page, request, "");
+    await openFile(page, LONG);
+    await expect(page.locator("html")).toHaveAttribute("data-installed", /.*/);
+    const root = (await markdownRoot(page).boundingBox())!;
+    const viewport = page.viewportSize()!;
+    const x = root.x + root.width / 2;
+    expect(await pageScrollTop(page)).toBe(0);
+
+    await press(page, pickToggle(page));
+    await expect(pickBar(page)).toBeVisible();
+    await pickingFlick(page, { x, y: viewport.height - 260 }, { x, y: 220 }, () => pageScrollTop(page));
+    await press(page, page.locator("#preview p", { hasText: /^Paragraph 20 of/ }));
+    await expect(pickLabel(page)).toHaveText("p");
+    // The bar keeps to Preview's width, clear of the rail in the side inset.
+    const shell = await shellBox(page);
+    const bar = (await pickBar(page).boundingBox())!;
+    expect(bar.x).toBeGreaterThanOrEqual(shell.x - 0.5);
+    expect(bar.x + bar.width).toBeLessThanOrEqual(shell.x + shell.width + 0.5);
+  });
+
+  test("unfolded, picking works in Preview's pane beside Chat: the View menu, the bar, the pane's scroll and the quote", async ({ page, request }, testInfo) => {
+    await bootOn(page, request, DUO.unfoldedLandscape);
+    await selectSeededConversation(page, request, "Beside:");
+    await openFile(page, LONG);
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    await expect(page.locator("html")).toHaveAttribute("data-split-preview", "narrow");
+
+    // A phone-width pane has the View menu where the View control was.
+    await expect(page.locator("#view-control")).toBeHidden();
+    await expect(page.locator("#wrap-control")).toBeHidden();
+    const viewButton = page.locator("#view-menu-button");
+    await expect(viewButton).toBeVisible();
+    await expectOverPreview(page, viewButton);
+    await viewButton.tap();
+    const menu = page.locator(".view-menu");
+    await expect(menu.getByRole("menuitemradio")).toHaveText(["Rendered", "Source", "Diff"].map(label => new RegExp(label)));
+    await menu.getByRole("menuitemradio", { name: "Rendered" }).tap();
+    await expect(menu).toHaveCount(0);
+
+    await press(page, pickToggle(page));
+    await expect(pickBar(page)).toBeVisible();
+    await expectOverPreview(page, pickBar(page));
+    await press(page, page.locator("#preview p", { hasText: /^Paragraph 2 of/ }));
+    await expect(pickLabel(page)).toHaveText("p");
+
+    // A finger's scroll moves the pane, not the page.
+    const shell = await shellBox(page);
+    const x = shell.x + shell.width / 2;
+    const paneScroll = () => page.locator(".preview-shell").evaluate(element => element.scrollTop);
+    await pickingFlick(page, { x, y: shell.y + shell.height - 200 }, { x, y: shell.y + 260 }, paneScroll);
+    expect(await pageScrollTop(page)).toBe(0);
+    await expect(pickLabel(page)).toHaveText("p");
+    await captureScreenshot(page, testInfo, "preview-marking-touch-split");
+
+    await addMarked(page);
+    await expect.poll(() => stagedQuotes(page)).toEqual(["In `marking/long.md` line 5 (`p`):\n> Paragraph 2 of the long notes."]);
+    await expect(confirmation(page)).toBeVisible();
+    await expectOverPreview(page, confirmation(page));
+    await expect(draft(page)).toHaveValue("Beside:");
+  });
+
+  test("unfolded in portrait, rendered HTML fills Preview's stacked pane, and the frame, not the pane, scrolls", async ({ page, request }) => {
+    await bootOn(page, request, DUO.unfoldedPortrait);
+    await openFile(page, LONG_HTML);
+    await expect(frame(page).locator("#p1")).toBeVisible();
+    await page.locator("#touch-tab-chat").click();
+    const control = page.locator("#split-toggle");
+    if ((await control.getAttribute("aria-pressed")) !== "true") await control.click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    const shell = await shellBox(page);
+    const frameBox = (await page.locator("#preview > iframe.uatu-html-frame").boundingBox())!;
+    expect(frameBox.y).toBeGreaterThanOrEqual(shell.y);
+    expect(frameBox.y + frameBox.height).toBeLessThanOrEqual(shell.y + shell.height + 0.5);
+    expect(frameBox.height).toBeGreaterThan(100);
+    expect(await page.locator(".preview-shell").evaluate(element => element.scrollHeight - element.clientHeight)).toBeLessThanOrEqual(1);
+  });
+});

@@ -19,7 +19,7 @@ import { createWatchedVisualReader, VISUAL_CSP } from "../chat/visual-store";
 import { encodeReplayCursor } from "../chat/replay";
 import { type NotificationFrame } from "../chat/notification-feed";
 import { WorkerEvidenceError } from "../chat/worker-dismissal-evidence";
-import { HistoryChangedError } from "../chat/history-reuse";
+import { HistoryChangedError } from "../chat/history-position";
 import { resolveStartupTimeoutMs } from "../chat/opencode/opencode-service";
 import { ChatUnavailableError } from "../chat/service";
 import { UnknownAgentError, type MultiAgentWorkspaceChatService } from "../chat/agents";

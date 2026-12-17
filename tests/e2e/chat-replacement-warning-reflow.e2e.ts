@@ -14,6 +14,13 @@ for (const theme of ["light", "dark"] as const) {
     const reverted = page.waitForResponse(response => response.url().endsWith("/revert"));
     await page.locator("#chat-items").getByRole("button", { name: "Revert message", exact: true }).last().click();
     expect((await reverted).ok()).toBe(true);
+    // This is a short screen with no keyboard up. The revert hands the
+    // composer its message back and focuses it, and a window that gets shorter
+    // under a focused field reads as a keyboard of that height, so the field
+    // gives up focus first.
+    await expect(page.locator("#chat-input")).toHaveValue("Start the work");
+    await expect(page.locator("#chat-input")).toBeFocused();
+    await page.locator("#chat-input").blur();
     await page.setViewportSize({ width: 320, height: 568 });
     const warning = page.locator("#chat-queue-note");
     await expect(warning).toContainText("delivered together with your replacement");

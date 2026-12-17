@@ -26,6 +26,7 @@ import {
 } from "../shell/preview-scroll-root";
 import { coarsePointer, onUiModeChange } from "../shell/ui-mode";
 import { presentationLocalStorage } from "../shell/presentation-storage";
+import { tabBarBottomInset } from "../shell/tab-bar";
 import { copySourceButton, outlineToggleButton } from "./header";
 import { setMarkableDocument } from "./marking";
 import { collectHeadings, spyTriggerOffset, type OutlineHeading } from "./outline-headings";
@@ -250,11 +251,29 @@ function currentPresentation(): OutlinePresentation {
 // The touch tab bar is `position: fixed` over the layout viewport, so
 // `documentElement.clientHeight` still counts the strip underneath it — a
 // full-height rail measured from the scrollport alone would run below the bar.
-// Measured from the element so a hidden bar contributes nothing without this
-// having to ask which mode is live.
+// The strip is the bar's own answer: its whole height along the bottom, only
+// the bottom safe edge when it is a rail in a side inset (a rail's height is
+// its column of tabs, not a strip), and nothing when it is not rendered.
 function bottomChromeInset(): number {
-  const bar = document.querySelector<HTMLElement>(".touch-tab-bar");
-  return bar ? bar.getBoundingClientRect().height : 0;
+  return tabBarBottomInset();
+}
+
+// In a split the sheet is lifted over Preview's pane, and the pane holds the
+// find bar: the sheet would cover an open bar. So the sheet starts under the
+// bar, wherever the header's height and the scroll position have put it.
+// Alone, the bar already draws over the sheet and nothing is needed.
+function splitShowsPreviewPane(): boolean {
+  const split = document.documentElement.getAttribute("data-split");
+  return split === "side" || split === "stacked";
+}
+
+/** Where the open find bar ended when the panel was last laid out, so a scroll that moves the bar lays it out again. */
+let laidOutFindBottom = 0;
+
+function findBarBottomInPane(): number {
+  if (!splitShowsPreviewPane()) return 0;
+  const bar = document.querySelector<HTMLElement>("#preview-find-slot .find-bar:not([hidden]) .find-bar-inner");
+  return bar && bar.getClientRects().length > 0 ? bar.getBoundingClientRect().bottom + 4 : 0;
 }
 
 // Position and size the panel against the preview's SCROLLPORT — the box the
@@ -298,12 +317,14 @@ function layoutPanel(): void {
   // a `bottom` offset on a fixed element wants.
   const bottomGap = Math.max(0, window.innerHeight - usableBottom);
 
+  const findBottom = findBarBottomInPane();
+  laidOutFindBottom = findBottom;
   if (presentation === "sheet") {
     // Fills the preview SURFACE, not the window. In touch mode the scrollport
     // is the viewport, so this is the fullscreen sheet above the tab bar; on a
     // desktop with the terminal right-docked it covers the preview pane and
     // leaves the sidebar and terminal reachable, instead of blanketing both.
-    panel.style.setProperty("--outline-surface-top", `${Math.round(port.top)}px`);
+    panel.style.setProperty("--outline-surface-top", `${Math.round(Math.max(port.top, findBottom))}px`);
     panel.style.setProperty("--outline-surface-left", `${Math.round(shellRect.left)}px`);
     panel.style.setProperty("--outline-surface-width", `${Math.round(shellRect.width)}px`);
     panel.style.setProperty("--outline-surface-gap", `${Math.round(bottomGap)}px`);
@@ -324,8 +345,11 @@ function layoutPanel(): void {
   // layout; in split layout the rendered pane starts below it and there is no
   // overlap. Taking the lower of the two edges handles both without asking
   // which layout is live.
+  // In a split the rail is lifted over Preview's pane as the sheet is, and
+  // it hangs in the corner an open find bar's buttons are in: it starts
+  // under the bar too.
   const header = document.querySelector<HTMLElement>(".preview-header");
-  const contentTop = Math.max(port.top, header ? header.getBoundingClientRect().bottom : port.top + 64);
+  const contentTop = Math.max(port.top, header ? header.getBoundingClientRect().bottom : port.top + 64, findBottom);
   const top = contentTop + 8;
 
   panel.style.top = `${Math.round(top)}px`;
@@ -587,6 +611,10 @@ function attachScrollSpy(scrollRoot: HTMLElement, eventTarget: EventTarget): voi
     scrollRafId = window.requestAnimationFrame(() => {
       scrollRafId = null;
       updateActiveHeading();
+      // Find's next match scrolls the pane under an open sheet, and the bar
+      // moves with the header. The rail clears the bar too: it is laid out
+      // again when a scroll has moved the bar from where it was measured.
+      if (open && splitShowsPreviewPane() && (panel?.dataset.presentation === "sheet" || findBarBottomInPane() !== laidOutFindBottom)) layoutPanel();
     });
   };
   eventTarget.addEventListener("scroll", scrollListener, { passive: true });
@@ -810,6 +838,20 @@ export function initOutline(): void {
     attributes: true,
     attributeFilter: ["class", "style"],
   });
+
+  // The find bar opening, closing, or moving to the terminal's slot changes
+  // where a sheet over a split pane may start.
+  const onFindBarChange = (): void => {
+    if (open) layoutPanel();
+  };
+  const findBar = document.getElementById("find-bar");
+  const findSlot = document.getElementById("preview-find-slot");
+  if (findBar) new MutationObserver(onFindBarChange).observe(findBar, { attributes: true, attributeFilter: ["hidden"] });
+  // Its count can take a row of its own ("No results" in a narrow pane), with
+  // nothing shown, hidden or scrolled: the bar's box is watched as well.
+  const findBarBox = findBar?.querySelector(".find-bar-inner");
+  if (findBarBox && typeof ResizeObserver === "function") new ResizeObserver(onFindBarChange).observe(findBarBox);
+  if (findSlot) new MutationObserver(onFindBarChange).observe(findSlot, { childList: true });
 
   outlineToggleButton.addEventListener("click", () => {
     ensurePanel();

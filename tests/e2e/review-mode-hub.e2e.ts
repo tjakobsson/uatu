@@ -13,6 +13,7 @@ import path from "node:path";
 import type { Browser, BrowserContext, Page } from "@playwright/test";
 
 import { captureScreenshot } from "./evidence";
+import { DUO, onDisplay } from "./foldable-helpers";
 import { childChatControl, expect, signIn, test, type HubE2EInfo, type HubE2EWorkspace } from "./hub-fixtures";
 import { expectTouchTarget } from "./touch-target-helpers";
 import { openTreeFile } from "./tree-helpers";
@@ -693,6 +694,45 @@ test("in a narrow desktop window, the review popover stays inside the window", a
     expect(box.x + box.width).toBeLessThanOrEqual(600 - 8 + 0.5);
     expect(box.y + box.height).toBeLessThanOrEqual(900 - 8 + 0.5);
     await captureScreenshot(page, testInfo, "review-mode-panel-narrow-desktop");
+  } finally {
+    await context.close();
+  }
+});
+
+// An unfolded iPhone Duo in landscape (foldable-helpers.ts): with Chat in
+// front, Preview shows in a pane beside it, and review mode works there. Its
+// sheet covers Preview's pane, not Chat, and what it sends lands in the
+// Chat beside it.
+test("in a touch split, review mode's sheet covers Preview's pane beside Chat and sends to it", async ({ browser, hub }, testInfo) => {
+  const workspace = hub.workspaces[0]!;
+  await fs.mkdir(path.join(workspace.path, "review"), { recursive: true });
+  await fs.writeFile(path.join(workspace.path, DOC), DOC_TEXT);
+  await childChatControl(workspace, { action: "seed", title: "Review", items: [] });
+  const display = DUO.unfoldedLandscape;
+  const context = await signedInContext(browser, hub, { name: "touch", options: { viewport: display.viewport, hasTouch: true, isMobile: true } } as unknown as Size);
+  try {
+    const page = await context.newPage();
+    await onDisplay(page, display, { documents: true });
+    await page.goto(workspace.sessionUrl);
+    await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+    await page.locator("#touch-tab-files").click();
+    await openTreeFile(page, DOC);
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    await expect(page.locator("#preview h1")).toHaveText("Review notes");
+
+    await turnOnReview(page);
+    const shell = (await page.locator(".preview-shell").boundingBox())!;
+    const sheet = (await panel(page).boundingBox())!;
+    expect(sheet.x).toBeGreaterThanOrEqual(shell.x - 0.5);
+    expect(sheet.x + sheet.width).toBeLessThanOrEqual(shell.x + shell.width + 0.5);
+    expect(sheet.y + sheet.height).toBeCloseTo(shell.y + shell.height, 0);
+
+    await pinParagraph(page, "Second paragraph here.", "In the pane");
+    await press(page, panel(page).getByRole("button", { name: "Send to chat" }));
+    await expect.poll(() => stagedQuotes(page)).toEqual([`In \`${DOC}\` line 5 (\`p\`):\n> Second paragraph here.\n\nIn the pane`]);
+    await expect(page.locator("#chat-attachments .chat-quote-chip")).toBeVisible();
+    await captureScreenshot(page, testInfo, "review-mode-touch-split");
   } finally {
     await context.close();
   }

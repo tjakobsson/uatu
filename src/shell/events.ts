@@ -20,7 +20,7 @@ import { renderSidebar, renderSidebarPatch } from "../sidebar/shell";
 import { documentIndex, resetDocumentIndex, documentRevisionKey } from "./document-state";
 import { enrichDocumentFacts, forgetDocumentFacts } from "../preview/facts-enrichment";
 import { syncFileFactsStrip } from "../preview/file-facts-strip";
-import { documentViewCache } from "../preview/mount";
+import { documentViewCache, retryGivenUpReload } from "../preview/mount";
 import { sameDocumentContext, unseenSnapshotChange, type DocumentPatch, type DocumentSnapshot, type DocumentUpdate } from "../shared/document-updates";
 import { markSearchResultsStale, noteSearchCorpusChange, syncSearchScope } from "../sidebar/search-pane";
 import {
@@ -261,7 +261,17 @@ export function adoptBootSnapshot(payload: StatePayload): void {
 export function connectEvents() {
   if (!installed) {
     installed = true;
-    const unsubscribeStatus = liveChannel().onStatus(applyChannelStatus);
+    // A reload that gave up while the session was unreachable gets one more
+    // attempt when the stream comes back (#699), as if Retry were pressed.
+    let interrupted = false;
+    const unsubscribeStatus = liveChannel().onStatus(status => {
+      applyChannelStatus(status);
+      if (status === "reconnecting") interrupted = true;
+      else if (status === "live" && interrupted) {
+        interrupted = false;
+        retryGivenUpReload();
+      }
+    });
     const unregisterRecovery = registerRecoveryWork(() => stateReconciler.reconcile());
     // Repository data arrives on the document topic. The server observes Git
     // metadata, and for a narrow root its repository's working tree, so the

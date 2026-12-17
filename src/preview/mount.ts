@@ -60,7 +60,7 @@ import {
   type DocumentLoadFailure,
   type DocumentLoadTrigger,
 } from "./load-retry";
-import { createPresentedRender, fileChanged, reloadNoticeShown, setReloadNotice, type FileStamp, type PresentedRenderKey } from "./presented-render";
+import { createPresentedRender, fileChanged, reloadNoticeOffersRetry, reloadNoticeShown, setReloadNotice, type FileStamp, type PresentedRenderKey } from "./presented-render";
 
 export type RenderedDocumentAuthor = { name: string; email?: string };
 
@@ -119,7 +119,7 @@ function fileStamp(documentId: string): FileStamp | null {
 }
 
 // A document render was just mounted: it is the last good render a failed
-// reload of the same document, view and layout may keep on screen. `layout`
+// reload of a key it covers (see rendersCover) may keep on screen. `layout`
 // is the layout that render is in, which differs from the chosen one when a
 // split falls back to a single pane.
 function notePresentedRender(documentId: string, layout: ViewLayout): void {
@@ -128,27 +128,23 @@ function notePresentedRender(documentId: string, layout: ViewLayout): void {
   setReloadNotice("hidden");
 }
 
-// Whether a render a failed reload of `key` may keep is on screen: the render
-// noted for exactly that key, or, in a split layout, the single pane that
-// split fell back to. Either is this document on screen.
-function showsRenderFor(key: PresentedRenderKey): boolean {
-  return presentedRender.shows(key)
-    || (key.layout !== "single" && presentedRender.shows({ ...key, layout: "single" }));
+// One new request for the render a given-up reload kept, like selecting the
+// file again (a transient failure of it starts the schedule over). The notice
+// says "Retrying…" while that request is in flight, which takes the Retry
+// button away so a second press cannot start a load that discards this one's
+// answer. Does nothing unless the notice offers Retry.
+export function retryGivenUpReload(): void {
+  const documentId = appState.selectedId;
+  if (documentId && reloadNoticeOffersRetry()
+    && presentedRender.covers({ documentId, view: appState.viewMode, layout: appState.viewLayout })) {
+    setReloadNotice("retrying");
+    void loadDocument(documentId);
+  }
 }
 
-// The reload notice's Retry button, shown once the schedule is used up:
-// one new request for the render still on screen, like selecting the file
-// again (a transient failure of it starts the schedule over). The notice says
-// "Retrying…" while that request is in flight, which takes the button away so
-// a second press cannot start a load that discards this one's answer.
+// The reload notice's Retry button, shown once the schedule is used up.
 document.querySelector<HTMLButtonElement>("#preview-reload-notice .preview-reload-retry")
-  ?.addEventListener("click", () => {
-    const documentId = appState.selectedId;
-    if (documentId && showsRenderFor({ documentId, view: appState.viewMode, layout: appState.viewLayout })) {
-      setReloadNotice("retrying");
-      void loadDocument(documentId);
-    }
-  });
+  ?.addEventListener("click", retryGivenUpReload);
 
 // `DocumentDiffPayload` is imported from `./document-diff-view` (above) so
 // the client type stays in lockstep with the renderer's view of the
@@ -282,7 +278,7 @@ export async function applyDocumentPayload(
 // True for documents that can meaningfully render as both Source and Rendered.
 // Text / source / code files have no rendered representation distinct from
 // source, so the layout chooser and the split layouts are hidden for them.
-export function documentSupportsSplit(payload: RenderedDocument | null): boolean {
+export function documentSupportsSplit(payload: { kind: string } | null): boolean {
   return payload !== null && (payload.kind === "markdown" || payload.kind === "asciidoc");
 }
 
@@ -334,7 +330,7 @@ export async function renderSinglePayload(
   });
   // A document without a split form shows this single pane in every layout;
   // one with a split form is in the single layout only, or in a split that
-  // fell back to it (showsRenderFor lets a reload in that split keep it).
+  // fell back to it (presentedRender.covers lets a reload in that split keep it).
   notePresentedRender(payload.id, documentSupportsSplit(payload) ? "single" : appState.viewLayout);
   // For markdown / asciidoc, mount the inline layout chooser above the
   // preview body so users can switch between Single / Side by side /
@@ -562,7 +558,7 @@ async function executeLoadDocument(documentId: string, trigger: DocumentLoadTrig
   const renderKey: PresentedRenderKey = { documentId, view: requestedView, layout: requestedLayout };
   // The reload notice belongs to the render it is keeping; any other load
   // replaces that render, so the notice goes with it.
-  if (!showsRenderFor(renderKey)) setReloadNotice("hidden");
+  if (!presentedRender.covers(renderKey)) setReloadNotice("hidden");
   const activation = getSelectionActivation();
   const isCurrent = () => documentLoadGuard.isCurrent(
     loadToken,
@@ -660,7 +656,7 @@ async function executeLoadDocument(documentId: string, trigger: DocumentLoadTrig
   // document on screen, renderSplitForDocument fetches it and falls back to
   // one pane as before.
   if (result.ok && requestedLayout !== "single" && documentSupportsSplit(result.payload)
-    && showsRenderFor(renderKey)) {
+    && presentedRender.covers(renderKey)) {
     const companion = await fetchDocumentPayload(documentId, apiView === "source" ? "rendered" : "source");
     if (!isCurrent()) return false;
     if (companion.ok) rememberDocumentPayload(companion.payload);
@@ -693,14 +689,16 @@ async function executeLoadDocument(documentId: string, trigger: DocumentLoadTrig
     // gone. The notice says whether another attempt is pending or offers
     // Retry once the schedule is used up. The guard above already proved this
     // load still owns the selection, view, layout and revision.
-    if (showsRenderFor(renderKey)) {
-      // Kept as the pane a split fell back to: it stands in for the split the
-      // reader chose, so the layout toolbar shows that choice, and the view
-      // chooser (hidden by a layout switch that found nothing cached) is back.
-      if (!presentedRender.shows(renderKey)) {
-        mountLayoutToolbar(true);
-        syncViewToggle({ kind: doc.kind });
-      }
+    if (presentedRender.covers(renderKey)) {
+      // The kept render stands in for the reader's choice, which may differ
+      // from it (the pane a split fell back to, or a split kept through a
+      // layout or view switch). A switch during the outage may also have
+      // cleared the toolbars (a layout switch that found nothing cached hides
+      // the view chooser), even when the kept render is exactly the one asked
+      // for. So the toolbars are re-synced every time; the layout chooser
+      // only for a document that can split.
+      mountLayoutToolbar(documentSupportsSplit(doc));
+      syncViewToggle({ kind: doc.kind });
       setReloadNotice(retrying ? "retrying" : "gave-up");
       return false;
     }

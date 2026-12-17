@@ -130,11 +130,14 @@ function chooserState(payload: ViewChooserPayload): ViewChooserState | null {
   return { modes: (["rendered", "source", "diff"] as const).filter(mode => available.has(mode)), active };
 }
 
-// Narrow layout (width-only, like the header's 640px rule in styles.css): the
-// segmented control and Wrap button give way to one icon button in the
+// Narrow layout (width-only, like the header's 640px rule in styles.css, or
+// a touch split's phone-width Preview pane, `data-split-preview="narrow"`):
+// the segmented control and Wrap button give way to one icon button in the
 // header's corner that opens this menu. CSS decides when the button shows;
-// the media query here only closes an open menu when the window widens.
+// the checks here only close an open menu when Preview widens.
 const NARROW_QUERY = "(max-width: 640px)";
+const narrowPreview = (): boolean =>
+  matchMedia(NARROW_QUERY).matches || document.documentElement.getAttribute("data-split-preview") === "narrow";
 let viewMenu: HTMLDivElement | null = null;
 let viewMenuAbort: AbortController | null = null;
 let wrapApplies = false;
@@ -399,9 +402,9 @@ export function initViewModeControls(): void {
   wrapToggleButton.addEventListener("click", () => applyWrap(!appState.wrap));
   viewMenuButton.addEventListener("click", () => (viewMenu ? closeViewMenu() : openViewMenu()));
   if (typeof matchMedia === "function") {
-    matchMedia(NARROW_QUERY).addEventListener("change", event => {
-      if (!event.matches) closeViewMenu();
-    });
+    const closeWhenWide = () => { if (viewMenu && !narrowPreview()) closeViewMenu(); };
+    matchMedia(NARROW_QUERY).addEventListener("change", closeWhenWide);
+    new MutationObserver(closeWhenWide).observe(document.documentElement, { attributes: true, attributeFilter: ["data-split-preview"] });
   }
   // Hover/focus on the Diff segment is a free head start on the Pierre +
   // Shiki load — by the time the click lands, most (often all) of the
