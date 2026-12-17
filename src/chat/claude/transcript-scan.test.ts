@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseTranscriptLine, type TranscriptEntry } from "./transcript";
-import { TranscriptScanner, type ScanBatch, type ScanEnd, type ScanRange } from "./transcript-scan";
+import { SCAN_WINDOW, TranscriptScanner, type ScanBatch, type ScanEnd, type ScanRange, type ScanReply, type ScanRequest } from "./transcript-scan";
 
 const worker = new TranscriptScanner();
 const main = new TranscriptScanner(null);
@@ -141,12 +141,57 @@ test("read errors and a batch the caller cannot apply fail the scan", async () =
   }
 });
 
-test("a stopped worker fails its running scan and later scans run on the main thread", async () => {
-  const scanner = new TranscriptScanner();
-  expect(await scanner.mode()).toBe("worker");
+test("a worker that stops mid-scan leaves the rest of the scan to the main thread", async () => {
   const file = fixture(Array.from({ length: 200 }, (_, n) => user(n, "y".repeat(200))).join("\n") + "\n");
-  const running = scan(scanner, file, { chunkBytes: 1024 }, () => scanner.terminate());
-  expect(String(await failure(running))).toContain("terminated");
+  const reference = plain(await scan(main, file, { chunkBytes: 1024 }));
+  // Stopped by the caller, and failing inside (a message its handler throws on).
+  const crash = (scanner: TranscriptScanner): unknown => (scanner as unknown as { worker: Promise<Worker | null> }).worker.then(running => running?.postMessage(null));
+  for (const stop of [(scanner: TranscriptScanner) => scanner.terminate(), crash]) {
+    const scanner = new TranscriptScanner();
+    expect(await scanner.mode()).toBe("worker");
+    let stopped = false;
+    const { batches, end } = await scan(scanner, file, { chunkBytes: 1024 }, () => { if (!stopped) { stopped = true; void stop(scanner); } });
+    // Every entry once, in order, ending where the main-thread scan ends.
+    expect(batches.flatMap(batch => batch.entries)).toEqual(reference.batches.flatMap(batch => batch.entries));
+    expect(batches.at(-1)!.offset).toBe(reference.batches.at(-1)!.offset);
+    expect([...end.pending]).toEqual(reference.pending);
+    expect(end.bytesRead).toBe(reference.bytesRead);
+    expect(await scanner.mode()).toBe("main");
+    expect(plain(await scan(scanner, file))).toEqual(plain(await scan(main, file)));
+  }
+});
+
+test("the worker keeps at most two batches unacknowledged per scan", async () => {
+  const file = fixture(Array.from({ length: 200 }, (_, n) => user(n, "z".repeat(200))).join("\n") + "\n");
+  const handle = await fs.open(file, "r");
+  const raw = new Worker(new URL("./transcript-scan-worker.ts", import.meta.url));
+  try {
+    const replies: ScanReply[] = [];
+    let notify = (): void => {};
+    raw.addEventListener("message", (event: MessageEvent<ScanReply>) => { replies.push(event.data); notify(); });
+    const settle = (): Promise<void> => new Promise(resolve => { notify = resolve; setTimeout(resolve, 300); });
+    const batchCount = (): number => replies.filter(reply => "batch" in reply).length;
+    const size = (await handle.stat()).size;
+    raw.postMessage({ id: 7, fd: handle.fd, range: { position: 0, size, carry: new Uint8Array(0), chunkBytes: 1024 } } satisfies ScanRequest);
+    while (batchCount() < 2) await settle();
+    await Bun.sleep(300);
+    expect(batchCount()).toBe(SCAN_WINDOW);
+    raw.postMessage({ id: 7, ack: true } satisfies ScanRequest);
+    while (batchCount() < SCAN_WINDOW + 1) await settle();
+    await Bun.sleep(300);
+    expect(batchCount()).toBe(SCAN_WINDOW + 1);
+  } finally {
+    raw.terminate();
+    await handle.close();
+  }
+});
+
+test("a worker that never answers leaves scans on the main thread after the ready timeout", async () => {
+  const silent = URL.createObjectURL(new Blob(["setInterval(() => {}, 1000);"], { type: "application/javascript" }));
+  const scanner = new TranscriptScanner(new URL(silent), 200);
+  const started = performance.now();
   expect(await scanner.mode()).toBe("main");
-  expect(plain(await scan(scanner, file))).toEqual(plain(await scan(main, file)));
+  expect(performance.now() - started).toBeLessThan(2000);
+  const file = fixture(complete + partial);
+  expect(plain(await scan(scanner, file, { chunkBytes: 7 }))).toEqual(plain(await scan(main, file, { chunkBytes: 7 })));
 });

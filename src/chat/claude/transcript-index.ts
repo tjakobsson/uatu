@@ -4,7 +4,7 @@ import { countChatWork, measureChatWork } from "../performance";
 import type { ConversationItem } from "../types";
 import { TranscriptNormalizer, type TranscriptAccounting } from "./normalization";
 import { reversibleTurnText, TranscriptCronFold, type ReversibleClaudeTurn, type TranscriptCron, type TranscriptEntry } from "./transcript";
-import { transcriptScanner } from "./transcript-scan";
+import { EDGE_BYTES, transcriptScanner } from "./transcript-scan";
 
 /**
  * The transcript index: Uatu's incrementally maintained reading of one Claude
@@ -73,8 +73,8 @@ export type TranscriptView = {
   crons(now: number): { alive: TranscriptCron[]; created: Set<string> };
 };
 
-const TAIL_BYTES = 64;
-const HEAD_BYTES = 64;
+const TAIL_BYTES = EDGE_BYTES;
+const HEAD_BYTES = EDGE_BYTES;
 
 type Reading = {
   file: string;
