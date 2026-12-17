@@ -13439,11 +13439,19 @@ html:not([data-ui-mode="touch"]) .app-shell.is-sidebar-collapsed #viewing-strip-
   display: flex;
 }
 
-/* Edge to edge under the brand, like the panes below it. */
+/* Across the Files surface's own padding, like the panes below it, and no
+   further: the side insets are not the surface's (a status column holds the
+   tab rail there). */
 html[data-ui-mode="touch"] #viewing-strip-files {
-  margin: 0.5rem calc(-1 * (var(--usable-right) + 1.25rem)) 0 calc(-1 * (var(--usable-left) + 1.25rem));
-  padding-left: calc(var(--usable-left) + 1.25rem);
-  padding-right: calc(var(--usable-right) + 0.75rem);
+  margin: 0.5rem -1.25rem 0;
+  padding-left: 1.25rem;
+  padding-right: 0.75rem;
+}
+
+/* The split view shows the strip once, in Preview's pane: Preview is beside
+   whichever surface is active, so its strip is always on screen there. */
+html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) #viewing-strip-files {
+  display: none;
 }
 
 /* Edge to edge across the preview shell's padding. */
@@ -13453,12 +13461,33 @@ html[data-ui-mode="touch"] #viewing-strip-files {
   padding-right: 1.5rem;
 }
 
+@media (max-width: 900px) {
+  #viewing-strip-preview {
+    margin: 0 -1rem;
+    padding-left: 1rem;
+    padding-right: 0.75rem;
+  }
+}
+
 @media (max-width: 640px) {
   #viewing-strip-preview {
     margin: 0 -0.75rem;
     padding-left: 0.75rem;
     padding-right: 0.5rem;
   }
+}
+
+/* A pane of phone width pads Preview as a phone does (touch-split-view). */
+html[data-split-preview="narrow"] #viewing-strip-preview {
+  margin: 0 -0.75rem;
+  padding-left: 0.75rem;
+  padding-right: 0.5rem;
+}
+
+/* Beside a status cluster the strip is Preview's first row: it keeps the
+   cluster's width free on the right, as the preview header does. */
+html[data-ui-mode="touch"][data-status-corner] #viewing-strip-preview {
+  padding-right: max(0.5rem, var(--status-corner-width));
 }
 
 @media (max-height: 500px) {
@@ -15312,10 +15341,12 @@ html[data-ui-mode="touch"]:has(.pr-composer-box:focus-within) .pr-toast { bottom
 }
 
 /* --- Dialogs ------------------------------------------------------------- */
+/* Centred in its inset box, which is the usable area (as .chat-action-confirm). */
 .gh-dialog {
   box-sizing: border-box;
-  width: min(34rem, calc(100vw - 1.5rem));
-  max-height: calc(100dvh - 3rem);
+  inset: var(--usable-top) var(--usable-right) var(--usable-bottom) var(--usable-left);
+  width: min(34rem, calc(100vw - 1.5rem - var(--usable-left) - var(--usable-right)));
+  max-height: calc(100dvh - 3rem - var(--usable-top) - var(--usable-bottom));
   padding: 0;
   border: 1px solid var(--border-medium);
   border-radius: 0.9rem;
@@ -15807,7 +15838,7 @@ html[data-ui-mode="touch"] .pr-composer-hint { display: none; }
    scrolled to clear of it. The why-not line takes the attribution's place
    while it has something to say. */
 @media (max-height: 500px) {
-  html[data-ui-mode="touch"] .gh-dialog[open] { max-height: calc(100dvh - 1rem); margin-block: auto; }
+  html[data-ui-mode="touch"] .gh-dialog[open] { max-height: calc(100dvh - 1rem - var(--usable-top) - var(--usable-bottom)); margin-block: auto; }
   html[data-ui-mode="touch"] .gh-dialog-body { --gh-dialog-pad-top: 0.7rem; }
   html[data-ui-mode="touch"] .gh-dialog-title { margin-bottom: 0.2rem; font-size: 1.05rem; }
   html[data-ui-mode="touch"] .gh-dialog-sub { margin-bottom: 0.4rem; }

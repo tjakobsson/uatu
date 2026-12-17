@@ -499,6 +499,12 @@ Choosing **View here** for a pull request SHALL make it what Files and Preview s
 - **THEN** the only notice is the Viewing strip, `Viewing #639` with `← Back to feat/view-pr`: at the top of the Files and Preview tabs on touch, and on a desktop the switcher chip's second line (the preview shows the strip only while the sidebar is collapsed)
 - **AND** the Pull request pane, the Files scope bar and the preview header carry no Picked note, chip or Back of their own
 
+#### Scenario: The Viewing strip on an iPhone Duo
+- **WHEN** a viewed pull request is shown in touch mode on an iPhone Duo's displays
+- **THEN** unfolded in portrait the Preview's strip is its first row, in the band beside the status cluster, and keeps the cluster's width free on the right as the preview header does, so `← Back` is never under the clock or the ring
+- **AND** folded, the Files tab's strip runs across the Files surface's own padding and ends at the usable edge, beside the tab rail, as the panes below it do
+- **AND** with the split view on, the strip shows once, in Preview's pane (beside whichever surface is active), and Files keeps none of its own
+
 #### Scenario: Leaving a pull request view for the Hub
 - **WHEN** the reader views pull request #1 "Refresh the guide" on Files changed in workspace `uatu-pr-sandbox` under a Hub and activates the switcher footer's `Hub dashboard`
 - **THEN** the Hub's Back control reads `uatu-pr-sandbox · #1 Refresh the guide` (`#1` alone while the title is not yet loaded) and returns to `/s/uatu-pr-sandbox/?pr=1&tab=files`

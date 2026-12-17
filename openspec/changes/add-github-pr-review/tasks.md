@@ -253,6 +253,14 @@ Two areas kept producing review findings after each patch, so the owner chose a 
 - [x] 22.5 CLAUDE.md's `src/` map lists `shell/view-intent.ts`.
 - Not done (rejected): "`chosenPullRequest` fills `origin` for an unknown remote". The contract defines an absent `PullRequestList.remote` as `origin` (`src/shared/github-contract.ts`, `remote?: string`, "Absent: \"origin\""), so `src/shell/switcher.ts`'s `list.remote ?? "origin"` follows it.
 
+## 23. The pull request views on an iPhone Duo (PR #659, after merging #721)
+
+- [x] 23.1 Unfolded in portrait, the Preview's Viewing strip keeps `--status-corner-width` free on the right like `.preview-header`, so `← Back` is clear of the status cluster; the strip also spans exactly the preview shell's padding at every width (it overhung the screen by 12px between 641 and 900px). Verify with `pull-request-foldable.e2e.ts` ("keeps the status cluster's box free").
+- [x] 23.2 Finish review, Discard review and Jump to file (`.gh-dialog`) are centred in the usable area (`inset` and width by `--usable-*`, as `.chat-action-confirm`), so folded they stay clear of the status column. Verify with `pull-request-foldable.e2e.ts` ("open within the usable area").
+- [x] 23.3 Folded, the Files tab's Viewing strip runs across the Files surface's padding only and ends at the usable edge, beside the tab rail, as the panes do. Verify with `pull-request-foldable.e2e.ts` ("ends at the usable edge").
+- [x] 23.4 With the split view on, the Viewing strip shows once, in Preview's pane (Preview is beside whichever surface is active); a phone-width pane pads it as the header. Verify with `pull-request-foldable.e2e.ts` ("shows once").
+- Not done (left as they are): `Jump to file` wrapping onto its own row in a narrow split pane, and the tab rail hiding while the composer has focus (main does the same for Chat).
+
 ## Workflow follow-up
 
 - Archive the change after review and merge, then verify that the archived specs contain the new capabilities and the modified requirements.

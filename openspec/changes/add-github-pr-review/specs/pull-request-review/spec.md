@@ -189,6 +189,10 @@ A dialog that writes to a pull request SHALL close when the workspace stops show
 - **AND** the pending list is not a scroller of its own inside the dialog: with four long pending comments, each reads whole once scrolled into view, the last one above the footer, in portrait and in landscape
 - **AND** on a 390×844 phone in portrait the verdicts are one 44px radio row each, their descriptions read with the radio (shown only where they say why a verdict is unavailable), so with ten pending comments the first is whole above the footer as the dialog opens; each pending comment's location is one line, the folder shortened from its start and `terminal-links.adoc:1 (new)` whole, with Edit · Discard beside its text
 
+#### Scenario: The dialogs keep to the usable area
+- **WHEN** Finish review, Discard review or Jump to file opens on a folded iPhone Duo, whose status column holds the tab rail down the right edge
+- **THEN** the dialog is centred in the usable area, as the app's other dialogs are, and none of it is over the status column or under another inset
+
 #### Scenario: Focus never under a dialog's footer
 - **WHEN** the reviewer opens Finish review on a 390×844 phone, edits a pending comment and presses Tab to reach Save
 - **THEN** Save scrolls into view above the pinned footer, in portrait and in landscape alike: the dialog's scroll padding is its footer's height
