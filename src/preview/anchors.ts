@@ -11,7 +11,7 @@ import { loadDocument } from "./mount";
 import { renderEmptyPreview } from "./empty";
 import { renderSidebar } from "../sidebar/shell";
 import { syncFollowToggle } from "../shell/follow";
-import { inPageEntryState, pushSelection, scrollToFragment } from "../shell/history";
+import { pushSelection, scrollToFragment } from "../shell/history";
 import { setSessionUrl } from "../shell/hub-return";
 import { appState } from "../shell/state";
 import { setPreviewMode, setSelectedId } from "../shell/selection";
@@ -76,7 +76,7 @@ export function initInPageAnchorHandler() {
       + window.location.search
       + window.location.hash;
     if (targetUrl !== currentUrl) {
-      setSessionUrl("push", inPageEntryState(), targetUrl);
+      setSessionUrl("push", null, targetUrl);
     }
   });
 }

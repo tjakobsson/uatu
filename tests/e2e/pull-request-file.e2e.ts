@@ -225,7 +225,7 @@ test.describe("desktop", () => {
     await expect(page.locator("#pr-panel-files [data-pr-files-toolbar]").getByRole("radiogroup", { name: "Diff layout" })).toBeVisible();
   });
 
-  test("an in-page link in a pull request file keeps the viewing: the Viewing Back still returns to where viewing began", async ({ page }) => {
+  test("after an in-page link in a pull request file, the Viewing Back still returns to where View here was chosen", async ({ page }) => {
     await page.goto("/README.md");
     await expect(page.locator("#preview h1").first()).toBeVisible();
     // Viewing begins here: #639 from the switcher, then one of its files.

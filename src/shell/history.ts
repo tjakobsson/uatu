@@ -125,39 +125,10 @@ export function buildPullRequestPreviewPath(repositoryId: string, number: number
   return carryNotificationTarget(`${url.pathname}${url.search}`, window.location.search);
 }
 
-// A viewed pull request's entries carry the id of the viewing they belong to
-// (`viewing`; shell/url.ts keeps where each viewing began on this page), so
-// its Back returns there from any of them, after the browser's Back and
-// Forward too. An entry of the same pull request passes it on.
-function viewingOf(number: number): string | undefined {
-  const state = window.history.state as { pullRequest?: unknown; viewing?: unknown } | null;
-  return state?.pullRequest === number && typeof state.viewing === "string" ? state.viewing : undefined;
-}
-
-// The viewing the current entry belongs to, if any.
-export function currentViewing(): string | null {
-  const state = window.history.state as { viewing?: unknown } | null;
-  return typeof state?.viewing === "string" ? state.viewing : null;
-}
-
-function pullRequestState(repositoryId: string, number: number, viewing: string | undefined) {
-  return { pullRequestRepositoryId: repositoryId, pullRequest: number, ...(viewing ? { viewing } : {}) };
-}
-
-// The state of an in-page fragment entry (a heading link in a pull request
-// file): the same pull request's, viewing id included, so the Viewing
-// strip's Back still returns to where viewing began from it. Outside a pull
-// request, none, as before.
-export function inPageEntryState(): ReturnType<typeof pullRequestState> | null {
-  const state = window.history.state as { pullRequestRepositoryId?: unknown; pullRequest?: unknown } | null;
-  if (typeof state?.pullRequestRepositoryId !== "string" || typeof state.pullRequest !== "number") return null;
-  return pullRequestState(state.pullRequestRepositoryId, state.pullRequest, viewingOf(state.pullRequest));
-}
-
-export function pushPullRequestPreview(repositoryId: string, number: number, tab: PullRequestPreviewTab = "conversation", anchor?: string | PullRequestPreviewAnchor, viewing = viewingOf(number)) {
+export function pushPullRequestPreview(repositoryId: string, number: number, tab: PullRequestPreviewTab = "conversation", anchor?: string | PullRequestPreviewAnchor) {
   const nextPath = buildPullRequestPreviewPath(repositoryId, number, tab, anchor);
   if (`${window.location.pathname}${window.location.search}` === nextPath) return;
-  setSessionUrl("push", pullRequestState(repositoryId, number, viewing), nextPath);
+  setSessionUrl("push", { pullRequestRepositoryId: repositoryId, pullRequest: number }, nextPath);
 }
 
 // The same entry, now anchored elsewhere (a jump within Files changed): the
@@ -165,7 +136,7 @@ export function pushPullRequestPreview(repositoryId: string, number: number, tab
 export function replacePullRequestPreview(repositoryId: string, number: number, tab: PullRequestPreviewTab, anchor?: PullRequestPreviewAnchor) {
   const nextPath = buildPullRequestPreviewPath(repositoryId, number, tab, anchor);
   if (`${window.location.pathname}${window.location.search}` === nextPath) return;
-  setSessionUrl("replace", pullRequestState(repositoryId, number, viewingOf(number)), nextPath);
+  setSessionUrl("replace", { pullRequestRepositoryId: repositoryId, pullRequest: number }, nextPath);
 }
 
 // Replace the current history entry with a new selection. Used for follow-mode

@@ -10,7 +10,7 @@ import { renderSidebar } from "../sidebar/shell";
 import { renderCommitMessage } from "../preview/commit-message";
 import { syncFollowToggle } from "./follow";
 import type { RepositorySnapshot } from "../shared/types";
-import { currentViewing, pushCommitPreview, pushPullRequestPreview } from "./history";
+import { pushCommitPreview, pushPullRequestPreview } from "./history";
 import { appState, type SurfacePreviewMode } from "./state";
 import { pullRequestPreviewParams, pullRequestRepository, pullRequestStore, type PullRequestPreviewParams } from "../github/pull-request-store";
 
@@ -162,39 +162,31 @@ export function revealArrivedFile(params: PullRequestPreviewParams): void {
   if (params.path && navigation?.type !== "reload") revealPreviewSurface();
 }
 
-// Where the reader was when they started viewing another pull request: the
-// viewed pull request's ← Back returns there (a document, a Diff, the
-// branch's own pull request), from any history entry of that viewing (its
-// `viewing` id), also after Back and then the browser's Back to it.
-// Page-local; a viewed pull request reached by URL (a reload, a shared link)
-// has none, and Back shows the branch's own.
+// Where the reader was when they chose View here: the viewed pull request's
+// ← Back returns there (a document, a Diff, the branch's own pull request).
+// It lives in page memory only. Starting to view sets it; viewing another
+// pull request while one is viewed keeps it; Back, or opening the branch's
+// own pull request, clears it. Browser Back and Forward don't carry it: a
+// viewed pull request reached with none known (by URL, a reload, or a history
+// step after Back took it) goes back to the branch's own pull request, else
+// the default document.
 export type ViewReturn = { url: string; state: unknown };
-const viewReturns = new Map<string, ViewReturn>();
-let viewings = 0;
+let viewReturn: ViewReturn | null = null;
 
-// Where the current entry's viewing began, when this page saw it begin.
-export function viewReturnHere(): ViewReturn | null {
-  const viewing = currentViewing();
-  return viewing === null ? null : viewReturns.get(viewing) ?? null;
+// The location Back returns to, now forgotten.
+export function takeViewReturn(): ViewReturn | null {
+  const taken = viewReturn;
+  viewReturn = null;
+  return taken;
 }
 
 // Opening a pull request's preview also makes it the workspace's current pull
 // request (the branch's own, or a picked one), so the URL restores the pick on
 // reload and Back/Forward.
 export function activatePullRequestPreview(params: PullRequestPreviewParams, options: { pushHistory: boolean }) {
-  // Starting to view (not moving within a viewed pull request, nor opening
-  // the branch's own): this location is the one Back returns to.
-  // Ids are unique past a reload, whose entries keep theirs.
-  // Viewing another pull request from a viewed one carries on the same
-  // viewing, so its Back still returns to where viewing began.
-  let viewing: string | undefined;
-  if (options.pushHistory && params.number !== pullRequestStore.branchNumber()) {
-    if (pullRequestStore.scopedNumber() === null) {
-      viewing = `${Date.now().toString(36)}-${(viewings += 1)}`;
-      viewReturns.set(viewing, { url: `${window.location.pathname}${window.location.search}${window.location.hash}`, state: window.history.state });
-    } else {
-      viewing = currentViewing() ?? undefined;
-    }
+  if (params.number === pullRequestStore.branchNumber()) viewReturn = null;
+  else if (options.pushHistory && pullRequestStore.scopedNumber() === null) {
+    viewReturn = { url: `${window.location.pathname}${window.location.search}${window.location.hash}`, state: window.history.state };
   }
   setFollowEnabled(false);
   setSelectedId(null);
@@ -204,7 +196,7 @@ export function activatePullRequestPreview(params: PullRequestPreviewParams, opt
   pullRequestStore.chooseRepository(params.repositoryId);
   pullRequestStore.select(params.number);
   syncFollowToggle();
-  if (options.pushHistory) pushPullRequestPreview(params.repositoryId, params.number, params.tab, { file: params.file, thread: params.thread, path: params.path, rev: params.rev }, viewing);
+  if (options.pushHistory) pushPullRequestPreview(params.repositoryId, params.number, params.tab, { file: params.file, thread: params.thread, path: params.path, rev: params.rev });
   renderSidebar();
   renderPullRequestPreview(appState.previewMode as Extract<SurfacePreviewMode, { kind: "pull-request" }>, renderOptions(params));
 }

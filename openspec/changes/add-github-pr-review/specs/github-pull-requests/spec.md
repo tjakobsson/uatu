@@ -484,11 +484,9 @@ Choosing **View here** for a pull request SHALL make it what Files and Preview s
 
 #### Scenario: Returning to the checked-out branch
 - **WHEN** the user chooses `← Back to feat/view-pr`
-- **THEN** the pane shows the branch's pull request (or its no-pull-request state), the Files pane shows the workspace tree, and a preview of the viewed pull request gives way to the location viewing began from on this page (`docs/hub.md` when View here was chosen there), as a new history entry
-- **AND** when the page never saw viewing begin (the viewed pull request was opened by URL or reload), the preview gives way to the branch's own pull request, else the workspace's default document
-- **AND** after Back, the browser's Back to the viewed pull request and then its `← Back` return to the same location viewing began from: the location belongs to that viewing's history entries, not to one use
-- **AND** viewing another pull request from a viewed one (View here on #631 while viewing #639) carries the same location on, so the second one's `← Back` returns there too
-- **AND** following an in-page link in one of its files (a table of contents) keeps that location too
+- **THEN** the pane shows the branch's pull request (or its no-pull-request state), the Files pane shows the workspace tree, and a preview of the viewed pull request gives way to the location the reader was at when they chose View here (`docs/hub.md` when View here was chosen there), as a new history entry
+- **AND** that location is kept in the page's memory only: choosing View here sets it, unless a pull request is already viewed (View here on #631 while viewing #639 keeps the location #639 was chosen from, so the second one's `← Back` returns there too); `← Back`, or opening the branch's own pull request, clears it; following an in-page link in a viewed pull request's file (a table of contents) leaves it as it is
+- **AND** when the page doesn't know it (the viewed pull request was opened by URL, the page was reloaded, or the browser's Back returned to the viewed pull request after `← Back` cleared it), the preview gives way to the branch's own pull request, else the workspace's default document: browser history doesn't carry the location
 
 #### Scenario: Touch mode
 - **WHEN** the user views a pull request on a touch device

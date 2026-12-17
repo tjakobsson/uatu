@@ -17,8 +17,10 @@ Diff, comment on lines and finish a review. Merging stays on GitHub.
   and on a desktop Change Overview, which describes your checkout, folds to
   make room (unfold it and it stays unfolded while you view pull requests).
   The Viewing strip's **← Back** returns to the page you were on when you
-  chose View here, also when you come back to the pull request with the
-  browser's Back.
+  chose View here (viewing another pull request from there keeps that
+  page). The page remembers it only until you go back or reload: after a
+  reload, or when the browser's Back brings you to the pull request again,
+  **← Back** shows your branch's own pull request instead.
   **Check out as a worktree…** gives it
   its own checkout (see [Check out a pull request](./WORKTREES.md#check-out-a-pull-request)).
   The list shows up to 100. When GitHub has more open pull requests, it ends with

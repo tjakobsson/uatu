@@ -266,18 +266,18 @@ test.describe("desktop", () => {
     await expect.poll(() => new URL(page.url()).pathname).toBe("/s/atlas/NOTES.md");
     // The chip's Back gives focus back to the chip.
     await expect(chip).toBeFocused();
-    // Back on the viewed pull request again, reached by the browser's Back,
-    // still returns to where viewing began.
+    // Back forgot where View here was chosen (page memory, not history):
+    // on the viewed pull request again by the browser's Back, Back shows the
+    // branch's own pull request instead.
     await page.goBack();
     await expect.poll(() => new URL(page.url()).searchParams.get("pr")).toBe("639");
     await expect(page.locator("#preview-title")).toHaveText("fix(terminal): keep OSC 8 links across reflow");
     await viewing.getByRole("button", { name: "Back to main" }).click();
-    await expect.poll(() => new URL(page.url()).pathname).toBe("/s/atlas/NOTES.md");
-    expect(new URL(page.url()).searchParams.get("pr")).toBeNull();
-    await expect(page.locator("#preview")).toContainText("atlas source notes");
+    await expect.poll(() => new URL(page.url()).searchParams.get("pr")).toBe("642");
+    await expect(viewing).toBeHidden();
   });
 
-  test("View here on a second pull request while viewing one: Back still returns to where viewing began", async ({ hub, hubContext }) => {
+  test("View here on a second pull request while viewing one: Back still returns to where the first was chosen; after a reload Back shows the branch's own", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page, "NOTES.md");
     await expect(page.locator("#preview")).toContainText("atlas source notes");
@@ -294,6 +294,18 @@ test.describe("desktop", () => {
     await expect.poll(() => new URL(page.url()).pathname).toBe("/s/atlas/NOTES.md");
     expect(new URL(page.url()).searchParams.get("pr")).toBeNull();
     await expect(page.locator("#preview")).toContainText("atlas source notes");
+
+    // A reload forgets where View here was chosen: Back shows the branch's
+    // own pull request (the fake's #642).
+    await openSwitcher(page);
+    await choosePullRequest(page, 639);
+    await step(page).getByRole("button", { name: "View #639 here" }).click();
+    await expect.poll(() => new URL(page.url()).searchParams.get("pr")).toBe("639");
+    await page.reload();
+    await expect(page.locator("#preview-title")).toHaveText("fix(terminal): keep OSC 8 links across reflow");
+    await viewing.getByRole("button", { name: "Back to main" }).click();
+    await expect.poll(() => new URL(page.url()).searchParams.get("pr")).toBe("642");
+    await expect(viewing).toBeHidden();
   });
 
   test("a pull request already checked out offers Go to its worktree first", async ({ hub, hubContext }) => {

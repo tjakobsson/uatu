@@ -42,7 +42,7 @@ import { showDefaultDocument, showLocationFromUrl } from "../shell/history";
 import { setSessionUrl } from "../shell/hub-return";
 import { revealPreviewSurface } from "../shell/tab-bar";
 import { activeColorScheme, onColorSchemeChange } from "../shell/theme";
-import { activatePullRequestPreview, viewReturnHere } from "../shell/url";
+import { activatePullRequestPreview, takeViewReturn } from "../shell/url";
 import { changeOverviewDifference, pullRequestFileDecoration, pullRequestFileRowLabel, pullRequestFileRows, type PullRequestFileRow } from "./pull-request-scope-model";
 import { onSidebarRepositories, renderSidebar, setFilesScopeCount, type FilesScopeCount } from "./shell";
 import { setPaneTitle, setViewingPullRequest } from "./panes";
@@ -160,17 +160,18 @@ function syncSelection(): void {
 }
 
 // Returns the workspace to the checked-out branch: the pane shows its pull
-// request, and a preview of the viewed one gives way to where viewing began
-// (else the branch's own pull request).
+// request, and a preview of the viewed one gives way to where the reader was
+// when they chose View here, when this page remembers it (shell/url.ts),
+// else the branch's own pull request, else the default document. Back
+// forgets that location.
 export function showBranchPullRequest(): void {
   const scoped = pullRequestStore.scopedNumber();
   const repositoryId = pullRequestStore.state.repositoryId;
   const branchNumber = pullRequestStore.branchNumber();
-  const returnTo = viewReturnHere();
+  const returnTo = takeViewReturn();
   pullRequestStore.select(null);
   const mode = appState.previewMode;
   if (mode.kind !== "pull-request" || mode.number !== scoped) return;
-  // Where viewing started, when this page saw it start.
   if (returnTo) {
     setSessionUrl("push", returnTo.state, returnTo.url);
     showLocationFromUrl(returnTo.state);
