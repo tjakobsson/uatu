@@ -792,6 +792,8 @@ export class HistoryReader {
         if (projection.get(itemId) === removal.expected) recoveryUpdates.push({ kind: "remove", itemId });
       }
       if (!replace) for (const itemId of new Set([...resetReports, ...revokedRows])) if (projection.has(itemId)) recoveryUpdates.push({ kind: "remove", itemId });
+      // Remembered before the commit's admission check below, so a refused
+      // read leaves them behind (an early effect, design D9).
       if (page.workerOriginCoverage) projection.rememberWorkerOrigins(items, page.workerOriginCoverage, coverage?.changed);
       projection.rememberWorkerFallbacks(items, fallbackRelations, coverage?.changed, page.workerOriginCoverage);
       workerStrength?.(items);
@@ -830,6 +832,8 @@ export class HistoryReader {
           const vetoChanged = backgroundStage.stageVetoOnly(current, item, publiclyEqual && !evidenceChanged && !forced);
           if (!publiclyEqual || evidenceChanged || vetoChanged || forced) recoveryUpdates.push({ kind: "upsert", item });
           else if (current.type === "tool" && item.type === "tool" && coverage?.projection === projection && !coverage.changed(item.id)) {
+            // Applied to the live row before recover's admission check (an
+            // early effect, design D9).
             accountingStage.refreshEquivalent(projection, current, item);
           }
         }

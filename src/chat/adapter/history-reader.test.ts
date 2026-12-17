@@ -229,7 +229,8 @@ describe("stage commits", () => {
       revokeContradicted: () => { early.push("accounting.revokeContradicted"); },
       retireRevoked: children => { const named = [...children]; early.push(named.length ? `accounting.retireRevoked:${named.join(",")}` : "accounting.retireRevoked"); },
       attribute: async () => { early.push("accounting.attribute"); },
-      reconcileRetained: () => {}, stageAllocations: () => {}, stagePublication: () => {}, refreshEquivalent: () => {},
+      reconcileRetained: () => {}, stageAllocations: () => {}, stagePublication: () => {},
+      refreshEquivalent: (_projection, current) => { early.push(`accounting.refreshEquivalent:${current.id}`); },
       commit: () => { log.push("accounting.commit"); },
     });
     const context: HistoryReaderContext = {
@@ -360,6 +361,39 @@ describe("stage commits", () => {
     await waitUntil(() => fixture.attempts() >= 2);
     expect(committed(fixture.log)).toEqual([]);
     expect(fixture.store.open("session").has("question:old")).toBe(true);
+    current = true;
+    await reading;
+    expect(committed(fixture.log)).toEqual(["accounting.commit", "reversible.commit", "interactions.retired", "interactions.commit", "background.commit", "dock.queued"]);
+  });
+
+  test("a projection commit refused at final validation has already remembered worker provenance and refreshed equal rows (design D9)", async () => {
+    let current = false;
+    const fixture = staged({ covered: true, interactionsCurrent: () => current, holdInteractions: () => Bun.sleep(1) });
+    const origin = { messageId: "launch", toolUseId: "call-1", childConversationId: "child", taskType: "agent" as const };
+    const worker: BackgroundTaskItem = { id: "task:t", type: "background_task", createdAt: 3, taskId: "t", description: "Explore",
+      taskType: "agent", toolUseId: "call-1", childConversationId: "child", status: "running" };
+    const fallback = { resultId: "result", childConversationId: "child",
+      fallback: { id: "notice:result", type: "notice" as const, createdAt: 4, level: "info" as const, message: "Explore finished" } };
+    const tool: ToolItem = { id: "tool:equal", type: "tool", createdAt: 1, name: "read", status: "completed", input: "a.md" };
+    fixture.provider.listMessages = async () => ({ items: [tool, worker, fallback.fallback], accounting: [],
+      workerOriginCoverage: [origin], workerResultFallbacks: [fallback] });
+    // Storage restates the fallback under a later clock; only a remembered
+    // relation bridges the two.
+    const stored = { ...fallback, fallback: { ...fallback.fallback, createdAt: 9 } };
+    const projection = fixture.store.open("session");
+    projection.apply({ kind: "upsert", item: { ...tool } });
+    expect(projection.workerLaunchOriginPresent(worker, [origin])).toBe(false);
+    expect(projection.matchesWorkerFallback(fallback.fallback, stored)).toBe(false);
+    const reading = fixture.reader.history("session");
+    await waitUntil(() => fixture.attempts() >= 2);
+    // Nothing committed: the rows are not in the projection, yet the refused
+    // attempt left its worker provenance there, where a later read consults it,
+    // and refreshed the publicly equal row's private provenance.
+    expect(committed(fixture.log)).toEqual([]);
+    expect(projection.has(worker.id) || projection.has(fallback.fallback.id)).toBe(false);
+    expect(projection.workerLaunchOriginPresent(worker, [origin])).toBe(true);
+    expect(projection.matchesWorkerFallback(fallback.fallback, stored)).toBe(true);
+    expect(fixture.early).toContain("accounting.refreshEquivalent:tool:equal");
     current = true;
     await reading;
     expect(committed(fixture.log)).toEqual(["accounting.commit", "reversible.commit", "interactions.retired", "interactions.commit", "background.commit", "dock.queued"]);
