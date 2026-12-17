@@ -125,7 +125,7 @@ The coordinator supplies the Dock with:
 - configuration;
 - the revert-in-flight predicate from reversible history.
 
-The coordinator also reports status changes, dispatch, abort and conversation removal to the Dock. Removal (today's `forgetActivity`, when a conversation leaves the workspace or is deleted) clears that conversation's admission fences, settlement markers and immediate-steer refusal notices; its held and pending messages are left as they were before the split; projection eviction is a different event and clears none of them (see D16 below).
+The coordinator also reports status changes, dispatch, abort and conversation removal to the Dock. Removal (today's `forgetActivity`, when a conversation leaves the workspace or is deleted) clears that conversation's admission fences, settlement markers and immediate-steer refusal notices; its held and pending messages are left as they were before the split; projection eviction is a different event and clears none of them (see D16 below). Antigravity sends no deletion event, so its provider reports a session its listing no longer holds as deleted, once; without that report a deleted Antigravity conversation never reached removal (a D1 fix in its own commit, task 8.7).
 
 The cut must preserve these decisions from the archived opencode-v2-steering design. Each one shapes the interface:
 

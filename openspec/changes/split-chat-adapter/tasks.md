@@ -67,6 +67,7 @@ Each numbered group lands as one commit, or as a short run of commits for the ha
 - [x] 8.4 Update ARCHITECTURE.md (:1144) so that workspace-held prompts name `src/chat/adapter/dock.ts`, and use the GLOSSARY's Dock vocabulary. Verify: no `heldQueues` in `src/chat/adapter.ts` reference remains
 - [x] 8.5 D1 fix, in its own commit before the extraction: `forgetActivity` clears a conversation's `steerRefusals` notices. Start with a failing test. Verify: the test fails on the base and passes after the fix
 - [x] 8.6 Typecheck + `bun run test:ci` green
+- [x] 8.7 D1 fix, in its own commit: the Antigravity provider reports a session its listing no longer holds as a `deleted` lifecycle event, once, so `forgetActivity` reaches a deleted Antigravity conversation too (its refusal notices, admission fences, live turn, interactions and background recovery). A logged-out listing, a session created here and not listed yet, and one never known report nothing. Start with a failing test. Verify: the provider and coordinator tests fail on the base and pass after the fix
 
 ## 9. History reader
 
