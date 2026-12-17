@@ -114,7 +114,9 @@ src/
 │                   its running checkout) and the view-or-check-out
 │                   choice; switcher-model holds its own pure rules;
 │                   pull-request-checkout creates a pull request's worktree
-│                   through the Hub's worktree family) + hub-nav (the
+│                   through the Hub's worktree family; view-intent is View in
+│                   another repository's one-shot record, which brings that
+│                   page's touch Preview tab forward) + hub-nav (the
 │                   Hub's part: workspace list, live activity, and session
 │                   reconciliation) + checkout-model (pure Hub checkout
 │                   classification, naming, ordering, grouping, row rules,
