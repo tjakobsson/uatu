@@ -19,6 +19,7 @@ import { ClaudeProvider, presentationHookCommand, SDK_CLOSE_BUDGET_MS, SHUTDOWN_
 import type { QuestionRequest } from "../types";
 import { BackgroundTaskUnavailableError, ReleaseUnavailableError, ScheduledWakeupUnavailableError } from "../provider";
 import { claudeProjectDir } from "./transcript";
+import { withoutWholeFileReads } from "../../../tests/whole-file-reads";
 import { contextReadout } from "../context-readout";
 import { CHAT_PRESENTATION_GUIDANCE } from "../presentation-guidance";
 
@@ -4900,20 +4901,6 @@ describe("ClaudeProvider sessions", () => {
       return { provider, forkFile };
     }
 
-    async function withoutWholeFileReads<T>(run: () => Promise<T>): Promise<{ result: T; wholeReads: string[] }> {
-      const readFile = fsPromises.readFile;
-      const wholeReads: string[] = [];
-      fsPromises.readFile = (async (...args: Parameters<typeof readFile>) => {
-        if (String(args[0]).endsWith(".jsonl")) wholeReads.push(String(args[0]));
-        return readFile(...args);
-      }) as typeof readFile;
-      try {
-        return { result: await run(), wholeReads };
-      } finally {
-        fsPromises.readFile = readFile;
-      }
-    }
-
     test("a fork that never took the replacement prompt is un-committed: the boundary and Redo stay real", async () => {
       const { provider } = interruptedCommit(["u1=keep this"]);
       const { result: state, wholeReads } = await withoutWholeFileReads(() => provider.getReversibleHistoryState!(storedId));
@@ -7932,23 +7919,18 @@ describe("scheduled wakeups hold, fire, release, and lose (claude-scheduled-wake
       const [paused] = await provider.listPausedWakeups("resumable");
       const previous = globalThis.__uatuChatPerformance;
       const work = globalThis.__uatuChatPerformance = { counts: {}, durations: {} } as NonNullable<typeof globalThis.__uatuChatPerformance>;
-      const readFile = fsPromises.readFile;
-      const wholeReads: string[] = [];
-      fsPromises.readFile = (async (...args: Parameters<typeof readFile>) => {
-        if (String(args[0]).endsWith(".jsonl")) wholeReads.push(String(args[0]));
-        return readFile(...args);
-      }) as typeof readFile;
-      try {
-        await provider.prompt("resumable", { id: "r1", text: "hello", delivery: "queue" });
-        const query = queries[0]!;
-        await promptHook(query, { prompt: "hello", prompt_id: "typed-1" });
-        await stopHook(query, { session_crons: [] });
-        query.push(result("resumable", "res1"));
-        await waitFor(() => events.some(event => event.eventType === "wakeups.reconciled"));
-      } finally {
-        fsPromises.readFile = readFile;
-        globalThis.__uatuChatPerformance = previous;
-      }
+      const { wholeReads } = await withoutWholeFileReads(async () => {
+        try {
+          await provider.prompt("resumable", { id: "r1", text: "hello", delivery: "queue" });
+          const query = queries[0]!;
+          await promptHook(query, { prompt: "hello", prompt_id: "typed-1" });
+          await stopHook(query, { session_crons: [] });
+          query.push(result("resumable", "res1"));
+          await waitFor(() => events.some(event => event.eventType === "wakeups.reconciled"));
+        } finally {
+          globalThis.__uatuChatPerformance = previous;
+        }
+      });
       // Same answer as before: the one-shot the CLI did not restore is lost.
       expect(rows(events).at(-1)).toEqual(expect.objectContaining({ id: paused!.id, status: "lost" }));
       expect(wholeReads).toEqual([]);
@@ -7987,6 +7969,43 @@ describe("scheduled wakeups hold, fire, release, and lose (claude-scheduled-wake
       expect(queries[0]!.input.options.resume).toBe("resumable");
       expect(warnings).toEqual([expect.stringContaining("Claude transcript")]);
       expect(warnings[0]).toContain("EIO");
+      // The code only: an error's message can carry content.
+      expect(warnings[0]).not.toContain("i/o error");
+      await provider.dispose();
+    });
+
+    test("a resumed session whose transcript access is denied still reports it, not as an absent transcript", async () => {
+      const { provider, queries, workspace } = transcriptProvider("missed", () => 0);
+      const file = path.join(claudeProjectDir(workspace, path.join(path.dirname(workspace), "config")), "resumable.jsonl");
+      const access = fsPromises.access;
+      const open = fsPromises.open;
+      const warn = console.warn;
+      const warnings: string[] = [];
+      let resuming = false;
+      const denied = () => Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+      // The conversation is known before the resume (listed from the same file);
+      // from the resume's own existence check on, the file is not permitted.
+      fsPromises.access = (async (...args: Parameters<typeof access>) => {
+        if (String(args[0]) !== file) return access(...args);
+        resuming = true;
+        throw denied();
+      }) as typeof access;
+      fsPromises.open = (async (...args: Parameters<typeof open>) => {
+        if (resuming && String(args[0]) === file) throw denied();
+        return open(...args);
+      }) as typeof open;
+      console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(" ")); };
+      try {
+        await provider.prompt("resumable", { id: "r1", text: "hello", delivery: "queue" });
+        await waitFor(() => warnings.length > 0);
+      } finally {
+        fsPromises.access = access;
+        fsPromises.open = open;
+        console.warn = warn;
+      }
+      // Present but unreadable still resumes (the CLI decides) and says so.
+      expect(queries[0]!.input.options.resume).toBe("resumable");
+      expect(warnings[0]).toContain("EACCES");
       await provider.dispose();
     });
   });

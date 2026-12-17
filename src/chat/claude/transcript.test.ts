@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, realpathSync, statSync } from "node:fs";
-import { promises as fsPromises } from "node:fs";
+import { readFileSync } from "node:fs";
+import { withoutWholeFileReads } from "../../../tests/whole-file-reads";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { CRON_EXPIRY_MS, transcriptCrons, claudeProjectDir, foldCommandMarkup, listTranscriptSessions, parseTaskNotification, promptText, readSessionTranscript, readTranscriptTitles, scanTranscript, sessionTranscriptPath, type TranscriptEntry } from "./transcript";
+import { CRON_EXPIRY_MS, transcriptCrons, claudeProjectDir, foldCommandMarkup, listTranscriptSessions, parseTaskNotification, promptText, readSessionTranscript, readTranscriptTitles, parseTranscriptLine, scanTranscript, sessionTranscriptPath, type TranscriptEntry } from "./transcript";
 import { normalizeTranscriptEntries } from "./normalization";
 import spikeWakeups from "../../../tests/fixtures/claude-sdk/spike-wakeups.json";
 import spikeRevival from "../../../tests/fixtures/claude-sdk/spike-cron-revival.json";
@@ -72,14 +73,16 @@ describe("streaming one transcript", () => {
     const { projectDir } = fixture();
     const file = path.join(projectDir, "mixed.jsonl");
     mixedTranscript(file);
-    const expected = await readSessionTranscript(file);
-    const readFile = fsPromises.readFile;
-    const wholeReads: string[] = [];
-    fsPromises.readFile = (async (...args: Parameters<typeof readFile>) => {
-      wholeReads.push(String(args[0]));
-      return readFile(...args);
-    }) as typeof readFile;
-    try {
+    // An independent split, not the scanner's own output.
+    const expected: { entries: TranscriptEntry[]; skipped: Record<string, number> } = { entries: [], skipped: {} };
+    for (const text of readFileSync(file, "utf8").split("\n")) {
+      const parsed = parseTranscriptLine(text);
+      if (!parsed) continue;
+      if ("entry" in parsed) expected.entries.push(parsed.entry);
+      else expected.skipped[parsed.skipped] = (expected.skipped[parsed.skipped] ?? 0) + 1;
+    }
+    expect(expected.entries.length).toBeGreaterThan(2);
+    const { wholeReads } = await withoutWholeFileReads(async () => {
       for (const chunkBytes of [1, 3, 7, 64, 1 << 20]) {
         const entries: TranscriptEntry[] = [];
         const skipped: Record<string, number> = {};
@@ -90,10 +93,20 @@ describe("streaming one transcript", () => {
         expect({ entries, skipped }).toEqual(expected);
         expect(result).toEqual({ bytesRead: statSync(file).size, stopped: false });
       }
-    } finally {
-      fsPromises.readFile = readFile;
-    }
+    });
     expect(wholeReads).toEqual([]);
+  });
+
+  test("a line spanning many chunks parses whole, followed by the next line", async () => {
+    const { projectDir } = fixture();
+    const file = path.join(projectDir, "wide.jsonl");
+    const wide = "日本語🙂".repeat(20_000);
+    writeFileSync(file, userLine("wide", wide, "2026-08-22T15:54:00.000Z") + userLine("after", "next", "2026-08-22T15:54:01.000Z"));
+    const seen: Array<{ uuid: string; text: string }> = [];
+    await scanTranscript(file, line => {
+      if ("entry" in line) seen.push({ uuid: line.entry.uuid, text: String(line.entry.message.content) });
+    }, 61);
+    expect(seen).toEqual([{ uuid: "wide", text: wide }, { uuid: "after", text: "next" }]);
   });
 
   test("stops reading when the visitor has its answer", async () => {

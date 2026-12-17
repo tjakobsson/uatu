@@ -12,7 +12,7 @@
 
 ## 2. Undo, redo and attribution without rebuilds (phase 2)
 
-- [ ] 2.1 Store raw model ids; resolve attribution when a page is built; drop the attribution key from the index's source identity
+- [ ] 2.1 Store raw model ids; resolve attribution when a page is built; drop the attribution key from the index's source identity, so resuming with a different model no longer rebuilds the index
 - [ ] 2.2 Record timeline length and item versions per reversible turn; version chains for items updated after a boundary
 - [ ] 2.3 Serve a staged boundary as a view; drop the boundary from the source identity
 - [ ] 2.4 Tests: `rebuilds` and `entriesNormalized` stay 0 across undo, redo, restore and attribution changes; pages equal a full reread's

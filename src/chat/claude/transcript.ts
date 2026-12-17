@@ -146,24 +146,29 @@ export async function scanTranscript(
   let bytesRead = 0;
   try {
     const size = (await handle.stat()).size;
-    let carry: Buffer | null = null;
+    // The unfinished line as the parts of it seen so far: joined once, when
+    // its newline arrives, so a very long line is copied once, not per chunk.
+    let parts: Buffer[] = [];
     const chunk = Buffer.allocUnsafe(Math.max(1, Math.min(chunkBytes, size)));
     while (bytesRead < size) {
       const { bytesRead: read } = await handle.read(chunk, 0, Math.min(chunk.length, size - bytesRead), bytesRead);
       if (read === 0) break;
       bytesRead += read;
       const fresh = chunk.subarray(0, read);
-      const buffer: Buffer = carry ? Buffer.concat([carry, fresh]) : fresh;
       let start = 0;
-      for (let newline = buffer.indexOf(NEWLINE); newline >= 0; newline = buffer.indexOf(NEWLINE, start)) {
-        const line = parseTranscriptLine(buffer.toString("utf8", start, newline));
+      for (let newline = fresh.indexOf(NEWLINE); newline >= 0; newline = fresh.indexOf(NEWLINE, start)) {
+        const text = parts.length
+          ? Buffer.concat([...parts, fresh.subarray(start, newline)]).toString("utf8")
+          : fresh.toString("utf8", start, newline);
+        parts = [];
         start = newline + 1;
+        const line = parseTranscriptLine(text);
         if (line && visit(line) === false) return { bytesRead, stopped: true };
       }
       // Copied: the chunk buffer is reused by the next read.
-      carry = start < buffer.length ? Buffer.from(buffer.subarray(start)) : null;
+      if (start < fresh.length) parts.push(Buffer.from(fresh.subarray(start)));
     }
-    const last = carry && parseTranscriptLine(carry.toString("utf8"));
+    const last = parts.length ? parseTranscriptLine(Buffer.concat(parts).toString("utf8")) : null;
     if (last && visit(last) === false) return { bytesRead, stopped: true };
     return { bytesRead, stopped: false };
   } finally {
@@ -292,6 +297,11 @@ export function readsAsWakeupPrompt(entry: { turnOrigin?: string; isMeta?: boole
 
 /** A user turn a revert can return to, with its mainline entry position. */
 export type ReversibleClaudeTurn = { uuid: string; text: string; entryIndex: number };
+
+/** Whether a scanned line opens a reversible turn on the mainline. */
+export function isReversibleTurn(line: TranscriptLine): boolean {
+  return "entry" in line && !line.entry.isSidechain && reversibleTurnText(line.entry) !== null;
+}
 
 /**
  * The prompt text of a mainline entry that opens a reversible turn, or null.

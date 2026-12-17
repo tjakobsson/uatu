@@ -86,7 +86,10 @@ product callers change:
   conversation was just opened, so the index is normally caught up and the
   read does no I/O; otherwise it catches up incrementally. The cron fold
   already covers the whole file regardless of the staged boundary and
-  ignores sidechain entries, so the answer is unchanged.
+  ignores sidechain entries, so the answer is unchanged. Exception until
+  phase 2: the index's source identity includes the model attribution key,
+  so resuming with a different model than the stored one rebuilds the index
+  once from byte 0 (still streamed, never whole-file).
 - Interrupted-commit recovery in `restoreDurableState` asks whether the
   fork holds more mainline reversible turns than the boundary. The fork is
   not the conversation's indexed file (the index is keyed by conversation

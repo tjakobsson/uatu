@@ -32,7 +32,7 @@ import { claudeToolInteraction, createClaudeEventMemory, describeSessionScopedUp
 import { ClaudeNotificationLifecycle } from "./notification-lifecycle";
 import { claudeAccountState, claudeLoginState, parseClaudeAccountInfo } from "./account";
 import { TranscriptIndexes, type TranscriptView } from "./transcript-index";
-import { listTranscriptSessions, readTranscriptTitles, scanTranscript, sessionTranscriptPath, subagentTranscriptPath, claudeConfigDir, reversibleTurnText, type ReversibleClaudeTurn, type TranscriptCron } from "./transcript";
+import { listTranscriptSessions, readTranscriptTitles, scanTranscript, sessionTranscriptPath, subagentTranscriptPath, claudeConfigDir, isReversibleTurn, reversibleTurnText, type ReversibleClaudeTurn, type TranscriptCron } from "./transcript";
 
 /**
  * The slice of an SDK `Query` this provider drives. Narrow on purpose: tests
@@ -1975,7 +1975,9 @@ export class ClaudeProvider implements ChatProvider {
     const known = this.pending.has(sessionId) || await this.getSession(sessionId);
     if (!known) throw new Error(`unknown Claude conversation: ${sessionId}`);
     const nativeId = this.nativeId(sessionId);
-    const hasTranscript = await fs.access(sessionTranscriptPath(this.workspacePath, nativeId, this.configDir)).then(() => true, () => false);
+    // Only a missing transcript is absent; one that exists but cannot be
+    // read still reaches primeRevivedCrons, whose warning says so.
+    const hasTranscript = await fs.access(sessionTranscriptPath(this.workspacePath, nativeId, this.configDir)).then(() => true, (error: NodeJS.ErrnoException) => error?.code !== "ENOENT");
     // A start that outlived the workspace's shutdown (it was waiting above)
     // must not leave a process behind: it starts no query and fails its
     // caller as a disposed provider does.
@@ -2644,7 +2646,7 @@ export class ClaudeProvider implements ChatProvider {
           let turns = 0;
           try {
             await scanTranscript(sessionTranscriptPath(this.workspacePath, staged.commit.fork, this.configDir), line => {
-              if ("entry" in line && !line.entry.isSidechain && reversibleTurnText(line.entry) !== null) turns++;
+              if (isReversibleTurn(line)) turns++;
               return turns <= staged.boundaryIndex;
             });
           } catch (error) {
@@ -4949,12 +4951,13 @@ function parseSubagentId(id: string): { parentSessionId: string; agentId: string
 /**
  * Says that a transcript a decision depends on could not be read, unless it
  * simply does not exist (which the caller treats as an empty transcript). The
- * error's code and message only, never transcript content.
+ * error's code (else its name) only, never its message or transcript content.
  */
 function warnUnreadTranscript(purpose: string, error: unknown): void {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
   if (code === "ENOENT") return;
-  const reason = code ?? (error instanceof Error ? error.message : String(error));
+  // Never the message: it can carry transcript content.
+  const reason = code ?? (error instanceof Error ? error.name : "unknown");
   console.warn(`uatu: could not read a Claude transcript while ${purpose} (${reason}); continuing as if it were empty`);
 }
 

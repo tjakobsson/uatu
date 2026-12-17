@@ -34,7 +34,7 @@ import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { scanTranscript, reversibleTurnText } from "../src/chat/claude/transcript";
+import { scanTranscript, isReversibleTurn } from "../src/chat/claude/transcript";
 import { TranscriptIndex, type TranscriptSource } from "../src/chat/claude/transcript-index";
 import { claudeHistoryWorkload } from "../tests/fixtures/chat-performance";
 
@@ -109,7 +109,7 @@ async function measure(transcript: string): Promise<Measurement> {
   const recoveryScan = await step(() => scanned, async () => {
     let turns = 0;
     const result = await scanTranscript(transcript, line => {
-      if ("entry" in line && !line.entry.isSidechain && reversibleTurnText(line.entry) !== null) turns++;
+      if (isReversibleTurn(line)) turns++;
     });
     scanned = result.bytesRead;
     return { turns };
