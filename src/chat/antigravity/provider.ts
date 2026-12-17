@@ -252,8 +252,14 @@ export class AntigravityProvider implements ChatProvider {
     const ids = new Set(listed.map(session => session.id));
     for (const id of ids) this.created.delete(id);
     // The whole listing is the inventory: what it no longer holds is gone,
-    // except sessions created here that agy does not list yet.
-    for (const id of [...this.sessions.keys()]) if (!ids.has(id) && !this.created.has(id)) this.sessions.delete(id);
+    // except sessions created here that agy does not list yet. agy sends no
+    // event for a deletion, so the listing reports it, once, as the
+    // session's last known record.
+    for (const [id, gone] of [...this.sessions]) {
+      if (ids.has(id) || this.created.has(id)) continue;
+      this.sessions.delete(id);
+      this.publish({ conversationId: id, updates: [], outcome: "handled", eventType: "session/list", sessionLifecycle: { kind: "deleted", id, directory: gone.directory, title: gone.title } });
+    }
     return [...[...this.created].flatMap(id => this.sessions.get(id) ?? []), ...listed];
   }
 

@@ -274,6 +274,30 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       expect((await fake.log()).filter(entry => entry.method === "session/load")).toEqual([]);
     });
 
+    test("a session agy's listing no longer holds is reported deleted once; a logged-out listing, one created here and not listed yet, and one never known are not", async () => {
+      const { fake, provider, events } = await setup();
+      const deletions = () => events.filter(event => event.sessionLifecycle?.kind === "deleted");
+      const known = await provider.createSession("a");
+      expect((await provider.listSessions()).map(session => session.id)).toEqual([known.id]);
+      const stored = await fake.sessions();
+      // A logged-out listing stands in with the sessions already known.
+      await fake.setFlag("auth-missing", true);
+      expect((await provider.listSessions()).map(session => session.id)).toEqual([known.id]);
+      await fake.setFlag("auth-missing", false);
+      // Created here and not listed yet: agy has not written it down.
+      const fresh = await provider.createSession("b");
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify(stored));
+      // Never known: a lookup of an id agy never listed.
+      expect(await provider.getSession("00000000-0000-0000-0000-000000000000")).toBeNull();
+      expect(deletions()).toEqual([]);
+      // agy drops the known session (deleted elsewhere): the next listing says so, once.
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), "[]");
+      expect((await provider.listSessions()).map(session => session.id)).toEqual([fresh.id]);
+      expect(await provider.listSessions()).toHaveLength(1);
+      expect(deletions()).toEqual([{ conversationId: known.id, updates: [], outcome: "handled", eventType: "session/list",
+        sessionLifecycle: { kind: "deleted", id: known.id, directory: fake.workspace, title: known.title } }]);
+    });
+
     test("a load that fails after part of its replay leaves no partial history behind", async () => {
       const { fake, provider, run } = await setup();
       const session = await provider.createSession("a");
@@ -655,6 +679,36 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       await ended(session.id);
       expect(statuses(session.id)).toEqual(["interrupted"]);
     });
+
+    test("a conversation agy's listing drops stops working in the workspace and loses its refusal notices, so a returning id starts clean", async () => {
+      const fake = await installFakeAgy();
+      const provider = new AntigravityProvider({ workspacePath: fake.workspace, executable: fake.executable, env: fake.env, stdinCloseGraceMs: 500, termGraceMs: 500 });
+      const projectionStore = new LruProjectionStore();
+      const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: fake.workspace });
+      cleanups.push(async () => { await adapter.dispose(); await provider.dispose(); await fake.remove(); });
+      void adapter.startEventPump().catch(() => undefined);
+      const waitUntil = async (predicate: () => boolean, what: string) => {
+        for (let i = 0; i < 1_600 && !predicate(); i++) await Bun.sleep(5);
+        if (!predicate()) throw new Error(`timed out waiting for ${what}`);
+      };
+      const { conversation } = await adapter.createConversation();
+      await adapter.prompt(conversation.id, "r-run", "cancel: run long");
+      await waitUntil(() => projectionStore.open(conversation.id).has("tool:call_sleep_1"), "the running command");
+      await fake.setFlag("refuse-steer", true);
+      await adapter.prompt(conversation.id, "r-steer", "Steer", undefined, undefined, undefined, undefined, "steer").catch(() => undefined);
+      await waitUntil(() => projectionStore.open(conversation.id).has("notice:steer-refused:r-steer"), "the refusal notice");
+      expect(adapter.activity().working).toBe(true);
+      expect((await adapter.listConversations()).map(listed => listed.id)).toEqual([conversation.id]);
+      // agy no longer lists the conversation (deleted elsewhere).
+      const stored = await fake.sessions();
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), "[]");
+      expect(await adapter.listConversations()).toEqual([]);
+      await waitUntil(() => !adapter.activity().working, "the workspace to stop working");
+      // The id comes back: its snapshot is agy's history, not the dropped one's notices.
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify(stored));
+      const snapshot = await adapter.history(conversation.id);
+      expect(snapshot.items.find(item => item.id === "notice:steer-refused:r-steer")).toBeUndefined();
+    }, 20_000);
 
     test("a steer taken in after more of the reply streamed sits, in the browser's projection, where history has it", async () => {
       // Every reading of the clock is later than the one before.
