@@ -144,6 +144,16 @@ function pullRequestState(repositoryId: string, number: number, viewing: string 
   return { pullRequestRepositoryId: repositoryId, pullRequest: number, ...(viewing ? { viewing } : {}) };
 }
 
+// The state of an in-page fragment entry (a heading link in a pull request
+// file): the same pull request's, viewing id included, so the Viewing
+// strip's Back still returns to where viewing began from it. Outside a pull
+// request, none, as before.
+export function inPageEntryState(): ReturnType<typeof pullRequestState> | null {
+  const state = window.history.state as { pullRequestRepositoryId?: unknown; pullRequest?: unknown } | null;
+  if (typeof state?.pullRequestRepositoryId !== "string" || typeof state.pullRequest !== "number") return null;
+  return pullRequestState(state.pullRequestRepositoryId, state.pullRequest, viewingOf(state.pullRequest));
+}
+
 export function pushPullRequestPreview(repositoryId: string, number: number, tab: PullRequestPreviewTab = "conversation", anchor?: string | PullRequestPreviewAnchor, viewing = viewingOf(number)) {
   const nextPath = buildPullRequestPreviewPath(repositoryId, number, tab, anchor);
   if (`${window.location.pathname}${window.location.search}` === nextPath) return;

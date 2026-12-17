@@ -225,6 +225,27 @@ test.describe("desktop", () => {
     await expect(page.locator("#pr-panel-files [data-pr-files-toolbar]").getByRole("radiogroup", { name: "Diff layout" })).toBeVisible();
   });
 
+  test("an in-page link in a pull request file keeps the viewing: the Viewing Back still returns to where viewing began", async ({ page }) => {
+    await page.goto("/README.md");
+    await expect(page.locator("#preview h1").first()).toBeVisible();
+    // Viewing begins here: #639 from the switcher, then one of its files.
+    await page.locator("#hub-toggle").click();
+    await page.locator("#switcher-search").fill("639");
+    await page.locator('[data-pr-row="639"]').click();
+    await expect.poll(() => param(page, "pr")).toBe("639");
+    await page.locator('#pr-scope-tree [data-type="item"][data-item-path="docs/terminal-links.adoc"]').click();
+    await expect.poll(() => param(page, "path")).toBe("docs/terminal-links.adoc");
+    // Its table of contents links to a section in the file: a fragment entry.
+    const link = page.locator('#preview a[href="#user-content-_example"]');
+    await expect(link).toBeVisible();
+    await link.click();
+    await expect.poll(() => new URL(page.url()).hash).toBe("#user-content-_example");
+    expect(param(page, "path")).toBe("docs/terminal-links.adoc");
+    await page.locator("#switcher-chip-viewing").getByRole("button", { name: /^Back to / }).click();
+    await expect.poll(() => new URL(page.url()).pathname).toBe("/README.md");
+    expect(param(page, "pr")).toBeNull();
+  });
+
   test("› steps to the next file in tree order, keeping the mode and focus; Back returns", async ({ page }) => {
     await openFile(page, "pr=639&path=docs/terminal.md");
     await chooseMode(page, "source");
