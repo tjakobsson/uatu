@@ -12,6 +12,24 @@ const carrier = (id: string, createdAt: number, input: number, cacheRead: number
 });
 
 describe("context readout source selection", () => {
+  test("a total meter uses the last call's model, and a completed compaction clears old usage", () => {
+    const first = carrier("u1", 1, 100, 19_900);
+    const latest = carrier("u2", 2, 1_000, 99_000);
+    const compacted: ConversationItem = { type: "notice", id: "c", createdAt: 3, level: "info", code: "context-compacted", message: "Summary" };
+    const read = (...items: ConversationItem[]) => contextReadout(items, models, models[0]!.selection, "total");
+    expect(read(first, latest)).toMatchObject({ used: 100_020, limit: 200_000 });
+    expect(read(first, latest, compacted)).toBeUndefined();
+    expect(read(first, latest, compacted, carrier("u3", 4, 500, 500))).toMatchObject({ used: 1_020 });
+  });
+
+  test("a total meter can show tokens without inventing a capacity from an input limit", () => {
+    const catalog = [{ ...models[1]!, contextLimit: undefined, inputLimit: 100_000 }];
+    const readout = contextReadout([carrier("u", 1, 500, 400)], catalog, undefined, "total");
+    expect(readout?.used).toBe(920);
+    expect(readout?.rows).toContainEqual(["Input limit", 100_000]);
+    expect(readout?.fraction).toBeUndefined();
+  });
+
   const window = (limit: number, observedAt: number, contextKey = "q1"): ContextWindowItem => ({
     id: `window:${contextKey}`, type: "context_window", createdAt: 1, model: models[1]!.selection,
     contextKey, limit, window: { source: "session", freshness: "current", observedAt },

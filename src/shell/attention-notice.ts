@@ -23,6 +23,7 @@
 // waiting when the page loaded. A second question within that time of an
 // answer is left to the switcher badge.
 
+import { hubWorkspaceUrl } from "../shared/app-url";
 import type { WorkspaceActivity } from "../shared/live-protocol";
 
 export type AttentionNotice = { workspaceId: string };
@@ -83,7 +84,7 @@ export class AttentionNotices {
 
 /** Where a notice's Open goes: the workspace's session page, told to select whichever conversation waits there. */
 export function attentionNoticeHref(workspaceId: string): string {
-  return `/s/${encodeURIComponent(workspaceId)}/?awaiting=1`;
+  return `${hubWorkspaceUrl(workspaceId)}?awaiting=1`;
 }
 
 /**

@@ -123,9 +123,12 @@ override.
 
 ## Validation
 
-Changes that add or change functionality must include tests — unit tests in
-the colocated `*.test.ts` files, plus an e2e test when the behavior is only
-observable through the UI.
+Changes that add or change functionality must include tests. Verify
+user-facing behavior with a Playwright e2e test in `tests/e2e/` that drives it
+with real clicks and keys, at desktop and touch sizes where both apply. Keep
+unit tests, in the colocated `*.test.ts` files, for pure rules: parsers,
+classification, contracts and Git readers. A test waits for the event it
+asserts on, never for a fixed delay.
 
 Run the checks relevant to your change. Before requesting final review, the
 same core checks as CI should pass:

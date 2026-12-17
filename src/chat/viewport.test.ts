@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { chatComposerHalfCap, chatInputMax, chatInputTwoLinesFit, chatViewportMetrics, ChatViewportController } from "./viewport";
+import { chatComposerHalfCap, chatContentWidth, chatInputMax, chatInputTwoLinesFit, chatPaneTopCut, chatPaneWidth, chatViewportMetrics, ChatViewportController } from "./viewport";
 import { parseHTML } from "linkedom";
 
 const TOUCH_MARKUP = '<html data-ui-mode="touch" data-active-tab="chat"><body><section></section><form></form></body></html>';
-const GLOBALS = ["window", "document", "visualViewport", "innerHeight", "requestAnimationFrame", "cancelAnimationFrame", "setTimeout", "clearTimeout", "matchMedia", "screen"] as const;
+const GLOBALS = ["window", "document", "visualViewport", "innerHeight", "requestAnimationFrame", "cancelAnimationFrame", "setTimeout", "clearTimeout"] as const;
 
 /** A controller over a fake visual viewport, with frames and timers in hand. */
 function harness(markup = TOUCH_MARKUP) {
@@ -52,6 +52,65 @@ function harness(markup = TOUCH_MARKUP) {
     },
   };
 }
+
+describe("the width Chat is laid out in", () => {
+  const root = (split: string | null, primaryRight: string | null) => ({
+    getAttribute: (name: string) => name === "data-split" ? split : null,
+    style: { getPropertyValue: (name: string) => name === "--split-primary-right" ? primaryRight ?? "" : "" },
+  }) as unknown as HTMLElement;
+
+  test("is the window's with no split, and with a stacked one", () => {
+    expect(chatPaneWidth(root(null, null), 1268)).toBe(1268);
+    expect(chatPaneWidth(root("off", null), 1268)).toBe(1268);
+    expect(chatPaneWidth(root("stacked", null), 892)).toBe(892);
+  });
+
+  test("is the pane's beside Preview", () => {
+    expect(chatPaneWidth(root("side", "948px"), 1268)).toBe(320);
+    expect(chatPaneWidth(root("side", "634px"), 1268)).toBe(634);
+    // Not written yet: the window's width.
+    expect(chatPaneWidth(root("side", null), 1268)).toBe(1268);
+  });
+});
+
+describe("the width Chat's composer has", () => {
+  test("is the pane less the side insets the surface pads by", () => {
+    // A 600 px pane with a 112 px status column on Chat's side.
+    expect(chatContentWidth(600, { paddingLeft: "112px", paddingRight: "0px" })).toBe(488);
+    expect(chatContentWidth(844, { paddingLeft: "47px", paddingRight: "47px" })).toBe(750);
+    expect(chatContentWidth(634, { paddingLeft: "0px", paddingRight: "0px" })).toBe(634);
+  });
+
+  test("is the pane where the padding cannot be read", () => {
+    expect(chatContentWidth(634, null)).toBe(634);
+    expect(chatContentWidth(634, {})).toBe(634);
+    expect(chatContentWidth(634, { paddingLeft: "", paddingRight: "auto" })).toBe(634);
+  });
+});
+
+describe("what Preview takes from Chat's band in a stacked split", () => {
+  const root = (split: string | null, primaryTop: string | null) => ({
+    getAttribute: (name: string) => name === "data-split" ? split : null,
+    style: { getPropertyValue: (name: string) => name === "--split-primary-top" ? primaryTop ?? "" : "" },
+  }) as unknown as HTMLElement;
+
+  test("nothing with no split, and nothing side by side", () => {
+    expect(chatPaneTopCut(root(null, null), 0)).toBe(0);
+    expect(chatPaneTopCut(root("off", null), 0)).toBe(0);
+    expect(chatPaneTopCut(root("side", "634px"), 0)).toBe(0);
+  });
+
+  test("everything above the lower pane's top", () => {
+    // Chat is the lower 320 px of a 1268 px window: the input's 40% cap is 128 px, not 507.
+    expect(chatPaneTopCut(root("stacked", "948px"), 0)).toBe(948);
+    expect(chatInputMax(1268 - chatPaneTopCut(root("stacked", "948px"), 0), 48)).toBe(128);
+    // A keyboard moved the band 200 px down the page: the pane's top is on the page too.
+    expect(chatPaneTopCut(root("stacked", "600px"), 200)).toBe(400);
+    // A top above the band takes nothing, and neither does one not written yet.
+    expect(chatPaneTopCut(root("stacked", "100px"), 200)).toBe(0);
+    expect(chatPaneTopCut(root("stacked", null), 0)).toBe(0);
+  });
+});
 
 describe("chat visual viewport geometry", () => {
   test("player height and visible tabs each reserve their own band above a keyboard", () => {
@@ -269,6 +328,37 @@ describe("chat visual viewport geometry", () => {
     }
   });
 
+  test("chrome that changes height under Preview in a stack re-caps the input by Chat's pane, not the window", () => {
+    // The same banner in the same 380px, which here is Chat's pane: the
+    // lower half of a 760px window with Preview above it.
+    const sizes = { header: 44, dock: 72, floor: 72, above: 0, input: 152, actions: 46 };
+    const observed = new Map<Element, () => void>();
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+    Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, writable: true, value: class {
+      constructor(private readonly callback: () => void) {}
+      observe(target: Element) { observed.set(target, this.callback); }
+      disconnect() {}
+    } });
+    const f = stackedHarness(sizes);
+    const root = f.surface.ownerDocument.documentElement;
+    try {
+      root.setAttribute("data-split", "stacked");
+      root.style.setProperty("--split-primary-top", "380px");
+      f.viewport.height = 760;
+      f.controller.start();
+      expect(f.style("--chat-input-max")).toBe("144px");
+      sizes.header = 120;
+      observed.get(f.surface.querySelector("header")!)!();
+      f.runFrames();
+      // 380 - 120 - 72 - 46 = 142, as in a 380px window. By the window it would be 40% of 760.
+      expect(f.style("--chat-input-max")).toBe("142px");
+    } finally {
+      f.restoreAll();
+      if (previous) Object.defineProperty(globalThis, "ResizeObserver", previous);
+      else Reflect.deleteProperty(globalThis, "ResizeObserver");
+    }
+  });
+
   test("under the one-line fallback the 40% cap is floored at one line, not two", () => {
     // Band 100, chrome 50: room 50 is above 40% (40) but below two lines
     // (60), so one line applies, and growth stops at 40%, not the room.
@@ -406,6 +496,16 @@ describe("chat visual viewport geometry", () => {
     expect(chatViewportMetrics(508, 266, 844, 0)).toEqual({ height: 508, tabInset: 0, keyboardVisible: true });
   });
 
+  test("a keyboard the platform reports by shrinking the layout viewport is a keyboard", () => {
+    // The iPhone Duo's installed app: layout and visible height both 516 of
+    // 951, so the two differ by nothing and the reader's drop says 435.
+    expect(chatViewportMetrics(516, 0, 516, 0, 0, 435)).toEqual({ height: 516, tabInset: 0, keyboardVisible: true });
+    // It covers the bar even on the pass before the bar is hidden.
+    expect(chatViewportMetrics(516, 0, 516, 70, 0, 435)).toEqual({ height: 516, tabInset: 0, keyboardVisible: true });
+    // A hardware keyboard's accessory bar is no keyboard.
+    expect(chatViewportMetrics(896, 0, 896, 70, 0, 55)).toEqual({ height: 826, tabInset: 70, keyboardVisible: false });
+  });
+
   test("viewport changes request the shared owner only while Chat is visible", () => {
     const { document, window } = parseHTML('<html data-ui-mode="desktop" data-chat-panel="open"><body><section></section><form></form></body></html>');
     const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -471,7 +571,7 @@ describe("chat visual viewport geometry", () => {
     }
   });
 
-  for (const mode of ["touch", "desktop"]) test(`pinch zoom leaves ${mode} geometry and keyboard state browser-owned`, () => {
+  for (const mode of ["touch", "desktop"]) test(`a zoomed page keeps the ${mode} layout it has unzoomed`, () => {
     const f = harness();
     try {
       f.root.setAttribute("data-ui-mode", mode);
@@ -481,6 +581,7 @@ describe("chat visual viewport geometry", () => {
       const normalTop = f.style("--chat-visual-top");
       expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
 
+      // Magnified to 2x and panned: half the pixels, the same screen.
       f.viewport.scale = 2;
       f.viewport.height = 400;
       f.viewport.offsetTop = 100;
@@ -488,20 +589,77 @@ describe("chat visual viewport geometry", () => {
       expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
       expect(f.style("--chat-visual-height")).toBe(normalHeight);
       expect(f.style("--chat-visual-top")).toBe(normalTop);
-      expect(f.requests()).toBe(1);
+    } finally {
+      f.restore();
+    }
+  });
 
-      // Return to normal scale with a real keyboard present. Its smaller
-      // viewport is application-owned again and must not be ignored.
-      f.viewport.scale = 1;
+  test("a keyboard that opens and closes while zoomed is seen", () => {
+    const f = harness();
+    try {
+      f.controller.apply();
+      const normalHeight = f.style("--chat-visual-height");
+
+      // The reference: a 300px keyboard at normal zoom.
       f.viewport.height = 500;
       f.controller.apply();
       expect(f.root.hasAttribute("data-chat-keyboard")).toBe(true);
-      expect(f.requests()).toBe(2);
+      const keyboardHeight = f.style("--chat-visual-height");
+      f.viewport.height = 800;
+      f.controller.apply();
+      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
+
+      // Zoom arrives with the keyboard, as iOS does on focus: 500 screen
+      // pixels are 250 at 2x, wherever the reader has panned to.
       f.viewport.scale = 2;
       f.viewport.height = 250;
+      f.viewport.offsetTop = 60;
       f.controller.apply();
       expect(f.root.hasAttribute("data-chat-keyboard")).toBe(true);
-      expect(f.requests()).toBe(2);
+      expect(f.style("--chat-visual-height")).toBe(keyboardHeight);
+      expect(f.style("--chat-visual-top")).toBe("0px");
+
+      // The keyboard leaves and the zoom stays: the full height returns.
+      f.viewport.height = 400;
+      f.controller.apply();
+      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
+      expect(f.style("--chat-visual-height")).toBe(normalHeight);
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("panning a zoomed page costs no pass and no correction", () => {
+    const f = harness();
+    try {
+      f.controller.start();
+      f.runFrames();
+      f.viewport.scale = 2;
+      f.viewport.height = 400;
+      f.viewportEvent("resize");
+      f.runFrames();
+      const settled = f.requests();
+      const height = f.style("--chat-visual-height");
+
+      for (const offsetTop of [40, 120, 300]) {
+        f.viewport.offsetTop = offsetTop;
+        f.viewportEvent("scroll");
+        expect(f.frames.size).toBe(0);
+      }
+      expect(f.requests()).toBe(settled);
+      expect(f.style("--chat-visual-height")).toBe(height);
+      expect(f.style("--chat-visual-top")).toBe("0px");
+
+      // Unzoomed, a pan is the keyboard moving the page and is measured.
+      f.viewport.scale = 1;
+      f.viewport.height = 500;
+      f.viewport.offsetTop = 0;
+      f.viewportEvent("resize");
+      f.runFrames();
+      f.viewport.offsetTop = 80;
+      f.viewportEvent("scroll");
+      f.runFrames();
+      expect(f.style("--chat-visual-top")).toBe("80px");
     } finally {
       f.restore();
     }
@@ -577,417 +735,10 @@ describe("chat visual viewport geometry", () => {
       f.windowEvent("resize");
       f.windowEvent("focus");
       f.windowEvent("pageshow");
-      f.windowEvent("orientationchange");
-      f.windowEvent("scroll");
       f.documentEvent("visibilitychange");
       expect(f.frames.size).toBe(0);
       expect(f.timers.size).toBe(0);
       expect(f.requests()).toBe(seen);
-    } finally {
-      f.restore();
-    }
-  });
-
-  test("a keyboard is seen while editing even when iOS shrinks the layout viewport with it", () => {
-    const f = harness();
-    const win = globalThis.window as unknown as { innerHeight: number; innerWidth: number };
-    try {
-      win.innerWidth = 390;
-      f.controller.apply();
-      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
-      f.root.toggleAttribute("data-chat-editing", true);
-      f.controller.apply();
-      // Layout and visual heights fall together: innerHeight alone sees no keyboard.
-      win.innerHeight = 420;
-      f.viewport.height = 420;
-      f.controller.apply();
-      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(true);
-      expect(f.root.hasAttribute("data-chat-compact")).toBe(true);
-      // Dismissed with focus kept: the band is whole again.
-      win.innerHeight = 800;
-      f.viewport.height = 800;
-      f.controller.apply();
-      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
-    } finally {
-      f.restore();
-    }
-  });
-
-  test("a hardware keyboard, or a rotation while editing, is not mistaken for a software keyboard", () => {
-    const f = harness();
-    const win = globalThis.window as unknown as { innerHeight: number; innerWidth: number };
-    try {
-      win.innerWidth = 390;
-      f.controller.apply();
-      f.root.toggleAttribute("data-chat-editing", true);
-      f.controller.apply();
-      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
-      // Rotated while focused: the portrait height no longer describes the layout.
-      win.innerWidth = 844;
-      win.innerHeight = 390;
-      f.viewport.height = 390;
-      f.controller.apply();
-      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
-    } finally {
-      f.restore();
-    }
-  });
-
-  test("a rotation while editing finds the orientation's own height again", () => {
-    const f = harness();
-    const win = globalThis.window as unknown as { innerHeight: number; innerWidth: number };
-    const at = (width: number, layout: number, visual: number) => {
-      win.innerWidth = width; win.innerHeight = layout; f.viewport.height = visual; f.controller.apply();
-      return f.root.hasAttribute("data-chat-keyboard");
-    };
-    try {
-      expect(at(390, 800, 800)).toBe(false);
-      f.root.toggleAttribute("data-chat-editing", true);
-      // Landscape was never seen unfocused: no settled height to measure against.
-      expect(at(844, 390, 390)).toBe(false);
-      // Back in portrait, the keyboard shrinks layout and band together.
-      expect(at(390, 420, 420)).toBe(true);
-    } finally {
-      f.restore();
-    }
-  });
-
-  test("focus moving between Chat fields keeps the settled height", () => {
-    const f = harness();
-    const win = globalThis.window as unknown as { innerHeight: number; innerWidth: number };
-    const shrink = (height: number) => { win.innerHeight = height; f.viewport.height = height; };
-    const editing = (on: boolean) => { f.root.toggleAttribute("data-chat-editing", on); f.controller.apply(); return f.root.hasAttribute("data-chat-keyboard"); };
-    try {
-      win.innerWidth = 390;
-      f.controller.apply();
-      expect(editing(true)).toBe(false);
-      shrink(420);
-      expect(editing(true)).toBe(true);
-      // The focusout pass of a hop between fields runs before focusin, in
-      // the same task: the keyboard's height is not kept.
-      editing(false);
-      expect(editing(true)).toBe(true);
-      f.runTimers();
-      expect(editing(true)).toBe(true);
-      // A real blur: the keyboard closes and the full height comes back.
-      editing(false);
-      shrink(800);
-      f.controller.apply();
-      f.runTimers();
-      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
-      shrink(420);
-      expect(editing(true)).toBe(true);
-    } finally {
-      f.restore();
-    }
-  });
-
-  test("a focus hop with the keyboard up keeps the caret reveal's page scroll", () => {
-    const f = harness();
-    const win = globalThis.window as unknown as { innerHeight: number; innerWidth: number; scrollX: number; scrollY: number; scrollTo: (x: number, y: number) => void };
-    const scrolls: Array<[number, number]> = [];
-    win.innerWidth = 390;
-    win.scrollX = 0;
-    win.scrollY = 0;
-    win.scrollTo = (x, y) => { scrolls.push([x, y]); win.scrollX = x; win.scrollY = y; };
-    try {
-      f.controller.apply();
-      f.root.toggleAttribute("data-chat-editing", true);
-      win.innerHeight = 420;
-      f.viewport.height = 420;
-      win.scrollY = 120;
-      f.controller.apply();
-      // focusout's pass, then focusin's.
-      f.root.toggleAttribute("data-chat-editing", false);
-      f.controller.apply();
-      f.root.toggleAttribute("data-chat-editing", true);
-      f.controller.apply();
-      f.runTimers();
-      expect(scrolls).toEqual([]);
-      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(true);
-    } finally {
-      f.restore();
-    }
-  });
-
-  test("a refocus after the full height returned, before any resize pass, refreshes the settled height", () => {
-    const f = harness();
-    const win = globalThis.window as unknown as { innerHeight: number; innerWidth: number };
-    const at = (height: number, editing: boolean) => {
-      win.innerHeight = height; f.viewport.height = height;
-      f.root.toggleAttribute("data-chat-editing", editing); f.controller.apply();
-      return f.root.hasAttribute("data-chat-keyboard");
-    };
-    try {
-      win.innerWidth = 390;
-      expect(at(800, false)).toBe(false);
-      expect(at(420, true)).toBe(true);
-      // Blurred mid-close: the keyboard's height is saved a task later.
-      at(420, false);
-      f.runTimers();
-      // Full height is back, but the first pass to see it is the refocus.
-      expect(at(800, true)).toBe(false);
-      expect(at(420, true)).toBe(true);
-    } finally {
-      f.restore();
-    }
-  });
-
-  test("a lower unfocused height replaces the settled one once it holds", () => {
-    const f = harness();
-    const win = globalThis.window as unknown as { innerHeight: number; innerWidth: number };
-    try {
-      win.innerWidth = 390;
-      f.controller.apply();
-      // A shorter window with nothing focused.
-      win.innerHeight = 600;
-      f.viewport.height = 600;
-      f.controller.apply();
-      f.runTimers();
-      f.runFrames();
-      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
-      f.root.toggleAttribute("data-chat-editing", true);
-      f.controller.apply();
-      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
-    } finally {
-      f.restore();
-    }
-  });
-
-  test("a document scroll re-applies on the touch Chat tab only", () => {
-    const f = harness();
-    try {
-      f.controller.start();
-      f.runFrames();
-      const seen = f.requests();
-      f.root.setAttribute("data-active-tab", "preview");
-      f.windowEvent("scroll");
-      expect(f.frames.size).toBe(0);
-      f.root.setAttribute("data-active-tab", "chat");
-      f.windowEvent("scroll");
-      expect(f.frames.size).toBe(1);
-      f.runFrames();
-      expect(f.requests()).toBe(seen + 1);
-    } finally {
-      f.restore();
-    }
-  });
-
-  /** Window metrics, a page scroll that records resets, and a settable focused element. */
-  function device(f: ReturnType<typeof harness>) {
-    const win = globalThis.window as unknown as { innerHeight: number; innerWidth: number; scrollX: number; scrollY: number; scrollTo: (x: number, y: number) => void };
-    const scrolls: Array<[number, number]> = [];
-    win.innerWidth = 390;
-    win.scrollX = 0;
-    win.scrollY = 0;
-    win.scrollTo = (x, y) => { scrolls.push([x, y]); win.scrollX = x; win.scrollY = y; };
-    let active: Element | null = null;
-    Object.defineProperty(globalThis.document, "activeElement", { configurable: true, get: () => active });
-    const field = globalThis.document.createElement("textarea");
-    return {
-      win, scrolls,
-      size: (height: number) => { win.innerHeight = height; f.viewport.height = height; },
-      /** A Chat text control (editing) or another page text control takes or loses focus. */
-      focusChat: (on: boolean) => { active = on ? field : null; f.root.toggleAttribute("data-chat-editing", on); f.controller.apply(); },
-      focusOther: (on: boolean) => { active = on ? field : null; f.controller.apply(); },
-      keyboard: () => f.root.hasAttribute("data-chat-keyboard"),
-    };
-  }
-
-  test("a keyboard that is opening keeps the page scroll that reveals the caret", () => {
-    const f = harness();
-    const d = device(f);
-    try {
-      f.controller.start();
-      d.focusChat(true);
-      // iOS scrolls the page to the caret before the visual viewport shrinks.
-      d.win.scrollY = 120;
-      f.windowEvent("scroll");
-      f.runFrames();
-      expect(d.scrolls).toEqual([]);
-      d.size(420);
-      f.viewportEvent("resize");
-      f.runFrames();
-      expect(d.keyboard()).toBe(true);
-      expect(d.scrolls).toEqual([]);
-      // Dismissed with focus kept (iPad): the keyboard was seen, so the offset goes.
-      d.size(800);
-      f.viewportEvent("resize");
-      f.runFrames();
-      expect(d.keyboard()).toBe(false);
-      expect(d.scrolls).toEqual([[0, 0]]);
-    } finally {
-      f.restore();
-    }
-  });
-
-  test("focus leaving for another text control, or returning later, never settles the keyboard's height", () => {
-    const f = harness();
-    const d = device(f);
-    try {
-      f.controller.apply();
-      d.focusChat(true);
-      d.size(420);
-      f.controller.apply();
-      expect(d.keyboard()).toBe(true);
-      // The find field (not a Chat field) takes focus; the keyboard stays up.
-      d.focusChat(false);
-      d.focusOther(true);
-      f.runTimers();
-      expect(d.keyboard()).toBe(true);
-      // Focus comes back to the input from a later task.
-      d.focusChat(true);
-      expect(d.keyboard()).toBe(true);
-      // Blurred, then refocused before the settle period ends.
-      d.focusChat(false);
-      d.focusChat(true);
-      f.runTimers();
-      expect(d.keyboard()).toBe(true);
-    } finally {
-      f.restore();
-    }
-  });
-
-  test("a keyboard closing after a blur is still a keyboard until the band settles", () => {
-    const f = harness();
-    const d = device(f);
-    try {
-      f.controller.apply();
-      d.focusChat(true);
-      d.size(420);
-      d.win.scrollY = 120;
-      f.controller.apply();
-      d.focusChat(false);
-      expect(d.keyboard()).toBe(true);
-      d.size(610);
-      f.controller.apply();
-      expect(d.keyboard()).toBe(true);
-      expect(d.scrolls).toEqual([]);
-      d.size(800);
-      f.controller.apply();
-      expect(d.keyboard()).toBe(false);
-      expect(d.scrolls).toEqual([[0, 0]]);
-    } finally {
-      f.restore();
-    }
-  });
-
-  test("a standalone app seeds an orientation first reached while editing from the screen", () => {
-    const f = harness();
-    const d = device(f);
-    Object.defineProperty(globalThis, "matchMedia", { configurable: true, writable: true, value: (query: string) => ({ matches: query !== "(display-mode: browser)" }) });
-    Object.defineProperty(globalThis, "screen", { configurable: true, writable: true, value: { width: 390, height: 844 } });
-    try {
-      d.size(844);
-      f.controller.apply();
-      d.focusChat(true);
-      // Rotated with the keyboard up: landscape was never seen unfocused.
-      d.win.innerWidth = 844;
-      d.size(200);
-      f.controller.apply();
-      expect(d.keyboard()).toBe(true);
-    } finally {
-      f.restore();
-    }
-  });
-
-  test("a fine-pointer window in touch layout made shorter while editing is not a keyboard", () => {
-    const f = harness();
-    const d = device(f);
-    Object.defineProperty(globalThis, "matchMedia", { configurable: true, writable: true, value: () => ({ matches: false }) });
-    try {
-      d.size(900);
-      f.controller.apply();
-      d.focusChat(true);
-      d.size(600);
-      f.controller.apply();
-      expect(d.keyboard()).toBe(false);
-    } finally {
-      f.restore();
-    }
-  });
-
-  test("a desktop window made shorter while editing is not a keyboard", () => {
-    const f = harness('<html data-ui-mode="desktop" data-chat-panel="open"><body><section></section><form></form></body></html>');
-    const win = globalThis.window as unknown as { innerHeight: number; innerWidth: number };
-    try {
-      win.innerWidth = 1200;
-      f.controller.apply();
-      f.root.toggleAttribute("data-chat-editing", true);
-      win.innerHeight = 500;
-      f.viewport.height = 500;
-      f.controller.apply();
-      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
-    } finally {
-      f.restore();
-    }
-  });
-
-  test("a page scroll left behind is undone while the input keeps focus once no keyboard is up", () => {
-    const f = harness();
-    const win = globalThis.window as unknown as { innerHeight: number; innerWidth: number; scrollX: number; scrollY: number; scrollTo: (x: number, y: number) => void };
-    const scrolls: Array<[number, number]> = [];
-    win.innerWidth = 390;
-    win.scrollX = 0;
-    win.scrollY = 0;
-    win.scrollTo = (x, y) => { scrolls.push([x, y]); win.scrollX = x; win.scrollY = y; };
-    try {
-      f.controller.apply();
-      f.root.toggleAttribute("data-chat-editing", true);
-      // Keyboard up and the caret revealed by a page scroll: left alone.
-      win.innerHeight = 420;
-      f.viewport.height = 420;
-      win.scrollY = 120;
-      f.controller.apply();
-      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(true);
-      expect(scrolls).toEqual([]);
-      // Keyboard gone, focus kept, the scroll stays behind.
-      win.innerHeight = 800;
-      f.viewport.height = 800;
-      f.controller.apply();
-      expect(scrolls).toEqual([[0, 0]]);
-    } finally {
-      f.restore();
-    }
-  });
-
-  test("the Chat tab undoes a page scroll left behind once no keyboard is up", () => {
-    const f = harness();
-    const win = globalThis.window as unknown as { scrollX: number; scrollY: number; scrollTo: (x: number, y: number) => void };
-    const scrolls: Array<[number, number]> = [];
-    win.scrollX = 0;
-    win.scrollY = 120;
-    win.scrollTo = (x, y) => { scrolls.push([x, y]); win.scrollX = x; win.scrollY = y; };
-    try {
-      // Editing: a caret reveal may own that scroll.
-      f.root.toggleAttribute("data-chat-editing", true);
-      f.controller.apply();
-      expect(scrolls).toEqual([]);
-      f.root.toggleAttribute("data-chat-editing", false);
-      f.root.setAttribute("data-active-tab", "preview");
-      f.controller.apply();
-      expect(scrolls).toEqual([]);
-      f.root.setAttribute("data-active-tab", "chat");
-      f.controller.apply();
-      expect(scrolls).toEqual([[0, 0]]);
-      f.controller.apply();
-      expect(scrolls).toEqual([[0, 0]]);
-    } finally {
-      f.restore();
-    }
-  });
-
-  test("a rotation re-derives geometry over the frames it takes to settle", () => {
-    const f = harness();
-    try {
-      f.controller.start();
-      const seen = f.requests();
-      f.viewport.height = 390;
-      f.windowEvent("orientationchange");
-      expect(f.style("--chat-visual-height")).toBe("390px");
-      expect(f.requests()).toBe(seen + 1);
-      expect(f.frames.size).toBe(1);
-      expect(f.timers.size).toBe(1);
     } finally {
       f.restore();
     }
