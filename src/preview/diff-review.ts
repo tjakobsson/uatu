@@ -1291,8 +1291,9 @@ export function openFileJumpDialog(detail: PullRequestDetail, opener: HTMLElemen
 // comments), or Finish review (n) while comments are pending; the desktop
 // bars add the pending count and Discard review (on touch Discard is in the
 // dialog). One paused-write rule for every review write: while GitHub can't
-// take writes (rate limit, outage, no credential), Discard and Finish are
-// disabled, and the reason is shown in the bar and named by both buttons.
+// take writes (rate limit, outage, no credential), Discard is disabled, while
+// Finish review (and Review) stay enabled and open the dialog read-only; the
+// reason is shown in the bar and named by the buttons.
 export function renderReviewBar(bar: HTMLElement, detail: PullRequestDetail, repositoryId: string, options: {
   surface: ReviewBarSurface;
   // The pull request view's tab (the header surface follows it).
