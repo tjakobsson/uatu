@@ -192,9 +192,10 @@ type Step =
   | { kind: "choice"; pr: ChosenPullRequest; repository: string | null }
   | { kind: "confirm"; pr: ChosenPullRequest; repository: string | null }
   | { kind: "done"; pr: ChosenPullRequest; repository: string | null };
-// `remote`: the local remote its list reported, captured when it is chosen,
-// so a checkout (and its Retry) fetches from that remote even once the list
-// it came from is gone (another repository's source stopped or changed).
+// `remote`: the remote its list named when it was chosen (absent: `origin`,
+// as the contract defines), so a checkout (and its Retry) fetches from that
+// remote even once the list it came from is gone (another repository's
+// source stopped or changed).
 type ChosenPullRequest = Pick<PullRequestListItem, "number" | "title" | "headRefName" | "headOwner" | "isCrossRepository"> & { remote?: string };
 // A pull request being checked out as a worktree, until the Hub's list has
 // it. A failure stays here, with its reason, until retried. Keyed by
@@ -1193,16 +1194,10 @@ function startCreation(pr: ChosenPullRequest, key: string | null): void {
   const id = creationKey(key, pr.number);
   if (!source || state.creations.get(id)?.status === "creating") return;
   const branch = pullRequestLocalBranch(pr);
-  // Another repository's remote is the one its list reported when the pull
-  // request was chosen; never guessed. The session's own falls back to its
-  // list's, then `origin` (the contract's default).
-  const remote = pr.remote ?? (key === null ? currentList()?.remote ?? "origin" : null);
-  if (remote === null) {
-    state.creations.set(id, { pr, repository: key, branch, status: "failed", message: `Which remote of ${repositoryNameFor(key)} has #${pr.number} is unknown; nothing was created. Expand its pull requests and choose it again.` });
-    announce(`Couldn't create ${branch}.`);
-    refreshSwitcher();
-    return;
-  }
+  // The remote the list named when the pull request was chosen (absent:
+  // `origin`, as the contract defines). One found by number has none
+  // captured, and is the session's own: its list's.
+  const remote = pr.remote ?? currentList()?.remote ?? "origin";
   state.creations.set(id, { pr, repository: key, branch, status: "creating" });
   const document_ = root;
   announce(`Checking out #${pr.number} as ${branch}. You stay here; a notice says when it's ready.`);

@@ -285,10 +285,20 @@ describe("FakeGithubService repositories", () => {
     expect(summary.pullRequest?.url).toBe("https://github.com/octo-org/atlas/pull/214");
     const list = await service.pullRequests(atlas);
     expect(list.repository.name).toBe("atlas");
+    // The remote a checkout of its pull requests fetches from.
+    expect(list.remote).toBe("origin");
     // The merged one is viewable by number, never listed.
     expect(list.pullRequests.map(item => item.number)).not.toContain(199);
     expect((await service.pullRequest(atlas, 199)).summary.state).toBe("MERGED");
     expect((await refusal(() => service.pullRequest(atlas, 642))).message).toContain("octo-org/atlas");
+  });
+
+  test("the list names the checkout's base remote: upstream over origin", async () => {
+    const fork = checkout("atlas-fork", "git@github.com:someone/atlas.git", "main");
+    execFileSync("git", ["remote", "add", "upstream", "git@github.com:octo-org/atlas.git"], { cwd: path.join(scratch, fork), stdio: "pipe" });
+    const list = await service.pullRequests(fork);
+    expect(list.repository.name).toBe("atlas");
+    expect(list.remote).toBe("upstream");
   });
 
   test("a fork checkout's refs/pull upstream names its pull request; a branch with none has none", async () => {
@@ -304,6 +314,11 @@ describe("FakeGithubService repositories", () => {
       expect(summary.repository?.name).toBe("uatu");
       expect(summary.pullRequest?.number).toBe(642);
     }
+    // A GitHub remote is named; none, or a missing checkout, leaves the
+    // contract's default (`origin`).
+    expect((await service.pullRequests("elsewhere")).remote).toBe("origin");
+    expect((await service.pullRequests("local")).remote).toBeUndefined();
+    expect((await service.pullRequests("missing")).remote).toBeUndefined();
   });
 
   test("a write lands in its own repository, and Reset data re-seeds every one", async () => {

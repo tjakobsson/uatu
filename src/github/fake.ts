@@ -75,7 +75,9 @@ type PullRequestRecord = {
 // (head-not-fetched only).
 type RepositoryRecords = { seed: FakeRepositorySeed; records: Map<number, PullRequestRecord>; fetched: Set<number> };
 // The repository a request is for, and the checked-out branch's pull request.
-type Target = { repo: RepositoryRecords; current: number | null };
+// `remote`: the checkout's local name for its GitHub base repository, when
+// its URL is a GitHub one (as the real service's base remote, design D3).
+type Target = { repo: RepositoryRecords; current: number | null; remote?: string };
 
 export class FakeGithubService implements GithubService {
   readonly mock = true;
@@ -152,7 +154,7 @@ export class FakeGithubService implements GithubService {
 
   async pullRequests(repositoryId: string): Promise<PullRequestList> {
     this.assertReadable();
-    const { repo } = await this.target(repositoryId);
+    const { repo, remote } = await this.target(repositoryId);
     const open = [...repo.records.values()].filter(record => record.state === "OPEN");
     open.sort((a, b) => b.updatedAt - a.updatedAt);
     // Rate-limited or unreachable: the last list read, as the real service
@@ -161,6 +163,8 @@ export class FakeGithubService implements GithubService {
     return {
       mock: true,
       repository: { ...repo.seed.repository },
+      // The remote a checkout of these fetches from, as the real service says.
+      ...(remote ? { remote } : {}),
       ...(stale ? { stale } : {}),
       viewer: FAKE_VIEWER,
       pullRequests: open.map(record => {
@@ -352,9 +356,10 @@ export class FakeGithubService implements GithubService {
     const remote = facts ? baseRemoteName(facts) : null;
     const base = facts && remote ? parseRemoteUrl(facts.remotes.get(remote)!) : null;
     const seed = fakeRepositoryFor(base);
+    const named = remote && base ? { remote } : {};
     if (!facts || !base || !seed) {
       const fallback = FAKE_REPOSITORIES[0]!;
-      return { repo: this.repositories.get(fallback)!, current: fallback.fallbackPullRequest };
+      return { repo: this.repositories.get(fallback)!, current: fallback.fallbackPullRequest, ...named };
     }
     const repo = this.repositories.get(seed)!;
     const upstreamUrl = facts.upstreamRemote ? facts.remotes.get(facts.upstreamRemote) : undefined;
@@ -364,7 +369,7 @@ export class FakeGithubService implements GithubService {
       : input.kind === "head"
         ? [...repo.records.values()].find(record => record.seed.headRefName === input.headRefName && record.seed.headOwner === input.headOwner)
         : undefined;
-    return { repo, current: found?.seed.number ?? seed.fallbackPullRequest };
+    return { repo, current: found?.seed.number ?? seed.fallbackPullRequest, ...named };
   }
 
   private textAt(record: PullRequestRecord, path: string, rev: PullRequestRevision): string | null {

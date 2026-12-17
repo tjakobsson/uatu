@@ -264,6 +264,10 @@ Two areas kept producing review findings after each patch, so the owner chose a 
 - [x] 23.7 `@pierre/trees` 1.3.0 renders a row's marks inside its content section, after the name, so the PR files tree's marks check measures the name (the section's first child) against them. The product still ends a long name in an ellipsis before the marks. Verify with `pull-request-file.e2e.ts` ("keeps a row's marks whole").
 - Not done (left as they are): `Jump to file` wrapping onto its own row in a narrow split pane, and the tab rail hiding while the composer has focus (main does the same for Chat).
 
+## 24. Pull requests under another repository: the remote and Retry
+
+- [x] 24.1 One rule for the remote of another repository's pull request: the one its list named when the pull request was chosen (absent means `origin`, as the contract defines), captured then and reused on Retry. The mocked backend's list names the checkout's base remote as the real service does, and `startCreation`'s unreachable "remote unknown" refusal is gone; the spec scenario, design D19 and ARCHITECTURE.md say so. Verify with `fake.test.ts` ("the list names the checkout's base remote") and `switcher-pull-requests.e2e.ts` ("uses the remote its list reported").
+
 ## Workflow follow-up
 
 - Archive the change after review and merge, then verify that the archived specs contain the new capabilities and the modified requirements.
