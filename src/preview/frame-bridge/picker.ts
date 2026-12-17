@@ -53,6 +53,9 @@ export type PickerViewport = {
   edges(): { top: number; bottom: number };
   // How far it is scrolled down.
   offset(): number;
+  // Scrolls at once (`behavior: "instant"`), whatever the page's
+  // `scroll-behavior`: the picker reads the offset right after each step,
+  // and a smooth scroll would not have moved yet.
   scrollBy(dy: number): void;
 };
 
@@ -139,7 +142,7 @@ function windowViewport(win: Window): PickerViewport {
   return {
     edges: () => ({ top: 0, bottom: win.innerHeight }),
     offset: () => win.scrollY,
-    scrollBy: dy => win.scrollBy(0, dy),
+    scrollBy: dy => win.scrollBy({ top: dy, behavior: "instant" }),
   };
 }
 

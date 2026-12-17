@@ -342,6 +342,12 @@ export class Composer {
     return current;
   }
 
+  /** A send stopped before dispatch: its prompt returns to the draft, and the
+   * views redraw it (the attachment strip was cleared on submit). */
+  private restore(id: string, prompt: string): void {
+    this.merge(id, prompt);
+    this.changed("restored", id);
+  }
   /** Returns a sent prompt to the draft ahead of anything newer: its typed
    * text, and the quotes it carried as quote attachments again. */
   private merge(id: string, prompt: string): void {
@@ -402,12 +408,12 @@ export class Composer {
         this.presentation.note("Uploading images...");
         while (tail) { await tail.catch(() => undefined); const next = this.staging.get(id); tail = next === tail ? undefined : next; }
         if (this.disposed) return;
-        if (this.conversation.read()?.conversationId !== id) { this.merge(id, text); return; }
+        if (this.conversation.read()?.conversationId !== id) { this.restore(id, text); return; }
       }
-      if ((this.refusals.get(id) ?? 0) !== refusals) { this.merge(id, text); this.presentation.note("Message not sent; draft kept"); return; }
+      if ((this.refusals.get(id) ?? 0) !== refusals) { this.restore(id, text); this.presentation.note("Message not sent; draft kept"); return; }
       if (!text.trim() && !this.pendingAttachments(id).length) { if (!this.drafts.read(id).trim() && text) this.drafts.write(id, text); return; }
       const support = this.conversation.imageSupport();
-      if (!support.supported && this.pendingAttachments(id).length) { this.merge(id, text); this.presentation.error(`${support.modelName} cannot see images. Remove them or pick a model with image support.`); return; }
+      if (!support.supported && this.pendingAttachments(id).length) { this.restore(id, text); this.presentation.error(`${support.modelName} cannot see images. Remove them or pick a model with image support.`); return; }
       await this.dispatch(id, text, options);
     } finally { this.busy = false; this.changed(); }
   }
@@ -515,7 +521,7 @@ export class Composer {
   private async askSide(id: string, captured: string, question: string): Promise<void> {
     if (!this.conversation.declares("side-generation")) { this.presentation.error("/btw side answers are not supported by this agent. Nothing was sent."); return; }
     if (!question) { this.presentation.error("Add a side question after /btw. Nothing was sent."); return; }
-    if (this.pendingAttachments(id).length || this.staging.has(id)) { this.presentation.error("/btw uses existing conversation context only. Remove pending images before asking a side question."); return; }
+    if (this.pendingAttachments(id).length || this.staging.has(id) || this.drafts.readQuotes(id).length) { this.presentation.error("/btw uses existing conversation context only. Remove pending images and quotes before asking a side question."); return; }
     if (this.generating.has(id)) { this.presentation.error("A side answer is already in progress for this conversation."); return; }
     this.generating.add(id); this.drafts.write(id, ""); this.presentation.error(null); this.changed("draft", id);
     try { const answer = await this.transport.generate(id, this.resources.id(), question); if (!this.disposed) boundedSet(this.answers, id, { question, text: answer.text }, 200); }

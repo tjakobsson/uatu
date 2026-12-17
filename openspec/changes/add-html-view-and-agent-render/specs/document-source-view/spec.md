@@ -92,6 +92,7 @@ At viewport widths of 640px and narrower (a width rule, independent of touch or 
 - **WHEN** the menu is open
 - **THEN** the arrow, Home and End keys move between items
 - **AND** Escape or a tap outside closes it, and Escape returns focus to the button
+- **AND** a tap inside a rendered HTML page's sandboxed frame, which this page never sees, closes it too
 
 #### Scenario: No chooser, no button
 - **WHEN** the segmented control would be hidden (commit, empty, binary or image previews)

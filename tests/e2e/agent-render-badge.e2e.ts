@@ -152,13 +152,13 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900, touch: fals
           await expect(fresh.locator("#touch-tab-chat")).toHaveAccessibleName("Chat, agent is viewing a page");
           await expect(fresh.locator("html")).not.toHaveAttribute("data-active-tab", "chat");
         }
-        // The page ends while this tab still has not opened Chat.
+        // The page ends while this tab still has not opened Chat: the
+        // holding tab's release clears the badge here, with no reload, no
+        // render call and no change of visibility.
         await page.close();
-        expect((await renderTool(request, "render_snapshot", {}, conversationId)).isError).toBe(true);
-        await fresh.reload();
-        await expect(fresh.locator("#connection-state .connection-label")).toHaveText("Connected");
         await expect(badge(fresh)).toBeHidden();
         if (viewport.touch) await expect(viewingMark(fresh)).toBeHidden();
+        expect((await renderTool(request, "render_snapshot", {}, conversationId)).isError).toBe(true);
         // A page the agent opens while Chat is still unopened shows up too,
         // with Watch, since this tab performs it.
         expect((await renderTool(request, "render_open", { path: "docs/guide.md" }, conversationId)).isError).toBeUndefined();

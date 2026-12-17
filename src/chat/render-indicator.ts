@@ -21,6 +21,9 @@ export type RenderWatchControls = {
   // A render request reached this tab (whoever claims it). The tab's one
   // `render` subscription belongs to the performer, which reports it here.
   onRequest(listener: () => void): () => void;
+  // The user's render pages changed (a page opened, moved, or ended when its
+  // tab closed or hid), or the subscription attached again.
+  onPagesChange(listener: () => void): () => void;
 };
 
 // The selected conversation's render page: its workspace path (relative to
@@ -95,7 +98,9 @@ export function showRenderPage(conversationId: string | null, path: string | nul
 
 // Before the chat surface has loaded a conversation, the session's own list
 // of the user's render pages stands in for the snapshot: read at boot, and
-// again when a render request reaches this tab or the tab shows again. It
+// again when the session says those pages changed (another tab's page
+// ending, above all), when a render request reaches this tab, or when the
+// tab shows again. It
 // never starts the agent runtime. Once the chat surface shows a conversation
 // it owns the answer and this stops.
 const REFRESH_AFTER_NOTICE_MS = [500, 2_000, 6_000, 15_000];
@@ -152,6 +157,7 @@ export function connectRenderWatch(next: RenderWatchControls): void {
   controls = next;
   next.onChange(paint);
   next.onRequest(renderRequested);
+  next.onPagesChange(refreshSeededPage);
   bind();
   paint();
 }

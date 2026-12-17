@@ -12,6 +12,7 @@ import {
   liveSubscriptionsPath,
   parseLiveEnvelope,
   parseLiveHello,
+  parseRenderPageNotice,
   parseRenderRequestNotice,
   parseLiveStreamQuery,
   parseLiveSubscriptionChange,
@@ -271,5 +272,14 @@ describe("render topic", () => {
     expect(parseRenderRequestNotice({ ...notice, claimId: "c1" })).toEqual({ ...notice, claimId: "c1" });
     expect(parseRenderRequestNotice({ ...notice, args: [] })).toBeNull();
     expect(parseRenderRequestNotice({ ...notice, claimId: "" })).toBeNull();
+  });
+
+  test("a page-change envelope carries only the conversation", () => {
+    const change = { type: "render.page" as const, conversationId: "opencode:a" };
+    expect(parseLiveEnvelope(JSON.stringify({ ws: "a", topic: "render", cursor: "", event: { kind: "data", data: { ...change, user: "alice", path: "x" } } })))
+      .toEqual({ ws: "a", topic: "render", cursor: "", event: { kind: "data", data: change } });
+    expect(parseRenderPageNotice({ ...change, conversationId: "" })).toBeNull();
+    expect(parseRenderPageNotice(notice)).toBeNull();
+    expect(parseRenderRequestNotice(change)).toBeNull();
   });
 });

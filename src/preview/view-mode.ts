@@ -229,6 +229,13 @@ function openViewMenu(): void {
     if (!menu.contains(target) && !viewMenuButton.contains(target)) closeViewMenu();
   }, { signal: abort.signal });
   window.addEventListener("pagehide", () => closeViewMenu(), { signal: abort.signal });
+  // A press inside the sandboxed HTML preview frame never reaches this
+  // document; it moves the focus into the frame, which blurs this window.
+  window.addEventListener("blur", () => {
+    window.setTimeout(() => {
+      if (viewMenu === menu && document.activeElement instanceof HTMLIFrameElement) closeViewMenu();
+    });
+  }, { signal: abort.signal });
 }
 
 // Mirror the chooser state onto the menu button (icon and name show the

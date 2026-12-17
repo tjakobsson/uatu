@@ -53,7 +53,7 @@ import {
   SESSION_INVENTORY_EVENTS_PATH,
   SESSION_NOTIFICATIONS_PATH,
   SESSION_POLICY_PROOF_PATH,
-  SESSION_RENDER_CLOSED_EVENT, SESSION_RENDER_EVENT,
+  SESSION_RENDER_CLOSED_EVENT, SESSION_RENDER_EVENT, SESSION_RENDER_PAGE_EVENT,
   SESSION_RENDER_EVENTS_PATH,
   SESSION_WORKER_EVIDENCE_ROUTE,
 } from "../session-contract/paths";
@@ -713,8 +713,9 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
         if (rejected) return rejected;
         const encoder = new TextEncoder();
         let unsubscribe = () => {};
+        let unsubscribePages = () => {};
         let keepalive: ReturnType<typeof setInterval> | undefined;
-        const stop = () => { unsubscribe(); clearInterval(keepalive); };
+        const stop = () => { unsubscribe(); unsubscribePages(); clearInterval(keepalive); };
         return new Response(new ReadableStream<Uint8Array>({
           start(controller) {
             const write = (text: string) => { try { controller.enqueue(encoder.encode(text)); } catch { stop(); } };
@@ -725,6 +726,10 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
               // resending it to tabs that attach.
               requestId => write(`event: ${SESSION_RENDER_CLOSED_EVENT}\ndata: ${JSON.stringify({ requestId })}\n\n`),
             );
+            // Tells that user's tabs their render pages changed (a page
+            // released when its tab closed, above all), so a tab showing
+            // the viewing state without the chat reads them again.
+            unsubscribePages = renderRequests.onPageChange(change => write(`event: ${SESSION_RENDER_PAGE_EVENT}\ndata: ${JSON.stringify(change)}\n\n`));
             keepalive = setInterval(() => write(": keepalive\n\n"), keepaliveMs);
             request.signal.addEventListener("abort", () => { stop(); try { controller.close(); } catch { /* consumer cancelled */ } }, { once: true });
           },

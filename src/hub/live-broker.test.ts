@@ -2417,6 +2417,24 @@ describe("render topic (add-html-view-and-agent-render 7.3)", () => {
     expect(notices(tab.envelopes).map(notice => notice.requestId)).toEqual(["r1"]);
   });
 
+  test("a render-page change reaches only its user's tabs, without the user, and is not replayed", async () => {
+    const child = fakeSource();
+    const live = broker(child.source);
+    const aliceTab = sink(), bobTab = sink();
+    live.subscribe(aliceTab, "ws", { topic: "render" }, { user: "alice" });
+    live.subscribe(bobTab, "ws", { topic: "render" }, { user: "bob" });
+    await waitFor(() => child.opened.length === 1, "render upstream");
+    child.opened[0]!.push(": open\n\n");
+    child.opened[0]!.push(`event: render-page\ndata: ${JSON.stringify({ conversationId: "opencode:a", user: "alice" })}\n\n`);
+    child.opened[0]!.push(request("bob", "r2"));
+    await waitFor(() => notices(aliceTab.envelopes).length === 1 && notices(bobTab.envelopes).length === 1, "delivery");
+    expect(notices(aliceTab.envelopes)).toEqual([{ type: "render.page", conversationId: "opencode:a" }]);
+    expect(notices(bobTab.envelopes).map(notice => notice.type)).toEqual(["render.request"]);
+    const aliceLater = sink();
+    live.subscribe(aliceLater, "ws", { topic: "render" }, { user: "alice" });
+    expect(notices(aliceLater.envelopes)).toEqual([]);
+  });
+
   test("a page receives requests whichever conversation it shows", async () => {
     const child = fakeSource();
     const live = broker(child.source);

@@ -268,8 +268,8 @@ completion-time focus/scroll change. The reader uses the same sanitized Markdown
 as normal chat, with selectable text and locally scrolling tables/code. It opens
 at the answer's beginning with Close in its header; Escape closes only the reader,
 retaining an expanded worker list, and returns focus to the notice. Empty native text is
-reported honestly (the model may have attempted a tool call). Pending attachments
-are refused and retained; V1/Claude do not offer this command, and typing it there
+reported honestly (the model may have attempted a tool call). Pending attachments,
+images and quotes alike, are refused and retained; V1/Claude do not offer this command, and typing it there
 is refused rather than sent as an ordinary prompt. No automatic replay/retry is
 performed. Like native inference it may consume model usage; these tests use only
 the scripted fake, not a paid/live model. User-installed native plugins retain

@@ -69,7 +69,9 @@ export const SESSION_NOTIFICATIONS_PATH = "/api/chat/notifications/events";
 // Render requests for the user's open tabs (add-html-view-and-agent-render
 // D7): opening comment, then `event: render` (SESSION_RENDER_EVENT) with one
 // RenderRequestEvent per request still waiting for a claim on open and per
-// new request after, 15 s keepalives. The Hub's broker relays it as the
+// new request after, `event: render-closed` when one can no longer be
+// claimed, `event: render-page` when a user's render pages change, 15 s
+// keepalives. The Hub's broker relays it as the
 // workspace's `render` live topic, to the request's user only.
 export const SESSION_RENDER_EVENTS_PATH = "/api/render/events";
 
@@ -103,6 +105,8 @@ export const SESSION_ACTIVITY_EVENT = "activity";
 export const SESSION_RENDER_EVENT = "render";
 // A render request that can no longer be claimed: `{requestId}`.
 export const SESSION_RENDER_CLOSED_EVENT = "render-closed";
+// A user's list of render pages changed: `{conversationId, user}`.
+export const SESSION_RENDER_PAGE_EVENT = "render-page";
 // A conversation stream opens with this event, whose data names the cursor
 // its live events follow: `{ "cursor": "<replay cursor>" }`. A subscriber
 // that asked for no cursor (the Hub's broker opening a shared stream) learns

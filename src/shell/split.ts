@@ -62,18 +62,20 @@ export function previewPaneShown(): boolean {
 /**
  * Where a bar or sheet over Preview goes in touch mode (the picker's bar,
  * review mode's sheet, the quote confirmation), as distances from the layout
- * viewport's left, right and bottom edges: Preview's width, which leaves the
- * side insets and a rail clear, and its pane's bottom while a split shows it
- * beside another surface, else the bottom tab bar's top. On desktop, the
- * whole window.
+ * viewport's edges: Preview's width, which leaves the side insets and a rail
+ * clear, and its pane's top and bottom while a split shows it beside another
+ * surface, else the screen's top and the bottom tab bar's top. On desktop,
+ * the whole window.
  */
-export function previewOverlayInsets(): { left: number; right: number; bottom: number } {
+export function previewOverlayInsets(): { top: number; left: number; right: number; bottom: number } {
   const shell = uiMode() === "touch" ? document.querySelector<HTMLElement>(".preview-shell")?.getBoundingClientRect() : undefined;
-  if (!shell || shell.width === 0) return { left: 0, right: 0, bottom: tabBarBottomInset() };
+  if (!shell || shell.width === 0) return { top: 0, left: 0, right: 0, bottom: tabBarBottomInset() };
+  const pane = previewPaneShown();
   return {
+    top: pane ? Math.max(0, Math.round(shell.top)) : 0,
     left: Math.max(0, Math.round(shell.left)),
     right: Math.max(0, Math.round(window.innerWidth - shell.right)),
-    bottom: previewPaneShown() ? Math.max(0, Math.round(window.innerHeight - shell.bottom)) : tabBarBottomInset(),
+    bottom: pane ? Math.max(0, Math.round(window.innerHeight - shell.bottom)) : tabBarBottomInset(),
   };
 }
 

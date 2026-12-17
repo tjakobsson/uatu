@@ -98,7 +98,9 @@
 //                 waiting for a claim when the Hub's upstream (re)opens is
 //                 sent again, but a page that attaches later does not get
 //                 one already relayed. The page claims it at
-//                 `POST <session>/api/render/<requestId>/claim`.
+//                 `POST <session>/api/render/<requestId>/claim`. Or
+//                 data = RenderPageNotice: that user's render pages changed
+//                 for one conversation; not replayed either.
 //
 //   Cursors are opaque, topic-scoped strings. Conversation cursors are the
 //   child's own replay ids; document/inventory/activity cursors are
@@ -207,6 +209,20 @@ export function parseRenderRequestNotice(value: unknown): RenderRequestNotice | 
     args: record.args as Record<string, unknown>,
     ...(record.claimId === undefined ? {} : { claimId: record.claimId as string }),
   };
+}
+
+// The `render` topic's other payload: the user's render pages changed for
+// one conversation (a page opened, moved, or ended when its tab closed). A
+// tab showing the viewing state without the chat reads its pages again
+// (`GET <session>/api/render/pages`); the notice names no path or user.
+export type RenderPageNotice = { type: "render.page"; conversationId: string };
+
+export function parseRenderPageNotice(value: unknown): RenderPageNotice | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (record.type !== "render.page" || typeof record.conversationId !== "string"
+    || record.conversationId.length === 0 || record.conversationId.length > 1024) return null;
+  return { type: "render.page", conversationId: record.conversationId };
 }
 
 // Endpoint-local, authenticated account/workspace routing; never broker data.
@@ -428,7 +444,7 @@ export function parseLiveEnvelope(raw: string): LiveEnvelope | null {
     if ((event.kind === "unavailable" || event.kind === "ready") && Object.keys(event).length === 1) {
       return { ws: record.ws, topic: "render", cursor: record.cursor, event: { kind: event.kind } };
     }
-    const notice = event.kind === "data" ? parseRenderRequestNotice(event.data) : null;
+    const notice = event.kind === "data" ? parseRenderRequestNotice(event.data) ?? parseRenderPageNotice(event.data) : null;
     return notice ? { ws: record.ws, topic: "render", cursor: record.cursor, event: { kind: "data", data: notice } } : null;
   }
   let parsed: LiveEvent;

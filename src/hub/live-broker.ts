@@ -53,13 +53,14 @@
 // notification retries or fails at once instead of at the next tick.
 
 import { SESSION_REPLAY_RESYNC_HEADER } from "../session-contract/headers";
-import { SESSION_ACTIVITY_EVENT, SESSION_ACTIVITY_PATH, SESSION_CONVERSATION_OPEN_EVENT, SESSION_DOCUMENT_EVENTS_PATH, SESSION_INVENTORY_EVENTS_PATH, SESSION_RENDER_CLOSED_EVENT, SESSION_RENDER_EVENT, SESSION_RENDER_EVENTS_PATH, sessionConversationEventsPath } from "../session-contract/paths";
+import { SESSION_ACTIVITY_EVENT, SESSION_ACTIVITY_PATH, SESSION_CONVERSATION_OPEN_EVENT, SESSION_DOCUMENT_EVENTS_PATH, SESSION_INVENTORY_EVENTS_PATH, SESSION_RENDER_CLOSED_EVENT, SESSION_RENDER_EVENT, SESSION_RENDER_EVENTS_PATH, SESSION_RENDER_PAGE_EVENT, sessionConversationEventsPath } from "../session-contract/paths";
 import { decodeReplayCursor, type ReplayCursor } from "../chat/replay";
 import { RENDER_CLAIM_TIMEOUT_MS } from "../chat/uatu-tools/render-requests";
 import type { ActivityMarkSink } from "./activity-marks";
 import type { MetricsRegistry } from "../debug/metrics";
 import { UpstreamSubscriptionMetrics, type UpstreamTopic } from "../debug/stream-metrics";
 import {
+  parseRenderPageNotice,
   parseRenderRequestNotice,
   RENDER_TOPIC_CURSOR,
   sanitizeWorkspaceActivity,
@@ -1464,6 +1465,18 @@ export class LiveBroker implements PresenceSource {
           const recent = upstream.renderNotices;
           const index = recent.findIndex(item => item.notice.requestId === requestId);
           if (index >= 0) recent.splice(index, 1);
+          return false;
+        }
+        if (frame.event === SESSION_RENDER_PAGE_EVENT) {
+          // A user's render pages changed: told to that user's live tabs
+          // now, never kept for later ones (they read the pages on attach).
+          const data = parseJson(frame.data);
+          const user = (data as { user?: unknown } | undefined)?.user;
+          const notice = parseRenderPageNotice({ ...(data as object), type: "render.page" });
+          if (typeof user !== "string" || !notice) return false;
+          for (const subscriber of [...upstream.subscribers]) {
+            if (subscriber.live && subscriber.user === user) this.emitData(subscriber, notice, RENDER_TOPIC_CURSOR);
+          }
           return false;
         }
         if (frame.event !== SESSION_RENDER_EVENT) return false;

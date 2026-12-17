@@ -29,7 +29,10 @@
  *   request fails with "too-large".
  * - Every result names the render page's path (or null). A change is
  *   published through `publishPage`, which the session sends on the
- *   conversation's own stream as `render.page`.
+ *   conversation's own stream as `render.page`, and told to `onPageChange`
+ *   listeners with the page's user, which the render stream sends as
+ *   `render-page`. A new holder's page has no path until it reports one,
+ *   unless the same user held it before (then that path stands).
  * - The holder may end the page itself (`release`, its claim id and user),
  *   when its tab is hidden or closed, so the page and its indicator end
  *   then rather than at the next call's claim timeout. The next call for
@@ -72,6 +75,9 @@ export type RenderRequestEvent = {
   // and which replaces the conversation's page.
   claimId?: string;
 };
+
+/** A user's list of render pages changed for one conversation. */
+export type RenderPageChange = { conversationId: string; user: string };
 
 export type RenderImage = { mimeType: "image/png"; data: string };
 
@@ -181,6 +187,7 @@ export class RenderRequests {
   private readonly released = new Set<string>();
   private readonly listeners = new Set<(event: RenderRequestEvent) => void>();
   private readonly closedListeners = new Set<(requestId: string) => void>();
+  private readonly pageListeners = new Set<(change: RenderPageChange) => void>();
   private readonly timers: Timers;
   private readonly claimTimeoutMs: number;
   private readonly operationTimeoutMs: number;
@@ -287,6 +294,16 @@ export class RenderRequests {
     };
   }
 
+  /**
+   * Hears every change to a user's list of render pages (`pagesOf`): a page
+   * opened, moved, released or lost, or taken over by another user's tab.
+   * Returns the unsubscribe.
+   */
+  onPageChange(listener: (change: RenderPageChange) => void): () => void {
+    this.pageListeners.add(listener);
+    return () => { this.pageListeners.delete(listener); };
+  }
+
   private closed(requestId: string): void {
     for (const listener of [...this.closedListeners]) {
       try { listener(requestId); } catch { /* one stream's failure is its own */ }
@@ -309,9 +326,12 @@ export class RenderRequests {
     entry.timer = this.timers.setTimeout(() => this.fail(entry, new RenderRequestError("timeout", `The render page did not finish within ${Math.round(this.operationTimeoutMs / 1000)} s.`)), this.operationTimeoutMs);
     if (entry.newPage) {
       // The winner holds the conversation's page from now on; the page's
-      // path is what its result reports.
+      // path is what its result reports. Until then the same user's previous
+      // path stands; another user's is not this holder's to list.
       const previous = this.pages.get(entry.event.conversationId);
-      this.pages.set(entry.event.conversationId, { claimId: granted, user: entry.event.user, path: previous?.path ?? null });
+      const sameUser = previous?.user === entry.event.user;
+      this.pages.set(entry.event.conversationId, { claimId: granted, user: entry.event.user, path: sameUser ? previous!.path : null });
+      if (previous && !sameUser && previous.path !== null) this.pageChanged(entry.event.conversationId, previous.user);
     }
     return { ok: true, claimId: granted };
   }
@@ -375,6 +395,7 @@ export class RenderRequests {
     this.disposed = true;
     for (const entry of [...this.entries.values()]) this.fail(entry, new RenderRequestError("abandoned", "The workspace session stopped."));
     this.listeners.clear();
+    this.pageListeners.clear();
   }
 
   private sameUser(owner: string, user: string | null): boolean {
@@ -400,6 +421,13 @@ export class RenderRequests {
     else this.pages.set(conversationId, { ...page, path });
     if (page.path === path) return;
     try { this.options.publishPage?.(conversationId, path); } catch { /* the indicator never fails a render call */ }
+    this.pageChanged(conversationId, page.user);
+  }
+
+  private pageChanged(conversationId: string, user: string): void {
+    for (const listener of [...this.pageListeners]) {
+      try { listener({ conversationId, user }); } catch { /* one stream's failure is its own */ }
+    }
   }
 
   private settle(entry: Entry): void {

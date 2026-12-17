@@ -737,3 +737,65 @@ test("in a touch split, review mode's sheet covers Preview's pane beside Chat an
     await context.close();
   }
 });
+
+// Unfolded in portrait, Preview's pane is a band stacked with Chat's, shorter
+// than the sheet's usual share of the screen: the sheet is sized to the pane,
+// with room above it for the picker's bar, so its header, Close and the bar
+// all stay inside the pane.
+test("in a stacked touch split, review mode's sheet and the picker's bar stay inside Preview's pane", async ({ browser, hub }, testInfo) => {
+  test.slow();
+  const workspace = hub.workspaces[0]!;
+  await fs.mkdir(path.join(workspace.path, "review"), { recursive: true });
+  await fs.writeFile(path.join(workspace.path, DOC), DOC_TEXT);
+  await childChatControl(workspace, { action: "seed", title: "Review", items: [] });
+  const display = DUO.unfoldedPortrait;
+  const context = await signedInContext(browser, hub, { name: "touch", options: { viewport: display.viewport, hasTouch: true, isMobile: true } } as unknown as Size);
+  try {
+    const page = await context.newPage();
+    await onDisplay(page, display, { documents: true });
+    await page.goto(workspace.sessionUrl);
+    await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+    await page.locator("#touch-tab-files").click();
+    await openTreeFile(page, DOC);
+    await page.locator("#touch-tab-chat").click();
+    const split = page.locator("#split-toggle");
+    if ((await split.getAttribute("aria-pressed")) !== "true") await split.click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    await expect(page.locator("#preview h1")).toHaveText("Review notes");
+    // Enough comments on the shown file to fill the sheet to its limit.
+    const status = await page.evaluate(async ({ url, doc }) => {
+      const { revision } = await (await fetch(url)).json() as { revision: number };
+      const comments = Array.from({ length: 12 }, (_, index) => ({ id: `c${index}`, path: doc, quote: "First paragraph here.", lines: { start: 3, end: 3 }, elementPath: "p", note: `Note ${index + 1}` }));
+      return (await fetch(url, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ expectedRevision: revision, comments }) })).status;
+    }, { url: commentsUrl(workspace), doc: DOC });
+    expect(status).toBe(200);
+    await expect(toggle(page).locator(".preview-review-count")).toHaveText("12");
+
+    await turnOnReview(page);
+    const shell = (await page.locator(".preview-shell").boundingBox())!;
+    // The pane's header, with the picker's toggle, stays clear of the sheet.
+    const header = (await page.locator(".preview-header").boundingBox())!;
+    expect((await panel(page).boundingBox())!.y, "the sheet starts below Preview's header").toBeGreaterThanOrEqual(header.y + header.height - 0.5);
+    await press(page, page.locator("#preview-pick-toggle"));
+    const bar = page.locator("#preview-pick-confirm");
+    await expect(bar).toBeVisible();
+    const inPane = async (locator: ReturnType<Page["locator"]>, name: string) => {
+      const box = (await locator.boundingBox())!;
+      expect(box.y, `${name} starts inside Preview's pane`).toBeGreaterThanOrEqual(shell.y - 0.5);
+      expect(box.y + box.height, `${name} ends inside Preview's pane`).toBeLessThanOrEqual(shell.y + shell.height + 0.5);
+      return box;
+    };
+    const sheet = await inPane(panel(page), "the sheet");
+    expect(sheet.y + sheet.height).toBeCloseTo(shell.y + shell.height, 0);
+    await inPane(panel(page).locator(".preview-review-panel__header"), "the sheet's header");
+    await inPane(panel(page).getByRole("button", { name: "Close review" }), "Close");
+    const barBox = await inPane(bar, "the picker's bar");
+    expect(barBox.y + barBox.height).toBeLessThanOrEqual(sheet.y + 0.5);
+    await captureScreenshot(page, testInfo, "review-mode-touch-stacked-split");
+
+    await press(page, panel(page).getByRole("button", { name: "Close review" }));
+    await expect(panel(page)).toBeHidden();
+  } finally {
+    await context.close();
+  }
+});

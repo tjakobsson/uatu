@@ -36,7 +36,7 @@
 // never by moving it, so the page is not reloaded.
 
 import { appUrl } from "../shared/app-url";
-import { parseRenderRequestNotice, type RenderRequestNotice } from "../shared/live-protocol";
+import { parseRenderPageNotice, parseRenderRequestNotice, type RenderRequestNotice } from "../shared/live-protocol";
 import { renderPagePath, renderWrapperUrl } from "../shared/render-wrapper-url";
 import { isRenderViewport, type RenderViewport } from "../shared/render-viewport";
 import { liveChannel } from "../shell/live";
@@ -91,6 +91,10 @@ export type RenderPerformer = {
   onChange(listener: () => void): () => void;
   // Called for every render request that reaches this tab, claimed or not.
   onRequest(listener: () => void): () => void;
+  // Called when the user's render pages changed (another tab's page opened,
+  // moved or ended), and when the render subscription (re)attaches, which
+  // may have missed such a change.
+  onPagesChange(listener: () => void): () => void;
 };
 
 function parseOpenArgs(args: Record<string, unknown>): OpenArgs | null {
@@ -138,6 +142,7 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
   const opening = new Map<string, OpenAttempt>();
   const listeners = new Set<() => void>();
   const requestListeners = new Set<() => void>();
+  const pagesListeners = new Set<() => void>();
   const changed = () => { for (const listener of [...listeners]) listener(); };
 
   const host = options.host ?? (() => {
@@ -389,11 +394,17 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
 
   liveChannel().subscribe({ topic: "render" }, {
     data: data => {
+      if (parseRenderPageNotice(data)) {
+        for (const listener of pagesListeners) listener();
+        return;
+      }
       const notice = parseRenderRequestNotice(data);
       if (!notice) return;
       for (const listener of requestListeners) listener();
       void handle(notice);
     },
+    // Attached again: a page change may have gone by meanwhile.
+    ready: () => { for (const listener of pagesListeners) listener(); },
   });
 
   return {
@@ -409,6 +420,10 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
     onRequest(listener) {
       requestListeners.add(listener);
       return () => { requestListeners.delete(listener); };
+    },
+    onPagesChange(listener) {
+      pagesListeners.add(listener);
+      return () => { pagesListeners.delete(listener); };
     },
   };
 }

@@ -131,6 +131,18 @@ describe("parseQuote", () => {
     expect(parseQuote(formatQuote({ path: " spaced ", text: "t" }))).toMatchObject({ path: " spaced " });
   });
 
+  test("a file name with line breaks or backslashes keeps the header on one line and reads back whole", () => {
+    for (const path of ["odd\nname.md", "two\r\nbreaks\n.md", "back\\slash.md", "literal\\n.md", "end\\"]) {
+      const single = formatQuote({ path, lines: { start: 2, end: 3 }, elementPath: "p", text: "Body" });
+      expect(single.split("\n")[0]).toMatch(/^In `.*` lines 2–3 \(`p`\):$/);
+      expect(parseQuote(single)).toMatchObject({ path, lines: { start: 2, end: 3 }, elementPath: "p" });
+      const set = formatQuoteSet({ path, parts: [{ elementPath: "h2", text: "A" }, { elementPath: "p", text: "B" }] });
+      expect(set.split("\n")[0]).toMatch(/^In `.*`, 2 elements:$/);
+      expect(parseQuote(set)).toMatchObject({ path, elements: 2 });
+      expect(splitQuotedPrompt(quotedPrompt("Look", [single, set]))).toEqual({ text: "Look", quotes: [single, set] });
+    }
+  });
+
   test("reads a combined quote's element count, also with elements left out", () => {
     const parts = [{ lines: { start: 7, end: 7 }, elementPath: "h2", text: "A" }, { lines: null, elementPath: "div.card", text: "" }, { text: "C" }];
     expect(parseQuote(formatQuoteSet({ path: "p.html", parts }))).toEqual({ path: "p.html", lines: null, elementPath: null, elements: 3, note: null });

@@ -174,6 +174,11 @@ While the selected conversation has a render page, its composer SHALL show which
 - **THEN** the preview header's badge (for the matching file) and the touch Chat tab's viewing mark show, at desktop and touch sizes
 - **AND** loading them does not start the agent runtime
 
+#### Scenario: A fresh tab's indicator clears when another tab's page ends
+- **WHEN** a tab that has not opened the Chat surface shows the viewing badge, and the other tab holding the render page closes
+- **THEN** the badge and the touch Chat tab's viewing mark disappear without a reload, a render call or polling
+- **AND** the session tells that user's tabs their render pages changed, naming only the conversation
+
 #### Scenario: The badge and mark follow the selected conversation
 - **WHEN** the user selects a conversation without a render page
 - **THEN** the composer, the preview header and the Chat tab show no viewing indicator

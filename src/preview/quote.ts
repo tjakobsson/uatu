@@ -57,6 +57,17 @@ function codeSpan(value: string): string {
   return `${fence}${padded}${fence}`;
 }
 
+// A file name in a quote's header, which is read back line by line: a
+// backslash is doubled and a line break written as `\n` or `\r`, so the
+// header stays on one line. readPath undoes it.
+function pathSpan(path: string): string {
+  return codeSpan(path.replace(/[\\\n\r]/g, char => (char === "\\" ? "\\\\" : char === "\n" ? "\\n" : "\\r")));
+}
+
+function readPath(value: string): string {
+  return value.replace(/\\([\\nr])/g, (_match, char: string) => (char === "n" ? "\n" : char === "r" ? "\r" : "\\"));
+}
+
 function linesLabel(lines: QuoteLines): string {
   return lines.start === lines.end ? `line ${lines.start}` : `lines ${lines.start}–${lines.end}`;
 }
@@ -91,7 +102,7 @@ function partText(part: QuotePart, limit: number): string {
 // The quote as plain text, ending without a trailing newline.
 export function formatQuote(source: QuoteSource): string {
   const location = [
-    `In ${codeSpan(source.path)}`,
+    `In ${pathSpan(source.path)}`,
     source.lines ? ` ${linesLabel(source.lines)}` : "",
     source.elementPath ? ` (${codeSpan(source.elementPath)})` : "",
     ":",
@@ -109,7 +120,7 @@ function formatParts(set: QuoteSet, kept: number, limit: number): string {
   });
   const left = total - kept;
   if (left > 0) entries.push(`(${left} more ${left === 1 ? "element" : "elements"} not quoted: the quote reached its size limit.)`);
-  return [`In ${codeSpan(set.path)}, ${total} elements:`, ...entries].join("\n\n");
+  return [`In ${pathSpan(set.path)}, ${total} elements:`, ...entries].join("\n\n");
 }
 
 // One quote for one or more elements of one file, in the order given
@@ -192,7 +203,7 @@ function readHeader(line: string): Header | null {
   if (!path) return null;
   let rest = line.slice(path.end);
   const set = /^, (\d+) elements:$/.exec(rest);
-  if (set) return { path: path.value, lines: null, elementPath: null, elements: Number(set[1]) };
+  if (set) return { path: readPath(path.value), lines: null, elementPath: null, elements: Number(set[1]) };
   let lines: QuoteLines | null = null;
   if (rest.startsWith(" line")) {
     const read = readLines(rest.slice(1));
@@ -207,7 +218,7 @@ function readHeader(line: string): Header | null {
     elementPath = span.value;
     rest = rest.slice(span.end + 1);
   }
-  return rest === ":" ? { path: path.value, lines, elementPath, elements: null } : null;
+  return rest === ":" ? { path: readPath(path.value), lines, elementPath, elements: null } : null;
 }
 
 // A combined quote's element line (`Element `p`, line 3:`).

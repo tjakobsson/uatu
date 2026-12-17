@@ -40,6 +40,11 @@ import { ReviewStore } from "./review-store";
 
 const NOTE_SAVE_DELAY_MS = 600;
 const EDGE = 8;
+// Kept free above the touch sheet for the picker's confirm bar (a 44px
+// target row with its padding, and its 16px gap to the sheet).
+const PICK_BAR_ROOM = 84;
+// The touch sheet never gets shorter than its header and a comment.
+const SHEET_MIN_HEIGHT = 140;
 
 let store: ReviewStore | null = null;
 let on = false;
@@ -417,10 +422,16 @@ function syncToggle(): void {
 function place(): void {
   if (uiMode() === "touch") {
     // Over Preview: above the tab bar, or along its pane's bottom in a split.
-    const { left, right, bottom } = previewOverlayInsets();
+    // At most 45% of the screen, and in a short pane (a stacked split) no
+    // higher than leaves the pane's header and room for the picker's bar
+    // above the sheet.
+    const { top, left, right, bottom } = previewOverlayInsets();
+    const header = document.querySelector<HTMLElement>(".preview-header")?.getBoundingClientRect();
+    const clear = Math.max(top, header && header.height > 0 ? header.bottom : top);
+    const room = window.innerHeight - bottom - clear - PICK_BAR_ROOM;
     panel.dataset.presentation = "sheet";
     panel.style.top = "";
-    panel.style.maxHeight = "";
+    panel.style.maxHeight = `${Math.round(Math.max(SHEET_MIN_HEIGHT, Math.min(window.innerHeight * 0.45, room)))}px`;
     panel.style.left = `${left}px`;
     panel.style.right = `${right}px`;
     panel.style.bottom = `${bottom}px`;

@@ -486,8 +486,15 @@ per group, and leave the planned `uatu-chat` name unchanged.
   pages from session memory without starting the runtime; `render-indicator`
   reads it at boot for the conversation the surface will select (the stored
   selection, or the one a notice URL names), and again after every render
-  request reaching the tab (a few bounded retries, as the page loads) and
-  when the tab shows again. The first conversation the chat surface shows
+  request reaching the tab (a few bounded retries, as the page loads), when
+  the tab shows again, and when the session says that user's render pages
+  changed: the render stream carries `event: render-page`
+  (`{conversationId, user}`) whenever a page opens, moves, ends or is taken
+  over by another user's tab, and the broker hands that user's live tabs a
+  `{type: "render.page", conversationId}` notice on the `render` topic, not
+  replayed (a reattaching subscription reads the list again). So a page that
+  ends with its tab clears every other tab's badge at once, without polling.
+  The first conversation the chat surface shows
   takes over, and the list is no longer read. A tab that never opens Chat and
   has no stored selection shows nothing until it does.
 - **Claim.** A tab claims with `POST /api/render/:requestId/claim`. The

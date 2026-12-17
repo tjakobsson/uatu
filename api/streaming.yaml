@@ -111,7 +111,7 @@ channels:
           private persistence, not workspace or child-session liveness.
       render:
         domain: workspace
-        dataSchema: RenderRequestNotice
+        dataSchema: RenderNotice
         cursor: none
         description: >-
           A render request from one of the workspace's agents for the
@@ -131,6 +131,12 @@ channels:
           the Hub forwards claims and results only for the request's user. A
           request carrying claimId is for the page holding that claim; one
           without it replaces the conversation's render page.
+          A RenderPageNotice says the user's render pages changed for one
+          conversation (a page opened, moved, ended, or was taken over by
+          another user's page); a page that shows the viewing indicator
+          without the conversation's own stream reads
+          /s/{workspaceId}/api/render/pages again. It is delivered to that
+          user's streams attached at the time and never replayed.
     signals:
       ready: >-
         For an upstream-backed subscription, it is attached to a live upstream
@@ -263,6 +269,18 @@ schemas:
       type: { const: worktree.inventory }
     additionalProperties: false
     description: A content-free invalidation of the worktree inventory. Read the inventory again.
+  RenderNotice:
+    oneOf:
+      - $ref: '#/schemas/RenderRequestNotice'
+      - $ref: '#/schemas/RenderPageNotice'
+  RenderPageNotice:
+    type: object
+    required: [type, conversationId]
+    properties:
+      type: { const: render.page }
+      conversationId: { type: string, minLength: 1, maxLength: 1024, description: The agent-qualified conversation whose render page changed. }
+    additionalProperties: false
+    description: The caller's render pages changed for one conversation. It names no path or user; read the render pages again.
   RenderRequestNotice:
     type: object
     required: [type, requestId, conversationId, op, args]

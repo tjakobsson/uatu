@@ -146,9 +146,51 @@ describe("render requests", () => {
     expect(events.at(-1)).toMatchObject({ user: "bob" });
     expect(events.at(-1)?.claimId).toBeUndefined();
     requests.claim(events.at(-1)!.requestId, "bob");
+    // Bob holds the page now, but has reported no path yet: nobody's list
+    // names Alice's old path.
+    expect(requests.pagesOf("bob")).toEqual([]);
+    expect(requests.pagesOf("alice")).toEqual([]);
     requests.result(events.at(-1)!.requestId, "bob", { claimId: "claim-2", page: "b.html", data: null });
     await bobOpen;
     expect(requests.pageOf("opencode:a")).toBe("b.html");
+    expect(requests.pagesOf("bob")).toEqual([{ conversationId: "opencode:a", path: "b.html" }]);
+  });
+
+  test("the same user's new page keeps the path shown until the new tab reports", async () => {
+    const { requests, events } = fixture();
+    const open = requests.request("opencode:a", "open", {}, { newPage: true });
+    requests.claim("req-1", "alice");
+    requests.result("req-1", "alice", { claimId: "claim-1", page: "a.html", data: null });
+    await open;
+    void requests.request("opencode:a", "open", {}, { newPage: true });
+    requests.claim(events.at(-1)!.requestId, "alice");
+    expect(requests.pagesOf("alice")).toEqual([{ conversationId: "opencode:a", path: "a.html" }]);
+  });
+
+  test("page-change listeners hear whose list changed: an open, a release, and another user's takeover", async () => {
+    const { requests, events } = fixture();
+    const changes: Array<{ conversationId: string; user: string }> = [];
+    const stop = requests.onPageChange(change => changes.push(change));
+    const open = requests.request("opencode:a", "open", {}, { newPage: true });
+    requests.claim("req-1", "alice");
+    requests.result("req-1", "alice", { claimId: "claim-1", page: "a.html", data: null });
+    await open;
+    expect(changes).toEqual([{ conversationId: "opencode:a", user: "alice" }]);
+    requests.prompters.record("opencode:a", "bob");
+    void requests.request("opencode:a", "open", {}, { newPage: true });
+    requests.claim(events.at(-1)!.requestId, "bob");
+    // Alice's list lost the page when Bob's tab took it over.
+    expect(changes.at(-1)).toEqual({ conversationId: "opencode:a", user: "alice" });
+    requests.result(events.at(-1)!.requestId, "bob", { claimId: "claim-2", page: "b.html", data: null });
+    expect(changes.at(-1)).toEqual({ conversationId: "opencode:a", user: "bob" });
+    expect(requests.release("opencode:a", "bob", "claim-2")).toEqual({ ok: true });
+    expect(changes).toHaveLength(4);
+    expect(changes.at(-1)).toEqual({ conversationId: "opencode:a", user: "bob" });
+    stop();
+    void requests.request("opencode:a", "open", {}, { newPage: true });
+    requests.claim(events.at(-1)!.requestId, "bob");
+    requests.result(events.at(-1)!.requestId, "bob", { claimId: "claim-3", page: "c.html", data: null });
+    expect(changes).toHaveLength(4);
   });
 
   test("acting with no render page fails at once", async () => {

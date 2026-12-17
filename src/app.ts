@@ -161,7 +161,7 @@ attachAutoStackObserver();
 {
   const renderPerformer = startRenderPerformer();
   const renderWatch = initRenderWatch(renderPerformer);
-  connectRenderWatch({ holds: renderPerformer.holds, watch: renderWatch.open, onChange: renderPerformer.onChange, onRequest: renderPerformer.onRequest });
+  connectRenderWatch({ holds: renderPerformer.holds, watch: renderWatch.open, onChange: renderPerformer.onChange, onRequest: renderPerformer.onRequest, onPagesChange: renderPerformer.onPagesChange });
   initPreviewRenderBadge();
 }
 

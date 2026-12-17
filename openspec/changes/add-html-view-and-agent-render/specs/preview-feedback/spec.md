@@ -38,6 +38,11 @@ Every quote SHALL contain the workspace-relative path, the line range when known
 - **THEN** reading it back yields the same words and the same quotes, in order
 - **AND** a text without a quote reads back as all words
 
+#### Scenario: A file name with a line break keeps the quote's header on one line
+- **WHEN** a quoted file's name contains a line break or a backslash
+- **THEN** the quote's header names it on one line, a backslash doubled and a line break written as `\n` or `\r`
+- **AND** reading the quote back yields the original name
+
 ### Requirement: Marked quotes are attachments of the draft
 Every marked quote (a text selection, a set of picked elements, or a review comment) SHALL be attached to the selected conversation's draft as a quote attachment, shown as a chip in the composer's attachments strip beside staged images. Attaching a quote SHALL NOT change the draft's text.
 
@@ -76,6 +81,14 @@ Quote attachments SHALL be kept with the draft's text in this browser, per conve
 #### Scenario: A refused send returns its quotes
 - **WHEN** a message with a quote is refused by the agent
 - **THEN** the typed text returns to the draft and the quote returns as a chip
+
+#### Scenario: A send stopped while an image uploads returns its quotes
+- **WHEN** the user sends a draft with a quote while one of its images is uploading, and the upload fails
+- **THEN** nothing is sent, the typed text returns to the draft and the quote is shown again as a chip
+
+#### Scenario: A side question waits for the quotes to go
+- **WHEN** the draft holds a quote attachment and the user submits `/btw <question>`
+- **THEN** the side question is refused, as with pending images, and the question and the quote stay in the draft
 
 ### Requirement: Quotes are sent as text after the user's words
 On send, the composer SHALL send one plain-text message: the typed text, then each attached quote in the order added, separated by blank lines, so every agent receives the quotes as text. A message with quotes and no typed text SHALL be sendable.
@@ -135,11 +148,15 @@ Selecting text in a rendered preview SHALL show an "Add to chat" action near the
 - **AND** dismissing the menu adds nothing and creates nothing
 
 ### Requirement: A taken selection is cleared
-Once a selection's quote is taken ("Add to chat", or "Add comment" in review mode), the selection SHALL be cleared: in this page directly, inside a rendered HTML page through a frame bridge command bound to the page's load.
+Once a selection's quote is taken ("Add to chat", or "Add comment" in review mode), the selection SHALL be cleared: in this page directly, inside a rendered HTML page through a frame bridge command bound to the page's load. It SHALL be cleared only after the quote was added, and only while it is still the current selection of the same page load; a selection whose quote was not added (the agent menu dismissed, the review store refusing) SHALL stay.
 
 #### Scenario: The selection is cleared in a rendered HTML page
 - **WHEN** the user selects text inside a rendered HTML page and chooses "Add to chat" or, in review mode, "Add comment"
 - **THEN** the page's selection is cleared and the action does not offer itself again
+
+#### Scenario: A selection whose quote was not added stays
+- **WHEN** the user chooses "Add to chat" with no conversation and dismisses the agent menu
+- **THEN** nothing is added and the selection, in this page or in a rendered HTML page, is still selected
 
 ### Requirement: The confirmation offers the chat only when it is not in front
 After a quote is added, the confirmation SHALL offer to open the chat (or show the Chat tab) only while the chat is not the surface in front.
@@ -261,6 +278,13 @@ While the picker is on with touch input, Uatu SHALL do the picking area's scroll
 - **WHEN** the user turns the picker off, or a reloaded page or another file ends picking
 - **THEN** the area's own touch-action is back and the browser scrolls it again
 
+### Requirement: The picker's own scrolling is immediate
+The picker's own scrolling (a finger's drag, the fling after it, a box held at the edge) SHALL take effect at once, also where the page asks for smooth scrolling (`scroll-behavior: smooth`), in this page and in a rendered HTML page's frame.
+
+#### Scenario: A smoothly scrolling page scrolls for the picker at once
+- **WHEN** a rendered page sets `scroll-behavior: smooth` and a box is held at the picking area's bottom edge
+- **THEN** the area scrolls on until the box takes in the content below, as on any page
+
 ### Requirement: A long press starts a box on touch and pen
 While the picker is on, a touch or pen press held 350 ms without moving 8 CSS pixels SHALL start box mode: a mark SHALL show around the press point, large enough to be seen around the finger, the device SHALL vibrate briefly where it can, and the drag that follows SHALL draw a box and SHALL NOT scroll. Moving before then SHALL scroll instead. A long press released without moving SHALL mark nothing.
 
@@ -303,12 +327,16 @@ While a box is drawn with mouse, pen or touch, a pointer within 40 CSS pixels of
 - **THEN** the preview scrolls down, and on release the box marks the elements from its start to the pointer, including ones that were below the first screen
 
 ### Requirement: Marking actions follow review mode
-While review mode is on, the marking actions and the picker toggle SHALL name the comment, also when review mode is turned on or off while picking. On desktop the review panel SHALL open inside the window, however narrow.
+While review mode is on, the marking actions and the picker toggle SHALL name the comment, also when review mode is turned on or off while picking. On desktop the review panel SHALL open inside the window, however narrow. In touch mode the review sheet SHALL stay inside Preview (the screen above the tab bar, or Preview's pane in a split), below Preview's header and with room above it for the picker's confirm bar.
 
 #### Scenario: Review mode turned on while picking
 - **WHEN** the user is picking elements and turns review mode on
 - **THEN** picking goes on, the picker toggle is named "Pick elements to comment on" and the confirm bar offers "Add comment"
 - **AND** in touch mode the confirm bar sits above the review sheet, whose Close stays reachable
+
+#### Scenario: A short stacked pane keeps the sheet and the bar inside it
+- **WHEN** review mode is on in Preview's pane of a stacked touch split (an unfolded iPhone Duo in portrait), with enough comments to fill the sheet, and the user turns the picker on
+- **THEN** the sheet, its header and Close, and the picker's confirm bar above it are all inside the pane, and Preview's header stays uncovered
 
 #### Scenario: A narrow window keeps the review panel inside it
 - **WHEN** the user turns review mode on in a 600-pixel-wide desktop window

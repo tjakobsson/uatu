@@ -148,7 +148,13 @@ ${["one", "two", "three", "four"].map(name => `<div id="${name}" style="height: 
 </html>
 `;
 
+// The same page scrolling smoothly: a page's `scroll-behavior: smooth` must
+// not slow or stop the picker's own scrolling.
+const SMOOTH_HTML = "marking/smooth.html";
+const SMOOTH_HTML_TEXT = TALL_HTML_TEXT.replace("<title>Tall</title>", "<title>Smooth</title><style>html { scroll-behavior: smooth; }</style>");
+
 const FIXTURES = {
+  [SMOOTH_HTML]: SMOOTH_HTML_TEXT,
   [MD]: MD_TEXT, [ADOC]: ADOC_TEXT, [HTML]: HTML_TEXT, [DETAILS]: DETAILS_TEXT, [BOX]: BOX_TEXT, [MID]: MID_TEXT, [LONG]: LONG_TEXT,
   [LONG_HTML]: LONG_HTML_TEXT, [TALL]: TALL_TEXT, [TALL_HTML]: TALL_HTML_TEXT,
 };
@@ -541,12 +547,14 @@ for (const size of SIZES) {
       await expect(menu.locator(".chat-agent-menu__item.is-default")).toBeFocused();
       await captureScreenshot(page, testInfo, `preview-marking-agent-menu-${size.name}`);
 
-      // Dismissed: nothing is created or added.
+      // Dismissed: nothing is created or added, and the selection is kept
+      // for another try.
       await page.keyboard.press("Escape");
       await expect(menu).toHaveCount(0);
       await expect(confirmation(page)).toBeHidden();
       expect(await conversationCount(request)).toBe(0);
       await expect(quoteChips(page)).toHaveCount(0);
+      expect(await page.evaluate(() => document.getSelection()?.toString().trim())).toBe("First paragraph line one continues on line four.");
 
       await selectText(page, "#preview p:first-of-type");
       await press(page, addButton(page));
@@ -558,6 +566,32 @@ for (const size of SIZES) {
       await expect(draft(page)).toHaveValue("");
       if (touch) await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
       await expect(page.locator("#preview-path")).toHaveText(MD);
+    });
+
+    test("in rendered HTML, a dismissed agent menu keeps the frame's selection; a quote that is added clears it", async ({ page, request }) => {
+      await control(request, { action: "agents", count: 2 });
+      await page.reload();
+      await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+      await openFile(page, HTML);
+      await expect(frame(page).locator("#plans")).toBeVisible();
+      const frameSelection = () => frame(page).locator("body").evaluate(() => document.getSelection()?.toString().trim() ?? "");
+
+      await selectText(page, "#lede", true);
+      await press(page, addButton(page));
+      const menu = page.locator("#chat-agent-menu");
+      await expect(menu).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(menu).toHaveCount(0);
+      await expect(quoteChips(page)).toHaveCount(0);
+      // Nothing was added: the selection is still there.
+      expect(await frameSelection()).toBe("Plans for every team.");
+
+      await selectText(page, "#lede", true);
+      await press(page, addButton(page));
+      await expect(menu).toBeVisible();
+      await press(page, menu.getByRole("menuitem", { name: /Claude Code/ }));
+      await expect.poll(() => stagedQuotes(page)).toEqual(["In `marking/page.html` line 8 (`p#lede`):\n> Plans for every team."]);
+      await expect.poll(frameSelection).toBe("");
     });
 
     test("the element picker quotes a Markdown element without running the page's click handlers; Escape cancels", async ({ page, request }, testInfo) => {
@@ -1011,10 +1045,11 @@ for (const size of SIZES) {
       });
     }
 
-    test("a box dragged to the bottom of the Markdown preview scrolls it, and marks the blocks scrolled into view", async ({ page, request }) => {
+    for (const smooth of [false, true]) test(`a box dragged to the bottom of the ${smooth ? "smoothly scrolling " : ""}Markdown preview scrolls it, and marks the blocks scrolled into view`, async ({ page, request }) => {
       test.skip(size.name !== "desktop", "mouse input only");
       await selectSeededConversation(page, request, "");
       await openFile(page, TALL);
+      if (smooth) await page.addStyleTag({ content: ".preview-shell, .preview-pane-rendered { scroll-behavior: smooth; }" });
       const root = (await markdownRoot(page).boundingBox())!;
       const shell = (await page.locator(".preview-shell").boundingBox())!;
       const start = (await page.locator("#preview p", { hasText: "Start here." }).boundingBox())!;
@@ -1038,10 +1073,10 @@ for (const size of SIZES) {
       expect(quote).toContain("> block two line 30");
     });
 
-    test("a box dragged to the bottom of a rendered HTML page scrolls its frame, and marks the blocks scrolled into view", async ({ page, request }) => {
+    for (const [name, file] of [["a rendered HTML page", TALL_HTML], ["a smoothly scrolling HTML page", SMOOTH_HTML]] as const) test(`a box dragged to the bottom of ${name} scrolls its frame, and marks the blocks scrolled into view`, async ({ page, request }) => {
       test.skip(size.name !== "desktop", "mouse input only");
       await selectSeededConversation(page, request, "");
-      await openFile(page, TALL_HTML);
+      await openFile(page, file);
       await expect(frame(page).locator("#start")).toBeVisible();
       const frameBox = (await page.locator("#preview > iframe.uatu-html-frame").boundingBox())!;
       const start = (await frame(page).locator("#start").boundingBox())!;

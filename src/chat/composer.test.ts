@@ -871,3 +871,29 @@ test("quotes: history restoring a quoted message puts its quotes back as attachm
   f.composer.edit("/undo"); await f.composer.submit();
   expect(f.texts.get("one")).toBe("Fix:"); expect(f.composer.pendingQuotes()).toEqual([QUOTE_A]);
 });
+
+test("quotes: a send stopped by a failed upload returns its quotes and tells the attachment view after they are back", async () => {
+  const upload = deferred<{ id: string; mimeType: string; sizeBytes: number }>();
+  const f = fixture({ uploadAttachment: () => upload.promise }); f.steering.set("one", false);
+  const redraws: Array<readonly string[]> = [];
+  f.presentation.changed = (change, id) => {
+    if (change === "attachments" || change === "submit" || ((change === "edit" || change === "history" || change === "restored") && id === "one")) redraws.push(f.composer.pendingQuotes());
+  };
+  f.composer.edit("Typed"); f.composer.attachQuotes("one", [QUOTE_A]);
+  const attached = f.composer.attach([image()]); const sent = f.composer.submit();
+  expect(f.composer.pendingQuotes()).toEqual([]);
+  upload.reject(new Error("Upload failed")); await Promise.all([attached, sent]);
+  expect(f.prompts).toHaveLength(0);
+  expect(f.texts.get("one")).toBe("Typed"); expect(f.composer.pendingQuotes()).toEqual([QUOTE_A]);
+  // The strip was cleared on submit; its last redraw shows the quote again.
+  expect(redraws.at(-1)).toEqual([QUOTE_A]);
+});
+
+test("quotes: /btw with a quote staged is refused, keeping the question and the quote", async () => {
+  const f = fixture();
+  f.composer.attachQuotes("one", [QUOTE_A]); f.composer.edit("/btw Why?");
+  await f.composer.submit();
+  expect(f.composer.sideAnswer("one")).toBeUndefined(); expect(f.prompts).toHaveLength(0);
+  expect(f.texts.get("one")).toBe("/btw Why?"); expect(f.composer.pendingQuotes()).toEqual([QUOTE_A]);
+  expect(f.errors.at(-1)?.[0]).toContain("/btw uses existing conversation context only");
+});

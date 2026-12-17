@@ -731,6 +731,27 @@ for (const size of SIZES) {
       await expect(showSource).toBeHidden();
     });
 
+    test("a tap inside the page closes the open View menu", async ({ page }) => {
+      await openFile(page, PAGE);
+      await expect(frame(page).locator("#heading")).toHaveText("Script ran");
+      const button = page.locator("#view-menu-button");
+      test.skip(!(await button.isVisible()), "the header shows the segmented control, not the View menu");
+      await press(page, button);
+      const menu = page.locator(".view-menu");
+      await expect(menu).toBeVisible();
+      // A spot in the page well away from the menu, which lies over the
+      // frame's top right.
+      const frameBox = (await frameElement(page).boundingBox())!;
+      const menuBox = (await menu.boundingBox())!;
+      const spot = { x: frameBox.x + 12, y: Math.min(frameBox.y + frameBox.height, page.viewportSize()!.height) - 40 };
+      expect(spot.y > menuBox.y + menuBox.height || spot.x < menuBox.x).toBe(true);
+      if (await isTouch(page)) await page.touchscreen.tap(spot.x, spot.y);
+      else await page.mouse.click(spot.x, spot.y);
+      await expect(menu).toHaveCount(0);
+      await expect(button).toHaveAttribute("aria-expanded", "false");
+      await expectView(page, "rendered");
+    });
+
     test("Ctrl/Cmd+F pressed with focus inside the frame opens Uatu's find bar", async ({ page }) => {
       await openFile(page, PAGE);
       await expect(frame(page).locator("#heading")).toHaveText("Script ran");

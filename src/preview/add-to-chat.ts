@@ -19,6 +19,35 @@ const EDGE = 8;
 let button: HTMLButtonElement | null = null;
 let pending: BridgeSelection | null = null;
 let suppressed = false;
+// The HTML frame's latest selection report: a new report or page load
+// replaces it, so an add can tell whether its selection is still current.
+let frameReport: BridgeSelection | null = null;
+
+const sameRange = (a: Range, b: Range) => a.startContainer === b.startContainer && a.startOffset === b.startOffset
+  && a.endContainer === b.endContainer && a.endOffset === b.endOffset;
+
+// What clears this selection once its quote is taken, if it is still the
+// selection then: this page's, or the HTML frame's through its bridge (bound
+// to the page's load, so a reloaded page's selection is never touched).
+function consumer(selection: BridgeSelection): () => void {
+  const target = markingTarget();
+  if (target?.kind === "dom") {
+    const taken = document.getSelection();
+    const range = taken && taken.rangeCount > 0 ? taken.getRangeAt(0).cloneRange() : null;
+    return () => {
+      const now = document.getSelection();
+      if (range && now && now.rangeCount > 0 && sameRange(now.getRangeAt(0), range)) now.removeAllRanges();
+    };
+  }
+  if (target?.kind === "frame") {
+    const { bridge } = target;
+    return () => {
+      const now = markingTarget();
+      if (now?.kind === "frame" && now.bridge === bridge && frameReport === selection) bridge.clearSelection();
+    };
+  }
+  return () => {};
+}
 
 function place(anchor: DOMRect): void {
   if (!button) return;
@@ -106,13 +135,12 @@ export function initAddToChat(): void {
     if (!selection || !button) return;
     const anchor = button.getBoundingClientRect();
     hide();
-    // Consumed: the selection is cleared so it does not offer itself again
-    // or stay highlighted (writing the draft moves the composer's caret, a
-    // selection change) — this page's, or the HTML frame's through its bridge.
-    const target = markingTarget();
-    if (target?.kind === "dom") document.getSelection()?.removeAllRanges();
-    else if (target?.kind === "frame") target.bridge.clearSelection();
-    void addQuote(selection, anchor);
+    // Consumed once the quote is added: the selection is cleared so it does
+    // not offer itself again or stay highlighted. Kept when nothing was
+    // added (the agent menu dismissed, the review store refusing), and left
+    // alone when another selection or page has replaced it meanwhile.
+    const consume = consumer(selection);
+    void addQuote(selection, anchor).then(added => { if (added) consume(); });
   });
   document.body.append(button);
 
@@ -134,10 +162,11 @@ export function initAddToChat(): void {
     onSelection: selection => {
       const target = markingTarget();
       if (target?.kind !== "frame") return;
+      frameReport = selection;
       show(selection, selection?.rect ? frameRectToPage(target.iframe, selection.rect) : null);
     },
     onScroll: hide,
-    onPageLoad: hide,
+    onPageLoad: () => { frameReport = null; hide(); },
   });
   // A render or another document ends what was selected.
   onMarkingChange(hide);
