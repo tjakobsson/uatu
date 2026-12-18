@@ -144,9 +144,7 @@ export function parseTranscriptLine(line: string): { entry: TranscriptEntry } | 
   return { skipped: typeof (value as { type?: unknown })?.type === "string" ? (value as { type: string }).type : "" };
 }
 
-/** The entry a parsed transcript record holds, or null: the admission rule
- * behind parseTranscriptLine, for callers that parsed the JSON themselves. */
-export function validateEntry(value: unknown): TranscriptEntry | null {
+function validateEntry(value: unknown): TranscriptEntry | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   const compaction = record.type === "system" && record.subtype === "compact_boundary";

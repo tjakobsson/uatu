@@ -201,7 +201,7 @@ export class TranscriptIndex {
   private async consume(handle: fs.FileHandle, reading: Reading, size: number): Promise<void> {
     const range = { position: reading.offset + reading.pending.length, size, carry: reading.pending };
     const end = await transcriptScanner.scan(handle.fd, range, batch => {
-      for (const entry of batch.entries) this.entry(reading, entry);
+      for (const entry of batch.entries) this.applyEntry(reading, entry);
       reading.offset = batch.offset;
       recordEdges(reading, Buffer.from(batch.edges.buffer, batch.edges.byteOffset, batch.edges.length));
     });
@@ -210,7 +210,7 @@ export class TranscriptIndex {
     countChatWork("claude-transcript-bytes", end.bytesRead);
   }
 
-  private entry(reading: Reading, entry: TranscriptEntry): void {
+  private applyEntry(reading: Reading, entry: TranscriptEntry): void {
     if (!reading.sidechains && entry.isSidechain) return;
     const entryIndex = reading.mainline++;
     reading.firstAt ??= entry.timestamp;

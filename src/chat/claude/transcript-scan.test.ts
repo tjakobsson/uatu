@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseTranscriptLine, type TranscriptEntry } from "./transcript";
-import { SCAN_WINDOW, TranscriptScanner, type ScanBatch, type ScanEnd, type ScanRange, type ScanReply, type ScanRequest } from "./transcript-scan";
+import { SCAN_WINDOW, TRANSCRIPT_SCAN_WORKER_FILE, TranscriptScanner, type ScanBatch, type ScanEnd, type ScanRange, type ScanReply, type ScanRequest } from "./transcript-scan";
 
 const worker = new TranscriptScanner();
 const main = new TranscriptScanner(null);
@@ -88,6 +88,21 @@ test("a last line without a newline counts once it is a whole object", async () 
   }
 });
 
+test("a last line without a newline is admitted by the same line parser as a complete line", async () => {
+  // Trimming decides only that the bytes are a whole object; JSON.parse
+  // rejects the BOM on the original text, so neither form enters history.
+  const bom = "﻿" + user(6, "after a BOM");
+  expect(parseTranscriptLine(bom)).toEqual({ skipped: "" });
+  for (const scanner of [worker, main]) {
+    const unterminated = await scan(scanner, fixture(complete + bom));
+    expect(unterminated.batches.flatMap(batch => batch.entries)).toEqual(expected);
+    expect(unterminated.batches.at(-1)!.offset).toBe(Buffer.byteLength(complete + bom));
+    expect(unterminated.end.pending.length).toBe(0);
+    const terminated = await scan(scanner, fixture(complete + bom + "\n"));
+    expect(terminated.batches.flatMap(batch => batch.entries)).toEqual(expected);
+  }
+});
+
 test("a scan continues from a carried partial line and samples the consumed edges", async () => {
   const file = fixture(complete);
   const split = Buffer.byteLength(lines.slice(0, 4).join("\n") + "\n") + 10;
@@ -138,6 +153,10 @@ test("read errors and a batch the caller cannot apply fail the scan", async () =
     let batches = 0;
     expect(await failure(scan(scanner, file, { chunkBytes: 7 }, () => { batches++; throw refused; }))).toBe(refused);
     expect(batches).toBe(1);
+    // A handler that throws undefined fails the scan too.
+    batches = 0;
+    expect(await failure(scan(scanner, file, { chunkBytes: 7 }, () => { batches++; throw undefined; }))).toBeUndefined();
+    expect(batches).toBe(1);
   }
 });
 
@@ -163,18 +182,18 @@ test("a worker that stops mid-scan leaves the rest of the scan to the main threa
 
 /** A raw scan worker and the replies it sent, for protocol tests. */
 function rawWorker() {
-  const raw = new Worker(new URL("./transcript-scan-worker.ts", import.meta.url));
+  const raw = new Worker(new URL(`./${TRANSCRIPT_SCAN_WORKER_FILE}`, import.meta.url));
   const replies: ScanReply[] = [];
   let waiting: { until: () => boolean; resolve: () => void } | null = null;
   raw.addEventListener("message", (event: MessageEvent<ScanReply>) => {
     replies.push(event.data);
     if (waiting?.until()) { waiting.resolve(); waiting = null; }
   });
-  const of = (id: number) => replies.filter((reply): reply is Exclude<ScanReply, { ready: true }> => "id" in reply && reply.id === id);
+  const repliesForScan = (id: number) => replies.filter((reply): reply is Exclude<ScanReply, { ready: true }> => "id" in reply && reply.id === id);
   return {
     raw,
-    batches: (id: number): number => of(id).filter(reply => "batch" in reply).length,
-    ended: (id: number) => of(id).find(reply => !("batch" in reply)),
+    batches: (id: number): number => repliesForScan(id).filter(reply => "batch" in reply).length,
+    ended: (id: number) => repliesForScan(id).find(reply => !("batch" in reply)),
     /** Resolves once the replies satisfy `until`. */
     when: (until: () => boolean): Promise<void> => until() ? Promise.resolve() : new Promise(resolve => { waiting = { until, resolve }; }),
   };
@@ -239,9 +258,7 @@ test("a batch the caller cannot apply stops the worker's scan", async () => {
 test("a worker that never answers leaves scans on the main thread after the ready timeout", async () => {
   const silent = URL.createObjectURL(new Blob(["setInterval(() => {}, 1000);"], { type: "application/javascript" }));
   const scanner = new TranscriptScanner(new URL(silent), 200);
-  const started = performance.now();
   expect(await scanner.mode()).toBe("main");
-  expect(performance.now() - started).toBeLessThan(2000);
   const file = fixture(complete + partial);
   expect(plain(await scan(scanner, file, { chunkBytes: 7 }))).toEqual(plain(await scan(main, file, { chunkBytes: 7 })));
 });

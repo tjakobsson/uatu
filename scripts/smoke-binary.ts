@@ -13,16 +13,18 @@
 //   0. CLI-level — a user-shaped `uatu serve` exits non-zero with the hub
 //      bootstrap steps; the SSH guardian mode rejects EOF fail-closed
 //   1. HTTP-level — the hub signs in, registers, and starts the workspace;
-//      the session's chunk is served as JS, its /api/state has documents,
-//      its debug metrics report the bundled transcript scan worker running,
-//      and the brokered live stream delivers document state (cheap; catches
-//      the route-table / chunk-serving class of bug)
+//      the session's chunk is served as JS, its /api/state has documents, and
+//      the brokered live stream delivers document state (cheap; catches the
+//      route-table / chunk-serving class of bug)
 //   2. Browser-level — headless Chromium, signed in with the hub cookie,
 //      loads the session and waits for the connection indicator and the
 //      document count (catches anything that keeps `loadInitialState()` from
 //      running, which the HTTP probes can't detect)
+//   3. Debug run — a second, separate hub with UATU_DEBUG set, whose session
+//      must report in /debug/metrics that the bundled transcript scan worker
+//      answered ready at boot. The runs above keep the normal configuration.
 //
-// Runtime: ~10s. Intended for CI after `bun run build`.
+// Runtime: ~15s. Intended for CI after `bun run build`.
 
 import { chromium, expect } from "@playwright/test";
 import { spawn } from "node:child_process";
@@ -30,6 +32,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { TRANSCRIPT_SCAN_WORKER_READY_GAUGE } from "../src/chat/claude/transcript-scan";
 import {
   buildLiveStreamQuery,
   LIVE_ENVELOPE_EVENT,
@@ -117,69 +120,81 @@ if (hashed.code !== 0 || !hashed.stdout.trim().startsWith("$argon2")) {
   await fs.rm(tempRoot, { recursive: true, force: true });
   process.exit(1);
 }
-const configPath = path.join(tempRoot, "hub.json");
-await fs.writeFile(
-  configPath,
-  JSON.stringify({
-    host: "127.0.0.1",
-    users: [{ name: USER.name, passwordHash: hashed.stdout.trim() }],
-    stateDir: path.join(tempRoot, "state"),
-    notifications: { contact: "mailto:smoke@example.com" },
-  }),
-);
+// One config per hub run, each with its own state dir.
+async function writeConfig(name: string): Promise<string> {
+  const configPath = path.join(tempRoot, `${name}.json`);
+  await fs.writeFile(
+    configPath,
+    JSON.stringify({
+      host: "127.0.0.1",
+      users: [{ name: USER.name, passwordHash: hashed.stdout.trim() }],
+      stateDir: path.join(tempRoot, `${name}-state`),
+      notifications: { contact: "mailto:smoke@example.com" },
+    }),
+  );
+  return configPath;
+}
+
+type Hub = {
+  /** The URL origin the hub printed, or null when it exited or printed none. */
+  origin: Promise<string | null>;
+  /** What the hub said, so a boot failure in CI shows its exit code and
+   * stderr instead of a bare "did not start". */
+  captured: string[];
+  exited: () => { code: number | null; signal: string | null } | undefined;
+  /** SIGTERM stops the hub, and the hub stops its session children. Waits
+   * for it so no child is left holding a port for later CI steps. */
+  stop: () => Promise<void>;
+};
+
+const runningHubs = new Set<ReturnType<typeof spawn>>();
+process.on("SIGINT", () => { for (const child of runningHubs) child.kill("SIGTERM"); });
+process.on("SIGTERM", () => { for (const child of runningHubs) child.kill("SIGTERM"); });
 
 // node:child_process rather than Bun.spawn so the CI environment doesn't
 // need to worry about subprocess inheritance quirks; the binary itself is
 // still pure Bun. `--port 0` picks a free port, reported by the URL line.
-// UATU_DEBUG reaches the sessions through the hub's environment and mounts
-// their /debug/metrics, which reports whether the transcript scan worker
-// started; diagnostics go to the temp root rather than the real cache.
-const hub = spawn(BINARY, ["hub", "--config", configPath, "--port", "0"], {
-  stdio: ["ignore", "pipe", "pipe"],
-  env: { ...process.env, UATU_DEBUG: "1", XDG_CACHE_HOME: path.join(tempRoot, "cache") },
-});
-
-// Capture what the hub says, so a boot failure in CI shows its exit code
-// and stderr instead of a bare "did not start".
-const captured: string[] = [];
-hub.stderr?.on("data", (chunk: Buffer) => captured.push(chunk.toString()));
-let exited: { code: number | null; signal: string | null } | undefined;
-hub.on("exit", (code, signal) => {
-  exited = { code, signal };
-});
-const origin = new Promise<string | null>(resolve => {
-  let buffered = "";
-  const timer = setTimeout(() => resolve(null), 20_000);
-  hub.stdout?.on("data", (chunk: Buffer) => {
-    captured.push(chunk.toString());
-    buffered += chunk.toString();
-    const match = /^(http:\/\/[^\s/]+)\/$/m.exec(buffered);
-    if (match) {
+function startHub(configPath: string, env?: NodeJS.ProcessEnv): Hub {
+  const child = spawn(BINARY, ["hub", "--config", configPath, "--port", "0"], {
+    stdio: ["ignore", "pipe", "pipe"],
+    ...(env ? { env } : {}),
+  });
+  runningHubs.add(child);
+  const captured: string[] = [];
+  child.stderr?.on("data", (chunk: Buffer) => captured.push(chunk.toString()));
+  let exited: { code: number | null; signal: string | null } | undefined;
+  child.on("exit", (code, signal) => {
+    exited = { code, signal };
+    runningHubs.delete(child);
+  });
+  const origin = new Promise<string | null>(resolve => {
+    let buffered = "";
+    const timer = setTimeout(() => resolve(null), 20_000);
+    child.stdout?.on("data", (chunk: Buffer) => {
+      captured.push(chunk.toString());
+      buffered += chunk.toString();
+      const match = /^(http:\/\/[^\s/]+)\/$/m.exec(buffered);
+      if (match) {
+        clearTimeout(timer);
+        resolve(match[1]!);
+      }
+    });
+    child.once("exit", () => {
       clearTimeout(timer);
-      resolve(match[1]!);
-    }
+      resolve(null);
+    });
   });
-  hub.once("exit", () => {
-    clearTimeout(timer);
-    resolve(null);
-  });
-});
-
-// SIGTERM stops the hub, and the hub stops its session children. Wait for
-// it so no child is left holding a port for later CI steps.
-const cleanup = async () => {
-  if (hub.exitCode === null && hub.signalCode === null) {
-    hub.kill("SIGTERM");
+  const stop = async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    child.kill("SIGTERM");
     const stopped = await Promise.race([
-      new Promise<boolean>(resolve => hub.once("exit", () => resolve(true))),
+      new Promise<boolean>(resolve => child.once("exit", () => resolve(true))),
       sleep(15_000).then(() => false),
     ]);
-    if (!stopped) hub.kill("SIGKILL");
-  }
-  await fs.rm(tempRoot, { recursive: true, force: true }).catch(() => undefined);
-};
-process.on("SIGINT", () => hub.kill("SIGTERM"));
-process.on("SIGTERM", () => hub.kill("SIGTERM"));
+    if (!stopped) child.kill("SIGKILL");
+  };
+  return { origin, captured, exited: () => exited, stop };
+}
 
 // A failure that leaves nothing further to check. Thrown rather than
 // exiting, so the finally block still stops the hub and its children.
@@ -219,15 +234,60 @@ async function readUntilFrame(
   }
 }
 
-try {
-  const BASE = await origin;
-  if (!BASE) {
-    throw new BootFailure(
-      exited
-        ? `compiled hub exited during boot (code ${exited.code}, signal ${exited.signal ?? "none"})`
-        : "compiled hub printed no URL within 20s",
-    );
+// The hub's origin once it printed its URL.
+async function booted(hub: Hub): Promise<string> {
+  const base = await hub.origin;
+  if (base) return base;
+  const exited = hub.exited();
+  throw new BootFailure(
+    exited
+      ? `compiled hub exited during boot (code ${exited.code}, signal ${exited.signal ?? "none"})`
+      : "compiled hub printed no URL within 20s",
+  );
+}
+
+async function signIn(base: string): Promise<{ sessionId: string; cookiePair: string }> {
+  const login = await fetch(`${base}/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...USER, deviceLabel: "smoke" }),
+  });
+  if (!login.ok) {
+    throw new BootFailure(`hub login returned ${login.status}`);
   }
+  const { sessionId } = (await login.json()) as { sessionId: string };
+  return { sessionId, cookiePair: (login.headers.get("set-cookie") ?? "").split(";")[0]! };
+}
+
+// Registering starts the session: the hub spawns this same binary as the
+// workspace's child and answers 200 once it serves. Only an explicit
+// `running: false` means the registration committed without a session.
+async function registerWatchDocs(base: string, sessionId: string): Promise<{ id: string; session: string }> {
+  const registered = await fetch(`${base}/api/hub/workspaces`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${sessionId}` },
+    body: JSON.stringify({ path: WORKSPACE }),
+  });
+  const workspace = (await registered.json().catch(() => ({}))) as { id?: string; running?: boolean; error?: string };
+  if (!registered.ok || !workspace.id || workspace.running === false) {
+    throw new BootFailure(`registering testdata/watch-docs returned ${registered.status}: ${JSON.stringify(workspace).slice(0, 200)}`);
+  }
+  return { id: workspace.id, session: `${base}/s/${encodeURIComponent(workspace.id)}/` };
+}
+
+// A boot failure shows the hub's output; anything else only its message.
+function reportFailure(error: unknown, hub: Hub): void {
+  if (error instanceof BootFailure) {
+    fail(error.message);
+    console.log(`\n--- ${BINARY} output ---\n${hub.captured.join("").trimEnd() || "(nothing on stdout/stderr)"}\n--- end output ---`);
+  } else {
+    fail(`smoke aborted: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+const hub = startHub(await writeConfig("hub"));
+try {
+  const BASE = await booted(hub);
   pass(`compiled hub listens at ${BASE}/`);
   for (const asset of ["/push-worker.js", "/hub-assets/notifications.js"]) {
     const response = await fetch(BASE + asset);
@@ -239,16 +299,7 @@ try {
 
   // === Layer 1: HTTP-level checks ===
 
-  const login = await fetch(`${BASE}/login`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ ...USER, deviceLabel: "smoke" }),
-  });
-  if (!login.ok) {
-    throw new BootFailure(`hub login returned ${login.status}`);
-  }
-  const { sessionId } = (await login.json()) as { sessionId: string };
-  const cookiePair = (login.headers.get("set-cookie") ?? "").split(";")[0]!;
+  const { sessionId, cookiePair } = await signIn(BASE);
   const [cookieName, cookieValue] = [cookiePair.slice(0, cookiePair.indexOf("=")), cookiePair.slice(cookiePair.indexOf("=") + 1)];
   const cookie = { cookie: cookiePair };
   pass("hub login returns a session and cookie");
@@ -256,20 +307,8 @@ try {
   if (!notificationState.configured || notificationState.publicKey.length !== 87) throw new BootFailure("compiled notification sender did not initialize");
   pass("compiled notification sender exposes its persisted VAPID public key");
 
-  // Registering starts the session: the hub spawns this same binary as the
-  // workspace's child and answers 200 once it serves. Only an explicit
-  // `running: false` means the registration committed without a session.
-  const registered = await fetch(`${BASE}/api/hub/workspaces`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${sessionId}` },
-    body: JSON.stringify({ path: WORKSPACE }),
-  });
-  const workspace = (await registered.json().catch(() => ({}))) as { id?: string; running?: boolean; error?: string };
-  if (!registered.ok || !workspace.id || workspace.running === false) {
-    throw new BootFailure(`registering testdata/watch-docs returned ${registered.status}: ${JSON.stringify(workspace).slice(0, 200)}`);
-  }
-  const SESSION = `${BASE}/s/${encodeURIComponent(workspace.id)}/`;
-  pass(`hub registered and started testdata/watch-docs as '${workspace.id}'`);
+  const { id: workspaceId, session: SESSION } = await registerWatchDocs(BASE, sessionId);
+  pass(`hub registered and started testdata/watch-docs as '${workspaceId}'`);
 
   // Bug 3 (uatu-2): a first-attempt worktree registration always failed in
   // production ("folder path is reserved by another operation") because two
@@ -395,32 +434,9 @@ try {
     pass(`session /api/state returns ${docCount} documents`);
   }
 
-  // The compiled binary bundles the transcript scan worker as a second
-  // entrypoint. A worker missing from the bundle would leave Claude history
-  // parsing silently on the main thread, so the debug session's metrics must
-  // report that the worker answered (1), not the fallback (0). It reports
-  // once the worker answers or its 5 s startup timeout passes.
-  const scanWorker = await (async () => {
-    const deadline = Date.now() + 15_000;
-    while (Date.now() < deadline) {
-      const response = await fetch(`${SESSION}debug/metrics`, { headers: cookie });
-      if (!response.ok) return `HTTP ${response.status}`;
-      const { counters } = await response.json() as { counters: Record<string, number> };
-      const value = counters["claude.transcript_scan_worker"];
-      if (value !== undefined) return value;
-      await sleep(100);
-    }
-    return "no report within 15s";
-  })();
-  if (scanWorker === 1) {
-    pass("the session's Claude transcript scans run in the bundled worker");
-  } else {
-    fail(`the session's transcript scan worker did not start (/debug/metrics claude.transcript_scan_worker: ${scanWorker})`);
-  }
-
   // The brokered live stream — the page's only live transport — must open
   // and deliver the workspace's document state.
-  const query = buildLiveStreamQuery({ ws: workspace.id, activity: false, subs: [{ topic: "document" }], reconnect: false });
+  const query = buildLiveStreamQuery({ ws: workspaceId, activity: false, subs: [{ topic: "document" }], reconnect: false });
   const live = await fetch(`${BASE}${LIVE_STREAM_PATH}?${query}`, { headers: { ...cookie, accept: "text/event-stream" } });
   const liveType = live.headers.get("content-type") ?? "";
   if (!live.ok || !liveType.includes("text/event-stream") || !live.body) {
@@ -530,14 +546,48 @@ try {
     await browser.close();
   }
 } catch (error) {
-  if (error instanceof BootFailure) {
-    fail(error.message);
-    console.log(`\n--- ${BINARY} output ---\n${captured.join("").trimEnd() || "(nothing on stdout/stderr)"}\n--- end output ---`);
-  } else {
-    fail(`smoke aborted: ${error instanceof Error ? error.message : String(error)}`);
-  }
+  reportFailure(error, hub);
 } finally {
-  await cleanup();
+  await hub.stop();
+}
+
+// === Layer 3: Debug run ===
+// The compiled binary bundles the transcript scan worker as a second
+// entrypoint. A worker missing from the bundle would leave Claude history
+// parsing silently on the main thread. A debug session starts the worker at
+// boot and sets a readiness gauge, so this separate hub runs with UATU_DEBUG,
+// which reaches its sessions through its environment and mounts their
+// /debug/metrics; diagnostics go to the temp root rather than the real cache.
+// The gauge reads 1 once the worker answered ready, 0 when it did not within
+// its 5 s startup timeout.
+const debugHub = startHub(await writeConfig("debug-hub"), { ...process.env, UATU_DEBUG: "1", XDG_CACHE_HOME: path.join(tempRoot, "cache") });
+try {
+  const base = await booted(debugHub);
+  const { sessionId, cookiePair } = await signIn(base);
+  const { session } = await registerWatchDocs(base, sessionId);
+  pass(`debug hub (UATU_DEBUG=1) listens at ${base}/ and started testdata/watch-docs`);
+  const ready = await (async () => {
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      const response = await fetch(`${session}debug/metrics`, { headers: { cookie: cookiePair } });
+      if (!response.ok) return `HTTP ${response.status}`;
+      const { counters } = await response.json() as { counters: Record<string, number> };
+      const value = counters[TRANSCRIPT_SCAN_WORKER_READY_GAUGE];
+      if (value !== undefined) return value;
+      await sleep(100);
+    }
+    return "no report within 15s";
+  })();
+  if (ready === 1) {
+    pass("the debug session's bundled transcript scan worker answered ready at boot");
+  } else {
+    fail(`the debug session's transcript scan worker did not answer ready (/debug/metrics ${TRANSCRIPT_SCAN_WORKER_READY_GAUGE}: ${ready})`);
+  }
+} catch (error) {
+  reportFailure(error, debugHub);
+} finally {
+  await debugHub.stop();
+  await fs.rm(tempRoot, { recursive: true, force: true }).catch(() => undefined);
 }
 
 if (exitCode === 0) {

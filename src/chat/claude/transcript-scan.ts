@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { parseTranscriptLine, validateEntry, type TranscriptEntry } from "./transcript";
+import { parseTranscriptLine, type TranscriptEntry } from "./transcript";
 
 /**
  * The transcript scan: reading a byte range of a Claude Code transcript and
@@ -55,9 +55,15 @@ export const SCAN_WINDOW = 2;
 export const SCAN_WORKER_READY_MS = 5000;
 const NEWLINE = 0x0a;
 
+/** The worker's file, beside this module. */
+export const TRANSCRIPT_SCAN_WORKER_FILE = "transcript-scan-worker.ts";
 /** The worker's entrypoint, relative to `src/`. scripts/build.ts compiles it
  * into the binary as an extra entrypoint at this path. */
-export const TRANSCRIPT_SCAN_WORKER_ENTRY = "chat/claude/transcript-scan-worker.ts";
+export const TRANSCRIPT_SCAN_WORKER_ENTRY = `chat/claude/${TRANSCRIPT_SCAN_WORKER_FILE}`;
+/** The debug metrics gauge a debug session sets once the worker it starts at
+ * boot settles: 1 when it answered ready, 0 when it did not and scans fall back
+ * to the main thread. A startup readiness result, not a count of scans. */
+export const TRANSCRIPT_SCAN_WORKER_READY_GAUGE = "claude.transcript_scan_worker_ready";
 
 type ReadAt = (buffer: Buffer, position: number) => Promise<number>;
 
@@ -100,9 +106,11 @@ export async function scanRange(read: ReadAt, range: ScanRange, onBatch: (batch:
     await onBatch({ entries, offset: chunkStart + lineStart, edges: edges(head, fresh.subarray(first + 1, lineStart)) });
   }
   const carry = parts.length ? Buffer.concat(parts) : null;
-  const last = carry && finalLine(carry.toString("utf8"));
-  if (carry && last) {
-    await onBatch({ entries: last.entry ? [last.entry] : [], offset: position, edges: edges(carry) });
+  const last = carry ? carry.toString("utf8") : "";
+  if (carry && wholeObject(last)) {
+    const entries: TranscriptEntry[] = [];
+    collect(entries, last);
+    await onBatch({ entries, offset: position, edges: edges(carry) });
     return { pending: new Uint8Array(0), bytesRead };
   }
   return { pending: carry ?? new Uint8Array(0), bytesRead };
@@ -130,14 +138,13 @@ function edges(head: Buffer, rest: Buffer = Buffer.alloc(0)): Uint8Array {
 
 /** A last line without its newline is either still being written or the
  * writer's final line. Only a whole JSON object counts as the latter, since a
- * record cut short never parses as one: its entry, or null when the object
- * carries none. Anything else is still incomplete (null). */
-function finalLine(text: string): { entry: TranscriptEntry | null } | null {
+ * record cut short never parses as one. This decides only whether the bytes
+ * are consumed; their entry is admitted by the same line parser as a complete
+ * line's, on the original text. */
+function wholeObject(text: string): boolean {
   const trimmed = text.trim();
-  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null;
-  let value: unknown;
-  try { value = JSON.parse(trimmed); } catch { return null; }
-  return { entry: validateEntry(value) };
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return false;
+  try { JSON.parse(trimmed); return true; } catch { return false; }
 }
 
 /** Reads at a position through a raw descriptor. */
@@ -170,7 +177,9 @@ type RunningScan = {
   reject: (error: unknown) => void;
   /** Where the last batch handed to `onBatch` ended. */
   offset?: number;
-  failure?: unknown;
+  /** Set once a batch handler threw: what it threw, which may be anything,
+   * even undefined. */
+  failure?: { error: unknown };
 };
 
 /**
@@ -263,7 +272,7 @@ export class TranscriptScanner {
         if (!scan) return;
         if ("batch" in reply) {
           // Batches already posted after one failed are dropped.
-          if (scan.failure !== undefined) return;
+          if (scan.failure) return;
           scan.offset = reply.batch.offset;
           try {
             scan.onBatch(reply.batch);
@@ -271,16 +280,16 @@ export class TranscriptScanner {
             // A batch the index cannot apply fails the scan. The worker stops
             // reading, and the scan rejects once its reply says the worker is
             // done with the descriptor the caller then closes.
-            scan.failure = error;
+            scan.failure = { error };
           }
-          const answer: ScanRequest = scan.failure === undefined ? { id: reply.id, ack: true } : { id: reply.id, cancel: true };
+          const answer: ScanRequest = !scan.failure ? { id: reply.id, ack: true } : { id: reply.id, cancel: true };
           // The handler may have stopped the worker.
           if (!stopped) worker.postMessage(answer);
           return;
         }
         this.running.delete(reply.id);
         if (this.running.size === 0) worker.unref();
-        if (scan.failure !== undefined) scan.reject(scan.failure);
+        if (scan.failure) scan.reject(scan.failure.error);
         else if ("end" in reply) scan.resolve(reply.end);
         else scan.reject(Object.assign(new Error(reply.error.message), reply.error));
       });
@@ -294,8 +303,8 @@ export class TranscriptScanner {
     const scans = [...this.running.values()];
     this.running.clear();
     for (const scan of scans) {
-      if (scan.failure !== undefined) {
-        scan.reject(scan.failure);
+      if (scan.failure) {
+        scan.reject(scan.failure.error);
         continue;
       }
       const { range, offset } = scan;
@@ -315,7 +324,7 @@ export class TranscriptScanner {
  * `src/` beside that entry. */
 function defaultWorkerUrl(): URL {
   return import.meta.url.endsWith(".ts")
-    ? new URL("./transcript-scan-worker.ts", import.meta.url)
+    ? new URL(`./${TRANSCRIPT_SCAN_WORKER_FILE}`, import.meta.url)
     : new URL(`./${TRANSCRIPT_SCAN_WORKER_ENTRY}`, import.meta.url);
 }
 
