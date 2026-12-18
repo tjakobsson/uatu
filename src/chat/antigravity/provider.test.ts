@@ -298,8 +298,8 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
         sessionLifecycle: { kind: "deleted", id: known.id, directory: fake.workspace, title: known.title } }]);
     });
 
-    // Listings run in processes of their own and can overlap; one that agy
-    // answered before a newer listing was applied must not undo it.
+    // Each listing runs in an agy process of its own. One that agy answered
+    // before a newer reading must not undo what the newer one found.
     const heldListing = async (fake: Awaited<ReturnType<typeof setup>>["fake"], provider: AntigravityProvider) => {
       await fake.setFlag("hold-next-list", true);
       const listing = provider.listSessions();
@@ -307,23 +307,28 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       expect(await fake.hasFlag("list-held")).toBe(true);
       return { listing, release: async () => { await fake.setFlag("list-held", false); return listing; } };
     };
+    // Were listings to overlap, one asked for while another is held would be
+    // applied first; give it the time to be. Listings that never overlap
+    // cannot, and the test moves on.
+    const overlapAllowance = (listing: Promise<unknown>) => Promise.race([listing.then(() => undefined, () => undefined), Bun.sleep(1_000)]);
 
-    test("an older listing that answers after a newer one does not delete a session created here between them", async () => {
+    test("an older listing held after its read does not delete a session created here before a newer one listed it", async () => {
       const { fake, provider, events } = await setup();
       const deletions = () => events.filter(event => event.sessionLifecycle?.kind === "deleted");
       // The older listing reads agy's sessions before the conversation exists.
       const older = await heldListing(fake, provider);
       const created = await provider.createSession("a");
-      // The newer listing sees it, so it is no longer "created here, not listed yet".
-      expect((await provider.listSessions()).map(session => session.id)).toEqual([created.id]);
+      // A newer listing, asked for now, sees it, so it stops being "created here, not listed yet".
+      const newer = provider.listSessions();
+      await overlapAllowance(newer);
       const stale = await older.release();
-      expect(deletions()).toEqual([]);
-      // Its caller gets the inventory as it stands, which still holds the session.
       expect(stale.map(session => session.id)).toEqual([created.id]);
+      expect((await newer).map(session => session.id)).toEqual([created.id]);
+      expect(deletions()).toEqual([]);
       expect(await provider.getSession(created.id)).not.toBeNull();
     });
 
-    test("an older listing that answers after a newer one does not delete a session the newer one found", async () => {
+    test("an older listing held after its read does not delete a session a newer one found", async () => {
       const { fake, provider, events } = await setup();
       const deletions = () => events.filter(event => event.sessionLifecycle?.kind === "deleted");
       const known = await provider.createSession("a");
@@ -333,11 +338,39 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       const [stored] = await fake.sessions();
       const elsewhere = { ...stored!, sessionId: crypto.randomUUID(), replay: [] };
       await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify([stored, elsewhere]));
-      expect((await provider.listSessions()).map(session => session.id).sort()).toEqual([known.id, elsewhere.sessionId].sort());
-      const stale = await older.release();
+      const newer = provider.listSessions();
+      await overlapAllowance(newer);
+      expect((await older.release()).map(session => session.id)).toEqual([known.id]);
+      expect((await newer).map(session => session.id).sort()).toEqual([known.id, elsewhere.sessionId].sort());
       expect(deletions()).toEqual([]);
-      expect(stale.map(session => session.id).sort()).toEqual([known.id, elsewhere.sessionId].sort());
       expect(await provider.getSession(elsewhere.sessionId)).not.toBeNull();
+    });
+
+    test("a listing whose process starts slowly does not let one that read agy's sessions before it undo what it found", async () => {
+      const { fake, provider, events } = await setup();
+      const deletions = () => events.filter(event => event.sessionLifecycle?.kind === "deleted");
+      // The first listing asked for is still starting its agy process...
+      await fake.setFlag("hold-next-initialize", true);
+      const first = provider.listSessions();
+      for (let i = 0; i < 1_600 && !(await fake.hasFlag("initialize-held")); i++) await Bun.sleep(5);
+      expect(await fake.hasFlag("initialize-held")).toBe(true);
+      // ...when a second is asked for. Were listings to overlap, the second
+      // would read agy's sessions now and hold its answer; give it the time
+      // to. Listings that never overlap read nothing here.
+      await fake.setFlag("hold-next-list", true);
+      const second = provider.listSessions();
+      for (let i = 0; i < 200 && !(await fake.hasFlag("list-held")); i++) await Bun.sleep(5);
+      await fake.setFlag("hold-next-list", false);
+      // The conversation is created after that read and is live.
+      const created = await provider.createSession("a");
+      // The first listing starts, reads agy's sessions with it, and is applied.
+      await fake.setFlag("initialize-held", false);
+      expect((await first).map(session => session.id)).toEqual([created.id]);
+      // An answer read before the conversation existed must not prune it.
+      await fake.setFlag("list-held", false);
+      expect((await second).map(session => session.id)).toEqual([created.id]);
+      expect(deletions()).toEqual([]);
+      expect(await provider.getSession(created.id)).not.toBeNull();
     });
 
     test("a load that fails after part of its replay leaves no partial history behind", async () => {

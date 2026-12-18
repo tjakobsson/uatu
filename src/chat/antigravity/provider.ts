@@ -162,12 +162,9 @@ export class AntigravityProvider implements ChatProvider {
   private readonly sessions = new Map<string, ProviderSession>();
   // Sessions created here that agy has not listed yet.
   private readonly created = new Set<string>();
-  // The records of the newest listing applied, in agy's order.
-  private listed: ProviderSession[] = [];
-  // Listings are numbered as they start; only one newer than the last one
-  // applied may change the inventory.
-  private listingsStarted = 0;
-  private listingApplied = 0;
+  // The listing running, and the one that callers arriving meanwhile share.
+  private listing: Promise<ProviderSession[]> | undefined;
+  private nextListing: Promise<ProviderSession[]> | undefined;
   private readonly released = new WeakSet<AcpProcess>();
   private readonly processes = new Set<AcpProcess>();
   private catalog: AcpCatalog | undefined;
@@ -233,13 +230,27 @@ export class AntigravityProvider implements ChatProvider {
    * than standing for the whole inventory. While the login is missing, the
    * sessions already known stand in.
    *
-   * Listings overlap (each has its own process), so one that started before
-   * a listing already applied is stale: it neither adds nor prunes, and its
-   * caller gets the inventory as it now stands, which is at least as new as
-   * what the stale listing saw.
+   * One listing runs at a time, so each is applied in the order agy read it
+   * and none can undo what a later reading found. Every caller gets a listing
+   * that started after it asked (ensureProcess relies on that): callers
+   * arriving while one runs share the next, which starts when it ends.
    */
-  private async inventory(): Promise<ProviderSession[]> {
-    const generation = ++this.listingsStarted;
+  private inventory(): Promise<ProviderSession[]> {
+    if (!this.listing) return this.startListing();
+    this.nextListing ??= this.listing.catch(() => undefined).then(() => {
+      this.nextListing = undefined;
+      return this.startListing();
+    });
+    return this.nextListing;
+  }
+
+  private startListing(): Promise<ProviderSession[]> {
+    const listing = this.readInventory().finally(() => { if (this.listing === listing) this.listing = undefined; });
+    this.listing = listing;
+    return listing;
+  }
+
+  private async readInventory(): Promise<ProviderSession[]> {
     const listed = await this.withListingProcess(async process => {
       const sessions: ProviderSession[] = [];
       const seen = new Set<string>();
@@ -257,9 +268,6 @@ export class AntigravityProvider implements ChatProvider {
       return sessions;
     });
     if (listed === "login-missing") return [...this.sessions.values()];
-    if (generation < this.listingApplied) return this.currentInventory();
-    this.listingApplied = generation;
-    this.listed = listed;
     for (const session of listed) {
       const known = this.sessions.get(session.id);
       this.sessions.set(session.id, known ? { ...session, createdAt: Math.min(known.createdAt, session.createdAt) } : session);
@@ -275,12 +283,7 @@ export class AntigravityProvider implements ChatProvider {
       this.sessions.delete(id);
       this.publish({ conversationId: id, updates: [], outcome: "handled", eventType: "session/list", sessionLifecycle: { kind: "deleted", id, directory: gone.directory, title: gone.title } });
     }
-    return this.currentInventory();
-  }
-
-  /** Sessions created here and not listed yet, then the newest listing's. */
-  private currentInventory(): ProviderSession[] {
-    return [...[...this.created].flatMap(id => this.sessions.get(id) ?? []), ...this.listed];
+    return [...[...this.created].flatMap(id => this.sessions.get(id) ?? []), ...listed];
   }
 
   async getSession(id: string): Promise<ProviderSession | null> {

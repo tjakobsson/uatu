@@ -20,6 +20,8 @@
 //   end-then-refuse-steer present: a prompt sent during a run ends the earlier
 //                        prompt (max_tokens), then is refused
 //   hang-initialize      present: `initialize` never answers
+//   hold-next-initialize present: the next `initialize` takes the flag, then
+//                        holds its answer while `initialize-held` exists
 //   fail-thought-level   present: setting `thought_level` fails
 //   no-final-usage       present: a run's last prompt answers without `usage`
 //   fail-run-end         present: the prompt carrying a run fails at its end (-32603)
@@ -171,6 +173,7 @@ app.onNotification(methods.agent.session.cancel, ({ params }) => {
 app.onRequest(methods.agent.initialize, async ({ params }) => {
   log({ method: "initialize", params });
   if (flag("hang-initialize")) await new Promise(() => undefined);
+  if (takeFlag("hold-next-initialize", "initialize-held")) while (flag("initialize-held")) await Bun.sleep(5);
   const answer = structuredClone(fixture.initialize);
   if (flag("no-image")) answer.agentCapabilities.promptCapabilities.image = false;
   return answer as never;
