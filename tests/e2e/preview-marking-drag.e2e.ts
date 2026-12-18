@@ -621,7 +621,8 @@ for (const engine of ["chromium", "webkit"] as const) {
       const outline = scope.locator("uatu-picker-overlay .mark");
       // Outlines are cut to the frame's edges, not to main's: one scrolled
       // under main's top may still show over the header band above it, and
-      // is hidden only once it has left main's view.
+      // is hidden only once it has left the frame's view (so by then it has
+      // left main's too).
       if (await outline.isVisible()) {
         const mark = (await outline.boundingBox())!;
         expect(Math.abs(mark.y + mark.height - (paragraph.y + paragraph.height))).toBeLessThan(2);
