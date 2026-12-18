@@ -118,6 +118,7 @@ On send, the composer SHALL send one plain-text message: the typed text, then ea
 #### Scenario: A slash command does not carry quotes
 - **WHEN** the draft reads `/reload` with a quote attached and the user sends it
 - **THEN** nothing is sent, a message says a command cannot carry quotes, and the command and the quote stay
+- **AND** when the agent's command list had to be loaded first, Send and the configuration control are enabled again once it is refused
 
 ### Requirement: The prompt size limit covers the quotes
 A message whose typed text with its quotes exceeds the chat prompt byte limit SHALL NOT be sent. The composer SHALL say so, naming the size and the limit, and keep the text and the quotes.

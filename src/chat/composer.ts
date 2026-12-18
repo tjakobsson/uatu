@@ -400,7 +400,8 @@ export class Composer {
       if (this.drafts.read(id) !== text || now.length !== quotes.length || now.some((quote, index) => quote !== quotes[index])) {
         this.presentation.note("Your message changed while chat commands loaded. Nothing was sent; send again when it is ready."); this.changed(); return;
       }
-      this.presentation.note(null);
+      // Busy is over: the views re-enable Send before any refusal below.
+      this.presentation.note(null); this.changed();
     }
     const command = quotes.length ? parsePromptSlashCommand(text, this.conversation.commands()) : undefined;
     if (command) { this.presentation.error(`/${command.name} is a command and cannot carry quotes. Nothing was sent. Remove the quotes to run it, or send them in a message without the command.`, id); return; }

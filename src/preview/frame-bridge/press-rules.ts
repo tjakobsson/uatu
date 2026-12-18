@@ -114,6 +114,16 @@ export function flingStep(velocity: number, dt: number): { distance: number; vel
   return { distance, velocity: Math.abs(next) < FLING_MIN_VELOCITY ? 0 : next };
 }
 
+// A fling's step for the animation frame at `now`, its last step having been
+// at `at`, on both axes: null while no time has passed. A frame's timestamp is
+// when the frame started, which can be at or before the lift that started the
+// fling; that frame waits for the next instead of stepping nothing, which
+// would read as a scroller that cannot move and end the fling unmoved.
+export function flingFrameStep(velocity: { x: number; y: number }, at: number, now: number): { x: ReturnType<typeof flingStep>; y: ReturnType<typeof flingStep> } | null {
+  if (now <= at) return null;
+  return { x: flingStep(velocity.x, now - at), y: flingStep(velocity.y, now - at) };
+}
+
 // The edge scroll for one frame of a box drag at height `y` in a viewport
 // whose visible part runs from `top` to `bottom`: negative scrolls up,
 // positive down, 0 outside the edge zones. At least 1 px inside a zone, and

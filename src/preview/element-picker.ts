@@ -233,9 +233,11 @@ export function initElementPicker(): void {
     onPickCancel: () => {
       if (session?.target.kind === "frame") stopPicking();
     },
-    // A reloaded page starts without the picker.
+    // A reloaded page starts without the picker; a page outside the
+    // workspace cannot be picked, and the toggle goes until Back.
     onPageLoad: () => {
       if (session?.target.kind === "frame") stopPicking();
+      syncToggle();
     },
   });
   // Review mode turned on or off while picking: the bar names the new action.

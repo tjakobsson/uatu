@@ -761,6 +761,39 @@ for (const size of SIZES) {
       await expect.poll(() => stagedQuotes(page)).toEqual([expect.stringMatching(/^In `marking\/guide\.adoc` lines? 5(–\d+)? \(`[^`]*p`\):\n> Install the tool first\.$/)]);
     });
 
+    test("a page outside the workspace ends picking and the selection action, and the picker returns with Back", async ({ page, request }) => {
+      const externalOrigin = "https://marking-external.example";
+      await page.route(`${externalOrigin}/**`, route => route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>Outside</title><h1>Outside</h1>" }));
+      await selectSeededConversation(page, request, "");
+      await openFile(page, HTML);
+      await expect(frame(page).locator("#plans")).toBeVisible();
+      // The page's own script leaves the workspace.
+      const leave = () => frame(page).locator("body").evaluate(origin => { location.href = `${origin}/landing.html`; }, externalOrigin);
+
+      // Picking with a mark: the bar and the picker end with the page.
+      await press(page, pickToggle(page));
+      await press(page, frame(page).locator("#plans"));
+      await expect(pickLabel(page)).toHaveText("h2#plans");
+      await leave();
+      await expect(page.locator("#html-linked-notice")).toContainText("outside the workspace");
+      await expect(pickBar(page)).toBeHidden();
+      await expect(pickToggle(page)).toBeHidden();
+
+      // Back returns to the opened file, and the picker with it.
+      await press(page, page.locator("#html-linked-back"));
+      await expect(frame(page).locator("#plans")).toBeVisible();
+      await expect(pickToggle(page)).toBeVisible();
+      await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "false");
+
+      // A selection's Add to chat goes with the page too.
+      await selectText(page, "#lede", true);
+      await expect(addButton(page)).toBeVisible();
+      await leave();
+      await expect(page.locator("#html-linked-notice")).toContainText("outside the workspace");
+      await expect(addButton(page)).toBeHidden();
+      await expect(pickToggle(page)).toBeHidden();
+    });
+
     test("the element picker quotes an HTML element through the bridge, and the page's click handler does not run", async ({ page, request }, testInfo) => {
       await selectSeededConversation(page, request, "Fix this:");
       await openFile(page, HTML);

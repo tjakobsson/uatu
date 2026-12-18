@@ -158,13 +158,21 @@ When a link followed inside a rendered HTML page shows a workspace page other th
 - **THEN** the path wraps inside the header and Back is a 44px target
 
 ### Requirement: A page outside the workspace names no workspace file
-When a link followed inside a rendered HTML page leaves the workspace, the notice SHALL read "Showing a page outside the workspace · Back", naming no workspace file, and "Open in new tab" SHALL hide. The agent-viewing badge and review mode SHALL NOT treat the page it left as shown. Back SHALL open the opened file again.
+When a link followed, or a script run, inside a rendered HTML page leaves the workspace, the notice SHALL read "Showing a page outside the workspace · Back", naming no workspace file, and "Open in new tab" SHALL hide. The agent-viewing badge and review mode SHALL NOT treat the page it left as shown. Back SHALL open the opened file again.
 
 #### Scenario: A link out of the workspace names no workspace file
 - **WHEN** the user follows a link inside the page to `site/details.html` and then a link from there to a page outside the workspace
 - **THEN** the notice reads "Showing a page outside the workspace · Back" and no longer names `site/details.html`
 - **AND** the agent-viewing badge does not show, and review mode lists no comments as the shown file's
 - **AND** Back opens the opened file again
+
+### Requirement: A page outside the workspace cannot be marked
+When the frame shows a page outside the workspace, marking SHALL end with the page it left: the element picker stops, its confirm bar and the selection's "Add to chat" hide, and the picker toggle hides while that page is shown. Back SHALL bring the picker toggle back.
+
+#### Scenario: Leaving the workspace ends marking
+- **WHEN** the picker is on with an element marked, or a selection shows "Add to chat", and the page's script then navigates the frame outside the workspace
+- **THEN** the picker stops, its confirm bar and "Add to chat" hide, and the picker toggle hides
+- **AND** Back opens the opened file again and the picker toggle shows again, off
 
 ### Requirement: Marking and the viewing badge follow the page shown
 Quotes, review comments and the agent-viewing badge SHALL use the page shown in the frame, which a followed link may have changed from the opened file.

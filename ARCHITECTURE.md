@@ -916,7 +916,10 @@ Source and Diff stay on the code path.
   page shown. A link that leaves the workspace retires the channel, and the
   notice then reads "Showing a page outside the workspace · Back": no
   workspace file is shown (`htmlFrameOutsideWorkspace()`), so the badge and
-  review mode stop naming the page it left, and "Open in new tab" hides. The
+  review mode stop naming the page it left, and "Open in new tab" hides.
+  `currentHtmlFrameBridge()` is null there and frame listeners hear
+  `onPageLoad`, so the picker and "Add to chat" end and the picker toggle
+  hides until Back. The
   bridge's find message (Ctrl/⌘+F inside the page) counts only while the
   frame has the keyboard in a focused window, since the page's own scripts
   can forge it. Only loads the host started restore the kept scroll, so a

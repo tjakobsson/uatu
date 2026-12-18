@@ -284,7 +284,10 @@ page has an opaque origin wherever it is opened. Uatu never adds
   on: velocity from the finger's moves in the last 100 ms, measured to the
   lift and capped at 6 px/ms, decaying by 0.998 per millisecond (iOS's
   normal deceleration, half speed in about 350 ms) each animation frame
-  until it falls below 0.02 px/ms or nothing can move further. Any press
+  until it falls below 0.02 px/ms or nothing can move further. A frame's
+  timestamp is when the frame started, which can be at or before the lift;
+  such a frame waits for the next rather than stepping nothing, which the
+  loop would read as nothing left to move. Any press
   stops a fling, and a tap that stopped one only stops it. A second finger
   ends the press and is otherwise ignored; there is no rubber-banding. Since
   the browser pans nothing while picking, the picker's scroll does what the

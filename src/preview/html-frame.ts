@@ -103,10 +103,11 @@ const linkedOutside = requireElement<HTMLElement>("#html-linked-outside");
 let current: HtmlFrame | null = null;
 const consumedFrameUrls = new WeakSet<HtmlFramePayload>();
 
-// The bridge of the rendered-HTML page on screen, or null when none is shown.
+// The bridge of the rendered-HTML page on screen, or null when none is shown
+// or the frame shows a page outside the workspace (its bridge retired).
 // For features that talk to the page (selection quotes, the element picker).
 export function currentHtmlFrameBridge(): FrameBridgeConnection | null {
-  return current?.iframe.isConnected ? current.bridge : null;
+  return current?.iframe.isConnected && !current.outside ? current.bridge : null;
 }
 
 // The rendered-HTML page on screen, for placing things over it.
@@ -145,8 +146,10 @@ export function onHtmlFramePageChange(listener: () => void): () => void {
 }
 
 // What the page on screen reports, for the marking features (preview/marking).
-// `onPageLoad` fires when a (re)loaded page's bridge starts, which also ends
-// anything the previous page had on (a selection, the picker).
+// `onPageLoad` fires when the page in the frame was replaced: a (re)loaded
+// page's bridge starts, or a page outside the workspace (with no bridge)
+// took its place. It ends anything the previous page had on (a selection,
+// the picker).
 export type HtmlFrameListener = {
   onPageLoad?: () => void;
   onSelection?: (selection: BridgeSelection | null) => void;
@@ -396,6 +399,7 @@ export function presentHtmlFrame(payload: HtmlFramePayload, frameUrl: string): {
         frame.resources = new Map();
         frame.blockedHosts.clear();
         syncControls();
+        notifyFrameListeners("onPageLoad");
       },
       onCspViolation: violation => {
         if (current !== frame) return;

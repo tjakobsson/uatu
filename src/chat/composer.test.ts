@@ -954,3 +954,29 @@ test("quotes: a draft left unchanged while the command list loads is sent", asyn
   await f.composer.submit();
   expect(f.prompts[0]![2]).toBe(`/docs is wrong\n\n${B}\n${QUOTE_A}`);
 });
+
+// The views disable Send and the configuration trigger while a submission is
+// busy and re-enable them when told of a change: every refusal after the
+// command list loads must tell them once busy is cleared.
+for (const [name, text, quotes] of [
+  ["a command refusal", "/reload", [QUOTE_A]],
+  ["a byte-limit refusal", "/docs is wrong", [`In \`a.md\`:\n> ${"x".repeat(40 * 1024)}`, `In \`a.md\`:\n> ${"x".repeat(40 * 1024)}`]],
+] as const) {
+  test(`quotes: ${name} after the command list loads leaves the controls enabled`, async () => {
+    const f = fixture(); f.steering.set("one", false);
+    let available = false;
+    f.context.commandsAvailable = () => available;
+    f.context.commands = () => available ? [{ name: "reload", description: "Reload", argumentHint: "", kind: "command" }] : [];
+    f.context.reloadCommands = async () => { available = true; return true; };
+    const busyAtChange: boolean[] = [];
+    f.presentation.changed = () => { busyAtChange.push(f.composer.submitting); };
+    f.composer.attachQuotes("one", [...quotes]); f.composer.edit(text);
+    busyAtChange.length = 0;
+    await f.composer.submit();
+    expect(f.prompts).toHaveLength(0); expect(f.errors.at(-1)?.[0]).toBeTruthy();
+    expect(f.composer.submitting).toBe(false);
+    // The views last heard of the composer while it was idle.
+    expect(busyAtChange).toContain(true);
+    expect(busyAtChange.at(-1)).toBe(false);
+  });
+}

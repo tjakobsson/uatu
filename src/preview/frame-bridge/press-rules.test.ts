@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { DRAG_THRESHOLD_PX } from "./mark-set";
 import {
   cancelOutcome, EDGE_SCROLL_MAX_PX, EDGE_SCROLL_ZONE_PX, edgeScrollStep, FLING_DECAY_PER_MS, FLING_MAX_VELOCITY, FLING_MIN_VELOCITY,
-  FLING_VELOCITY_WINDOW_MS, flingStep, flingVelocity, nextPressState, pressOutcome, type PressEvent, type PressState,
+  FLING_VELOCITY_WINDOW_MS, flingFrameStep, flingStep, flingVelocity, nextPressState, pressOutcome, type PressEvent, type PressState,
 } from "./press-rules";
 
 const origin = { x: 100, y: 100 };
@@ -137,6 +137,24 @@ describe("flingVelocity", () => {
   test("is at most the fastest fling either way", () => {
     expect(flingVelocity([{ t: 1000, y: 0 }, { t: 1002, y: 400 }], 1002)).toBe(FLING_MAX_VELOCITY);
     expect(flingVelocity([{ t: 1000, y: 400 }, { t: 1002, y: 0 }], 1002)).toBe(-FLING_MAX_VELOCITY);
+  });
+});
+
+describe("flingFrameStep", () => {
+  // A frame's timestamp is when it started, which can come before the lift
+  // that started the fling: that frame must not step a fling nothing (which
+  // its loop would take for a scroller that cannot move) but wait.
+  test("a frame stamped at or before the last step waits for the next", () => {
+    const velocity = { x: 0, y: 2 };
+    expect(flingFrameStep(velocity, 1000, 1000)).toBeNull();
+    expect(flingFrameStep(velocity, 1000, 990)).toBeNull();
+  });
+
+  test("a later frame steps both axes by the time since the last step", () => {
+    const step = flingFrameStep({ x: -1, y: 2 }, 1000, 1016)!;
+    expect(step.x).toEqual(flingStep(-1, 16));
+    expect(step.y).toEqual(flingStep(2, 16));
+    expect(step.y.distance).toBeGreaterThan(0);
   });
 });
 

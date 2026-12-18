@@ -49,7 +49,7 @@
 
 import { addMarks, boxFromPoints, elementsInBox, toggleMark, type MarkPoint, type MarkRect } from "./mark-set";
 import {
-  cancelOutcome, FLING_VELOCITY_WINDOW_MS, flingStep, flingVelocity, LONG_PRESS_MS, nextPressState, pressOutcome,
+  cancelOutcome, FLING_VELOCITY_WINDOW_MS, flingFrameStep, flingVelocity, LONG_PRESS_MS, nextPressState, pressOutcome,
   type MoveSample, type PressState,
 } from "./press-rules";
 import { bodyOverflowIsViewports, edgeScrollChoice, overflowScrolls, scrollCandidates, scrollRails, viewportScrolls, type Overflow, type ScrollAxis, type ScrollState } from "./scroll-chain";
@@ -496,13 +496,17 @@ export function startPicker(options: PickerOptions): Picker {
     return running;
   };
 
-  const flingFrameStep = (now: number) => {
-    const x = flingStep(flingVelocityNow.x, now - flingAt);
-    const y = flingStep(flingVelocityNow.y, now - flingAt);
+  const stepFling = (now: number) => {
+    const step = flingFrameStep(flingVelocityNow, flingAt, now);
+    if (!step) {
+      flingFrame = win.requestAnimationFrame(stepFling);
+      return;
+    }
+    const { x, y } = step;
     flingAt = now;
     flingVelocityNow = { x: x.velocity, y: y.velocity };
     const going = scrollWithFinger({ x: x.distance, y: y.distance }, flingChain);
-    flingFrame = going && (x.velocity !== 0 || y.velocity !== 0) ? win.requestAnimationFrame(flingFrameStep) : 0;
+    flingFrame = going && (x.velocity !== 0 || y.velocity !== 0) ? win.requestAnimationFrame(stepFling) : 0;
   };
 
   const startFling = (velocity: MarkPoint, chain: Element[]) => {
@@ -511,7 +515,7 @@ export function startPicker(options: PickerOptions): Picker {
     flingVelocityNow = velocity;
     flingChain = chain;
     flingAt = win.performance.now();
-    flingFrame = win.requestAnimationFrame(flingFrameStep);
+    flingFrame = win.requestAnimationFrame(stepFling);
   };
 
   const endGesture = () => {
