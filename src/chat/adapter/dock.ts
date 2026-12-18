@@ -182,7 +182,8 @@ export type DockReadCoverage = { signal: AbortSignal; assertCurrent(): void };
  * (the page's best evidence, `inHistory`), committing at once as it always
  * has (an early effect, design D9), since that list is the agent's and not
  * the displayed conversation; `addRefusalNotices` puts the steer refusals published here on
- * the latest page, since the provider's history never holds them; `queued`
+ * the latest page, since the provider's history never holds them, read after
+ * the read's last await so a removal during the read (`forget`) wins; `queued`
  * is the Dock as the snapshot carries it, read after the read's commit. The
  * Dock has nothing else to commit.
  */

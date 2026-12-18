@@ -6430,6 +6430,47 @@ describe("Dock wiring (src/chat/adapter/dock.ts)", () => {
     } finally { await adapter.dispose(); }
   });
 
+  for (const removal of ["left the workspace", "was deleted"] as const) test(`a history read in flight when its conversation ${removal} does not bring its refusal notices back`, async () => {
+    const { adapter, provider, projections, settle, steer, status } = immediate();
+    const pump = adapter.startEventPump(); void pump.catch(() => undefined);
+    try {
+      await status("running");
+      provider.prompt = async () => ({ messageId: "provisional", createdAt: 5, confirmation: Promise.resolve<SteerConfirmation>({ outcome: "refused", reason: "agy did not take it" }) });
+      await steer("r-away", "refused while away");
+      const refused = "notice:steer-refused:r-away";
+      await waitUntil(() => projections.open("session").get(refused) !== undefined);
+      // A latest-page read holds at its permission reconciliation, after the
+      // page and before its commit.
+      let release!: () => void;
+      let reached!: () => void;
+      const atAwait = new Promise<void>(resolve => { reached = resolve; });
+      provider.listPermissions = () => new Promise(resolve => {
+        provider.listPermissions = undefined;
+        release = () => resolve([]);
+        reached();
+      });
+      const reading = adapter.history("session");
+      await atAwait;
+      if (removal === "left the workspace") {
+        provider.sessions = [fixtureSession("session", os.tmpdir())];
+        await expect(adapter.history("session")).rejects.toBeInstanceOf(ConversationNotFoundError);
+        provider.sessions = [fixtureSession("session")];
+      } else {
+        provider.emit({ conversationId: "session", updates: [], outcome: "handled", eventType: "session.deleted", sessionLifecycle: { kind: "deleted", id: "session", directory: process.cwd(), title: "", sparse: true } });
+        await settle.eventsApplied(provider);
+      }
+      expect(projections.open("session").get(refused)).toBeUndefined();
+      // The older read commits after the removal: the removal wins.
+      release();
+      const read = await reading;
+      expect(read.items.find(item => item.id === refused)).toBeUndefined();
+      expect(projections.open("session").get(refused)).toBeUndefined();
+      const attached = await adapter.subscribe("session");
+      attached.events.cancel();
+      expect(attached.snapshot.items.find(item => item.id === refused)).toBeUndefined();
+    } finally { await adapter.dispose(); }
+  });
+
   test("a carried turn sends no completion notification and keeps the workspace working until it ends", async () => {
     const provider = new FakeProvider();
     provider.agent = { ...provider.agent, capabilities: [...provider.agent.capabilities, "immediate-steering", "send-now"] };

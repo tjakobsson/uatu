@@ -566,9 +566,6 @@ export class HistoryReader {
     const backgroundStage = await this.ctx.background.stageHistory(id, { cursor, workers: !!options.workers, page, items, coverage,
       historyRemovals, stageHistoryRemoval, revokedRows, revokedChildren, positiveReports, positiveFallbacks, fallbackRelations });
     const { nativeLiveTasks, recoveredWorkerIds } = backgroundStage;
-    // The latest page carries the steer refusals published here, which the
-    // provider's history does not hold.
-    if (!cursor) dockStage.addRefusalNotices(items);
     // A subagent's attribution reached the parent as a live upsert, and the
     // parent's own store has no memory of it — so a reopened conversation
     // would show costs that simply vanished. The child's stored messages do
@@ -701,6 +698,10 @@ export class HistoryReader {
     // From here to the end of the read nothing awaits. The final validation is
     // the projection commit's admission below; a stage commits only after it.
     const projection = projectionOf();
+    // The latest page carries the steer refusals published here, which the
+    // provider's history does not hold. Read now, after the last await, so a
+    // removal during the read, which retires them, is not undone by its commit.
+    if (!cursor) dockStage.addRefusalNotices(items);
     const reconciledVisibility = projection.reconciledHistoryVisibility;
     const previousReversibleHistory = reconciledVisibility?.state ?? this.ctx.reversibleHistory.current(id);
     const visibilityChanged = changedVisibility();
