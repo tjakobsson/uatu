@@ -101,6 +101,15 @@ describe("the Preview as the surface in front", () => {
       html.setAttribute("data-active-tab", tab);
       expect(previewIsFrontSurface(doc)).toBe(false);
     }
+    // In a split Preview is in a pane beside the active tab, whichever it is.
+    for (const split of ["side", "stacked"]) {
+      html.setAttribute("data-split", split);
+      expect(previewIsFrontSurface(doc)).toBe(true);
+    }
+    // A split that shows one surface for now, as while typing, has Preview hidden.
+    html.setAttribute("data-split", "off");
+    expect(previewIsFrontSurface(doc)).toBe(false);
+    html.removeAttribute("data-split");
     html.setAttribute("data-active-tab", "preview");
     // Touch shows one surface at a time: the terminal's desktop display mode says nothing.
     terminal.removeAttribute("hidden");

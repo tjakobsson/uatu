@@ -251,8 +251,9 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`mobile layo
     await expectWorkTranscriptBudget(page, scene.visual);
     if (scene.visual === 230) {
       // Both closed headers (30 + 30), their 8px gap and 4px bottom padding
-      // plus the 44px app header and the composer leave the remainder, not
-      // the usual 92. The composer's input keeps its two-line minimum.
+      // and the composer leave the remainder. The conversation header is not
+      // in the sum: with this little left for the transcript it yields while
+      // the keyboard is up. The composer's input keeps its two-line minimum.
       // Two lines fit here (closed cards, 100% text): no fallback, and the
       // input is two whole lines tall, not just its current min-height.
       await expect(page.locator("#chat-surface")).not.toHaveAttribute("data-chat-input-one-line");
@@ -262,7 +263,9 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`mobile layo
       });
       expect(input.height, JSON.stringify(input)).toBeGreaterThanOrEqual(input.twoLines - 0.5);
       const composer = await page.locator("#chat-composer").evaluate(element => element.getBoundingClientRect().height);
-      await expect.poll(() => page.locator("#chat-timeline").evaluate(element => element.clientHeight)).toBeCloseTo(230 - 44 - 72 - composer, -0.5);
+      await expect.poll(() => page.locator("#chat-timeline").evaluate(element => element.clientHeight)).toBeCloseTo(230 - 72 - composer, -0.5);
+      await expect(page.locator("html")).toHaveAttribute("data-chat-typing-room", "");
+      await expect(page.locator(".chat-header")).toBeHidden();
       await expectWorkControlVisible(page.locator("#chat-compact-workers > summary"));
       await expectWorkControlVisible(page.locator("[data-pending-toggle]"));
     }
@@ -1532,21 +1535,22 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
     await expectComposerControlsInside(page, 230, size.width, ["chat-attachment-count", "chat-attach", "chat-configuration-trigger", "chat-send", "chat-stop"]);
   });
 
-  test("a cross-day standing on the action row at 320px keeps Stop inside", async ({ page, request }, testInfo) => {
-    await page.setViewportSize({ width: 320, height: 568 });
+  test("a cross-day standing on the narrow action row at 568x320 keeps Stop inside", async ({ page, request }, testInfo) => {
+    // The narrowest short band with the keyboard closed: the indicator is
+    // hidden whenever the keyboard is open.
+    await page.setViewportSize({ width: 568, height: 320 });
     const id = await bootComposer(page, request);
-    await visualHeight(page, 568);
+    await visualHeight(page, 320);
     const resetsAt = Date.now() + 2 * 86_400_000;
     const item = { id: "notice:rate-limit", type: "notice", createdAt: 3, level: "warning", message: "Approaching your 7-day rate limit (77% used).", code: "rate-limit-warning", resetsAt };
     expect((await request.post("/__e2e/chat", { data: { action: "item", conversationId: id, item } })).ok()).toBe(true);
     await expect(page.locator("#chat-plan-usage-summary")).toBeVisible();
-    await page.locator("#chat-input").focus();
-    await visualHeight(page, 300);
     await expect(page.locator("html")).toHaveAttribute("data-chat-short", "");
+    await expect(page.locator("html")).not.toHaveAttribute("data-chat-keyboard");
     await expect.poll(async () => (await usagePill(page)).inComposer).toBe(true);
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-    await captureScreenshot(page, testInfo, `composer-${engine}-standing-row-320`);
-    await expectComposerControlsInside(page, 300, 320, ["chat-attach", "chat-configuration-trigger", "chat-plan-usage-summary", "chat-send", "chat-stop"]);
+    await captureScreenshot(page, testInfo, `composer-${engine}-standing-row-568`);
+    await expectComposerControlsInside(page, 320, 568, ["chat-attach", "chat-configuration-trigger", "chat-plan-usage-summary", "chat-send", "chat-stop"]);
     // The full words stay in the name.
     await expect(page.locator("#chat-plan-usage-summary")).toHaveAttribute("aria-label", /^Limit: Near rate limit · resets \S+ \d{1,2}:\d{2}$/);
   });
@@ -1786,7 +1790,7 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
     await expect(page.locator("#chat-plan-usage-summary")).toHaveAttribute("aria-label", /^Limit: Near rate limit · resets \S+ \d{1,2}:\d{2}$/);
   });
 
-  for (const level of ["warning", "rejected"] as const) test(`a ${level} rate-limit standing reads Limit and its reset, and stays visible with the keyboard open`, async ({ page, request }, testInfo) => {
+  for (const level of ["warning", "rejected"] as const) test(`a ${level} rate-limit standing reads Limit and its reset, and is hidden with the keyboard open`, async ({ page, request }, testInfo) => {
     const id = await bootComposer(page, request);
     await expect(page.locator("#chat-plan-usage")).toBeHidden();
     const resetsAt = Date.now() + 3_600_000;
@@ -1809,25 +1813,38 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
     await summary.tap();
     const input = page.locator("#chat-input");
     await input.focus();
-    // A keyboard band over the short line: the workspace line stays, and so
-    // does the standing in it.
+    // With the keyboard open the band belongs to the draft: the standing is
+    // hidden over the workspace line and in a short band alike.
     await visualHeight(page, 460);
     await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
     await expect(page.locator("html")).not.toHaveAttribute("data-chat-short");
-    await expect(summary).toBeVisible();
-    expect(await usagePill(page)).toMatchObject({ inHeader: true });
-    // A short band hides the workspace line: the standing moves to the
-    // composer summary, and a tap there opens the readout keeping focus.
+    await expect(summary).toBeHidden();
     await visualHeight(page, 380);
     await expect(page.locator("html")).toHaveAttribute("data-chat-short", "");
-    await expect.poll(async () => (await usagePill(page)).inComposer).toBe(true);
-    await expect(summary).toBeVisible();
+    await expect(summary).toBeHidden();
     await containedControls(page, 380);
-    const box = (await summary.boundingBox())!;
-    expect(box.height).toBeGreaterThanOrEqual(44);
-    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-    await expect(page.locator("#chat-plan-readout")).toBeVisible();
-    await expect(input).toBeFocused();
+    // Dismissed, it is back in the header.
+    await blurComposer(page);
+    await visualHeight(page, 844);
+    await expect(summary).toBeVisible();
+    expect(await usagePill(page)).toMatchObject({ inHeader: true });
+  });
+
+  test("a keyboard that shrinks the layout viewport with the visible one is still a keyboard", async ({ page, request }) => {
+    const id = await bootComposer(page, request);
+    const item = { id: "notice:rate-limit", type: "notice", createdAt: 3, level: "warning", message: "Approaching your 7-day rate limit (77% used).", code: "rate-limit-warning", resetsAt: Date.now() + 3_600_000 };
+    expect((await request.post("/__e2e/chat", { data: { action: "item", conversationId: id, item } })).ok()).toBe(true);
+    await expect(page.locator("#chat-plan-usage-summary")).toBeVisible();
+    await page.locator("#chat-input").focus();
+    // iOS can resize the layout viewport along with the visible band, so
+    // innerHeight alone reports no keyboard.
+    await page.setViewportSize({ width: 390, height: 420 });
+    await visualHeight(page, 420);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    await expect(page.locator("html")).toHaveAttribute("data-chat-compact", "");
+    await expect(page.locator("#chat-plan-usage-summary")).toBeHidden();
+    // No editing-without-keyboard safe-area padding under the actions.
+    expect(await page.locator("#chat-composer").evaluate(node => getComputedStyle(node).paddingBottom)).toBe("4px");
   });
 
   /** Whether a point is painted by an element (or its descendant). */

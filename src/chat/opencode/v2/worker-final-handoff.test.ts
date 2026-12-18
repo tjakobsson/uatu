@@ -274,9 +274,9 @@ test(`complete-source report replaces a retained off-page inference (${state})`,
     expect(inferred?.resultId).toBeUndefined();
     reported = true;
     await provider.getSession(parent);
-    const native = await provider.listMessages(parent, { limit: 1 });
+    const native = await provider.listMessages(parent, { limit: 1, timeline: true });
     expect(workerRow(native.items, worker.taskId)).toBeUndefined();
-    expect(workerRow(native.completeItems ?? [], worker.taskId)).toMatchObject({ status, resultId: "actual-report", summary: "Actual result" });
+    expect(workerRow(native.timeline ?? [], worker.taskId)).toMatchObject({ status, resultId: "actual-report", summary: "Actual result" });
     for (let read = 0; read < 2; read++) {
       const row = workerRow((await adapter.history(parent, { limit: 1 })).items, worker.taskId);
       if (row) expect(row).toMatchObject({ status, resultId: "actual-report", summary: "Actual result" });
