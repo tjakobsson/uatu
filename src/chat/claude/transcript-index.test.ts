@@ -309,4 +309,6 @@ test("a mid-turn task notification never becomes the last reversible turn", asyn
   const file = transcriptFile(row("p1", "go") + attachment);
   const reading = await new TranscriptIndex().read(source(file));
   expect(reading.turns().map(turn => turn.uuid)).toEqual(["p1"]);
+  // The notification itself reached the indexed history, not just got dropped.
+  expect(reading.entries.count).toBe(2);
 });

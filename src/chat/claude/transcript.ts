@@ -52,6 +52,10 @@ function hashSuffix(input: string): string {
   return Math.abs(hash).toString(36);
 }
 
+export const TASK_NOTIFICATION_ORIGIN = "task-notification";
+/** The `commandMode` Claude Code gives a queued task notification. */
+const QUEUED_NOTIFICATION_MODE = "task-notification";
+
 export type TranscriptEntry = {
   // `system` is admitted for the compaction boundary,
   // which the timeline marks (spec: the timeline marks where compaction
@@ -93,6 +97,11 @@ export type TranscriptEntry = {
   // behalf — a skill's preamble, a local-command caveat, an image caption.
   // Not the person's words, so never a prompt or a bubble.
   isMeta?: boolean;
+  // Set when the entry was read from a `queued_command` attachment rather
+  // than stored as a user record. Such a notification never counted as a turn,
+  // so undo keeps leaving it out; a stored user-form notice always did, and
+  // saved rewind boundaries are turn indexes that depend on that.
+  fromQueuedCommand?: true;
   // What started the turn this record opens, as newer CLIs store it:
   // "sdk" for a prompt an SDK host sent, "scheduled" for a fired wakeup
   // (spike, claude-scheduled-wakeups D8). Absent from older records.
@@ -184,6 +193,7 @@ function validateEntry(value: unknown): TranscriptEntry | null {
       : {}),
     ...(origin ? { origin } : {}),
     ...(record.isMeta === true ? { isMeta: true } : {}),
+    ...(record.fromQueuedCommand === true ? { fromQueuedCommand: true as const } : {}),
     ...(typeof record.turnOrigin === "string" && record.turnOrigin ? { turnOrigin: record.turnOrigin } : {}),
     ...(typeof record.error === "string" && record.error ? { error: record.error } : {}),
   };
@@ -199,12 +209,27 @@ function queuedNotificationAsUser(record: Record<string, unknown>): Record<strin
   if (record.type !== "attachment") return record;
   const attachment = record.attachment;
   if (!attachment || typeof attachment !== "object" || Array.isArray(attachment)) return record;
-  const { type, prompt, commandMode } = attachment as { type?: unknown; prompt?: unknown; commandMode?: unknown };
-  if (type !== "queued_command" || typeof prompt !== "string" || parseTaskNotification(prompt) === null) return record;
-  // A person's queued typed prompt (`commandMode: "prompt"`) stays theirs,
-  // whatever it pastes; only an absent mode falls back to the envelope.
-  if (commandMode !== undefined && commandMode !== TASK_NOTIFICATION_ORIGIN) return record;
-  return { ...record, type: "user", origin: { kind: TASK_NOTIFICATION_ORIGIN }, message: { role: "user", content: prompt } };
+  const { type, prompt: rawPrompt, commandMode } = attachment as { type?: unknown; prompt?: unknown; commandMode?: unknown };
+  if (type !== "queued_command") return record;
+  const prompt = queuedPromptText(rawPrompt);
+  if (prompt === null || parseTaskNotification(prompt) === null) return record;
+  // A person's queued typed prompt stays theirs, whatever it pastes: the
+  // attachment's own mode or an explicit origin says so. Only where the
+  // store states neither does the envelope's shape decide.
+  if (commandMode !== undefined && commandMode !== QUEUED_NOTIFICATION_MODE) return record;
+  const authored = originKind(record.origin);
+  if (authored !== undefined && authored !== TASK_NOTIFICATION_ORIGIN) return record;
+  return { ...record, type: "user", origin: { kind: TASK_NOTIFICATION_ORIGIN }, fromQueuedCommand: true, message: { role: "user", content: prompt } };
+}
+
+/** A queued command's prompt: a string, or an array of content blocks whose text joins. */
+function queuedPromptText(prompt: unknown): string | null {
+  if (typeof prompt === "string") return prompt;
+  if (!Array.isArray(prompt)) return null;
+  return prompt
+    .filter((block): block is { type: "text"; text: string } => !!block && (block as { type?: unknown }).type === "text" && typeof (block as { text?: unknown }).text === "string")
+    .map(block => block.text)
+    .join("\n");
 }
 
 function originKind(value: unknown): string | undefined {
@@ -228,7 +253,6 @@ export function readsAsTaskNotification(origin: string | undefined, text: string
   return origin === undefined && parseTaskNotification(text) !== null;
 }
 
-export const TASK_NOTIFICATION_ORIGIN = "task-notification";
 
 /** The `turnOrigin` newer CLIs store on a fired wakeup's prompt. */
 export const WAKEUP_TURN_ORIGIN = "scheduled";
@@ -266,21 +290,19 @@ export type ReversibleClaudeTurn = { uuid: string; text: string; entryIndex: num
 
 /**
  * The prompt text of a mainline entry that opens a reversible turn, or null.
- * Interrupt markers and task notifications are recorded as user entries but
- * are not prompts: no checkpoint is keyed to them and no draft is worth
- * restoring.
+ * Interrupt markers are recorded as user entries but are not prompts: no
+ * checkpoint is keyed to them and no draft is worth restoring. A notification
+ * read from a queued command never counted as a turn, and still does not.
  */
-export function reversibleTurnText(entry: { kind: string; origin?: string; message: Record<string, unknown> }): string | null {
-  if (entry.kind !== "user") return null;
+export function reversibleTurnText(entry: Pick<TranscriptEntry, "kind" | "message" | "fromQueuedCommand">): string | null {
+  if (entry.kind !== "user" || entry.fromQueuedCommand) return null;
   const content = entry.message.content;
   const text = typeof content === "string"
     ? content
     : Array.isArray(content) && !content.some(block => (block as { type?: string })?.type === "tool_result")
       ? content.filter(block => (block as { type?: string })?.type === "text").map(block => (block as { text?: string }).text ?? "").join("\n")
       : "";
-  if (!text.trim() || /^\[Request interrupted/.test(text.trim())) return null;
-  // A settled task's notification is the CLI's, not a prompt to return to.
-  return readsAsTaskNotification(entry.origin, text) ? null : text;
+  return text.trim() && !/^\[Request interrupted/.test(text.trim()) ? text : null;
 }
 
 /** A cron the transcript says the CLI will rebuild when the session resumes. */
