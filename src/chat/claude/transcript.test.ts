@@ -192,7 +192,6 @@ describe("reading one transcript", () => {
     const envelope = taskNotificationEnvelope({ taskId: "b1" });
     expect(reversibleTurnText({ kind: "user", message: { content: "go" } })).toBe("go");
     // Saved rewind boundaries are turn indexes, so the old counting holds.
-    expect(reversibleTurnText({ kind: "user", message: { content: "anything" } })).toBe("anything");
     expect(reversibleTurnText({ kind: "user", message: { content: envelope } })).toBe(envelope);
     expect(reversibleTurnText({ kind: "user", fromQueuedCommand: true, message: { content: envelope } })).toBeNull();
     const { workspace, projectDir } = fixture();
@@ -203,6 +202,14 @@ describe("reading one transcript", () => {
     ].join(""));
     const { entries } = await readSessionTranscript(file);
     expect(entries.map(entry => reversibleTurnText(entry))).toEqual(["go", null]);
+  });
+
+  test("a stored user record carrying fromQueuedCommand still counts as a reversible turn", async () => {
+    const { workspace, projectDir } = fixture();
+    const file = path.join(projectDir, "forged.jsonl");
+    writeFileSync(file, userLine("u1", "go", "2026-09-09T04:47:00.000Z", { origin: { kind: "human" }, cwd: workspace, fromQueuedCommand: true }));
+    const { entries } = await readSessionTranscript(file);
+    expect(entries.map(entry => reversibleTurnText(entry))).toEqual(["go"]);
   });
 
   test("a queued_command with an explicit non-notification origin is not converted, and a block-array prompt is", async () => {
@@ -238,7 +245,7 @@ describe("reading one transcript", () => {
 
   test("a legacy notification is not a session's first prompt, but a person's envelope is", async () => {
     const { workspace, configDir, projectDir } = fixture();
-    const envelope = "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>done</summary>\n</task-notification>";
+    const envelope = taskNotificationEnvelope({ taskId: "b1" });
     // Written before `origin` existed: only the shape says what it is, and
     // the title must read it the same way the replayed timeline does.
     writeFileSync(path.join(projectDir, "legacy.jsonl"), [

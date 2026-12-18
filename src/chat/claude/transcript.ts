@@ -155,7 +155,7 @@ export function parseTranscriptLine(line: string): { entry: TranscriptEntry } | 
 
 function validateEntry(value: unknown): TranscriptEntry | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const record = queuedNotificationAsUser(value as Record<string, unknown>);
+  const { record, fromQueuedCommand } = queuedNotificationAsUser(value as Record<string, unknown>);
   const compaction = record.type === "system" && record.subtype === "compact_boundary";
   const localCommand = record.type === "system" && record.subtype === "local_command" && typeof record.content === "string";
   const turnComplete = record.type === "system" && record.subtype === "turn_duration";
@@ -193,7 +193,7 @@ function validateEntry(value: unknown): TranscriptEntry | null {
       : {}),
     ...(origin ? { origin } : {}),
     ...(record.isMeta === true ? { isMeta: true } : {}),
-    ...(record.fromQueuedCommand === true ? { fromQueuedCommand: true as const } : {}),
+    ...(fromQueuedCommand ? { fromQueuedCommand: true as const } : {}),
     ...(typeof record.turnOrigin === "string" && record.turnOrigin ? { turnOrigin: record.turnOrigin } : {}),
     ...(typeof record.error === "string" && record.error ? { error: record.error } : {}),
   };
@@ -205,28 +205,33 @@ function validateEntry(value: unknown): TranscriptEntry | null {
  * idle session gets. It is the same notification, so it is admitted as that
  * user record; every other attachment stays out of the timeline.
  */
-function queuedNotificationAsUser(record: Record<string, unknown>): Record<string, unknown> {
-  if (record.type !== "attachment") return record;
+function queuedNotificationAsUser(source: Record<string, unknown>): { record: Record<string, unknown>; fromQueuedCommand: boolean } {
+  const record = source;
+  const unchanged = { record, fromQueuedCommand: false };
+  if (record.type !== "attachment") return unchanged;
   const attachment = record.attachment;
-  if (!attachment || typeof attachment !== "object" || Array.isArray(attachment)) return record;
+  if (!attachment || typeof attachment !== "object" || Array.isArray(attachment)) return unchanged;
   const { type, prompt: rawPrompt, commandMode, origin } = attachment as { type?: unknown; prompt?: unknown; commandMode?: unknown; origin?: unknown };
-  if (type !== "queued_command") return record;
+  if (type !== "queued_command") return unchanged;
   const prompt = queuedPromptText(rawPrompt);
   const notification = prompt === null ? null : parseTaskNotification(prompt);
-  if (prompt === null || notification === null) return record;
-  // Only a settled task is a completion. A notice without a terminal status
-  // (the CLI builds one when it resumes an agent) must not become a
-  // dismissible row.
-  if (!notification.status || !TERMINAL_TASK_STATUSES.has(notification.status)) return record;
+  if (prompt === null || notification === null) return unchanged;
+  // Only a settled task is a completion. A queued notice without a terminal
+  // status is a Monitor event, not a completion; converting it would mark a
+  // live task completed, so the gate must stay.
+  if (!notification.status || !TERMINAL_TASK_STATUSES.has(notification.status)) return unchanged;
   // A person's queued typed prompt stays theirs, whatever it pastes: the
   // attachment's own mode or an explicit origin says so. Only where the
   // store states neither does the envelope's shape decide.
-  if (commandMode !== undefined && commandMode !== QUEUED_NOTIFICATION_MODE) return record;
+  if (commandMode !== undefined && commandMode !== QUEUED_NOTIFICATION_MODE) return unchanged;
   // The store puts authorship on the attachment; an outer origin counts too.
   for (const authored of [originKind(origin), originKind(record.origin)]) {
-    if (authored !== undefined && authored !== TASK_NOTIFICATION_ORIGIN) return record;
+    if (authored !== undefined && authored !== TASK_NOTIFICATION_ORIGIN) return unchanged;
   }
-  return { ...record, type: "user", origin: { kind: TASK_NOTIFICATION_ORIGIN }, fromQueuedCommand: true, message: { role: "user", content: prompt } };
+  return {
+    record: { ...record, type: "user", origin: { kind: TASK_NOTIFICATION_ORIGIN }, message: { role: "user", content: prompt } },
+    fromQueuedCommand: true,
+  };
 }
 
 /** The statuses a settled task's notification carries. */
