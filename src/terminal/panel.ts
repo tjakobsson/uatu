@@ -50,7 +50,7 @@ import {
   type TerminalPaneRecord,
 } from "./pane-state";
 import { composeStickyCtrl, createStickyCtrl } from "./sticky-ctrl";
-import { createVisualViewportSizer } from "../shared/visual-viewport";
+import { createScreenViewportSizer, layoutViewportSize } from "../shared/visual-viewport";
 import { presentationLocalStorage, presentationSessionStorage } from "../shell/presentation-storage";
 import { persistPersonalWorkspaceState } from "../shell/personal-state";
 import { onUiModeChange, uiMode } from "../shell/ui-mode";
@@ -58,10 +58,12 @@ import { shortcutsHeld } from "../shared/shortcut-hold";
 import {
   activeTab,
   onActiveTabChange,
+  revealTerminalSurface,
   setActiveTab,
   setTerminalTabAvailable,
   setTerminalTabBadge,
   tabBarBottomInset,
+  tabBarRestingInset,
 } from "../shell/tab-bar";
 
 const TERMINAL_TOKEN_KEY_LOCAL = "uatu:terminal-token";
@@ -503,21 +505,30 @@ export function setupTerminalPanel(
   // bar's still-visible portion: keyboard down, the panel ends at the bar's
   // top edge; keyboard up (covering the bar), the panel takes the whole
   // space above it. The CSS fallbacks (100dvh − bar, top: 0) apply whenever
-  // the override custom properties are absent.
-  const viewportSizer = createVisualViewportSizer({
+  // the override custom properties are absent. The metrics are the screen's
+  // with any page zoom taken out, so a zoomed page keeps the unzoomed panel.
+  const viewportSizer = createScreenViewportSizer({
     viewport: window.visualViewport ?? null,
+    layout: () => layoutViewportSize(),
     onMetrics(metrics) {
       if (metrics === null) {
         panel!.style.removeProperty("--terminal-visual-height");
         panel!.style.removeProperty("--terminal-visual-top");
       } else {
-        const occluded = Math.max(0, window.innerHeight - metrics.height - metrics.offsetTop);
-        const barInset = Math.max(0, tabBarBottomInset() - occluded);
+        // A keyboard covers the bar however the platform reports it: as a
+        // visible height shorter than the layout viewport, or, where the
+        // platform shrinks both, as a drop from the height with no keyboard.
+        const covered = Math.max(metrics.occludedBottom, metrics.keyboard > 80 ? metrics.keyboard : 0);
+        // With no keyboard the bar counts whole, though it may still be
+        // hidden for the one that has just gone: sized by what shows, the
+        // terminal would take the bar's rows for a frame and hand them back,
+        // two resizes for whatever program is running.
+        const barInset = Math.max(0, (covered > 0 ? tabBarBottomInset() : tabBarRestingInset()) - covered);
         panel!.style.setProperty(
           "--terminal-visual-height",
           `${Math.max(0, Math.round(metrics.height - barInset - mediaDockHeight()))}px`,
         );
-        panel!.style.setProperty("--terminal-visual-top", `${Math.round(metrics.offsetTop)}px`);
+        panel!.style.setProperty("--terminal-visual-top", `${Math.round(metrics.top)}px`);
       }
       requestAnimationFrame(() => fitAll());
     },
@@ -1228,7 +1239,7 @@ export function setupTerminalPanel(
     return switcherOpen;
   }
 
-  function dismissSwitcher(): boolean {
+  function dismissSwitcher(refocus = true): boolean {
     if (!switcherEl || !switcherOpen) return false;
     switcherOpen = false;
     switcherEl.setAttribute("hidden", "");
@@ -1237,6 +1248,8 @@ export function setupTerminalPanel(
     // (backdrop, Escape, a chosen row, panel hide) has to announce itself or
     // `aria-expanded` goes stale.
     document.dispatchEvent(new Event("uatu:terminal-switcher-change"));
+    // The user went to work somewhere else: focus is theirs to place.
+    if (!refocus) return true;
     // Focus goes back where the user left it: the visible terminal. Without
     // this the software keyboard stays down after a dismissal that changed
     // nothing.
@@ -1811,6 +1824,20 @@ export function setupTerminalPanel(
 
   // ------------- Wiring -------------
 
+  // The session sheet is modal over the terminal and no further: its backdrop
+  // ends where the panel does. Beside it in a split, Preview and the divider
+  // are still in reach, as the tabs always were. A press or focus that lands
+  // outside the panel has left the dialog, so it closes, as it does when its
+  // tab is left, and what was pressed gets the press.
+  const leaveSwitcher = (event: Event) => {
+    if (!switcherOpen) return;
+    const target = event.target;
+    if (target instanceof Node && panel!.contains(target)) return;
+    dismissSwitcher(false);
+  };
+  document.addEventListener("pointerdown", leaveSwitcher, true);
+  document.addEventListener("focusin", leaveSwitcher);
+
   toggle.addEventListener("click", toggleVisible);
   railTerminalToggle?.addEventListener("click", toggleVisible);
 
@@ -1890,9 +1917,23 @@ export function setupTerminalPanel(
         if (!event.ctrlKey && !event.metaKey) return;
         if (event.shiftKey) {
           // Cmd/Ctrl+Shift+` → split.
-          if (panel!.hasAttribute("hidden")) return;
+          if (panel!.hasAttribute("hidden")) {
+            // Never opened in touch mode: the tab's first terminal is the
+            // new one. A desktop's hidden panel stays hidden, as it did.
+            if (!touchModeNow()) return;
+            event.preventDefault();
+            event.stopPropagation();
+            setActiveTab("terminal");
+            // Terminals saved from an earlier show came back with the tab,
+            // and none of them is new: the one asked for is still owed.
+            if (panes.size > 0) splitActive();
+            return;
+          }
           event.preventDefault();
           event.stopPropagation();
+          // In touch mode the panel can be shown and out of sight: another
+          // tab in front, or under Preview while its find has the keyboard.
+          revealTerminalSurface();
           splitActive();
           return;
         }
@@ -1909,6 +1950,10 @@ export function setupTerminalPanel(
       if (event.key === "Escape") {
         // Yield to an earlier capture handler that already consumed Escape.
         if (event.defaultPrevented) return;
+        // Beside Preview in a split, an Escape typed in Preview's pane or its
+        // outline is Preview's: the find bar or the outline closes on it, and
+        // the Terminal tab stays.
+        if (touchModeNow() && event.target instanceof Element && event.target.closest(".preview-shell, .uatu-outline")) return;
         const activeEntry = activePaneId ? panes.get(activePaneId) : undefined;
         const action = resolveTerminalEscapeAction({
           switcherOpen: isSwitcherOpen(),
@@ -1919,6 +1964,12 @@ export function setupTerminalPanel(
           terminalTabActive: activeTab() === "terminal",
         });
         if (action === "pass-through") return;
+        // Preview's find bar or outline showing beside the terminal closes
+        // before the Terminal tab is left, wherever focus has gone since: on
+        // to the divider, say. The terminal's own sheets and dialogs still go
+        // first.
+        if (action === "exit-fullscreen" && touchModeNow()
+          && (document.querySelector("#preview-find-slot .find-bar:not([hidden]), .uatu-outline:not([hidden])")?.getClientRects().length ?? 0) > 0) return;
         event.preventDefault();
         event.stopPropagation();
         switch (action) {
@@ -2003,6 +2054,11 @@ export function setupTerminalPanel(
   window.addEventListener("resize", () => {
     applyDockToDom();
     applyDisplayModeToDom();
+    // The split announces a resize from inside the viewport's own event when
+    // a keyboard closes, and it hears that event before this panel's sizer
+    // does: the height written is still the one under the keyboard. Fitted
+    // to that, a full scrollback loses its oldest lines for good.
+    viewportSizer.measure();
     fitAll();
   });
 

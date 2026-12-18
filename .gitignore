@@ -2,6 +2,7 @@ node_modules/
 dist/
 .e2e/
 playwright-report/
+blob-report/
 test-results/
 # Generated Impeccable critique snapshots; keep ignore.md available for project rules
 .impeccable/critique/*__*.md
