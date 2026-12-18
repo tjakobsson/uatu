@@ -175,14 +175,15 @@ test.describe("HTML frame bridge", () => {
     await expect.poll(async () => (await kinds()).includes("resources")).toBe(true);
     const before = (await recorded(page)).length;
 
-    // The restore's pageshow: the bridge is ready again, and the host learns
-    // the page's identity without waiting for a fetch.
+    // The restore's pageshow: the bridge says it is restored (not ready, which
+    // would wait to pair with a frame load a restore never fires), and the
+    // host learns the page's identity without waiting for a fetch.
     await frame.locator("html").evaluate(() => {
       window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
       window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
     });
     await expect.poll(async () => (await accepted(page)).slice(before).filter(message => message !== null && message.kind !== "unload")).toEqual([
-      { kind: "ready" },
+      { kind: "restored" },
       expect.objectContaining({ kind: "resources", page: PAGE }),
     ]);
   });

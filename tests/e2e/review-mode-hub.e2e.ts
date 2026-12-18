@@ -37,6 +37,13 @@ const LONG_DOC_TEXT = `# Long
 A paragraph in a long file.
 `;
 
+// A rendered HTML page, whose own script can take the frame out of the workspace.
+const HTML_DOC = "review/page.html";
+const HTML_DOC_TEXT = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Review page</title></head>
+<body><h1 id="heading">Review page</h1><p>A paragraph on the page.</p></body></html>
+`;
+
 const SIZES = [
   { name: "desktop", options: { viewport: { width: 1280, height: 900 }, hasTouch: false, isMobile: false } },
   { name: "touch", options: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } },
@@ -301,6 +308,54 @@ for (const size of SIZES) {
           "In `review/notes.md` line 5 (`p`):\n> Second paragraph here.\n\nNote two",
         ]);
         await expect.poll(() => stored(page, workspace)).toEqual([]);
+      } finally {
+        await context.close();
+      }
+    });
+
+    test("a rendered HTML page that leaves the workspace lists the opened file's comments under Other files, and Back lists them as shown again", async ({ browser, hub }) => {
+      const workspace = hub.workspaces[0]!;
+      await childChatControl(workspace, { action: "seed", title: "Review", items: [] });
+      await fs.writeFile(path.join(workspace.path, HTML_DOC), HTML_DOC_TEXT);
+      const context = await signedInContext(browser, hub, size);
+      const externalOrigin = "https://review-external.example";
+      await context.route(`${externalOrigin}/**`, route => route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>Outside</title><h1 id=\"outside\">Outside</h1>" }));
+      try {
+        const page = await context.newPage();
+        await page.goto(workspace.sessionUrl);
+        await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+        const touch = await isTouch(page);
+        if (touch) await page.locator("#touch-tab-files").click();
+        await openTreeFile(page, HTML_DOC);
+        if (touch && (await page.locator("html").getAttribute("data-active-tab")) !== "preview") await page.locator("#touch-tab-preview").click();
+        const frame = page.frameLocator("#preview > iframe.uatu-html-frame");
+        await expect(frame.locator("#heading")).toBeVisible();
+        await turnOnReview(page);
+        await press(page, page.locator("#preview-pick-toggle"));
+        await press(page, frame.locator("#heading"));
+        await press(page, page.locator("#preview-pick-confirm").getByRole("button", { name: "Add comment" }));
+        await writeNote(page, "Review page", "Page note");
+        const shownGroup = panel(page).locator(".preview-review-panel__list > .preview-review-group");
+        const send = panel(page).getByRole("button", { name: "Send to chat" });
+        await expect(shownGroup.locator(".preview-review-group__path code")).toHaveText(HTML_DOC);
+        await expect(send).toBeEnabled();
+
+        // The page's own script leaves the workspace: no file is shown, so
+        // the comment waits under Other files and nothing can be sent.
+        await frame.locator("body").evaluate(origin => { location.href = `${origin}/landing.html`; }, externalOrigin);
+        await expect(page.locator("#html-linked-notice")).toContainText("outside the workspace");
+        await expect(shownGroup).toHaveCount(0);
+        const others = panel(page).locator(".preview-review-others");
+        await expect(others.locator("summary")).toHaveText("Other files (1)");
+        await expect(others.locator(".preview-review-group__path code")).toHaveText(HTML_DOC);
+        await expect(send).toBeDisabled();
+
+        // Back shows the opened file again, with its comment.
+        await press(page, page.locator("#html-linked-back"));
+        await expect(frame.locator("#heading")).toBeVisible();
+        await expect(shownGroup.locator(".preview-review-group__path code")).toHaveText(HTML_DOC);
+        await expect(others).toHaveCount(0);
+        await expect(send).toBeEnabled();
       } finally {
         await context.close();
       }

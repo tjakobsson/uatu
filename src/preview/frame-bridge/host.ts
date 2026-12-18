@@ -11,7 +11,9 @@
 // load whose `ready` arrived last, stamped with its load id, and replies
 // count only from the load a request went to. Between documents (after the
 // bridge's `unload`, or a frame `load` event of a new document not yet
-// matched by its `ready`) commands wait. A document that loads without the
+// matched by its `ready`) commands wait. A document restored from the
+// back/forward cache says `restored` instead of `ready`: it binds the channel
+// but pairs with no frame `load` event, since a restore fires none. A document that loads without the
 // bridge (the page sent the frame outside the workspace) retires the
 // channel: what waits or is pending fails, and later commands fail at once,
 // until a bridge says `ready` again.
@@ -176,10 +178,24 @@ export function connectFrameBridge(
   };
 
   const onReady = (load: string) => {
-    bound = load;
-    retired = false;
     if (unpairedLoads > 0) unpairedLoads -= 1;
     else unpairedReadies += 1;
+    bind(load);
+  };
+
+  // A document restored from the back/forward cache brings no frame `load`
+  // event, so it pairs with none. It replaced whatever loaded before it:
+  // a load still unpaired (a page without the bridge) and a ready still
+  // waiting for its load belong to documents no longer shown.
+  const onRestored = (load: string) => {
+    unpairedReadies = 0;
+    unpairedLoads = 0;
+    bind(load);
+  };
+
+  const bind = (load: string) => {
+    bound = load;
+    retired = false;
     if (unpairedLoads === 0) {
       clearTimeout(leaveTimer);
       leaveTimer = undefined;
@@ -217,6 +233,10 @@ export function connectFrameBridge(
     if (!message || load === null) return;
     if (message.kind === "ready") {
       onReady(load);
+      return;
+    }
+    if (message.kind === "restored") {
+      onRestored(load);
       return;
     }
     // An answer counts from the load its request went to.

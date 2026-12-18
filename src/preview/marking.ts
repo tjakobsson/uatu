@@ -85,9 +85,10 @@ export function frameRectToPage(iframe: HTMLIFrameElement, rect: BridgeRect): DO
 // page in the frame, which a followed link may have changed from the
 // selected file.
 export function shownPath(): string {
+  // A page outside the workspace is no workspace file. Checked first: that
+  // page has no bridge, so it is no marking target either.
+  if (htmlFrameOutsideWorkspace()) return "";
   if (markingTarget()?.kind === "frame") {
-    // A page outside the workspace is no workspace file.
-    if (htmlFrameOutsideWorkspace()) return "";
     const page = currentHtmlFramePage();
     if (page) return page.path;
   }

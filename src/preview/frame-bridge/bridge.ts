@@ -211,11 +211,12 @@ const RESOURCES_DEBOUNCE_MS = 100;
 
   window.addEventListener("pagehide", () => post({ kind: "unload" }));
   // A document restored from the back/forward cache is back in the frame:
-  // ready again, then which page it is (the host may have heard from another
-  // page meanwhile), not waiting for a fetch that may never come.
+  // restored (not ready: no frame load event pairs with a restore), then
+  // which page it is (the host may have heard from another page meanwhile),
+  // not waiting for a fetch that may never come.
   window.addEventListener("pageshow", event => {
     if (!event.persisted) return;
-    post({ kind: "ready" });
+    post({ kind: "restored" });
     sendResources();
   });
 

@@ -215,6 +215,43 @@ describe("connectFrameBridge", () => {
     expect(sent.map(entry => entry.command)).toEqual([{ kind: "picker", on: true }]);
   });
 
+  test("a document restored from the back/forward cache binds the channel without a load, and a later load without the bridge still retires it", async () => {
+    const { target, iframe, frameSays, frameLoaded, sent } = harness();
+    let left = 0;
+    let readies = 0;
+    const bridge = connectFrameBridge(iframe, { onLeave: () => { left += 1; }, onReady: () => { readies += 1; } }, { window: target });
+    frameSays({ kind: "ready" });
+    frameLoaded();
+    frameSays({ kind: "unload" });
+    frameLoaded();
+    frameSays({ kind: "ready" }, LOAD_B);
+    frameSays({ kind: "unload" }, LOAD_B);
+    // Back: the first document returns from the cache. No frame load event
+    // comes with it.
+    frameSays({ kind: "restored" });
+    expect(readies).toBe(3);
+    bridge.setPicker(true);
+    expect(sent.at(-1)).toEqual({ command: { kind: "picker", on: true }, load: LOAD_A, targetOrigin: "*" });
+    // The page then leaves the workspace: a load with no bridge.
+    frameLoaded();
+    await wait(LOAD_READY_GRACE_MS + 50);
+    expect(left).toBe(1);
+    expect(await bridge.render("click", { ref: "e1" })).toEqual({ ok: false, error: RENDER_PAGE_LEFT });
+  });
+
+  test("a restore that follows a load without the bridge cancels the pending leave", async () => {
+    const { target, iframe, frameSays, frameLoaded } = harness();
+    let left = 0;
+    connectFrameBridge(iframe, { onLeave: () => { left += 1; } }, { window: target });
+    frameSays({ kind: "ready" });
+    frameLoaded();
+    frameSays({ kind: "unload" });
+    frameLoaded();
+    frameSays({ kind: "restored" });
+    await wait(LOAD_READY_GRACE_MS + 50);
+    expect(left).toBe(0);
+  });
+
   test("a ready that arrives just after its frame load does not retire the channel", async () => {
     const { target, iframe, frameSays, frameLoaded } = harness();
     let left = 0;

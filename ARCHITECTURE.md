@@ -906,7 +906,10 @@ Source and Diff stay on the code path.
   frame `load` event, in either order; a `load` left unpaired for 1 s is a
   document without the bridge (the page's script took the frame outside the
   workspace), which retires the channel: waiting and pending commands fail,
-  and later ones fail at once until a bridge says `ready` again. A
+  and later ones fail at once until a bridge says `ready` again. A document
+  restored from the back/forward cache says `restored` instead: it binds the
+  channel like `ready` but pairs with no `load` (a restore fires none), and
+  clears the unpaired counts of the documents it replaced. A
   change to one of those files, or to a page a link inside the frame led to,
   reloads the page now in the frame in place, like an edit of the page itself
   (`preview/html-frame.ts`). While a followed link shows another page, the
@@ -915,8 +918,10 @@ Source and Diff stay on the code path.
   `currentHtmlFramePage()` gives review mode and the agent-viewing badge the
   page shown. A link that leaves the workspace retires the channel, and the
   notice then reads "Showing a page outside the workspace · Back": no
-  workspace file is shown (`htmlFrameOutsideWorkspace()`), so the badge and
-  review mode stop naming the page it left, and "Open in new tab" hides.
+  workspace file is shown (`htmlFrameOutsideWorkspace()`, which
+  `shownPath()` checks before anything else), so the badge and review mode
+  stop naming the page it left or the opened file, and "Open in new tab"
+  hides.
   `currentHtmlFrameBridge()` is null there and frame listeners hear
   `onPageLoad`, so the picker and "Add to chat" end and the picker toggle
   hides until Back. The

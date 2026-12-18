@@ -41,6 +41,8 @@ describe("frame messages", () => {
     expect(parseFrameMessage(envelope({ kind: "scroll", y: 3 }, load))).toEqual({ kind: "scroll", y: 3 });
     expect(parseHostCommand(envelope({ kind: "restore-scroll", y: 3 }, load))).toEqual({ kind: "restore-scroll", y: 3 });
     expect(parseFrameMessage(envelope({ kind: "unload" }, load))).toEqual({ kind: "unload" });
+    expect(parseFrameMessage({ ...envelope({ kind: "restored" }, load), extra: 1 })).toEqual({ kind: "restored" });
+    expect(envelopeLoad(envelope({ kind: "restored" }, load))).toBe(load);
     expect(envelopeLoad(envelope({ kind: "ready" }, load))).toBe(load);
   });
 

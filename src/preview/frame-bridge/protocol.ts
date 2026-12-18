@@ -10,7 +10,8 @@
 // fields. A message that fails is ignored, never partly used.
 //
 // Every message is bound to one document load: the bridge picks a random load
-// id when it starts, announces it in `ready`, stamps it on everything it
+// id when it starts, announces it in `ready` (again in `restored` after a
+// back/forward-cache restore), stamps it on everything it
 // sends, and obeys only commands carrying it; the host sends only to the load
 // whose `ready` it has seen (host.ts). A command therefore never runs in, and
 // is never sent on to, a document the frame navigated to afterwards.
@@ -126,6 +127,10 @@ export type FrameMessage =
   // The bridge has started in a newly loaded document; its envelope carries
   // the document's load id.
   | { kind: "ready" }
+  // The document came back from the back/forward cache: the bridge in it is
+  // running again under the load id it already had. Unlike `ready`, no frame
+  // `load` event comes with it.
+  | { kind: "restored" }
   // The document is being unloaded (pagehide): nothing more may go to it.
   | { kind: "unload" }
   // Unsolicited on selection change (null when collapsed), or the answer to a
@@ -331,6 +336,7 @@ function parseRenderFrameResult(value: unknown): RenderFrameResult | null {
 // Each parser receives a record whose channel, version and kind already match.
 const FRAME_PARSERS: { [K in FrameMessage["kind"]]: (data: Record_) => Extract<FrameMessage, { kind: K }> | null } = {
   ready: () => ({ kind: "ready" }),
+  restored: () => ({ kind: "restored" }),
   unload: () => ({ kind: "unload" }),
   selection: data => {
     const requestId = data.requestId === null ? null : parseRequestId(data.requestId);
