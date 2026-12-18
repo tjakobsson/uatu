@@ -32,7 +32,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { TRANSCRIPT_SCAN_WORKER_CHECK_GAUGE } from "../src/chat/claude/transcript-scan";
+import { TRANSCRIPT_SCAN_WORKER_CHECK_GAUGE } from "../src/chat/claude/transcript-scan-check";
 import {
   buildLiveStreamQuery,
   LIVE_ENVELOPE_EVENT,

@@ -18,7 +18,8 @@ import index from "./index.html";
 import { parseCommand, serveRemovedText, usageText, versionText, type WatchOptions } from "./cli/parse";
 import { MultiAgentChatService } from "./chat/agents";
 import { registeredChatAgents } from "./chat/registered-agents";
-import { TRANSCRIPT_SCAN_WORKER_CHECK_GAUGE, transcriptScanner } from "./chat/claude/transcript-scan";
+import { transcriptScanner } from "./chat/claude/transcript-scan";
+import { scanRunsInWorker, TRANSCRIPT_SCAN_WORKER_CHECK_GAUGE } from "./chat/claude/transcript-scan-check";
 import { selectCanonicalChatRoot } from "./chat/workspace";
 import { runHashPassword, runHub } from "./hub/main";
 import { runStoredGitCredentialHelper } from "./hub/git-credential-helper";
@@ -495,7 +496,7 @@ async function runWatch(options: WatchOptions, childPolicy: ReturnType<typeof re
     // the cache root): 1 when that scan ran in the worker and returned the
     // expected entries, 0 otherwise, so the compiled binary's debug smoke run
     // proves a scan works in the bundled worker, not just that it started.
-    void transcriptScanner.scanRunsInWorker(cacheRoot).then(ran => metrics.set(TRANSCRIPT_SCAN_WORKER_CHECK_GAUGE, ran ? 1 : 0));
+    void scanRunsInWorker(transcriptScanner, cacheRoot).then(ran => metrics.set(TRANSCRIPT_SCAN_WORKER_CHECK_GAUGE, ran ? 1 : 0));
     ndjsonAppender = new NdjsonAppender(ndjsonPath);
     const ndjsonHandle = setInterval(() => {
       void ndjsonAppender!.append(metrics.snapshot()).catch(() => undefined);
