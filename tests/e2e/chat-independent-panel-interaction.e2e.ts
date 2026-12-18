@@ -2,6 +2,7 @@ import { test as base, expect } from "./fixtures";
 import { attachPageDiagnosticsOnFailure, withEngineBrowsers } from "./page-diagnostics";
 import { expectWorkControlVisible, expectWorkLayoutReady } from "./work-panel-assertions";
 import { captureScreenshot, saveEvidence } from "./evidence";
+import { focusOnNewShape } from "./keyboard-helpers";
 
 const test = withEngineBrowsers(base);
 attachPageDiagnosticsOnFailure(test);
@@ -133,6 +134,8 @@ for (const engine of ["chromium", "webkit"] as const) {
 
       if (enlarged) await page.addStyleTag({ content: "html { font-size: 200% !important }" });
       await page.setViewportSize({ width: 844, height: 390 });
+      // The band below is a keyboard's, which came up for the composer on this shape.
+      await focusOnNewShape(page);
       await page.evaluate(() => { Object.assign(window.visualViewport!, { width: 844, height: 230 }); window.visualViewport!.dispatchEvent(new Event("resize")); });
       await expectWorkLayoutReady(page);
       await saveEvidence(info, "short-minimum-geometry.json", JSON.stringify(await page.evaluate(() => [...document.querySelectorAll<HTMLElement>("#chat-surface > *, #chat-compact-workers > summary, #chat-compact-workers-items, #chat-queue, #chat-queue-content, #chat-composer > *")].map(n => ({ id: n.id, tag: n.tagName, box: n.getBoundingClientRect().toJSON(), style: n.getAttribute("style"), min: getComputedStyle(n).minHeight, max: getComputedStyle(n).maxHeight, gap: getComputedStyle(n).rowGap, scrollHeight: n.scrollHeight }))), null, 2));

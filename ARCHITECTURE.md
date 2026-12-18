@@ -272,6 +272,128 @@ header/composer bounds in Chromium and WebKit. They do not reproduce iPadOS's
 native glass or Magic Keyboard accessory UI. Those platform behaviors require
 physical-device acceptance in addition to the browser checks.
 
+## Touch layout: insets, screen edges and the split
+
+Touch mode lays out from what the platform reports, never from a device name.
+Four pieces own it.
+
+**Insets.** `env(safe-area-inset-*)` appears in two places only, the `:root`
+definitions of `--device-safe-*` in `src/styles.css` and in the Hub's page
+styles (`shared/inset-discipline.test.ts`). A page can rest below scale 1 (the
+iPhone Duo rests at 0.75), where the platform's insets and its 16 point
+zoom-on-focus threshold are in screen points and CSS pixels are not.
+`shared/zoom-free-text.ts` measures the resting scale and writes
+`--rest-scale` and `--zoom-free-text` on the root. The insets are divided by
+the first, and every text control's size floor reads the second. Rules read
+`--usable-top/right/bottom/left`, which are the device insets plus what
+`screen-edges` adds.
+
+**Screen edges.** `shell/screen-edges.ts` is one pure function from viewport,
+insets, resting scale and whether the page is an installed app to three
+answers, and `shell/screen-edges-stamp.ts` is its one writer:
+
+- Where the tab bar goes (`data-tab-bar` on `<html>`): `bottom`, or a rail
+  inside a side inset 72 points or wider. `index.html` stamps the same answer
+  before first paint, from a script at the top of `<body>`, because the bundler
+  links the stylesheet after the head's script. As a rail the bar takes no
+  bottom strip: `tabBarBottomInset()` reports only the bottom inset.
+- The corner allowance (`--corner-top`, part of `--usable-top`): 18 points
+  where a rounded top corner has no inset over it. iOS reports no radius, so
+  the rule in `shared/corner-allowance.ts` is a constant with conditions. It is
+  self-contained because the Hub's pages embed its source.
+- The status corner (`data-status-corner`, `--surface-top`,
+  `--status-corner-width/height`): where a tall top inset holds only a status
+  cluster in its right corner, the four surfaces start at `--surface-top`
+  and their headers keep the cluster's box free. Overlays keep
+  `--usable-top`.
+- The screen's values again (`--screen-usable-*`), for a dialog whose element
+  is a child of a pane and which opens over the screen: a pane in a split
+  sets `--usable-*` to 0 on the sides another pane clears, and Chat's side
+  answer and action confirmation take the screen's back.
+
+The same writer marks an installed app with `data-installed` on `<html>`. In
+touch mode that makes the root clip, so the body scrolls Preview and the
+terminal's transcript and the window never moves: after a fold or an unfold
+iOS can stop moving what is fixed with the window's scroll, and the tab bar
+then leaves with the document. Code that needs the element that scrolls the
+page asks `pageScroller()` in `shared/page-scroller.ts`, never `window`.
+- Points again (`--media-viewer-safe-*`), for the media viewer's toolbar and
+  caption: they are scaled back by the page's scale, so their rules are in
+  points, and `--usable-*` times `--rest-scale` is the inset in points.
+
+**The visible viewport.** `shared/visual-viewport.ts` turns
+`window.visualViewport` into screen terms for every consumer (Chat, the
+terminal panel, the desktop shell, the media dock, the sheets):
+`screenViewport()` gives the visible rectangle, the keyboard's height and
+whether the page is magnified, judged from widths so a page resting at 0.75 is
+at rest. A keyboard is one height however the platform reports it: the layout
+height less the visible height where the keyboard overlays the page, and the
+drop from the last unfocused height where the platform shrinks both, with
+the root's client height as a floor while a field has focus.
+`restLayoutHeight` is the layout height with no keyboard up, and it is what
+says which display this is: the split and the screen edges judge by it, so
+typing never changes the arrangement, the rail or the corner allowance. While
+the keyboard is up in Chat and the transcript would be under 240 px, the
+conversation header yields to it (`chatHeaderYields`,
+`data-chat-typing-room`), and it returns when the keyboard goes.
+Two WebKit faults are absorbed there. A reading that is not a positive
+finite size is ignored (`isUsableReading`), and after the layout width changes
+a keyboard is believed only while a text field has focus (`mayBeTyping`), and
+where the keyboard is known to shorten the window, only while the window is
+shortened. The height a viewport has with no keyboard is compared only on a
+device with a touch screen (`mayRaiseKeyboard`): a computer's window made
+shorter with a field in focus is a shorter window.
+`visibleBand()` is for scrolling a control into view: the screen at rest, and
+on a zoomed page the part the reader zoomed to, which is where Chat's reveal
+puts a question's field.
+`shell/scroll-clamp.ts` puts back a window the platform left scrolled past its
+document, and the installed app's root is `100lvh` tall so the layout reaches
+the screen's bottom edge.
+
+**The split.** `shell/split-layout.ts` is the pure layout: from the usable
+area, the tab bar's placement, the stored choice and ratios, the visible
+height and the active tab, it returns `off`, `side` or `stacked` and the two
+pane rectangles. `shell/split.ts` writes them to `<html>` (`data-split`, the
+pane properties), owns the control in the tab bar, the divider and the
+reading-position carry, and announces changes through
+`onSplitLayoutChange`. A viewport is roomy enough for a split by its size in
+points, with the tab bar counted whether or not Chat has hidden it for a
+focused input. Preview-bound navigation leaves the active tab alone while
+Preview is showing in a pane (`previewShowsBesideActiveTab()`). A navigation
+and Find both need Preview on screen at once (`revealPreviewSurface()`), as
+Project Search needs Files (`revealFilesSurface()`) and the terminal's new-pane
+shortcut needs Terminal (`revealTerminalSurface()`): where the keyboard, open
+for the other pane, has hidden the one asked for, that field gives up focus so
+the pane is there for the new one, and a change to another tab in that state
+shows it the same way. A drag of the divider ends, storing nothing, when the
+layout takes the divider away, holds it on a fold or swaps the arrangement
+under it. The arrangement is judged with the bar a screen has at rest
+(`--tab-bar-height-rest`), not the slim one a keyboard that shortens the
+window brings on. The media dock
+stays one bar under both panes, its height an input to the layout so the panes
+keep their floors above it, and a video's picture stays in Preview while a
+pane shows it: the dock holds it while the pane is gone, and
+`media/preview.ts` takes it back when Preview is on screen again, in a pane
+or on its own tab. Where the platform
+reports two segments, the panes take one each and the lower pane of a stack
+starts after the hinge (`--split-primary-top`). At rest a hinge with less
+than a pane's minimum on either side of it, a short or narrow segment or one
+a docked player has taken, leaves one surface (`single: "fold"`): no pane
+crosses a hinge. With a keyboard up the panes
+are laid out in the visible area and follow it down the page
+(`--split-visual-top`), and Files, which has no viewport controller, ends at
+the keyboard with them (`--split-primary-bottom`). The viewport reader says
+when the keyboard has gone. Focus says only which pane it is for, and that
+pane is kept while a keyboard outlasts its field's focus. A surface hidden under
+Preview while its find field is typed in (`data-split-primary="hidden"`) is
+still the active tab: `chatSurfaceInView()` and the terminal's fit read the
+stamp, so Chat is not marked seen and the PTY keeps its grid.
+
+The e2e stand-ins for the iPhone Duo's displays are in
+`tests/e2e/foldable-helpers.ts`. Emulation does not reproduce the phone's
+resting scale handling, its status cluster or its rotation, so those need the
+device.
+
 ## Folder tour
 
 `src/` is organized by feature. Three entrypoint files live at the root; everything else is in a folder named after its concern. Files are listed in each folder's `ls` — open the folder when you need a specific name.
@@ -328,6 +450,7 @@ src/
 │                         core — see "OpenCode generations") and chat/claude/
 │                         (its PATH runtime configuration, per-conversation Claude
 │                         Agent SDK sessions, native-transcript reader,
+│                         transcript index (incremental history reads),
 │                         model catalog (control-channel probe, manifest fallback), its own normalization)
 ├── shell/                App-wide chrome and the appState singleton: boot,
 │                         the page's one live stream (live-channel.ts) and
@@ -1258,6 +1381,12 @@ Dock growth reserves its final bounded height and reveals the added area over
 160ms; reduced motion applies it immediately. Reserving layout avoids racing
 animated scroll clamps with prompt echo removal; the coordinated scroll owner
 preserves transcript position across the single geometry change.
+
+**History pages and positions.** A provider answers `listMessages` with one bounded page ending at a *history position* (`src/chat/history-position.ts`): the number of timeline rows (OpenCode: messages) before the page, plus a fingerprint of the row ids before it (OpenCode: each message with the rows it yields). A conversation's timeline only grows at its end or updates rows in place, so a position stays valid while the agent works; only a removed, added or replaced row before it (a truncated or replaced transcript, a revert, a part dropped from an earlier message) makes the older-page cursor answer 409, and the client then refreshes. Beside the page the provider hands named conversation-wide facts (`facts.launchers`, `facts.pricedCarriers`, `facts.compactions` (completed-compaction notices, so a price carried from an older page cannot bring back a pre-compaction context reading), `facts.backgroundTasks`, and `facts.item(id)`, a lookup of any visible row); the whole visible timeline crosses the seam only when a read asks for it (`timeline: true`), which the adapter does for worker evidence, covered replacement, background reconciliation, title repair, accounting reconstruction, and covered OpenCode 2.x reads while a revert may change which rows are visible.
+
+**Claude transcript index.** Claude history is read through `src/chat/claude/transcript-index.ts`, one index per conversation (session or subagent transcript). The index remembers the byte offset it has consumed, an incomplete last line it already read, the file's device, inode, size and times, its first 64 bytes, and the 64 bytes before the offset. A read whose stat shows nothing changed does no I/O; otherwise it parses and normalizes only the bytes after what it holds (8 MiB chunks; a partial last line waits in memory for its newline unless it is already a whole JSON object). It rebuilds from byte 0 when the file shrank, was replaced, changed times at the same size, or no longer begins or continues with the bytes it read, when a staged revert boundary moved, or when model attribution changed. Normalization upserts through an id→position map, so rows keep their first position and positions stay stable. History pages, subagent launcher rows, the reversible turns behind undo/revert, paused crons, and a finished subagent's session timestamps all come from that one pass. A read reflects the file up to the size it found; it never waits for the writer to pause. Concurrent reads share one catch-up. `TranscriptIndexes` retains indexes up to 128 MiB of consumed transcript bytes or 256 indexes, dropping the least recently used first but never the one just read nor the parent a subagent transcript was read for. The bound counts source bytes, not heap.
+
+**Loaded-range refresh.** `readLoadedConversationRange` (`chat/ui.ts`) reads the reader's loaded range once, takes its head read's stream position as the range's, and remembers each row's read position. It then replays the events the page's conversation streams delivered (`ChatEventLog`, `catchUpLoadedRange` in `chat/projection.ts`) up to the live position, skipping events a row's own read already holds, so the view never goes back to an older state. A read without a change fence (every agent but OpenCode 2.x) answers at the cursor taken before its provider read, so its rows may already hold events published while it read; its snapshot then names where it finished (`readThrough`). A text delta between a row's read position and that point cannot be placed without risking appending it twice, so catch-up refuses it and the refresh reads once more. With the stream lost and the server's replay ring still retaining the head's cursor (`headSequence >= replayFloor`), and no read finished past its own position, it installs at the head's position and the subscription's server replay does the same, the projection carrying the per-row positions until it passes them; the cursor it settles at, the head's or one caught up past it, must still reach `replayFloor`: if older-page reads, or a legacy provider publishing during the head read itself, evicted it from the server's replay ring, it retries once on the warmed adapter rather than subscribing from an expired cursor. If neither can bring the range current it installs nothing and the backoff retry runs. Recovery (`recoverSelectedConversation`) coalesces a request that arrives while it runs; after a coalesced `resync` its current read installs nothing and it reads again after its backoff. Another refresh that installs ends recovery only if it started after the latest resync. The log cannot replay a resync, and a visual's resync shares its terminal event's sequence, so event coverage alone would install the head's pending visual metadata. During undo, redo, revert or restore the composer takes resyncs instead of recovery (`Composer.historyResync` in `chat/composer.ts`), and reads once after the rewrite. That refresh answers any resync before it and, once it installs, the rewrite's own resync (ahead of the newest received position) during it. The stream owner places each resync against the newest position the page received for that conversation and generation, the applied view or a received event an open sequence gap holds back, not the applied view alone. Any other resync, such as a finished visual's (at or behind that position, or without a position to compare) during the refresh, goes to recovery when the operation ends, as if it had arrived then, unless the conversation is no longer selected or a reconnect error after a failed refresh already asks for a retry. Recovery starts no read while a history operation is busy, so it never aborts that operation's refresh; the operation's end wakes only a recovery waiting for it, never one in its backoff.
 
 Chat scrolling is tested at three seams: the coordinated scroll owner's
 public interface (controlled frames and geometry), the rendered chat UI

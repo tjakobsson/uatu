@@ -12,17 +12,17 @@ describe("desktop visible work area", () => {
   });
 
   test("even a small hardware-keyboard accessory resizes the workspace", () => {
-    const geometry = desktopViewportGeometry({ height: 790, offsetTop: 0 }, layout, safe)!;
+    const geometry = desktopViewportGeometry({ height: 790, offsetTop: 0 }, layout, safe);
     expect(geometry.height).toBe(790);
     expect(geometry.occluded).toBe(true);
     expect(geometry.safe).toEqual({ ...safe, bottom: 0 });
   });
 
   test("panned visual viewport accounts for already-excluded unsafe edges once", () => {
-    const geometry = desktopViewportGeometry({ height: 440, width: 1164, offsetTop: 12, offsetLeft: 10 }, layout, { ...safe, left: 18, right: 25 })!;
+    const geometry = desktopViewportGeometry({ height: 440, width: 1164, offsetTop: 12, offsetLeft: 10 }, layout, { ...safe, left: 18, right: 25 });
     expect(geometry).toEqual({ height: 440, width: 1164, top: 12, left: 10,
       safe: { top: 12, left: 8, right: 5, bottom: 0 }, occluded: true });
-    expect(desktopViewportGeometry({ height: 440, offsetTop: 80 }, layout, safe)!.safe.top).toBe(0);
+    expect(desktopViewportGeometry({ height: 440, offsetTop: 80 }, layout, safe).safe.top).toBe(0);
   });
 
   test("zero-inset desktops gain no artificial padding; missing API follows layout", () => {
@@ -30,8 +30,18 @@ describe("desktop visible work area", () => {
     expect(desktopViewportGeometry(null, layout, zero)).toEqual({ ...layout, top: 0, left: 0, safe: zero, occluded: false });
   });
 
-  test("pinch zoom does not produce a new desktop layout", () => {
-    expect(desktopViewportGeometry({ height: 417, width: 597, offsetTop: 120, scale: 2 }, layout, safe)).toBeNull();
+  test("a zoomed page keeps the layout it has unzoomed, wherever it is panned", () => {
+    expect(desktopViewportGeometry({ height: 417, width: 597, offsetTop: 120, offsetLeft: 40, scale: 2 }, layout, safe))
+      .toEqual({ ...layout, top: 0, left: 0, safe, occluded: false });
+  });
+
+  test("a keyboard that opens while zoomed still resizes the workspace", () => {
+    // 834 - 390 of keyboard = 444 screen pixels, 222 of them at 2x.
+    const geometry = desktopViewportGeometry({ height: 222, width: 597, offsetTop: 300, scale: 2 }, layout, safe);
+    expect(geometry.height).toBe(444);
+    expect(geometry.top).toBe(0);
+    expect(geometry.occluded).toBe(true);
+    expect(geometry.safe.bottom).toBe(0);
   });
 });
 

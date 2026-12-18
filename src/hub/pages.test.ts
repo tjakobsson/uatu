@@ -110,6 +110,20 @@ test("every dashboard read of the Hub's state is announced, so the pinned Back c
   expect(announced).toEqual([{ requestedAt: expect.any(Number), state: { worktreeApi: "/api/hub/worktrees", workspaces: entries } }]);
 });
 
+test("the dashboard's version line says when the build was made, and nothing for a run from source", async () => {
+  const state = { version: "main@6fa9c10", worktreeApi: "/api/hub/worktrees", workspaces: [] };
+  const { document, refresh } = dashboardRefreshHarness([], { fetch: async () => ({ ok: true, json: async () => state }) });
+  const line = document.getElementById("hub-version")!;
+  line.setAttribute("data-built", "2026-12-16T04:52:00Z");
+  await refresh(true);
+  expect(line.textContent).toMatch(/^main@6fa9c10 · built .*2026.* \d{2}:\d{2}$/);
+  // A run from source has no build time: the page is served with none.
+  expect(htmlFor.dashboard()).toContain('id="hub-version" class="hub-version" data-built=""');
+  line.setAttribute("data-built", "");
+  await refresh(true);
+  expect(line.textContent).toBe("main@6fa9c10");
+});
+
 // Renders the settings page's real credentialCard() and workspace
 // assignment list — with the credential helpers and the policy-owner lookup
 // they call — against a given `dashboardWorkspaces` list (and credential

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { boundedSet } from "../../shared/bounded-map";
 import { CHAT_PRESENTATION_GUIDANCE } from "../presentation-guidance";
-import { HistoryReuse, historyPageCursor, historyPageEnd, historyVersion } from "../history-reuse";
+import { HistoryChangedError } from "../history-position";
 import { PendingInteractions, type InteractionRegistration, type PendingInteraction, type Synchronous } from "../pending-interactions";
 import { PushQueue } from "../push-queue";
 
@@ -28,10 +28,11 @@ import { LOGIN_FAILED_NOTICE_CODE, TASK_OUTPUT_TAIL_MAX_BYTES, type AgentUsageRe
 import { BackgroundTaskUnavailableError, InvalidQuestionAnswerError, ReleaseUnavailableError, ReversibleHistoryTargetError, UnsupportedVariantSelectionError } from "../provider";
 import { nextCronFire } from "./cron";
 import { CLAUDE_MODELS, MORE_MODELS_GROUP, claudeContextWindow, findClaudeModel, moreModelDetail, stripWindowMarker, versionedModelName, withMoreModels } from "./models";
-import { claudeToolInteraction, createClaudeEventMemory, describeSessionScopedUpdates, markTasksBackgrounded, normalizeClaudeMessage, normalizeContextUsage, normalizeTranscriptEntries, claudeModelSelection, sessionScopedSuggestions, settleForegroundRuns, startsAgentRun, taskFacts, type BackgroundTaskFacts, type ClaudeEventMemory } from "./normalization";
+import { claudeToolInteraction, createClaudeEventMemory, describeSessionScopedUpdates, markTasksBackgrounded, normalizeClaudeMessage, normalizeContextUsage, claudeModelSelection, sessionScopedSuggestions, settleForegroundRuns, startsAgentRun, taskFacts, type BackgroundTaskFacts, type ClaudeEventMemory } from "./normalization";
 import { ClaudeNotificationLifecycle } from "./notification-lifecycle";
 import { claudeAccountState, claudeLoginState, parseClaudeAccountInfo } from "./account";
-import { listTranscriptSessions, readSessionTranscript, readTranscriptTitles, sessionTranscriptPath, subagentTranscriptPath, claudeConfigDir, transcriptCrons, type TranscriptCron } from "./transcript";
+import { TranscriptIndexes, type TranscriptView } from "./transcript-index";
+import { listTranscriptSessions, readSessionTranscript, readTranscriptTitles, sessionTranscriptPath, subagentTranscriptPath, claudeConfigDir, transcriptCrons, reversibleTurnText, type ReversibleClaudeTurn, type TranscriptCron } from "./transcript";
 
 /**
  * The slice of an SDK `Query` this provider drives. Narrow on purpose: tests
@@ -722,7 +723,8 @@ export class ClaudeProvider implements ChatProvider {
   private readonly windowReprobeCooldownMs: number;
   private readonly defaultReadWaitMs: number;
   private readonly windowWalkBudgetMs: number;
-  private readonly historyReuse = new HistoryReuse<ReturnType<typeof normalizeTranscriptEntries>>();
+  // One transcript index per read conversation, bounded (transcript-index.ts).
+  private readonly transcripts = new TranscriptIndexes();
   private readonly catalogProbe: boolean;
   private hydration: Promise<void> | null = null;
   private probeFailedAt: number | null = null;
@@ -1373,19 +1375,20 @@ export class ClaudeProvider implements ChatProvider {
       // directory collides across paths, and a foreign parent excluded by
       // its recorded cwd must not leak its children through a crafted id.
       if (!(await this.getSession(child.parentSessionId))) return null;
-      let entries;
+      // The same transcript index a history page of the run reads.
+      let entries: TranscriptView["entries"];
       try {
-        entries = (await readSessionTranscript(subagentTranscriptPath(this.workspacePath, this.nativeId(child.parentSessionId), child.agentId, this.configDir))).entries;
+        entries = (await this.readTranscript(id)).entries;
       } catch {
         return null;
       }
-      if (entries.length === 0) return null;
+      if (entries.count === 0) return null;
       return {
         id,
         title: "Subagent",
         directory: this.workspacePath,
-        createdAt: entries[0]!.timestamp,
-        updatedAt: entries[entries.length - 1]!.timestamp,
+        createdAt: entries.firstAt!,
+        updatedAt: entries.lastAt!,
         parentId: child.parentSessionId,
       };
     }
@@ -1399,7 +1402,7 @@ export class ClaudeProvider implements ChatProvider {
     return this.configurations.get(sessionId) ?? {};
   }
 
-  async listMessages(sessionId: string, options: { cursor?: string; limit: number }): Promise<ProviderHistoryPage> {
+  async listMessages(sessionId: string, options: { cursor?: string; limit: number; timeline?: boolean }): Promise<ProviderHistoryPage> {
     await this.restoreDurableState();
     // A catalog can enrich later reads. Native history remains readable while
     // the optional probe is pending; unresolved model readouts stay unknown.
@@ -1408,62 +1411,66 @@ export class ClaudeProvider implements ChatProvider {
     if (child && !(await this.getSession(child.parentSessionId))) {
       throw new Error(`unknown Claude subagent transcript: ${sessionId}`);
     }
-    const sourcePath = () => child
-      ? subagentTranscriptPath(this.workspacePath, this.nativeId(child.parentSessionId), child.agentId, this.configDir)
-      : sessionTranscriptPath(this.workspacePath, this.nativeId(sessionId), this.configDir);
-    const signature = async () => {
-      const file = await fs.realpath(sourcePath());
-      const stat = await fs.stat(file, { bigint: true });
-      return historyVersion([file, stat.dev.toString(), stat.ino.toString(), stat.size.toString(), stat.mtimeNs.toString(), stat.ctimeNs.toString(),
-        sessionId, this.staged.get(sessionId)?.boundaryIndex, [...this.modelAliases], child ? null : this.defaultAttribution(sessionId)]);
-    };
-    let normalized: ReturnType<typeof normalizeTranscriptEntries> = { items: [], accounting: [] };
-    let version = "empty";
-    const deadline = Date.now() + 30_000;
-    while (true) {
-      try {
-        version = await signature();
-        normalized = await this.historyReuse.read(sessionId, version, async () => {
-          const { entries } = await readSessionTranscript(sourcePath());
-          let mainline = child ? entries : entries.filter(entry => !entry.isSidechain);
-          const staged = this.staged.get(sessionId);
-          if (staged) {
-            const boundary = reversibleTurns(mainline)[staged.boundaryIndex];
-            if (boundary) mainline = mainline.slice(0, boundary.entryIndex);
-          }
-          return normalizeTranscriptEntries(mainline, child ? undefined : sessionId, id => (child ? this.modelAliases.get(id) ?? id : this.attributeModel(id, sessionId)));
-        });
-        if (await signature() === version) break;
-        this.historyReuse.invalidate(sessionId);
-        if (Date.now() >= deadline) throw new Error("Claude transcript kept changing during the read. Retry the read.");
-      } catch (error) {
-        this.historyReuse.invalidate(sessionId);
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        // A live run whose transcript is not on disk yet is empty, not
-        // unknown: the drill-down's snapshot is empty and the routed frames
-        // fill it (design D8).
-        if (child && !this.liveChild(sessionId)) throw new Error(`unknown Claude subagent transcript: ${sessionId}`);
-        if (!child && !this.pending.has(sessionId) && !this.live.has(sessionId)) throw new Error(`unknown Claude conversation: ${sessionId}`);
-        normalized = { items: [], accounting: [] };
-        version = "empty";
-        break;
-      }
+    let reading: TranscriptView;
+    try {
+      reading = await this.readTranscript(sessionId);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      // A live run whose transcript is not on disk yet is empty, not
+      // unknown: the drill-down's snapshot is empty and the routed frames
+      // fill it (design D8).
+      if (child && !this.liveChild(sessionId)) throw new Error(`unknown Claude subagent transcript: ${sessionId}`);
+      if (!child && !this.pending.has(sessionId) && !this.live.has(sessionId)) throw new Error(`unknown Claude conversation: ${sessionId}`);
+      if (options.cursor !== undefined) throw new HistoryChangedError();
+      return { items: this.recoveredWindows(sessionId, []), accounting: [], facts: { launchers: [], pricedCarriers: [], item: () => undefined }, ...(options.timeline ? { timeline: [] } : {}) };
     }
-    const accounting = normalized.accounting;
-    const items = normalized.items.map(item => {
+    // Everything below reads the reading synchronously: it is valid until
+    // the index is next read.
+    const withContext = (item: ConversationItem): ConversationItem => {
       if (item.type !== "assistant_message" && item.type !== "context_report") return item;
       const context = this.usageContexts.get(`${sessionId}:${item.id}`);
       return context ? { ...item, ...context } : item;
-    });
-    const end = historyPageEnd(options.cursor, version, items.length);
-    const start = Math.max(0, end - Math.max(1, options.limit));
-    const ids = new Set(items.slice(start, end).map(item => item.id));
-    return {
-      items: [...items.slice(start, end), ...(!options.cursor ? this.recoveredWindows(sessionId, items.slice(start, end)) : [])],
-      accounting: accounting.filter(entry => ids.has(`usage:${entry.messageId}`) || ids.has(`message:${entry.messageId}`)),
-      completeItems: items,
-      nextCursor: historyPageCursor(start, version),
     };
+    const page = reading.page(options.cursor, options.limit);
+    const items = page.items.map(withContext);
+    return {
+      items: [...items, ...(!options.cursor ? this.recoveredWindows(sessionId, items) : [])],
+      accounting: page.accounting,
+      facts: { launchers: reading.launchers(), pricedCarriers: reading.pricedCarriers().map(withContext), item: id => {
+        const item = reading.item(id);
+        return item && withContext(item);
+      } },
+      ...(options.timeline ? { timeline: reading.timeline().map(withContext) } : {}),
+      ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+    };
+  }
+
+  /**
+   * The transcript index's current reading of a conversation's transcript:
+   * a subagent run's own file, or the session's mainline up to any staged
+   * revert boundary. Throws ENOENT when the file does not exist.
+   */
+  private readTranscript(sessionId: string): Promise<TranscriptView> {
+    const child = parseSubagentId(sessionId);
+    if (child) {
+      return this.transcripts.read(sessionId, {
+        file: subagentTranscriptPath(this.workspacePath, this.nativeId(child.parentSessionId), child.agentId, this.configDir),
+        sidechains: true,
+        attribution: JSON.stringify([...this.modelAliases]),
+        resolveModel: id => this.modelAliases.get(id) ?? id,
+      }, child.parentSessionId);
+    }
+    const chosen = this.live.get(sessionId)?.windowSelection ?? this.configurations.get(sessionId)?.model?.modelId;
+    return this.transcripts.read(sessionId, {
+      file: sessionTranscriptPath(this.workspacePath, this.nativeId(sessionId), this.configDir),
+      sidechains: false,
+      parentSessionId: sessionId,
+      // Every input attributeModel reads, so a change renormalizes.
+      attribution: JSON.stringify([chosen ?? null, this.defaultAttribution(sessionId), this.defaultRuns?.model ?? null, [...this.modelAliases],
+        this.liveModels?.map(model => [model.selection.modelId, model.resolvesTo?.modelId ?? null, model.default === true]) ?? null]),
+      resolveModel: id => this.attributeModel(id, sessionId),
+      boundary: this.staged.get(sessionId)?.boundaryIndex,
+    });
   }
 
   async *events(signal: AbortSignal): AsyncIterable<NormalizedProviderEvent> {
@@ -1854,7 +1861,6 @@ export class ClaudeProvider implements ChatProvider {
    * the SDK shut the child down (leak test: no process outlives this).
    */
   async dispose(): Promise<void> {
-    this.historyReuse.dispose();
     this.disposed = true;
     this.disposal.resolve(undefined);
     if (this.windowRetryTimer) clearTimeout(this.windowRetryTimer);
@@ -1949,6 +1955,7 @@ export class ClaudeProvider implements ChatProvider {
     for (const session of deferred) if (!session.released) this.emitLostWakeups(session);
     // (g) Nothing durable may still be in flight when the workspace stops.
     await this.persistChain.catch(() => undefined);
+    this.transcripts.dispose();
     this.events_.close();
   }
 
@@ -2305,8 +2312,18 @@ export class ClaudeProvider implements ChatProvider {
   }
 
   async getReversibleHistoryState(sessionId: string): Promise<ReversibleHistoryState> {
+    if (parseSubagentId(sessionId)) return reversibleState([], undefined);
     await this.restoreDurableState();
-    return (await this.reversibleContext(sessionId)).state;
+    // Read on every history page: the count and the hidden suffix suffice,
+    // without copying every turn.
+    let turns: { count: number; from: (start: number) => ReversibleClaudeTurn[] } = { count: 0, from: () => [] };
+    try {
+      const reading = await this.readTranscript(sessionId);
+      turns = { count: reading.turnCount, from: reading.turnsFrom };
+    } catch {
+      // No transcript: nothing to revert.
+    }
+    return reversibleStateOf(turns.count, this.staged.get(sessionId)?.boundaryIndex, turns.from);
   }
 
   async undo(sessionId: string): Promise<ReversibleHistoryResult> {
@@ -2364,10 +2381,10 @@ export class ClaudeProvider implements ChatProvider {
   }
 
   private async reversibleContext(sessionId: string): Promise<{ turns: ReversibleClaudeTurn[]; state: ReversibleHistoryState }> {
+    if (parseSubagentId(sessionId)) return { turns: [], state: reversibleState([], undefined) };
     let turns: ReversibleClaudeTurn[] = [];
     try {
-      const { entries } = await readSessionTranscript(sessionTranscriptPath(this.workspacePath, this.nativeId(sessionId), this.configDir));
-      turns = reversibleTurns(entries.filter(entry => !entry.isSidechain));
+      turns = (await this.readTranscript(sessionId)).turns();
     } catch {
       // No transcript: nothing to revert.
     }
@@ -2384,7 +2401,6 @@ export class ClaudeProvider implements ChatProvider {
    * never claim).
    */
   private async stageBoundary(sessionId: string, context: { turns: ReversibleClaudeTurn[]; state: ReversibleHistoryState }, index: number): Promise<ReversibleHistoryResult> {
-    this.historyReuse.invalidate(sessionId);
     const target = context.turns[index]!;
     const session = await this.ensureLive(sessionId);
     if (!session.query.rewindFiles) throw new ReversibleHistoryTargetError();
@@ -2467,7 +2483,6 @@ export class ClaudeProvider implements ChatProvider {
 
   /** Terminal redo: every hidden turn returns and the tip's bytes come back. */
   private async clearBoundary(sessionId: string, context: { turns: ReversibleClaudeTurn[]; state: ReversibleHistoryState }, stagedState: { boundaryIndex: number; tipSnapshot: Map<string, SnapshotEntry> }): Promise<ReversibleHistoryResult> {
-    this.historyReuse.invalidate(sessionId);
     await this.restoreSnapshot(stagedState.tipSnapshot);
     this.staged.delete(sessionId);
     try {
@@ -3272,12 +3287,12 @@ export class ClaudeProvider implements ChatProvider {
    * are dropped from the durable set.
    */
   async listPausedWakeups(sessionId: string): Promise<ScheduledWakeupItem[]> {
+    if (parseSubagentId(sessionId)) return [];
     await this.restoreDurableState();
     if (this.live.has(sessionId)) return [];
     let alive: TranscriptCron[];
     try {
-      const { entries } = await readSessionTranscript(sessionTranscriptPath(this.workspacePath, this.nativeId(sessionId), this.configDir));
-      alive = transcriptCrons(entries, this.now()).alive;
+      alive = (await this.readTranscript(sessionId)).crons(this.now()).alive;
     } catch {
       return [];
     }
@@ -4607,7 +4622,6 @@ export class ClaudeProvider implements ChatProvider {
       this.contextWindows.delete(conversationId);
       this.latestContextUsage.delete(conversationId);
     }
-    this.historyReuse.invalidate(conversationId);
     this.events_.push({ ...normalized, conversationId });
   }
 
@@ -4919,34 +4933,28 @@ function parseSubagentId(id: string): { parentSessionId: string; agentId: string
   return match ? { parentSessionId: match[1]!, agentId: match[2]! } : null;
 }
 
-type ReversibleClaudeTurn = { uuid: string; text: string; entryIndex: number };
-
 /** Visible user turns, in order, with their transcript positions. */
 function reversibleTurns(entries: Array<{ kind: string; uuid: string; message: Record<string, unknown> }>): ReversibleClaudeTurn[] {
   const turns: ReversibleClaudeTurn[] = [];
   entries.forEach((entry, index) => {
-    if (entry.kind !== "user") return;
-    const content = entry.message.content;
-    const text = typeof content === "string"
-      ? content
-      : Array.isArray(content) && !content.some(block => (block as { type?: string })?.type === "tool_result")
-        ? content.filter(block => (block as { type?: string })?.type === "text").map(block => (block as { text?: string }).text ?? "").join("\n")
-        : "";
-    // Interrupt markers are recorded as user entries but are not prompts:
-    // no checkpoint is keyed to them and no draft is worth restoring.
-    if (text.trim() && !/^\[Request interrupted/.test(text.trim())) turns.push({ uuid: entry.uuid, text, entryIndex: index });
+    const text = reversibleTurnText(entry);
+    if (text !== null) turns.push({ uuid: entry.uuid, text, entryIndex: index });
   });
   return turns;
 }
 
 function reversibleState(turns: ReversibleClaudeTurn[], boundaryIndex: number | undefined): ReversibleHistoryState {
+  return reversibleStateOf(turns.length, boundaryIndex, start => turns.slice(start));
+}
+
+function reversibleStateOf(count: number, boundaryIndex: number | undefined, from: (start: number) => ReversibleClaudeTurn[]): ReversibleHistoryState {
   const staged = boundaryIndex !== undefined;
   return {
     staged,
-    canUndo: (boundaryIndex ?? turns.length) > 0,
+    canUndo: (boundaryIndex ?? count) > 0,
     canRedo: staged,
     revertedMessages: staged
-      ? turns.slice(boundaryIndex).map(turn => ({ id: `message:${turn.uuid}`, text: turn.text }))
+      ? from(boundaryIndex).map(turn => ({ id: `message:${turn.uuid}`, text: turn.text }))
       : [],
   };
 }

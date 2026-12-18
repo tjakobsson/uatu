@@ -1,6 +1,7 @@
 import type { ShellOutputController } from "./shell-output";
 import { setChatInert } from "./inert";
 import { dateTime } from "./dates";
+import { screenViewport } from "../shared/visual-viewport";
 
 // These controls remain above or outside full-area output. Both coverage paths
 // share the exemption so recovery stays available alongside app navigation.
@@ -42,11 +43,13 @@ function restoreOwnerFocus(owner: ShellOutputController): void {
 }
 
 function defaultWorkArea(): ShellWindowGeometry {
-  const viewport = window.visualViewport;
-  let x = viewport?.offsetLeft ?? 0;
-  let y = viewport?.offsetTop ?? 0;
-  let right = x + (viewport?.width ?? window.innerWidth);
-  let bottom = y + (viewport?.height ?? window.innerHeight);
+  // The screen with any page zoom taken out: a zoomed page keeps the work
+  // area it has unzoomed.
+  const screen = screenViewport();
+  let x = screen.left;
+  let y = screen.top;
+  let right = x + screen.width;
+  let bottom = y + screen.height;
   const root = document.documentElement;
   if (root.classList.contains("uatu-desktop-host")) {
     // WKWebView's visual viewport does not account for the native titlebar.
@@ -60,6 +63,8 @@ function defaultWorkArea(): ShellWindowGeometry {
     if (!rect.width || !rect.height) continue;
     if (rect.width > rect.height && rect.bottom >= bottom - 1) bottom = Math.min(bottom, rect.top);
     else if (rect.height > rect.width && rect.left <= x + 1) x = Math.max(x, rect.right);
+    // Touch mode's tabs as a rail in a right side inset.
+    else if (rect.height > rect.width && rect.right >= right - 1) right = Math.min(right, rect.left);
   }
   return { x, y, width: Math.max(1, right - x), height: Math.max(1, bottom - y) };
 }
@@ -222,6 +227,12 @@ export class ShellOutputWindow {
     this.host.style.left = `${rect.x}px`; this.host.style.top = `${rect.y}px`;
     this.host.style.width = `${rect.width}px`; this.host.style.height = `${rect.height}px`;
     this.host.classList.toggle("is-full-area", full);
+    // The full-area window pads for the side inset it reaches into. Stopped
+    // at a rail in that inset, it has none to pad for.
+    if (full && rect.x + rect.width < document.documentElement.clientWidth - 1) this.host.style.setProperty("--usable-right", "0px");
+    else this.host.style.removeProperty("--usable-right");
+    if (full && rect.x > 1) this.host.style.setProperty("--usable-left", "0px");
+    else this.host.style.removeProperty("--usable-left");
     this.host.hidden = this.hidden;
     this.maximizeButton!.textContent = this.maximized ? "Restore size" : "Maximize";
     this.maximizeButton!.hidden = this.touch();

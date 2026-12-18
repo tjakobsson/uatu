@@ -15,7 +15,12 @@ for (const engine of ["chromium", "webkit"] as const) {
         await enlargedPendingFixture(page, request, width, theme);
         // The shared fixture seeds at 844px tall. Apply the actual landscape
         // band afterward so this case cannot silently remain a square tablet.
-        if (width === 844) await page.setViewportSize({ width, height: 390 });
+        // The composer gives up focus first: a window that gets shorter under
+        // a focused field is a keyboard, and this is a short screen with none.
+        if (width === 844) {
+          await page.locator("#chat-input").blur();
+          await page.setViewportSize({ width, height: 390 });
+        }
         expect(page.viewportSize()).toEqual({ width, height: width === 844 ? 390 : 844 });
         const picker = page.getByRole("combobox", { name: "Conversation", exact: true });
         const selected = await picker.inputValue();
