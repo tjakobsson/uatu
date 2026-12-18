@@ -162,7 +162,8 @@ export class AntigravityProvider implements ChatProvider {
   private readonly sessions = new Map<string, ProviderSession>();
   // Sessions created here that agy has not listed yet.
   private readonly created = new Set<string>();
-  // The listing running, and the one that callers arriving meanwhile share.
+  // The listing running (or just ended, until the next takes over), and the
+  // one that callers arriving meanwhile share.
   private listing: Promise<ProviderSession[]> | undefined;
   private nextListing: Promise<ProviderSession[]> | undefined;
   private readonly released = new WeakSet<AcpProcess>();
@@ -233,7 +234,9 @@ export class AntigravityProvider implements ChatProvider {
    * One listing runs at a time, so each is applied in the order agy read it
    * and none can undo what a later reading found. Every caller gets a listing
    * that started after it asked (ensureProcess relies on that): callers
-   * arriving while one runs share the next, which starts when it ends.
+   * arriving while one runs share the next, which starts when it ends. The
+   * slot stays taken until the next takes it over, so a caller arriving
+   * during that handoff shares the next rather than starting one beside it.
    */
   private inventory(): Promise<ProviderSession[]> {
     if (!this.listing) return this.startListing();
@@ -245,7 +248,7 @@ export class AntigravityProvider implements ChatProvider {
   }
 
   private startListing(): Promise<ProviderSession[]> {
-    const listing = this.readInventory().finally(() => { if (this.listing === listing) this.listing = undefined; });
+    const listing = this.readInventory().finally(() => { if (this.listing === listing && !this.nextListing) this.listing = undefined; });
     this.listing = listing;
     return listing;
   }

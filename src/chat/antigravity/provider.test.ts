@@ -370,6 +370,29 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       expect(await provider.getSession(elsewhere.sessionId)).not.toBeNull();
     });
 
+    test("a caller arriving as a listing hands off to the queued one shares it rather than overlapping it", async () => {
+      const { fake, provider } = await setup();
+      const older = await heldListing(fake, provider);
+      // A second caller queues the next listing. A third asks the moment the
+      // held listing settles, before the queued one has started.
+      const queued = provider.listSessions();
+      let third: Promise<unknown> | undefined;
+      const thirdAsked = older.listing.then(() => { third = provider.listSessions(); });
+      // Whichever listing reads next is held, so a second one alongside it
+      // would read while it is.
+      await fake.setFlag("hold-next-list", true);
+      await older.release();
+      await thirdAsked;
+      for (let i = 0; i < 1_600 && !(await fake.hasFlag("list-held")); i++) await Bun.sleep(5);
+      expect(await fake.hasFlag("list-held")).toBe(true);
+      await afterOtherListings();
+      expect(await listReads(fake)).toBe(2);
+      await fake.setFlag("list-held", false);
+      await Promise.all([queued, third]);
+      expect(await listReads(fake)).toBe(2);
+      await readAfterRelease(fake);
+    });
+
     test("a listing whose process starts slowly does not let one that read agy's sessions before it undo what it found", async () => {
       const { fake, provider, events } = await setup();
       const deletions = () => events.filter(event => event.sessionLifecycle?.kind === "deleted");
