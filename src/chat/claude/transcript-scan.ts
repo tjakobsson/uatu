@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { parseTranscriptLine, type TranscriptEntry } from "./transcript";
+import { parseTranscriptLine, validateEntry, type TranscriptEntry } from "./transcript";
 
 /**
  * The transcript scan: reading a byte range of a Claude Code transcript and
@@ -63,8 +63,9 @@ type ReadAt = (buffer: Buffer, position: number) => Promise<number>;
 
 /** Scans a range with the given reader: the one scan the worker and the
  * main-thread fallback both run. A batch handler that returns a promise holds
- * the scan until it settles. */
-export async function scanRange(read: ReadAt, range: ScanRange, onBatch: (batch: ScanBatch) => void | Promise<void>): Promise<ScanEnd> {
+ * the scan until it settles. An aborted `signal` stops the scan before its
+ * next read. */
+export async function scanRange(read: ReadAt, range: ScanRange, onBatch: (batch: ScanBatch) => void | Promise<void>, signal?: AbortSignal): Promise<ScanEnd> {
   const chunkBytes = range.chunkBytes ?? SCAN_CHUNK_BYTES;
   let position = range.position;
   // The unfinished line, kept in parts and joined once its newline arrives,
@@ -72,6 +73,7 @@ export async function scanRange(read: ReadAt, range: ScanRange, onBatch: (batch:
   let parts: Buffer[] = range.carry.length ? [Buffer.from(range.carry)] : [];
   let bytesRead = 0;
   while (position < range.size) {
+    signal?.throwIfAborted();
     const length = Math.min(chunkBytes, range.size - position);
     const chunk = Buffer.allocUnsafe(length);
     const got = await read(chunk, position);
@@ -97,14 +99,10 @@ export async function scanRange(read: ReadAt, range: ScanRange, onBatch: (batch:
     parts = lineStart < fresh.length ? [Buffer.from(fresh.subarray(lineStart))] : [];
     await onBatch({ entries, offset: chunkStart + lineStart, edges: edges(head, fresh.subarray(first + 1, lineStart)) });
   }
-  // A last line without its newline is either still being written or the
-  // writer's final line. Only a whole JSON object counts as the latter: a
-  // record cut short never parses as one.
   const carry = parts.length ? Buffer.concat(parts) : null;
-  if (carry && wholeObject(carry.toString("utf8"))) {
-    const entries: TranscriptEntry[] = [];
-    collect(entries, carry.toString("utf8"));
-    await onBatch({ entries, offset: position, edges: edges(carry, carry.subarray(carry.length)) });
+  const last = carry && finalLine(carry.toString("utf8"));
+  if (carry && last) {
+    await onBatch({ entries: last.entry ? [last.entry] : [], offset: position, edges: edges(carry) });
     return { pending: new Uint8Array(0), bytesRead };
   }
   return { pending: carry ?? new Uint8Array(0), bytesRead };
@@ -117,7 +115,7 @@ function collect(entries: TranscriptEntry[], line: string): void {
 
 /** The first and last EDGE_BYTES of the consumed bytes `head` then `rest`,
  * or all of them when there are 2 × EDGE_BYTES or fewer. */
-function edges(head: Buffer, rest: Buffer): Uint8Array {
+function edges(head: Buffer, rest: Buffer = Buffer.alloc(0)): Uint8Array {
   const total = head.length + rest.length;
   if (total <= 2 * EDGE_BYTES) return new Uint8Array(Buffer.concat([head, rest]));
   const sample = new Uint8Array(2 * EDGE_BYTES);
@@ -130,10 +128,16 @@ function edges(head: Buffer, rest: Buffer): Uint8Array {
   return sample;
 }
 
-function wholeObject(text: string): boolean {
+/** A last line without its newline is either still being written or the
+ * writer's final line. Only a whole JSON object counts as the latter, since a
+ * record cut short never parses as one: its entry, or null when the object
+ * carries none. Anything else is still incomplete (null). */
+function finalLine(text: string): { entry: TranscriptEntry | null } | null {
   const trimmed = text.trim();
-  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return false;
-  try { JSON.parse(trimmed); return true; } catch { return false; }
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null;
+  let value: unknown;
+  try { value = JSON.parse(trimmed); } catch { return null; }
+  return { entry: validateEntry(value) };
 }
 
 /** Reads at a position through a raw descriptor. */
@@ -143,9 +147,12 @@ export function readDescriptor(fd: number): ReadAt {
   });
 }
 
-/** Messages between the scanner and its worker: a scan, and the caller's
- * acknowledgement that it applied one of that scan's batches. */
-export type ScanRequest = { id: number; fd: number; range: ScanRange } | { id: number; ack: true };
+/** Messages between the scanner and its worker: a scan, the caller's
+ * acknowledgement that it applied one of that scan's batches, and its
+ * cancellation after a batch the caller could not apply. A cancelled scan
+ * still ends with one reply (usually an AbortError), after which the worker
+ * no longer reads the descriptor. */
+export type ScanRequest = { id: number; fd: number; range: ScanRange } | { id: number; ack: true } | { id: number; cancel: true };
 export type ScanReply =
   | { ready: true }
   | { id: number; batch: ScanBatch }
@@ -155,7 +162,7 @@ export type ScanReply =
 /** Bun's Worker, which can stop holding the process open. */
 type BunWorker = Worker & { ref(): void; unref(): void };
 
-type Pending = {
+type RunningScan = {
   fd: number;
   range: ScanRange;
   onBatch: (batch: ScanBatch) => void;
@@ -175,7 +182,7 @@ type Pending = {
  */
 export class TranscriptScanner {
   private worker: Promise<BunWorker | null> | null = null;
-  private readonly pending = new Map<number, Pending>();
+  private readonly running = new Map<number, RunningScan>();
   private nextId = 0;
 
   constructor(
@@ -195,19 +202,22 @@ export class TranscriptScanner {
     if (!worker) return scanRange(readDescriptor(fd), range, onBatch);
     const id = this.nextId++;
     return new Promise<ScanEnd>((resolve, reject) => {
-      if (this.pending.size === 0) worker.ref();
-      this.pending.set(id, { fd, range, onBatch, resolve, reject });
+      if (this.running.size === 0) worker.ref();
+      this.running.set(id, { fd, range, onBatch, resolve, reject });
       worker.postMessage({ id, fd, range } satisfies ScanRequest);
     });
   }
 
   /** Stops the worker; running and later scans continue on the main thread. */
   terminate(): void {
-    const worker = this.worker;
-    this.worker = Promise.resolve(null);
-    void worker?.then(running => running?.terminate());
-    this.resumeOnMainThread();
+    this.stop();
   }
+
+  /** The one shutdown: replaced by the started worker's own, which also
+   * terminates it and resumes its scans on the main thread. */
+  private stop = (): void => {
+    this.worker = Promise.resolve(null);
+  };
 
   private start(): Promise<BunWorker | null> {
     if (this.worker) return this.worker;
@@ -234,6 +244,7 @@ export class TranscriptScanner {
         worker.terminate();
         this.resumeOnMainThread();
       };
+      this.stop = stop;
       const timeout = setTimeout(stop, this.readyTimeoutMs);
       worker.addEventListener("error", stop);
       worker.addEventListener("messageerror", stop);
@@ -248,21 +259,27 @@ export class TranscriptScanner {
           resolve(worker);
           return;
         }
-        const scan = this.pending.get(reply.id);
+        const scan = this.running.get(reply.id);
         if (!scan) return;
         if ("batch" in reply) {
-          // A batch the index cannot apply fails the scan, but only once the
-          // worker is done with the descriptor the caller then closes.
-          if (scan.failure === undefined) {
-            scan.offset = reply.batch.offset;
-            try { scan.onBatch(reply.batch); } catch (error) { scan.failure = error; }
+          // Batches already posted after one failed are dropped.
+          if (scan.failure !== undefined) return;
+          scan.offset = reply.batch.offset;
+          try {
+            scan.onBatch(reply.batch);
+          } catch (error) {
+            // A batch the index cannot apply fails the scan. The worker stops
+            // reading, and the scan rejects once its reply says the worker is
+            // done with the descriptor the caller then closes.
+            scan.failure = error;
           }
+          const answer: ScanRequest = scan.failure === undefined ? { id: reply.id, ack: true } : { id: reply.id, cancel: true };
           // The handler may have stopped the worker.
-          if (!stopped) worker.postMessage({ id: reply.id, ack: true } satisfies ScanRequest);
+          if (!stopped) worker.postMessage(answer);
           return;
         }
-        this.pending.delete(reply.id);
-        if (this.pending.size === 0) worker.unref();
+        this.running.delete(reply.id);
+        if (this.running.size === 0) worker.unref();
         if (scan.failure !== undefined) scan.reject(scan.failure);
         else if ("end" in reply) scan.resolve(reply.end);
         else scan.reject(Object.assign(new Error(reply.error.message), reply.error));
@@ -274,8 +291,8 @@ export class TranscriptScanner {
    * end of the last batch its caller received, a line boundary, so no line
    * is applied twice or skipped. */
   private resumeOnMainThread(): void {
-    const scans = [...this.pending.values()];
-    this.pending.clear();
+    const scans = [...this.running.values()];
+    this.running.clear();
     for (const scan of scans) {
       if (scan.failure !== undefined) {
         scan.reject(scan.failure);

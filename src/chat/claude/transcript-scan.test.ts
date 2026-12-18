@@ -161,28 +161,78 @@ test("a worker that stops mid-scan leaves the rest of the scan to the main threa
   }
 });
 
+/** A raw scan worker and the replies it sent, for protocol tests. */
+function rawWorker() {
+  const raw = new Worker(new URL("./transcript-scan-worker.ts", import.meta.url));
+  const replies: ScanReply[] = [];
+  let waiting: { until: () => boolean; resolve: () => void } | null = null;
+  raw.addEventListener("message", (event: MessageEvent<ScanReply>) => {
+    replies.push(event.data);
+    if (waiting?.until()) { waiting.resolve(); waiting = null; }
+  });
+  const of = (id: number) => replies.filter((reply): reply is Exclude<ScanReply, { ready: true }> => "id" in reply && reply.id === id);
+  return {
+    raw,
+    batches: (id: number): number => of(id).filter(reply => "batch" in reply).length,
+    ended: (id: number) => of(id).find(reply => !("batch" in reply)),
+    /** Resolves once the replies satisfy `until`. */
+    when: (until: () => boolean): Promise<void> => until() ? Promise.resolve() : new Promise(resolve => { waiting = { until, resolve }; }),
+  };
+}
+
 test("the worker keeps at most two batches unacknowledged per scan", async () => {
   const file = fixture(Array.from({ length: 200 }, (_, n) => user(n, "z".repeat(200))).join("\n") + "\n");
   const handle = await fs.open(file, "r");
-  const raw = new Worker(new URL("./transcript-scan-worker.ts", import.meta.url));
+  const { raw, batches, ended, when } = rawWorker();
   try {
-    const replies: ScanReply[] = [];
-    let notify = (): void => {};
-    raw.addEventListener("message", (event: MessageEvent<ScanReply>) => { replies.push(event.data); notify(); });
-    const settle = (): Promise<void> => new Promise(resolve => { notify = resolve; setTimeout(resolve, 300); });
-    const batchCount = (): number => replies.filter(reply => "batch" in reply).length;
     const size = (await handle.stat()).size;
-    raw.postMessage({ id: 7, fd: handle.fd, range: { position: 0, size, carry: new Uint8Array(0), chunkBytes: 1024 } } satisfies ScanRequest);
-    while (batchCount() < 2) await settle();
-    await Bun.sleep(300);
-    expect(batchCount()).toBe(SCAN_WINDOW);
+    const range = { position: 0, size, carry: new Uint8Array(0), chunkBytes: 1024 };
+    raw.postMessage({ id: 7, fd: handle.fd, range } satisfies ScanRequest);
+    await when(() => batches(7) === SCAN_WINDOW);
+    // With scan 7's window full, scan 8 reads the same dozens of chunks to its
+    // end, acknowledged batch by batch; an unwindowed scan 7 would have
+    // ended first.
+    raw.postMessage({ id: 8, fd: handle.fd, range } satisfies ScanRequest);
+    for (let acked = 0; !ended(8); acked++) {
+      await when(() => batches(8) > acked || ended(8) !== undefined);
+      if (!ended(8)) raw.postMessage({ id: 8, ack: true } satisfies ScanRequest);
+    }
+    expect(ended(8)).toMatchObject({ end: { bytesRead: size } });
+    expect(batches(7)).toBe(SCAN_WINDOW);
+    // One acknowledgement releases exactly one more batch: cancelled once it
+    // arrived, scan 7 ends with no batch after it.
     raw.postMessage({ id: 7, ack: true } satisfies ScanRequest);
-    while (batchCount() < SCAN_WINDOW + 1) await settle();
-    await Bun.sleep(300);
-    expect(batchCount()).toBe(SCAN_WINDOW + 1);
+    await when(() => batches(7) === SCAN_WINDOW + 1);
+    raw.postMessage({ id: 7, cancel: true } satisfies ScanRequest);
+    await when(() => ended(7) !== undefined);
+    expect(batches(7)).toBe(SCAN_WINDOW + 1);
+    expect(ended(7)).toMatchObject({ error: { name: "AbortError" } });
   } finally {
     raw.terminate();
     await handle.close();
+  }
+});
+
+test("a batch the caller cannot apply stops the worker's scan", async () => {
+  const file = fixture(Array.from({ length: 200 }, (_, n) => user(n, "w".repeat(200))).join("\n") + "\n");
+  const scanner = new TranscriptScanner();
+  try {
+    expect(await scanner.mode()).toBe("worker");
+    // Every batch the worker posts, seen beside the scanner's own handler.
+    const running = await (scanner as unknown as { worker: Promise<Worker> }).worker;
+    let posted = 0;
+    running.addEventListener("message", (event: MessageEvent<ScanReply>) => { if ("batch" in event.data) posted++; });
+    const refused = new Error("cannot apply");
+    let applied = 0;
+    expect(await failure(scan(scanner, file, { chunkBytes: 1024 }, () => { applied++; throw refused; }))).toBe(refused);
+    expect(applied).toBe(1);
+    // Cancelled at the first batch: the worker posted no more than its window
+    // of the file's dozens of chunks.
+    expect(posted).toBeLessThanOrEqual(SCAN_WINDOW);
+    // The worker is still usable.
+    expect(plain(await scan(scanner, file))).toEqual(plain(await scan(main, file)));
+  } finally {
+    scanner.terminate();
   }
 });
 

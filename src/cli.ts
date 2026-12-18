@@ -18,6 +18,7 @@ import index from "./index.html";
 import { parseCommand, serveRemovedText, usageText, versionText, type WatchOptions } from "./cli/parse";
 import { MultiAgentChatService } from "./chat/agents";
 import { registeredChatAgents } from "./chat/registered-agents";
+import { transcriptScanner } from "./chat/claude/transcript-scan";
 import { selectCanonicalChatRoot } from "./chat/workspace";
 import { runHashPassword, runHub } from "./hub/main";
 import { runStoredGitCredentialHelper } from "./hub/git-credential-helper";
@@ -489,6 +490,10 @@ async function runWatch(options: WatchOptions, childPolicy: ReturnType<typeof re
 
   let ndjsonAppender: NdjsonAppender | null = null;
   if (options.debug) {
+    // Starts the transcript scan worker now rather than at the first Claude
+    // history read and reports where scans run (1 worker, 0 main thread), so
+    // the compiled binary's smoke test can tell the worker from the fallback.
+    void transcriptScanner.mode().then(mode => metrics.set("claude.transcript_scan_worker", mode === "worker" ? 1 : 0));
     ndjsonAppender = new NdjsonAppender(ndjsonPath);
     const ndjsonHandle = setInterval(() => {
       void ndjsonAppender!.append(metrics.snapshot()).catch(() => undefined);

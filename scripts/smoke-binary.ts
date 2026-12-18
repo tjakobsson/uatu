@@ -13,9 +13,10 @@
 //   0. CLI-level — a user-shaped `uatu serve` exits non-zero with the hub
 //      bootstrap steps; the SSH guardian mode rejects EOF fail-closed
 //   1. HTTP-level — the hub signs in, registers, and starts the workspace;
-//      the session's chunk is served as JS, its /api/state has documents, and
-//      the brokered live stream delivers document state (cheap; catches the
-//      route-table / chunk-serving class of bug)
+//      the session's chunk is served as JS, its /api/state has documents,
+//      its debug metrics report the bundled transcript scan worker running,
+//      and the brokered live stream delivers document state (cheap; catches
+//      the route-table / chunk-serving class of bug)
 //   2. Browser-level — headless Chromium, signed in with the hub cookie,
 //      loads the session and waits for the connection indicator and the
 //      document count (catches anything that keeps `loadInitialState()` from
@@ -130,8 +131,12 @@ await fs.writeFile(
 // node:child_process rather than Bun.spawn so the CI environment doesn't
 // need to worry about subprocess inheritance quirks; the binary itself is
 // still pure Bun. `--port 0` picks a free port, reported by the URL line.
+// UATU_DEBUG reaches the sessions through the hub's environment and mounts
+// their /debug/metrics, which reports whether the transcript scan worker
+// started; diagnostics go to the temp root rather than the real cache.
 const hub = spawn(BINARY, ["hub", "--config", configPath, "--port", "0"], {
   stdio: ["ignore", "pipe", "pipe"],
+  env: { ...process.env, UATU_DEBUG: "1", XDG_CACHE_HOME: path.join(tempRoot, "cache") },
 });
 
 // Capture what the hub says, so a boot failure in CI shows its exit code
@@ -388,6 +393,29 @@ try {
     fail(`session /api/state returned zero documents (raw: ${JSON.stringify(stateBody).slice(0, 200)})`);
   } else {
     pass(`session /api/state returns ${docCount} documents`);
+  }
+
+  // The compiled binary bundles the transcript scan worker as a second
+  // entrypoint. A worker missing from the bundle would leave Claude history
+  // parsing silently on the main thread, so the debug session's metrics must
+  // report that the worker answered (1), not the fallback (0). It reports
+  // once the worker answers or its 5 s startup timeout passes.
+  const scanWorker = await (async () => {
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      const response = await fetch(`${SESSION}debug/metrics`, { headers: cookie });
+      if (!response.ok) return `HTTP ${response.status}`;
+      const { counters } = await response.json() as { counters: Record<string, number> };
+      const value = counters["claude.transcript_scan_worker"];
+      if (value !== undefined) return value;
+      await sleep(100);
+    }
+    return "no report within 15s";
+  })();
+  if (scanWorker === 1) {
+    pass("the session's Claude transcript scans run in the bundled worker");
+  } else {
+    fail(`the session's transcript scan worker did not start (/debug/metrics claude.transcript_scan_worker: ${scanWorker})`);
   }
 
   // The brokered live stream — the page's only live transport — must open
