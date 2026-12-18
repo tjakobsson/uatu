@@ -101,7 +101,7 @@ const OVERLAY_CSS = `
 .drag { border: 1px dashed #2f81f7; background: rgb(47 129 247 / 8%); }
 .press { position: fixed; pointer-events: none; z-index: 2147483647; width: 72px; height: 72px; margin: -36px 0 0 -36px;
   border-radius: 50%; border: 2px solid #2f81f7; background: rgb(47 129 247 / 25%); box-shadow: 0 0 0 4px rgb(47 129 247 / 15%); }
-.label { position: fixed; pointer-events: none; z-index: 2147483647; max-width: min(32rem, 90vw);
+.label { position: fixed; pointer-events: none; z-index: 2147483647; box-sizing: border-box; max-width: min(32rem, 90vw);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 6px; border-radius: 4px;
   background: #1f2328; color: #ffffff; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
 [hidden] { display: none; }
@@ -259,6 +259,9 @@ export function startPicker(options: PickerOptions): Picker {
       return;
     }
     label.hidden = false;
+    // Never wider than the visible area (a narrow pane beside Chat): a long
+    // name is cut with an ellipsis rather than reaching past the pane.
+    label.style.maxWidth = `min(32rem, 90vw, ${Math.max(0, Math.floor(edges.right - edges.left))}px)`;
     const height = label.offsetHeight || LABEL_HEIGHT;
     const labelTop = rect.top - height - 2 >= top ? rect.top - height - 2
       : rect.bottom + 2 + height <= bottom ? rect.bottom + 2

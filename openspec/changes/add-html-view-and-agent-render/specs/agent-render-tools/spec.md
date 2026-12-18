@@ -169,6 +169,11 @@ While the selected conversation has a render page, its composer SHALL show which
 #### Scenario: The indicator ends when the page leaves the workspace
 - **WHEN** the render page's own script navigates it outside the workspace after a render call returned
 - **THEN** the composer's line and the preview badge disappear without another render call
+- **AND** they stay hidden when a later render call fails because the page left, until a new `render_open` succeeds
+
+#### Scenario: The indicator shows the page's latest file
+- **WHEN** the render page navigates itself from one workspace file to a second and then a third, and the tab's report of the second reaches the session after its report of the third
+- **THEN** the composer's line and the preview badge name the third file
 
 #### Scenario: Watch from the preview badge
 - **WHEN** the user presses Watch beside the preview's badge in the tab holding the render page

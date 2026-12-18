@@ -34,7 +34,10 @@
 //
 // A held page that navigates itself to another workspace file between calls
 // reports its new path (`…/pages/<conversationId>/moved`), so the viewing
-// indicator and the preview badge follow it without waiting for a call.
+// indicator and the preview badge follow it without waiting for a call. Each
+// report is numbered within the claim, so the session applies them in order;
+// a page that left reports `null`, and the session publishes no path for it
+// again, whatever its later results say, until the next render_open.
 //
 // Watch (render-watch.ts) shows a held frame by restyling it in place,
 // never by moving it, so the page is not reloaded.
@@ -76,6 +79,9 @@ type RenderPage = {
   loadWaiters: Set<() => void>;
   // The page's script took the frame outside the workspace.
   left: boolean;
+  // Moves reported for this claim: each report carries the next number, so
+  // the session applies them in this order however they arrive.
+  moves: number;
 };
 
 // One render_open in this tab, from its notice to its page. A newer open of
@@ -202,7 +208,7 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
       // result, so the indicator and the preview badge follow a page that
       // navigated itself. The claim id keeps a replaced page's report out.
       if (pages.get(page.conversationId) === page) {
-        void postJson(appUrl(`/api/render/pages/${encodeURIComponent(page.conversationId)}/moved`), { claimId: page.claimId, page: path });
+        void postJson(appUrl(`/api/render/pages/${encodeURIComponent(page.conversationId)}/moved`), { claimId: page.claimId, page: path, seq: ++page.moves });
       }
     }
     return result.data;
@@ -253,13 +259,14 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
       loads: 0,
       loadWaiters: new Set(),
       left: false,
+      moves: 0,
       bridge: connectFrameBridge(iframe, {
         onLeave: () => {
           page.left = true;
           // Outside the workspace no file is shown: the indicator and the
           // preview badge end now, not at the next call.
           if (pages.get(page.conversationId) === page) {
-            void postJson(appUrl(`/api/render/pages/${encodeURIComponent(page.conversationId)}/moved`), { claimId: page.claimId, page: null });
+            void postJson(appUrl(`/api/render/pages/${encodeURIComponent(page.conversationId)}/moved`), { claimId: page.claimId, page: null, seq: ++page.moves });
           }
           for (const wake of [...page.loadWaiters]) wake();
         },

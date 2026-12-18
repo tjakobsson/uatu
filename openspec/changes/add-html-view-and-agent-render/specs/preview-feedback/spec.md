@@ -43,6 +43,14 @@ Every quote SHALL contain the workspace-relative path, the line range when known
 - **THEN** reading the sent message back yields those words and that note unchanged, and no extra quote
 - **AND** each quote in the sent message starts after a boundary line that rendered Markdown does not show
 
+#### Scenario: A boundary line typed to the agent directly stays text
+- **WHEN** a message typed in the agent's own interface contains the boundary line followed by prose rather than a quote
+- **THEN** reading it back yields that text unchanged, and no quote
+
+#### Scenario: A note that reads like the omission line stays the note
+- **WHEN** a combined quote's review note starts with a line worded like the "more elements not quoted" line
+- **THEN** reading it back yields the combined quote with that note
+
 #### Scenario: A file name with a line break keeps the quote's header on one line
 - **WHEN** a quoted file's name or element path contains a line break or a backslash
 - **THEN** the quote's header and element lines name it on one line, a backslash doubled and a line break written as `\n` or `\r`
@@ -166,6 +174,10 @@ Once a selection's quote is taken ("Add to chat", or "Add comment" in review mod
 #### Scenario: The selection is cleared in a rendered HTML page
 - **WHEN** the user selects text inside a rendered HTML page and chooses "Add to chat" or, in review mode, "Add comment"
 - **THEN** the page's selection is cleared and the action does not offer itself again
+
+#### Scenario: A selection changed just before Add to chat
+- **WHEN** the user selects other text in a Markdown or AsciiDoc preview and chooses "Add to chat" before the action has moved to the new selection
+- **THEN** the quote is of the selection shown now, and that selection is cleared
 
 #### Scenario: A selection whose quote was not added stays
 - **WHEN** the user chooses "Add to chat" with no conversation and dismisses the agent menu
@@ -365,6 +377,7 @@ While review mode is on, the marking actions and the picker toggle SHALL name th
 #### Scenario: A short stacked pane keeps the sheet and the bar inside it
 - **WHEN** review mode is on in Preview's pane of a stacked touch split (an unfolded iPhone Duo in portrait), with enough comments to fill the sheet, and the user turns the picker on
 - **THEN** the sheet, its header and Close, and the picker's confirm bar above it are all inside the pane, and Preview's header stays uncovered
+- **AND** the same holds in a stacked split narrow enough that the bar puts its status on a row above its buttons
 
 #### Scenario: A narrow window keeps the review panel inside it
 - **WHEN** the user turns review mode on in a 600-pixel-wide desktop window

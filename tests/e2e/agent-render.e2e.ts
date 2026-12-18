@@ -9,7 +9,7 @@ import type { Page } from "@playwright/test";
 import { openChatPanel } from "./chat-helpers";
 import { expect, standardBeforeEach, test } from "./fixtures";
 import { openTreeFile } from "./tree-helpers";
-import { brokerWorkspaceCookie, pngSize, refFor, RENDER_FIXTURES, renderTool, resultImage, resultText } from "./agent-render-helpers";
+import { brokerWorkspaceCookie, pngSize, refFor, RENDER_CONVERSATION, RENDER_FIXTURES, renderTool, resultImage, resultText } from "./agent-render-helpers";
 
 const LONG_MD = `# Long document\n\n${Array.from({ length: 80 }, (_, index) => `Paragraph ${index + 1} of the long document, with enough words to wrap.`).join("\n\n")}\n`;
 
@@ -296,6 +296,10 @@ test.describe("agent render operations", () => {
     const later = await renderTool(request, "render_snapshot");
     expect(later.isError).toBe(true);
     expect(resultText(later)).toContain("call render_open again");
+    // The page shows no workspace file any more: the failed calls do not
+    // bring the viewing indicator back with the path it last showed.
+    const listed = async () => (await page.evaluate(async () => (await fetch("/api/render/pages")).json()) as { pages: Array<{ conversationId: string; path: string }> }).pages;
+    expect((await listed()).filter(entry => entry.conversationId === RENDER_CONVERSATION)).toEqual([]);
     // Nothing the tab sent reached the external document.
     expect(await external()!.locator("#received").textContent()).toBe("");
   });

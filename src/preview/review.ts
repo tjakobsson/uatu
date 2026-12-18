@@ -40,11 +40,27 @@ import { ReviewStore } from "./review-store";
 
 const NOTE_SAVE_DELAY_MS = 600;
 const EDGE = 8;
-// Kept free above the touch sheet for the picker's confirm bar (a 44px
-// target row with its padding, and its 16px gap to the sheet).
+// Kept free above the touch sheet for the picker's confirm bar while it is
+// not shown (a 44px target row with its padding, and its 16px gap to the
+// sheet). A shown bar is measured: a phone-width one puts its status on a
+// row of its own.
 const PICK_BAR_ROOM = 84;
-// The touch sheet never gets shorter than its header and a comment.
+const PICK_BAR_GAP = 16;
+// The touch sheet gets no shorter than its header and a comment, unless the
+// pane is too short to keep that and the bar below Preview's header.
 const SHEET_MIN_HEIGHT = 140;
+// Re-places the sheet when the picker's bar shows, hides or changes height.
+let barObserver: ResizeObserver | null = null;
+
+// The room the picker's confirm bar takes above the touch sheet.
+function pickBarRoom(): number {
+  const bar = document.querySelector<HTMLElement>("#preview-pick-confirm");
+  if (bar && !barObserver && typeof ResizeObserver !== "undefined") {
+    barObserver = new ResizeObserver(() => { if (on && uiMode() === "touch") place(); });
+    barObserver.observe(bar);
+  }
+  return bar && !bar.hidden && bar.offsetHeight > 0 ? bar.offsetHeight + PICK_BAR_GAP : PICK_BAR_ROOM;
+}
 
 let store: ReviewStore | null = null;
 let on = false;
@@ -424,14 +440,15 @@ function place(): void {
     // Over Preview: above the tab bar, or along its pane's bottom in a split.
     // At most 45% of the screen, and in a short pane (a stacked split) no
     // higher than leaves the pane's header and room for the picker's bar
-    // above the sheet.
+    // (its measured height) above the sheet.
     const { top, left, right, bottom } = previewOverlayInsets();
     const header = document.querySelector<HTMLElement>(".preview-header")?.getBoundingClientRect();
     const clear = Math.max(top, header && header.height > 0 ? header.bottom : top);
-    const room = window.innerHeight - bottom - clear - PICK_BAR_ROOM;
+    const room = window.innerHeight - bottom - clear - pickBarRoom();
     panel.dataset.presentation = "sheet";
     panel.style.top = "";
-    panel.style.maxHeight = `${Math.round(Math.max(SHEET_MIN_HEIGHT, Math.min(window.innerHeight * 0.45, room)))}px`;
+    const height = Math.min(Math.max(SHEET_MIN_HEIGHT, Math.min(window.innerHeight * 0.45, room)), Math.max(0, room));
+    panel.style.maxHeight = `${Math.round(height)}px`;
     panel.style.left = `${left}px`;
     panel.style.right = `${right}px`;
     panel.style.bottom = `${bottom}px`;

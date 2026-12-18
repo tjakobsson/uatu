@@ -494,16 +494,20 @@ describe("render request routes", () => {
       method: "POST", headers: { origin, "content-type": "application/json", ...(user === null ? {} : { [HUB_USER_HEADER]: encodeURIComponent(user) }) }, body: JSON.stringify(body),
     }, { conversationId: "opencode%3Alocal" }));
     expect((await moved.POST(new Request("http://127.0.0.1:4711/s/project/api/render/pages/opencode%3Alocal/moved", { method: "POST" }))).status).toBe(401);
-    expect((await post("Ada Ø", { claimId, page: "b.html" }, "https://foreign.example")).status).toBe(403);
-    expect((await post("bob", { claimId, page: "b.html" })).status).toBe(403);
-    expect((await post("Ada Ø", { claimId })).status).toBe(400);
-    expect((await post("Ada Ø", { claimId, page: 42 })).status).toBe(400);
-    expect((await post("Ada Ø", { claimId, page: "b.html", extra: 1 })).status).toBe(400);
-    expect((await post("Ada Ø", { claimId: "another-tab", page: "b.html" })).status).toBe(409);
+    expect((await post("Ada Ø", { claimId, page: "b.html", seq: 1 }, "https://foreign.example")).status).toBe(403);
+    expect((await post("bob", { claimId, page: "b.html", seq: 1 })).status).toBe(403);
+    expect((await post("Ada Ø", { claimId, seq: 1 })).status).toBe(400);
+    expect((await post("Ada Ø", { claimId, page: 42, seq: 1 })).status).toBe(400);
+    expect((await post("Ada Ø", { claimId, page: "b.html" })).status).toBe(400);
+    expect((await post("Ada Ø", { claimId, page: "b.html", seq: "1" })).status).toBe(400);
+    expect((await post("Ada Ø", { claimId, page: "b.html", seq: 1, extra: 1 })).status).toBe(400);
+    expect((await post("Ada Ø", { claimId: "another-tab", page: "b.html", seq: 1 })).status).toBe(409);
     expect(render.pageOf("opencode:local")).toBe("a.html");
-    expect((await post("Ada Ø", { claimId, page: "b.html" })).status).toBe(204);
-    expect(render.pageOf("opencode:local")).toBe("b.html");
-    expect(published).toEqual([["opencode:local", "a.html"], ["opencode:local", "b.html"]]);
+    expect((await post("Ada Ø", { claimId, page: "c.html", seq: 2 })).status).toBe(204);
+    // A move reported late (an earlier sequence number) is stale.
+    expect((await post("Ada Ø", { claimId, page: "b.html", seq: 1 })).status).toBe(409);
+    expect(render.pageOf("opencode:local")).toBe("c.html");
+    expect(published).toEqual([["opencode:local", "a.html"], ["opencode:local", "c.html"]]);
   });
 
   test("the page holder releases its render page; the indicator clears", async () => {

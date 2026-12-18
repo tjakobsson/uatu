@@ -807,20 +807,23 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
       },
     },
     // The render page's holder reports that its page navigated itself to
-    // another workspace file between calls: `{claimId, page}` → 204, and the
-    // new path is published (`page: null` when it left the workspace). Same stamping and refusals as a release, and 400
-    // an invalid path.
+    // another workspace file between calls: `{claimId, page, seq}` → 204, and
+    // the new path is published (`page: null` when it left the workspace).
+    // `seq` numbers the claim's moves 1, 2, 3…: a report at or below the last
+    // applied one is stale (409), so moves apply in the holder's order. Same
+    // stamping and refusals as a release, and 400 an invalid path or seq.
     [p("/api/render/pages/:conversationId/moved")]: {
       POST: async (request: RouteRequest) => {
         const rejected = mutationGate(request);
         if (rejected) return rejected;
         const conversationId = routeIdentity(request, "conversationId");
         if (conversationId instanceof Response) return conversationId;
-        const body = await parseJsonObject(request, ["claimId", "page"]);
+        const body = await parseJsonObject(request, ["claimId", "page", "seq"]);
         if (body instanceof Response) return body;
         if (typeof body.claimId !== "string" || !validIdentity(body.claimId)) return chatError(400, "invalid claimId");
         if (typeof body.page !== "string" && body.page !== null) return chatError(400, "page must be a string or null");
-        const outcome = renderRequests.moved(conversationId, renderUser(request), body.claimId, body.page);
+        if (typeof body.seq !== "number") return chatError(400, "seq must be a positive integer");
+        const outcome = renderRequests.moved(conversationId, renderUser(request), body.claimId, body.page, body.seq);
         return outcome.ok ? new Response(null, { status: 204, headers: { "cache-control": "no-store" } }) : chatError(outcome.status, outcome.error);
       },
     },

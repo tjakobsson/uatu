@@ -2198,12 +2198,19 @@ export function initChat(api = new ChatApiClient()): void {
     agentId: () => contextAgentId,
     refreshCommands: agentId => { void refreshBankedCommands(agentId); },
     reloadCommands: async () => {
-      if (!contextAgentId) return false;
+      // The agent whose commands were asked for: the user may move to
+      // another agent's conversation before they arrive, and that
+      // conversation keeps its own agent's list.
+      const agentId = contextAgentId;
+      if (!agentId) return false;
       try {
-        commands = await api.commands(contextAgentId);
-        commandInventoryAvailable = true;
-        const cached = agentCatalogs.get(contextAgentId);
-        if (cached) agentCatalogs.set(contextAgentId, { ...cached, commands, commandInventoryAvailable: true });
+        const list = await api.commands(agentId);
+        const cached = agentCatalogs.get(agentId);
+        if (cached) agentCatalogs.set(agentId, { ...cached, commands: list, commandInventoryAvailable: true });
+        if (contextAgentId === agentId) {
+          commands = list;
+          commandInventoryAvailable = true;
+        }
         return true;
       } catch { return false; }
     },

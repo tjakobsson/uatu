@@ -35,7 +35,13 @@
  *   unless the same user held it before (then that path stands); another
  *   user's takeover publishes the clear at once.
  * - The holder reports a page that navigated itself between calls
- *   (`moved`, its claim id, user and the new path), which is published.
+ *   (`moved`, its claim id, user, the new path and the move's sequence
+ *   number, 1, 2, 3… per claim), which is published. Moves apply in the
+ *   holder's order: a report numbered at or below the last applied one is
+ *   stale and refused (409), so a late report never replaces a newer page.
+ *   A page that left the workspace (`moved` with a null path) shows no
+ *   workspace file until the next render_open: the paths its later results
+ *   and moves report are not published.
  * - The holder may end the page itself (`release`, its claim id and user),
  *   when its tab is hidden or closed, so the page and its indicator end
  *   then rather than at the next call's claim timeout. The next call for
@@ -185,7 +191,9 @@ type Entry = {
 export class RenderRequests {
   readonly prompters: ConversationPrompters;
   private readonly entries = new Map<string, Entry>();
-  private readonly pages = new Map<string, { claimId: string; user: string; path: string | null }>();
+  // `moves`: the last applied move's sequence number; `left`: the page left
+  // the workspace, so no later report of its path is published.
+  private readonly pages = new Map<string, { claimId: string; user: string; path: string | null; moves: number; left: boolean }>();
   // Conversations whose page its holder released, until the next call.
   private readonly released = new Set<string>();
   private readonly listeners = new Set<(event: RenderRequestEvent) => void>();
@@ -333,7 +341,7 @@ export class RenderRequests {
       // path stands; another user's is not this holder's to list.
       const previous = this.pages.get(entry.event.conversationId);
       const sameUser = previous?.user === entry.event.user;
-      this.pages.set(entry.event.conversationId, { claimId: granted, user: entry.event.user, path: sameUser ? previous!.path : null });
+      this.pages.set(entry.event.conversationId, { claimId: granted, user: entry.event.user, path: sameUser ? previous!.path : null, moves: 0, left: false });
       if (previous && !sameUser && previous.path !== null) {
         // The previous user's path no longer describes the page: the
         // conversation's indicator clears until the new holder reports one.
@@ -403,19 +411,26 @@ export class RenderRequests {
    * is published, so the indicator and the preview badge follow the page.
    * A page that left the workspace reports `null`: no workspace file is shown.
    */
-  moved(conversationId: string, user: string | null, claimId: string, path: string | null): RenderActionOutcome<Record<never, never>> {
+  moved(conversationId: string, user: string | null, claimId: string, path: string | null, seq: number): RenderActionOutcome<Record<never, never>> {
     if (path !== null && (path === "" || Buffer.byteLength(path) > RENDER_PATH_MAX_BYTES)) return { ok: false, status: 400, error: "page is not a valid path" };
+    if (!Number.isSafeInteger(seq) || seq < 1) return { ok: false, status: 400, error: "seq must be a positive integer" };
     const page = this.pages.get(conversationId);
     if (!page) return { ok: false, status: 404, error: "the conversation has no render page" };
     if (!this.sameUser(page.user, user)) return { ok: false, status: 403, error: "render page belongs to another user" };
     if (page.claimId !== claimId) return { ok: false, status: 409, error: "render page is held by another tab" };
+    if (seq <= page.moves) return { ok: false, status: 409, error: "a later move of the render page was already reported" };
+    page.moves = seq;
     if (path !== null) this.notePage(conversationId, claimId, path);
-    else if (page.path !== null) {
+    else {
       // The page is still held (its next call reports that it left), but it
-      // shows no workspace file: only the indicator clears.
-      this.pages.set(conversationId, { ...page, path: null });
-      try { this.options.publishPage?.(conversationId, null); } catch { /* the indicator never fails a render call */ }
-      this.pageChanged(conversationId, page.user);
+      // shows no workspace file: only the indicator clears, until the next
+      // render_open.
+      page.left = true;
+      if (page.path !== null) {
+        page.path = null;
+        try { this.options.publishPage?.(conversationId, null); } catch { /* the indicator never fails a render call */ }
+        this.pageChanged(conversationId, page.user);
+      }
     }
     return { ok: true };
   }
@@ -448,6 +463,8 @@ export class RenderRequests {
   private notePage(conversationId: string, claimId: string, path: string | null): void {
     const page = this.pages.get(conversationId);
     if (!page || page.claimId !== claimId) return;
+    // A page that left the workspace shows no file, whatever it reports.
+    if (path !== null && page.left) return;
     if (path === null) this.pages.delete(conversationId);
     else this.pages.set(conversationId, { ...page, path });
     if (page.path === path) return;

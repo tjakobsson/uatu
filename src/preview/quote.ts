@@ -245,7 +245,7 @@ const MORE = /^\((\d+) more elements? not quoted: the quote reached its size lim
 // The quote block starting at `lines[start]`: its header and the index after
 // its last line, or null when no quote starts there.
 function readBlock(lines: readonly string[], start: number): { header: Header; end: number } | null {
-  const header = readHeader(lines[start]!);
+  const header = readHeader(lines[start] ?? "");
   if (!header) return null;
   let cursor = start + 1;
   const quoted = () => {
@@ -262,8 +262,10 @@ function readBlock(lines: readonly string[], start: number): { header: Header; e
     if (!quoted()) return null;
     kept++;
   }
+  // The omission line only while declared elements are unaccounted for: a
+  // note after all of them may start with a line that reads like it.
   let left = 0;
-  const more = lines[cursor] === "" ? MORE.exec(lines[cursor + 1] ?? "") : null;
+  const more = kept < header.elements && lines[cursor] === "" ? MORE.exec(lines[cursor + 1] ?? "") : null;
   if (more) {
     left = Number(more[1]);
     cursor += 2;
@@ -304,11 +306,12 @@ export function quotedPrompt(text: string, quotes: readonly string[]): string {
 }
 
 // quotedPrompt read back: the user's words and the quotes after them. A
-// message without a boundary line is all text. Whatever follows a quote up to
-// the next boundary (a review note) stays with it.
+// message without a boundary line is all text, and so is a boundary line no
+// quote follows (one typed straight to the agent). Whatever follows a quote
+// up to the next boundary (a review note) stays with it.
 export function splitQuotedPrompt(prompt: string): { text: string; quotes: string[] } {
   const lines = prompt.split("\n");
-  const boundaries = lines.flatMap((line, index) => (line === QUOTE_BOUNDARY ? [index] : []));
+  const boundaries = lines.flatMap((line, index) => (line === QUOTE_BOUNDARY && readBlock(lines, index + 1) ? [index] : []));
   if (boundaries.length === 0) return { text: readBoundaryText(prompt), quotes: [] };
   const read = (from: number, to: number) => readBoundaryText(lines.slice(from, to).join("\n").replace(/\s+$/, ""));
   const quotes = boundaries.map((boundary, index) => read(boundary + 1, boundaries[index + 1] ?? lines.length));

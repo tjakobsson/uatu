@@ -1092,7 +1092,9 @@ also when it is read back from the agent's history. In the message the agent
 receives, each quote starts after a `<!-- uatu:quote -->` line (an HTML comment
 that rendered Markdown hides), so a quote you paste into your own words or a
 review note stays part of that text. A line of yours that is exactly that
-comment is sent with a backslash in front and shown as you typed it.
+comment is sent with a backslash in front and shown as you typed it. A message
+typed in the agent's own interface with that line but no quote after it shows
+as text.
 
 The quote names the file, the source lines when Uatu knows them, the element
 path for a picked element, and the text. In rendered HTML the file is the page

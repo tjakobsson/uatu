@@ -209,6 +209,13 @@ describe("quotedPrompt and splitQuotedPrompt", () => {
     }
   });
 
+  test("a combined quote's note may start with a line that reads like the omission line", () => {
+    const note = "(1 more element not quoted: the quote reached its size limit.)\nthat is what the agent saw";
+    const commented = `${set}\n\n${note}`;
+    expect(parseQuote(commented)).toMatchObject({ elements: 2, note });
+    expect(splitQuotedPrompt(quotedPrompt("Fix", [commented]))).toEqual({ text: "Fix", quotes: [commented] });
+  });
+
   test("round trip: a pasted quote in the typed text or in a note stays where it was written", () => {
     const pasted = "In `other.md` line 2 (`p`):\n> pasted";
     const note = `${single}\n\nCompare with:\n\n${pasted}\n\nThanks`;
@@ -233,6 +240,20 @@ describe("quotedPrompt and splitQuotedPrompt", () => {
     ] as const) {
       expect(splitQuotedPrompt(quotedPrompt(text, quotes))).toEqual({ text, quotes: [...quotes] });
     }
+  });
+
+  test("a boundary line typed straight to the agent, with no quote after it, stays text", () => {
+    const boundary = QUOTE_BOUNDARY;
+    for (const prompt of [
+      `${boundary}\nplease keep this prose`,
+      `Intro\n\n${boundary}\nIn \`a.md\` there is a typo`,
+      `${boundary}`,
+      `${boundary}\n${boundary}\nstill prose`,
+    ]) expect(splitQuotedPrompt(prompt)).toEqual({ text: prompt, quotes: [] });
+    // A stray boundary before a real one stays with the text before it.
+    expect(splitQuotedPrompt(`Look\n${boundary}\nprose\n\n${boundary}\n${single}`)).toEqual({ text: `Look\n${boundary}\nprose`, quotes: [single] });
+    // One after a quote stays in that quote's text (its note).
+    expect(splitQuotedPrompt(`${boundary}\n${single}\n\n${boundary}\nprose`)).toEqual({ text: "", quotes: [`${single}\n\n${boundary}\nprose`] });
   });
 
   test("a message without a quote is all text", () => {

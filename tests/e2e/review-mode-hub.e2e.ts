@@ -13,7 +13,7 @@ import path from "node:path";
 import type { Browser, BrowserContext, Page } from "@playwright/test";
 
 import { captureScreenshot } from "./evidence";
-import { DUO, onDisplay } from "./foldable-helpers";
+import { DUO, onDisplay, type Display } from "./foldable-helpers";
 import { childChatControl, expect, signIn, test, type HubE2EInfo, type HubE2EWorkspace } from "./hub-fixtures";
 import { expectTouchTarget } from "./touch-target-helpers";
 import { openTreeFile } from "./tree-helpers";
@@ -742,13 +742,20 @@ test("in a touch split, review mode's sheet covers Preview's pane beside Chat an
 // than the sheet's usual share of the screen: the sheet is sized to the pane,
 // with room above it for the picker's bar, so its header, Close and the bar
 // all stay inside the pane.
-test("in a stacked touch split, review mode's sheet and the picker's bar stay inside Preview's pane", async ({ browser, hub }, testInfo) => {
+// A 620-pixel-wide tablet stacks its split too, and there the bar puts its
+// status on a row above its buttons: the room kept for it is the bar's own
+// height, not a one-row estimate.
+const STACKED_DISPLAYS = [
+  { name: "an unfolded iPhone Duo", display: DUO.unfoldedPortrait, shot: "review-mode-touch-stacked-split" },
+  { name: "a 620-pixel-wide tablet", display: { viewport: { width: 620, height: 900 }, points: { top: 24, right: 0, bottom: 20, left: 0 }, rest: 1 } as Display, shot: null },
+] as const;
+
+for (const { name, display, shot } of STACKED_DISPLAYS) test(`in a stacked touch split on ${name}, review mode's sheet and the picker's bar stay inside Preview's pane, below its header`, async ({ browser, hub }, testInfo) => {
   test.slow();
   const workspace = hub.workspaces[0]!;
   await fs.mkdir(path.join(workspace.path, "review"), { recursive: true });
   await fs.writeFile(path.join(workspace.path, DOC), DOC_TEXT);
   await childChatControl(workspace, { action: "seed", title: "Review", items: [] });
-  const display = DUO.unfoldedPortrait;
   const context = await signedInContext(browser, hub, { name: "touch", options: { viewport: display.viewport, hasTouch: true, isMobile: true } } as unknown as Size);
   try {
     const page = await context.newPage();
@@ -791,7 +798,10 @@ test("in a stacked touch split, review mode's sheet and the picker's bar stay in
     await inPane(panel(page).getByRole("button", { name: "Close review" }), "Close");
     const barBox = await inPane(bar, "the picker's bar");
     expect(barBox.y + barBox.height).toBeLessThanOrEqual(sheet.y + 0.5);
-    await captureScreenshot(page, testInfo, "review-mode-touch-stacked-split");
+    // Preview's header stays uncovered, with the picker's toggle in it.
+    const headerNow = (await page.locator(".preview-header").boundingBox())!;
+    expect(barBox.y, "the bar starts below Preview's header").toBeGreaterThanOrEqual(headerNow.y + headerNow.height - 0.5);
+    if (shot) await captureScreenshot(page, testInfo, shot);
 
     await press(page, panel(page).getByRole("button", { name: "Close review" }));
     await expect(panel(page)).toBeHidden();

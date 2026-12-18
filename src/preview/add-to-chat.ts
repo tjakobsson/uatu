@@ -27,14 +27,13 @@ const sameRange = (a: Range, b: Range) => a.startContainer === b.startContainer 
   && a.endContainer === b.endContainer && a.endOffset === b.endOffset;
 
 // What clears this selection once its quote is taken, if it is still the
-// selection then: this page's, or the HTML frame's through its bridge (bound
-// to the page's load, so a reloaded page's selection is never touched, and
-// naming the reported selection, so the frame keeps one made since).
-function consumer(selection: BridgeSelection): () => void {
+// selection then: this page's (`range`, the one the quote was read from), or
+// the HTML frame's through its bridge (bound to the page's load, so a
+// reloaded page's selection is never touched, and naming the reported
+// selection, so the frame keeps one made since).
+function consumer(selection: BridgeSelection, range: Range | null): () => void {
   const target = markingTarget();
   if (target?.kind === "dom") {
-    const taken = document.getSelection();
-    const range = taken && taken.rangeCount > 0 ? taken.getRangeAt(0).cloneRange() : null;
     return () => {
       const now = document.getSelection();
       if (range && now && now.rangeCount > 0 && sameRange(now.getRangeAt(0), range)) now.removeAllRanges();
@@ -104,6 +103,14 @@ function selectionWithin(selection: Selection | null, root: HTMLElement): Select
   } as unknown as Selection;
 }
 
+// This page's selection (Markdown, AsciiDoc) and the range it was read
+// from, read together.
+function readDomSelection(root: HTMLElement): { selection: BridgeSelection | null; range: Range | null } {
+  const live = document.getSelection();
+  const range = live && live.rangeCount > 0 ? live.getRangeAt(0).cloneRange() : null;
+  return { selection: readSelection(selectionWithin(live, root), root), range };
+}
+
 // Re-reads this page's selection (Markdown, AsciiDoc).
 function syncDomSelection(): void {
   const target = markingTarget();
@@ -111,7 +118,7 @@ function syncDomSelection(): void {
     if (target === null) hide();
     return;
   }
-  const selection = readSelection(selectionWithin(document.getSelection(), target.root), target.root);
+  const { selection } = readDomSelection(target.root);
   show(selection, selection ? rectOf(selection) : null);
 }
 
@@ -132,15 +139,21 @@ export function initAddToChat(): void {
   button.addEventListener("pointerdown", event => event.preventDefault());
   button.addEventListener("mousedown", event => event.preventDefault());
   button.addEventListener("click", () => {
-    const selection = pending;
-    if (!selection || !button) return;
+    if (!pending || !button) return;
+    // This page's selection is read again with its range: the button may
+    // still show a selection the debounced report has not replaced yet, and
+    // the quote and the selection it clears must be the same one.
+    const target = markingTarget();
+    const read = target?.kind === "dom" ? readDomSelection(target.root) : { selection: pending, range: null };
+    const selection = read.selection;
     const anchor = button.getBoundingClientRect();
     hide();
+    if (!selection || selection.text.trim() === "") return;
     // Consumed once the quote is added: the selection is cleared so it does
     // not offer itself again or stay highlighted. Kept when nothing was
     // added (the agent menu dismissed, the review store refusing), and left
     // alone when another selection or page has replaced it meanwhile.
-    const consume = consumer(selection);
+    const consume = consumer(selection, read.range);
     void addQuote(selection, anchor).then(added => { if (added) consume(); });
   });
   document.body.append(button);

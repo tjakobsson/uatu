@@ -158,8 +158,13 @@ const SMOOTH_HTML_TEXT = TALL_HTML_TEXT.replace("<title>Tall</title>", "<title>S
 const WIDE = "marking/wide.md";
 const WIDE_TEXT = `# Wide notes\n\nBefore the code.\n\n\`\`\`js\nconst wide = "${"wide token ".repeat(80)}";\n\`\`\`\n\nAfter the code.\n`;
 
+// A list nested deep enough that its innermost item's element path is wider
+// than a narrow Preview pane.
+const DEEP = "marking/deep.md";
+const DEEP_TEXT = `# Deep notes\n\n${Array.from({ length: 7 }, (_, depth) => `${"  ".repeat(depth)}- level ${depth + 1}`).join("\n")}\n`;
+
 const FIXTURES = {
-  [SMOOTH_HTML]: SMOOTH_HTML_TEXT, [WIDE]: WIDE_TEXT,
+  [SMOOTH_HTML]: SMOOTH_HTML_TEXT, [WIDE]: WIDE_TEXT, [DEEP]: DEEP_TEXT,
   [MD]: MD_TEXT, [ADOC]: ADOC_TEXT, [HTML]: HTML_TEXT, [DETAILS]: DETAILS_TEXT, [BOX]: BOX_TEXT, [MID]: MID_TEXT, [LONG]: LONG_TEXT,
   [LONG_HTML]: LONG_HTML_TEXT, [TALL]: TALL_TEXT, [TALL_HTML]: TALL_HTML_TEXT,
 };
@@ -405,6 +410,26 @@ for (const size of SIZES) {
       await expect(draft(page)).toBeVisible();
       // The chip names the file and the place.
       await expect(page.getByRole("button", { name: "Quote from notes.md, lines 3–4 (p)", exact: true })).toBeVisible();
+    });
+
+    test("Add to chat pressed right after the Markdown selection changed quotes and clears the selection shown now", async ({ page, request }) => {
+      await selectSeededConversation(page, request, "Please review:");
+      await openFile(page, MD);
+      await selectText(page, "#preview p:first-of-type");
+      await expect(addButton(page)).toBeVisible();
+      // Another paragraph is selected and the button pressed at once, before
+      // the debounced selection report has caught up.
+      await page.evaluate(() => {
+        const second = [...document.querySelectorAll("#preview p")].find(p => p.textContent?.includes("Second paragraph"))!;
+        const range = document.createRange();
+        range.selectNodeContents(second);
+        const selection = document.getSelection()!;
+        selection.removeAllRanges();
+        selection.addRange(range);
+        document.querySelector<HTMLButtonElement>("#preview-add-to-chat")!.click();
+      });
+      await expect.poll(() => stagedQuotes(page)).toEqual(["In `marking/notes.md` line 6 (`p`):\n> Second paragraph."]);
+      expect(await page.evaluate(() => document.getSelection()?.isCollapsed ?? true)).toBe(true);
     });
 
     test("Add to chat quotes a selection in rendered HTML through the frame bridge", async ({ page, request }) => {
@@ -1386,6 +1411,27 @@ test.describe("preview marking on an iPhone Duo", () => {
       expect(label.x).toBeGreaterThanOrEqual(shell.x - 0.5);
       expect(label.x + label.width).toBeLessThanOrEqual(shell.x + shell.width + 0.5);
     }
+  });
+
+  test("on a tablet whose Preview pane beside Chat is narrower than an element's long name, the name label stays within the pane", async ({ page, request }) => {
+    await bootOn(page, request, { viewport: { width: 760, height: 700 }, points: { top: 0, right: 0, bottom: 0, left: 0 }, rest: 1 });
+    await openFile(page, DEEP);
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    const shell = await shellBox(page);
+    await press(page, pickToggle(page));
+    await expect(pickBar(page)).toBeVisible();
+    const deepest = page.locator("#preview li", { hasText: /^level 7$/ });
+    const item = (await deepest.boundingBox())!;
+    // The innermost item still starts inside the pane.
+    expect(item.x + 10).toBeLessThan(shell.x + shell.width);
+    await page.touchscreen.tap(item.x + 10, item.y + item.height / 2);
+    const label = page.locator("uatu-picker-overlay .label");
+    await expect(label).toBeVisible();
+    await expect(label).toHaveText(/li > ul > li > ul > li/);
+    const box = (await label.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(shell.x - 0.5);
+    expect(box.x + box.width, "the label ends within Preview's pane").toBeLessThanOrEqual(shell.x + shell.width + 0.5);
   });
 
   test("unfolded in portrait, rendered HTML fills Preview's stacked pane, and the frame, not the pane, scrolls", async ({ page, request }) => {

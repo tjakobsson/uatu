@@ -296,27 +296,72 @@ describe("render requests", () => {
     requests.claim("req-1", "alice");
     requests.result("req-1", "alice", { claimId: "claim-1", page: "a.html", data: null });
     await open;
-    expect(requests.moved("opencode:a", "alice", "claim-other", "b.html")).toMatchObject({ ok: false, status: 409 });
-    expect(requests.moved("opencode:a", "bob", "claim-1", "b.html")).toMatchObject({ ok: false, status: 403 });
-    expect(requests.moved("opencode:b", "alice", "claim-1", "b.html")).toMatchObject({ ok: false, status: 404 });
-    expect(requests.moved("opencode:a", "alice", "claim-1", "")).toMatchObject({ ok: false, status: 400 });
-    expect(requests.moved("opencode:a", "alice", "claim-1", "x".repeat(4097))).toMatchObject({ ok: false, status: 400 });
+    expect(requests.moved("opencode:a", "alice", "claim-other", "b.html", 1)).toMatchObject({ ok: false, status: 409 });
+    expect(requests.moved("opencode:a", "bob", "claim-1", "b.html", 1)).toMatchObject({ ok: false, status: 403 });
+    expect(requests.moved("opencode:b", "alice", "claim-1", "b.html", 1)).toMatchObject({ ok: false, status: 404 });
+    expect(requests.moved("opencode:a", "alice", "claim-1", "", 1)).toMatchObject({ ok: false, status: 400 });
+    expect(requests.moved("opencode:a", "alice", "claim-1", "x".repeat(4097), 1)).toMatchObject({ ok: false, status: 400 });
+    expect(requests.moved("opencode:a", "alice", "claim-1", "b.html", 0)).toMatchObject({ ok: false, status: 400 });
+    expect(requests.moved("opencode:a", "alice", "claim-1", "b.html", 1.5)).toMatchObject({ ok: false, status: 400 });
     expect(requests.pageOf("opencode:a")).toBe("a.html");
-    expect(requests.moved("opencode:a", "alice", "claim-1", "b.html")).toEqual({ ok: true });
+    expect(requests.moved("opencode:a", "alice", "claim-1", "b.html", 1)).toEqual({ ok: true });
     expect(requests.pageOf("opencode:a")).toBe("b.html");
     expect(requests.pagesOf("alice")).toEqual([{ conversationId: "opencode:a", path: "b.html" }]);
     // The same path again publishes nothing.
-    expect(requests.moved("opencode:a", "alice", "claim-1", "b.html")).toEqual({ ok: true });
+    expect(requests.moved("opencode:a", "alice", "claim-1", "b.html", 2)).toEqual({ ok: true });
     expect(pages).toEqual([["opencode:a", "a.html"], ["opencode:a", "b.html"]]);
     expect(changes).toEqual(["opencode:a", "opencode:a"]);
     // A page that left the workspace shows no workspace file.
-    expect(requests.moved("opencode:a", "alice", "claim-1", null)).toEqual({ ok: true });
+    expect(requests.moved("opencode:a", "alice", "claim-1", null, 3)).toEqual({ ok: true });
     expect(requests.pageOf("opencode:a")).toBeNull();
     expect(requests.pagesOf("alice")).toEqual([]);
     expect(pages.at(-1)).toEqual(["opencode:a", null]);
-    // The page is still held, so its next call says it left, not that none exists.
-    expect(requests.moved("opencode:a", "alice", "claim-1", "c.html")).toEqual({ ok: true });
+  });
+
+  test("moves are applied in the holder's order: a move reported late never replaces a newer one", async () => {
+    const { requests, pages } = fixture();
+    const open = requests.request("opencode:a", "open", {}, { newPage: true });
+    requests.claim("req-1", "alice");
+    requests.result("req-1", "alice", { claimId: "claim-1", page: "a.html", data: null });
+    await open;
+    // A → B → C, with B's report arriving after C's.
+    expect(requests.moved("opencode:a", "alice", "claim-1", "c.html", 2)).toEqual({ ok: true });
+    expect(requests.moved("opencode:a", "alice", "claim-1", "b.html", 1)).toMatchObject({ ok: false, status: 409 });
     expect(requests.pageOf("opencode:a")).toBe("c.html");
+    expect(pages).toEqual([["opencode:a", "a.html"], ["opencode:a", "c.html"]]);
+    // A new holder's moves start again from 1.
+    const reopen = requests.request("opencode:a", "open", {}, { newPage: true });
+    requests.claim("req-2", "alice");
+    requests.result("req-2", "alice", { claimId: "claim-2", page: "d.html", data: null });
+    await reopen;
+    expect(requests.moved("opencode:a", "alice", "claim-2", "e.html", 1)).toEqual({ ok: true });
+    expect(requests.pageOf("opencode:a")).toBe("e.html");
+  });
+
+  test("a page that left the workspace stays without a path: its later results and moves publish none", async () => {
+    const { requests, pages } = fixture();
+    const open = requests.request("opencode:a", "open", {}, { newPage: true });
+    requests.claim("req-1", "alice");
+    requests.result("req-1", "alice", { claimId: "claim-1", page: "a.html", data: null });
+    await open;
+    expect(requests.moved("opencode:a", "alice", "claim-1", null, 1)).toEqual({ ok: true });
+    // The page is still held, so its next call reaches the tab, which says
+    // it left; the path that call reports is not published.
+    const call = requests.request("opencode:a", "fill", {});
+    expect(requests.claim("req-2", "alice", "claim-1")).toEqual({ ok: true, claimId: "claim-1" });
+    requests.result("req-2", "alice", { claimId: "claim-1", page: "a.html", error: "The render page left the workspace; call render_open again." });
+    expect((await rejection(call)).code).toBe("page-error");
+    expect(requests.pageOf("opencode:a")).toBeNull();
+    expect(requests.moved("opencode:a", "alice", "claim-1", "c.html", 2)).toEqual({ ok: true });
+    expect(requests.pageOf("opencode:a")).toBeNull();
+    expect(requests.pagesOf("alice")).toEqual([]);
+    expect(pages).toEqual([["opencode:a", "a.html"], ["opencode:a", null]]);
+    // A new render_open shows its file again.
+    const reopen = requests.request("opencode:a", "open", {}, { newPage: true });
+    requests.claim("req-3", "alice");
+    requests.result("req-3", "alice", { claimId: "claim-2", page: "a.html", data: null });
+    await reopen;
+    expect(requests.pageOf("opencode:a")).toBe("a.html");
   });
 
   test("the page holder releases its render page: the indicator clears; anyone else's release changes nothing", async () => {
