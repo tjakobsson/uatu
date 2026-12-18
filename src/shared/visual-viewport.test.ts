@@ -366,6 +366,40 @@ describe("the screen with page zoom taken out", () => {
     expect(mayBeTyping(win)).toBe(false);
   });
 
+  test("once the keyboard carried through a rotation has gone, a later field is doubted again", () => {
+    const body = { tagName: "BODY" };
+    const field = { tagName: "TEXTAREA" };
+    const doc = { documentElement: { clientWidth: 390, clientHeight: 844 }, activeElement: body as unknown, addEventListener: () => {} };
+    const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, width: 390, offsetLeft: 0, scale: 1 });
+    const win = { innerWidth: 390, innerHeight: 844, visualViewport: viewport, document: doc };
+    expect(mayBeTyping(win)).toBeUndefined();
+    doc.activeElement = field;
+    win.innerHeight = 464;
+    Object.assign(viewport, { height: 464, offsetTop: 380 });
+    expect(mayBeTyping(win)).toBe(true);
+    // Turned while typing: the keyboard is carried to the new side.
+    Object.assign(win, { innerWidth: 844, innerHeight: 390 });
+    Object.assign(doc.documentElement, { clientWidth: 844, clientHeight: 390 });
+    Object.assign(viewport, { height: 180, offsetTop: 0, width: 844 });
+    expect(mayBeTyping(win)).toBe(true);
+    // Typing ends and the keyboard goes.
+    doc.activeElement = body;
+    Object.assign(viewport, { height: 390 });
+    const now = performance.now;
+    try {
+      const later = now.call(performance) + KEYBOARD_LEAVES_MS + 1;
+      performance.now = () => later;
+      expect(mayBeTyping(win)).toBe(false);
+      // A field focused by script on the same side, the viewport stale again:
+      // no keyboard came, and the whole window says so.
+      Object.assign(viewport, { height: 180 });
+      doc.activeElement = field;
+      expect(mayBeTyping(win)).toBe(false);
+    } finally {
+      performance.now = now;
+    }
+  });
+
   test("a computer's window made shorter with a field in focus has no keyboard", () => {
     const resized = (device: { navigator?: { maxTouchPoints?: number }; matchMedia?: (query: string) => { matches: boolean } }) => {
       const doc = { documentElement: { clientWidth: 1200, clientHeight: 900 }, activeElement: null as unknown, addEventListener: () => {} };

@@ -348,7 +348,11 @@ export function mayBeTyping(win: ViewportWindow = window): boolean | undefined {
   }
   if (keyboardStillUp(win, watch)) return true;
   if (!watch.doubted) return undefined;
-  return clock() - watch.seenAt < KEYBOARD_LEAVES_MS;
+  const leaving = clock() - watch.seenAt < KEYBOARD_LEAVES_MS;
+  // The keyboard carried through the turn has gone: a field focused later on
+  // this side is doubted like any other.
+  if (!leaving) watch.turned = false;
+  return leaving;
 }
 
 /**
