@@ -6,8 +6,8 @@
 // What covers the Preview, from the stamps the shell's own surface CSS keys
 // on, so the answer and what the reader sees agree by construction:
 // - the page hidden;
-// - in touch mode, which shows one surface at a time, any tab but Preview
-//   (`data-active-tab`);
+// - in touch mode, any tab but Preview (`data-active-tab`), unless the split
+//   shows Preview in a pane beside that tab (`data-split`);
 // - on desktop, the notification chat laid over the whole window
 //   (`data-notification-chat`), or the terminal panel shown fullscreen over
 //   the main area (`#terminal-panel` not `hidden`, `data-display` fullscreen;
@@ -30,7 +30,10 @@ export function previewIsFrontSurface(doc: Document = document): boolean {
   if (doc.visibilityState === "hidden") return false;
   if (anotherModalOpen(doc) || doc.getElementById("preview")?.closest("[inert]")) return false;
   const root = doc.documentElement;
-  if (root.getAttribute("data-ui-mode") === "touch") return root.getAttribute("data-active-tab") === "preview";
+  if (root.getAttribute("data-ui-mode") === "touch") {
+    const split = root.getAttribute("data-split");
+    return root.getAttribute("data-active-tab") === "preview" || split === "side" || split === "stacked";
+  }
   if (root.hasAttribute("data-notification-chat")) return false;
   const terminal = doc.getElementById("terminal-panel");
   return !(terminal && !terminal.hasAttribute("hidden") && terminal.getAttribute("data-display") === "fullscreen");
@@ -77,7 +80,7 @@ function matchesModal(dialog: Element): boolean {
 // attribute changing and no `close` event. An `aria-modal` element's own
 // class and style, which can show or hide it, are watched on it alone
 // (MODAL_STAMPS), from when it is first seen.
-const PAGE_STAMPS = ["data-ui-mode", "data-active-tab", "data-notification-chat", "open", "inert", "hidden", "aria-modal"];
+const PAGE_STAMPS = ["data-ui-mode", "data-active-tab", "data-split", "data-notification-chat", "open", "inert", "hidden", "aria-modal"];
 const MODAL_STAMPS = ["class", "style"];
 const TERMINAL_STAMPS = ["hidden", "data-display"];
 

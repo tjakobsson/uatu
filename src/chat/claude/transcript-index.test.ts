@@ -1,0 +1,304 @@
+import { afterEach, expect, test } from "bun:test";
+import { appendFileSync, mkdtempSync, renameSync, rmSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { claudeHistoryWorkload } from "../../../tests/fixtures/chat-performance";
+import { normalizeTranscriptEntries } from "./normalization";
+import { readSessionTranscript, transcriptCrons } from "./transcript";
+import { TranscriptIndex, TranscriptIndexes, type TranscriptSource } from "./transcript-index";
+
+const roots: string[] = [];
+afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+
+function transcriptFile(content = ""): string {
+  const root = mkdtempSync(path.join(tmpdir(), "uatu-transcript-index-"));
+  roots.push(root);
+  const file = path.join(root, "session.jsonl");
+  writeFileSync(file, content);
+  return file;
+}
+
+const source = (file: string, extra: Partial<TranscriptSource> = {}): TranscriptSource => ({ file, sidechains: false, parentSessionId: "session", attribution: "", ...extra });
+const row = (uuid: string, text: string, extra: Record<string, unknown> = {}) =>
+  JSON.stringify({ type: "user", uuid, parentUuid: null, isSidechain: false, timestamp: "2026-09-01T12:00:00Z", message: { role: "user", content: text }, ...extra }) + "\n";
+
+async function wholeFile(file: string) {
+  const { entries } = await readSessionTranscript(file);
+  return normalizeTranscriptEntries(entries.filter(entry => !entry.isSidechain), "session");
+}
+
+test("a reading built from appends equals one whole-file pass, however the bytes were split", async () => {
+  const content = claudeHistoryWorkload(300);
+  const file = transcriptFile();
+  const index = new TranscriptIndex();
+  // Split at arbitrary byte offsets, mid-line included.
+  for (const cut of [1, 777, 4_000, 20_001, 90_000, content.length]) {
+    const done = Buffer.byteLength(content.slice(0, cut));
+    writeFileSync(file, content.slice(0, cut));
+    await index.read(source(file));
+    expect(index.retainedBytes).toBeLessThanOrEqual(done);
+  }
+  const reading = await index.read(source(file));
+  const expected = await wholeFile(file);
+  expect(reading.timeline()).toEqual(expected.items);
+  expect(reading.page(undefined, 1_000).accounting).toEqual(expected.accounting);
+  expect(index.work.rebuilds).toBe(1);
+  // Content bytes plus at most 256 O(1) edge-verification bytes per append.
+  expect(index.work.bytesRead).toBeGreaterThanOrEqual(Buffer.byteLength(content));
+  expect(index.work.bytesRead).toBeLessThanOrEqual(Buffer.byteLength(content) + 6 * 256);
+  expect(index.work.entriesNormalized).toBe(300);
+});
+
+test("a read normalizes only the appended complete lines", async () => {
+  const content = claudeHistoryWorkload(400);
+  const lines = content.split(/(?<=\n)/);
+  const file = transcriptFile(lines.slice(0, 390).join(""));
+  const index = new TranscriptIndex();
+  await index.read(source(file));
+  const before = { ...index.work };
+  await index.read(source(file));
+  expect(index.work.bytesRead - before.bytesRead).toBe(0);
+  expect(index.work.entriesNormalized - before.entriesNormalized).toBe(0);
+
+  const appended = lines.slice(390).join("");
+  appendFileSync(file, appended);
+  await index.read(source(file));
+  expect(index.work.bytesRead - before.bytesRead).toBeGreaterThanOrEqual(Buffer.byteLength(appended));
+  expect(index.work.bytesRead - before.bytesRead).toBeLessThanOrEqual(Buffer.byteLength(appended) + 256);
+  expect(index.work.entriesNormalized - before.entriesNormalized).toBe(10);
+  expect(index.work.rebuilds).toBe(1);
+});
+
+test("a partial trailing line waits until it is complete", async () => {
+  const file = transcriptFile(row("one", "first"));
+  const index = new TranscriptIndex();
+  const second = row("two", "second");
+  appendFileSync(file, second.slice(0, 25));
+  expect((await index.read(source(file))).timeline()).toMatchObject([{ text: "first" }]);
+  appendFileSync(file, second.slice(25, -1));
+  // A whole object without its newline is the writer's final line.
+  expect((await index.read(source(file))).timeline()).toMatchObject([{ text: "first" }, { text: "second" }]);
+  appendFileSync(file, "\n" + row("three", "third"));
+  expect((await index.read(source(file))).timeline()).toMatchObject([{ text: "first" }, { text: "second" }, { text: "third" }]);
+  expect(index.work.rebuilds).toBe(1);
+});
+
+test("truncation, replacement and an in-place rewrite rebuild the reading", async () => {
+  const file = transcriptFile(row("one", "first") + row("two", "second"));
+  const index = new TranscriptIndex();
+  expect((await index.read(source(file))).length).toBe(2);
+
+  truncateSync(file, 0);
+  writeFileSync(file, row("one", "first"));
+  expect((await index.read(source(file))).timeline()).toMatchObject([{ text: "first" }]);
+  expect(index.work.rebuilds).toBe(2);
+
+  writeFileSync(file + ".next", row("new", "replaced"));
+  renameSync(file + ".next", file);
+  expect((await index.read(source(file))).timeline()).toMatchObject([{ text: "replaced" }]);
+  expect(index.work.rebuilds).toBe(3);
+
+  // Same size, same inode, different bytes before the offset.
+  writeFileSync(file, row("new", "REPLACED"));
+  expect((await index.read(source(file))).timeline()).toMatchObject([{ text: "REPLACED" }]);
+  expect(index.work.rebuilds).toBe(4);
+
+  rmSync(file);
+  await expect(index.read(source(file))).rejects.toMatchObject({ code: "ENOENT" });
+  expect(index.retainedBytes).toBe(0);
+});
+
+test("a staged boundary hides later turns but keeps every turn and cron", async () => {
+  const file = transcriptFile(row("p1", "one") + row("p2", "two") + row("p3", "three"));
+  const index = new TranscriptIndex();
+  const staged = await index.read(source(file, { boundary: 1 }));
+  expect(staged.timeline()).toMatchObject([{ text: "one" }]);
+  expect(staged.turns().map(turn => turn.uuid)).toEqual(["p1", "p2", "p3"]);
+  appendFileSync(file, row("p4", "four"));
+  const still = await index.read(source(file, { boundary: 1 }));
+  expect(still.timeline()).toHaveLength(1);
+  expect(still.turns()).toHaveLength(4);
+  expect(index.work.rebuilds).toBe(1);
+  const cleared = await index.read(source(file));
+  expect(cleared.timeline().map(item => item.type === "user_message" && item.text)).toEqual(["one", "two", "three", "four"]);
+  expect(index.work.rebuilds).toBe(2);
+});
+
+test("sidechain entries count only when the source keeps them", async () => {
+  const file = transcriptFile(row("main", "main") + row("side", "side", { isSidechain: true }));
+  expect((await new TranscriptIndex().read(source(file))).timeline()).toMatchObject([{ text: "main" }]);
+  expect((await new TranscriptIndex().read(source(file, { sidechains: true, parentSessionId: undefined }))).length).toBe(2);
+});
+
+test("changed attribution renormalizes from the beginning", async () => {
+  const assistant = JSON.stringify({ type: "assistant", uuid: "a", parentUuid: null, isSidechain: false, timestamp: "2026-09-01T12:00:00Z",
+    message: { id: "m", role: "assistant", model: "raw-model", content: [{ type: "text", text: "hi" }], usage: { input_tokens: 1, output_tokens: 1 } } }) + "\n";
+  const file = transcriptFile(assistant);
+  const index = new TranscriptIndex();
+  const raw = await index.read(source(file, { attribution: "a" }));
+  expect(raw.page(undefined, 10).accounting).toMatchObject([{ model: "raw-model" }]);
+  const aliased = await index.read(source(file, { attribution: "b", resolveModel: () => "alias" }));
+  expect(aliased.page(undefined, 10).accounting).toMatchObject([{ model: "alias" }]);
+  expect(index.work.rebuilds).toBe(2);
+});
+
+test("history positions survive appends and refuse a rewritten prefix", async () => {
+  const content = claudeHistoryWorkload(120);
+  const lines = content.split(/(?<=\n)/);
+  const file = transcriptFile(lines.slice(0, 100).join(""));
+  const index = new TranscriptIndex();
+  const first = (await index.read(source(file))).page(undefined, 10);
+  const timeline = (await index.read(source(file))).timeline();
+  appendFileSync(file, lines.slice(100).join(""));
+  const older = (await index.read(source(file))).page(first.nextCursor, 10);
+  const start = timeline.findIndex(item => item.id === first.items[0]!.id);
+  expect(older.items.map(item => item.id)).toEqual(timeline.slice(start - 10, start).map(item => item.id));
+
+  writeFileSync(file, lines.slice(1).join(""));
+  const rewritten = await index.read(source(file));
+  expect(() => rewritten.page(first.nextCursor, 10)).toThrow("history changed");
+});
+
+test("concurrent readers share catch-ups and never read a state older than their call", async () => {
+  const file = transcriptFile(claudeHistoryWorkload(500));
+  const index = new TranscriptIndex();
+  const readings = await Promise.all(Array.from({ length: 8 }, () => index.read(source(file))));
+  expect(readings.every(reading => reading.length === readings[0]!.length)).toBe(true);
+  expect(index.work.reads).toBeLessThanOrEqual(2);
+  expect(index.work.entriesNormalized).toBe(500);
+});
+
+test("crons, launchers and accounting come from the same pass", async () => {
+  const at = "2026-09-01T12:00:00Z";
+  const lines = [
+    { type: "assistant", uuid: "a1", parentUuid: null, isSidechain: false, timestamp: at, message: { id: "m1", role: "assistant", model: "m", usage: { input_tokens: 1, output_tokens: 1 },
+      content: [{ type: "tool_use", id: "cron-call", name: "CronCreate", input: { cron: "*/5 * * * *", prompt: "check", recurring: true } }] } },
+    { type: "user", uuid: "u1", parentUuid: "a1", isSidechain: false, timestamp: at, toolUseResult: { id: "cron-1" },
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: "cron-call", content: "scheduled" }] } },
+    { type: "assistant", uuid: "a2", parentUuid: "u1", isSidechain: false, timestamp: at, message: { id: "m2", role: "assistant", model: "m", usage: { input_tokens: 1, output_tokens: 1 },
+      content: [{ type: "tool_use", id: "agent-call", name: "Agent", input: { description: "Explore", prompt: "look", subagent_type: "Explore" } }] } },
+    { type: "user", uuid: "u2", parentUuid: "a2", isSidechain: false, timestamp: at, toolUseResult: { status: "completed", agentId: "a0000000000000001" },
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: "agent-call", content: "done" }] } },
+  ].map(line => JSON.stringify(line) + "\n").join("");
+  const file = transcriptFile(lines);
+  const reading = await new TranscriptIndex().read(source(file));
+  const now = Date.parse(at) + 60_000;
+  const { entries } = await readSessionTranscript(file);
+  expect(reading.crons(now)).toEqual(transcriptCrons(entries, now));
+  expect(reading.crons(now).alive.map(cron => cron.id)).toEqual(["cron-1"]);
+  expect(reading.launchers()).toMatchObject([{ id: "tool:agent-call", childConversationId: "sub:session:a0000000000000001" }]);
+  expect(reading.pricedCarriers()).toEqual([]);
+});
+
+test("retention drops the least recently used indexes beyond its bounds, never the one just read", async () => {
+  const files = ["a", "b", "c"].map(name => transcriptFile(row(name, name.repeat(1_000))));
+  const indexes = new TranscriptIndexes(2_500, 10);
+  for (const [i, file] of files.entries()) await indexes.read(String(i), source(file));
+  expect(indexes.size).toBe(2);
+  const before = indexes.work.rebuilds;
+  await indexes.read("2", source(files[2]!));
+  expect(indexes.work.rebuilds).toBe(before);
+  await indexes.read("0", source(files[0]!));
+  expect(indexes.work.rebuilds).toBe(before + 1);
+
+  const single = new TranscriptIndexes(10, 10);
+  await single.read("big", source(files[0]!));
+  await single.read("big", source(files[0]!));
+  expect(single.size).toBe(1);
+  expect(single.work.rebuilds).toBe(1);
+
+  // Reading a subagent transcript keeps its parent's reading retained.
+  const family = new TranscriptIndexes(1_500, 10);
+  await family.read("parent", source(files[0]!));
+  await family.read("sub:1", source(files[1]!, { sidechains: true }), "parent");
+  await family.read("sub:2", source(files[2]!, { sidechains: true }), "parent");
+  const familyRebuilds = family.work.rebuilds;
+  await family.read("parent", source(files[0]!));
+  expect(family.work.rebuilds).toBe(familyRebuilds);
+
+  const counted = new TranscriptIndexes(1_000_000, 2);
+  for (const [i, file] of files.entries()) await counted.read(String(i), source(file));
+  expect(counted.size).toBe(2);
+
+  counted.dispose();
+  await expect(counted.read("0", source(files[0]!))).rejects.toThrow("disposed");
+});
+
+test("a parent larger than the budget keeps the subagent just read retained", async () => {
+  const parent = transcriptFile(row("p", "p".repeat(3_000)));
+  const [first, second] = ["x", "y"].map(name => transcriptFile(row(name, name.repeat(500))));
+  const indexes = new TranscriptIndexes(1_500, 10);
+  await indexes.read("parent", source(parent));
+  await indexes.read("sub:1", source(first!, { sidechains: true }), "parent");
+  const rebuilds = indexes.work.rebuilds;
+  // A history read reads a subagent twice in a row (session, then page).
+  await indexes.read("sub:1", source(first!, { sidechains: true }), "parent");
+  await indexes.read("parent", source(parent));
+  expect(indexes.work.rebuilds).toBe(rebuilds);
+  await indexes.read("sub:2", source(second!, { sidechains: true }), "parent");
+  await indexes.read("sub:2", source(second!, { sidechains: true }), "parent");
+  expect(indexes.work.rebuilds).toBe(rebuilds + 1);
+});
+
+test("same-size and early in-place rewrites rebuild the reading", async () => {
+  const file = transcriptFile(row("one", "first") + row("two", "second") + row("three", "third"));
+  const index = new TranscriptIndex();
+  await index.read(source(file));
+  // The first bytes change, the size and the bytes before the offset do not.
+  writeFileSync(file, row("ONE", "first") + row("two", "second") + row("three", "third"));
+  expect((await index.read(source(file))).timeline().map(item => item.id)).toEqual(["message:ONE", "message:two", "message:three"]);
+  expect(index.work.rebuilds).toBe(2);
+
+  // A middle line changes with the same size; the file's modification time moves.
+  writeFileSync(file, row("ONE", "first") + row("TWO", "second") + row("three", "third"));
+  utimesSync(file, new Date(), new Date(Date.now() + 5_000));
+  expect((await index.read(source(file))).timeline().map(item => item.id)).toEqual(["message:ONE", "message:TWO", "message:three"]);
+  expect(index.work.rebuilds).toBe(3);
+
+  // An early rewrite that also grows the file.
+  writeFileSync(file, row("UNO", "first") + row("TWO", "second") + row("three", "third") + row("four", "fourth"));
+  expect((await index.read(source(file))).timeline().map(item => item.id)).toEqual(["message:UNO", "message:TWO", "message:three", "message:four"]);
+  expect(index.work.rebuilds).toBe(4);
+
+  // Nothing changed: no rebuild and no bytes read.
+  const before = index.work.bytesRead;
+  await index.read(source(file));
+  expect(index.work.rebuilds).toBe(4);
+  expect(index.work.bytesRead).toBe(before);
+});
+
+test("a partial trailing line is read once and counted as read, even across many small appends", async () => {
+  const long = row("long", "z".repeat(200_000));
+  const first = row("one", "first");
+  const file = transcriptFile(first);
+  const index = new TranscriptIndex();
+  await index.read(source(file));
+  const chunk = 10_000;
+  let appended = 0;
+  for (let offset = 0; offset < long.length; offset += chunk) {
+    const piece = long.slice(offset, offset + chunk);
+    appendFileSync(file, piece);
+    appended += Buffer.byteLength(piece);
+    await index.read(source(file));
+    // Pending partial bytes are accounted for in retainedBytes.
+    expect(index.retainedBytes).toBe(Buffer.byteLength(first) + appended);
+  }
+  // An unchanged re-read does zero I/O.
+  const settled = index.work.bytesRead;
+  expect((await index.read(source(file))).length).toBe(2);
+  expect(index.work.bytesRead).toBe(settled);
+  // Total bytes read across 21 appends stays linear (content + O(1) edge samples),
+  // never rereading the accumulated partial record quadratically.
+  const totalBytes = Buffer.byteLength(first + long);
+  expect(index.work.bytesRead).toBeGreaterThanOrEqual(totalBytes);
+  expect(index.work.bytesRead).toBeLessThan(totalBytes + 25 * 256);
+  expect(index.work.rebuilds).toBe(1);
+});
+
+test("the reversible turn count and hidden suffix come without copying every turn", async () => {
+  const file = transcriptFile(row("p1", "one") + row("p2", "two") + row("p3", "three"));
+  const reading = await new TranscriptIndex().read(source(file, { boundary: 1 }));
+  expect(reading.turnCount).toBe(3);
+  expect(reading.turnsFrom(1).map(turn => turn.uuid)).toEqual(["p2", "p3"]);
+  expect(reading.entries).toEqual({ count: 3, firstAt: Date.parse("2026-09-01T12:00:00Z"), lastAt: Date.parse("2026-09-01T12:00:00Z") });
+});

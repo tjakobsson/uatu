@@ -1,6 +1,7 @@
 import { boundedSet } from "../shared/bounded-map";
-import { Composer, steersWhileBusy, type PendingQueueAction } from "./composer";
+import { Composer, steersWhileBusy, type HistoryResync, type PendingQueueAction } from "./composer";
 import { escapeHtml } from "../shared/html";
+import { screenViewport } from "../shared/visual-viewport";
 import { createLoadingSignal } from "../preview/loading-signal";
 import { appState } from "../shell/state";
 import { presentationLocalStorage } from "../shell/presentation-storage";
@@ -52,7 +53,11 @@ import { formatTokens, totalTokens } from "./usage";
 import { resolveSessionTotals, type ConversationTotals } from "./conversation-totals";
 import {
   applyChatEvent,
+  catchUpLoadedRange,
+  ChatEventLog,
   prependSnapshot,
+  snapshotOfProjection,
+  type LoadedRange,
   projectionFromSnapshot,
   refreshFromSnapshot,
   type ChatProjection,
@@ -75,6 +80,9 @@ const TOO_LATE = "Too late — already delivered";
 const SAVE_DEBOUNCE_MS = 400;
 const MAX_EXPANDED_ENTRIES = 400;
 const REFRESH_RETRY_INITIAL_MS = 100;
+// How long a loaded-range refresh waits for the live stream to deliver the
+// events up to its newest read before it gives the read up for a retry.
+const RANGE_CATCH_UP_WAIT_MS = 1_000;
 const REFRESH_RETRY_MAX_MS = 5_000;
 type Presentation = {
   selectedId?: string;
@@ -290,6 +298,9 @@ export function initChat(api = new ChatApiClient()): void {
     }
   };
   const queueDock = new QueueDockRenderer();
+  // What the page's conversation streams delivered, for loaded-range refreshes
+  // to replay instead of rereading (projection.ts ChatEventLog).
+  const streamEvents = new ChatEventLog();
   const revertedDock = revertedShell && revertedLabel && revertedItems
     ? new RevertedMessagesDockRenderer(revertedShell, revertedLabel, revertedItems)
     : null;
@@ -345,8 +356,15 @@ export function initChat(api = new ChatApiClient()): void {
     delayMs: number;
     timer: ReturnType<typeof setTimeout> | null;
     wake: (() => void) | null;
+    // Parked until a history operation on the conversation ends, which wakes
+    // only this wait, never a backoff.
+    waitingForHistory: boolean;
   };
   let conversationRefreshRecovery: ConversationRefreshRecovery | null = null;
+  // Resyncs handed to recovery on this page. A read that started before the
+  // latest cannot show it: it installs nothing for recovery and does not end
+  // recovery when another caller's read installs.
+  let recoveryResyncs = 0;
   const inventoryTracker = new ConversationInventoryTracker();
   const syncInventoryAwareness = (announceIncrease = false) => {
     renderConversationInventoryAwareness(document, inventoryTracker.unseenCount);
@@ -1764,6 +1782,24 @@ export function initChat(api = new ChatApiClient()): void {
   const promptRail = document.querySelector<HTMLElement>("#chat-prompt-rail");
 
   /**
+   * Where the transcript starts and ends, from the surface's top: the rail
+   * lies over the transcript and the stylesheet keeps it between the two, so
+   * a long rail on a short surface does not reach the header, the status
+   * area or the composer.
+   */
+  const railArea = surface.querySelector<HTMLElement>(".chat-transcript-area");
+  const syncPromptRailRoom = () => {
+    if (!promptRail || !railArea) return;
+    const area = railArea.getBoundingClientRect();
+    // Not laid out, as on another tab: what was measured last still stands.
+    if (area.height <= 0) return;
+    const top = surface.getBoundingClientRect().top;
+    promptRail.style.setProperty("--chat-rail-ceiling", `${Math.round(area.top - top)}px`);
+    promptRail.style.setProperty("--chat-rail-floor", `${Math.round(area.bottom - top)}px`);
+  };
+  if (railArea && typeof ResizeObserver === "function") new ResizeObserver(syncPromptRailRoom).observe(railArea);
+
+  /**
    * One dot per user prompt, newest at the bottom — tap to jump back to that
    * exchange. Hidden below two prompts, where the rail carries no information,
    * and capped to the most recent dozen so it cannot outgrow the viewport.
@@ -1799,6 +1835,9 @@ export function initChat(api = new ChatApiClient()): void {
       return dot;
     }));
     promptRail.hidden = false;
+    // The stylesheet keeps the rail on the transcript, and needs its height for that.
+    promptRail.style.setProperty("--chat-rail-dots", String(promptRail.childElementCount));
+    syncPromptRailRoom();
     // The rail overlays the timeline's right edge, where user bubbles land —
     // reserve the strip so dots never sit on top of text.
     surface.toggleAttribute("data-chat-rail", true);
@@ -1838,9 +1877,13 @@ export function initChat(api = new ChatApiClient()): void {
   const railDotAt = (clientY: number): HTMLElement | null => {
     let best: HTMLElement | null = null;
     let bestDistance = Infinity;
+    const rail = promptRail?.getBoundingClientRect();
     for (const dot of promptRail?.querySelectorAll<HTMLElement>("[data-prompt-target]") ?? []) {
       const rect = dot.getBoundingClientRect();
-      const distance = Math.abs((rect.top + rect.bottom) / 2 - clientY);
+      const centre = (rect.top + rect.bottom) / 2;
+      // A rail far too long for the transcript cuts its oldest dots off at the top.
+      if (rail && (centre < rail.top || centre > rail.bottom)) continue;
+      const distance = Math.abs(centre - clientY);
       if (distance < bestDistance) {
         bestDistance = distance;
         best = dot;
@@ -2175,6 +2218,15 @@ export function initChat(api = new ChatApiClient()): void {
     },
     imageSupport: () => attachmentModelSupport(),
     refresh: (id, entry) => refreshSelectedConversation(id, entry),
+    historyEnded: (id, unanswered) => {
+      // A handed-over resync joins a running recovery or starts one. A
+      // recovery parked for the operation reads at once; one in its backoff
+      // keeps it, since an early read would abort other refreshes sharing the
+      // read lane.
+      if (unanswered) recoverSelectedConversation(id, true);
+      const waiting = activeRecovery(id, selectionGeneration);
+      if (waiting?.waitingForHistory) endRecoveryWait(waiting);
+    },
   }, api, {
     read: id => activeConversationId() === id ? input.value : presentation.drafts[id] ?? "",
     write: (id, text) => {
@@ -2627,8 +2679,6 @@ export function initChat(api = new ChatApiClient()): void {
     planUsageSummary.dataset.pillName = pill?.name ?? "";
     planUsageSummary.dataset.pillValue = pill?.value ?? "";
     planUsage.dataset.band = pill?.band ?? "normal";
-    // A standing keeps the indicator visible with the keyboard open.
-    planUsage.toggleAttribute("data-standing", Boolean(standing));
     placeUsageIndicator();
     // The standing is repainted on its own, not only when the report moves:
     // a rate limit can begin and end without the login reporting a window.
@@ -2979,18 +3029,48 @@ export function initChat(api = new ChatApiClient()): void {
     ].filter(Boolean).join(" ");
   };
 
-  const stopConversationRefreshRecovery = () => {
-    const recovery = conversationRefreshRecovery;
-    conversationRefreshRecovery = null;
-    if (!recovery) return;
+  // Ends a recovery's wait now; a no-op while an attempt is reading.
+  const endRecoveryWait = (recovery: ConversationRefreshRecovery) => {
     if (recovery.timer !== null) clearTimeout(recovery.timer);
+    recovery.timer = null;
     recovery.wake?.();
   };
 
-  const recoverSelectedConversation = (id: string) => {
+  // Waits until endRecoveryWait, or until `delayMs` runs out when given.
+  const waitForRecovery = (recovery: ConversationRefreshRecovery, delayMs: number | null) => new Promise<void>(resolve => {
+    recovery.wake = () => {
+      recovery.wake = null;
+      resolve();
+    };
+    if (delayMs !== null) recovery.timer = setTimeout(() => {
+      recovery.timer = null;
+      recovery.wake = null;
+      resolve();
+    }, delayMs);
+  });
+
+  const stopConversationRefreshRecovery = () => {
+    const recovery = conversationRefreshRecovery;
+    conversationRefreshRecovery = null;
+    if (recovery) endRecoveryWait(recovery);
+  };
+
+  const activeRecovery = (id: string, token: number) =>
+    conversationRefreshRecovery?.conversationId === id && conversationRefreshRecovery.token === token ? conversationRefreshRecovery : null;
+
+  // `resynced`: the request comes from a resync, which counts in
+  // recoveryResyncs: the event log cannot replay a resync, and a visual's
+  // resync shares its terminal event's sequence, so catch-up would install
+  // the head's pending metadata. A gap is not counted; its events are in the
+  // log for catch-up.
+  const recoverSelectedConversation = (id: string, resynced = false) => {
     const token = selectionGeneration;
     if (activeConversationId() !== id) return;
-    if (conversationRefreshRecovery?.conversationId === id && conversationRefreshRecovery.token === token) return;
+    if (resynced) recoveryResyncs++;
+    // A running recovery takes the request. After a resync its attempt in
+    // flight installs nothing, and it reads again after its backoff, since an
+    // immediate retry would abort other refreshes sharing the read lane.
+    if (activeRecovery(id, token)) return;
     stopConversationRefreshRecovery();
     const recovery: ConversationRefreshRecovery = {
       conversationId: id,
@@ -2998,27 +3078,45 @@ export function initChat(api = new ChatApiClient()): void {
       delayMs: REFRESH_RETRY_INITIAL_MS,
       timer: null,
       wake: null,
+      waitingForHistory: false,
     };
     conversationRefreshRecovery = recovery;
     void (async () => {
       while (conversationRefreshRecovery === recovery && selectionGeneration === token && activeConversationId() === id) {
-        if (await refreshSelectedConversation(id)) return;
+        // A history operation's refresh owns the read lane: a read here would
+        // abort it. The operation's end (historyEnded) wakes this wait. Only a
+        // read started during the operation can install meanwhile, and the
+        // operation keeps the resyncs that arrive during it, so that install
+        // ends this recovery.
+        if (composer.historyBusy(id)) {
+          recovery.waitingForHistory = true;
+          await waitForRecovery(recovery, null);
+          recovery.waitingForHistory = false;
+          continue;
+        }
+        const resyncs = recoveryResyncs;
+        if (await refreshSelectedConversation(id, undefined, 3, () => recoveryResyncs === resyncs)) return;
         if (conversationRefreshRecovery !== recovery || selectionGeneration !== token || activeConversationId() !== id) return;
-        await new Promise<void>(resolve => {
-          recovery.wake = () => {
-            recovery.wake = null;
-            resolve();
-          };
-          recovery.timer = setTimeout(() => {
-            recovery.timer = null;
-            recovery.wake?.();
-          }, recovery.delayMs);
-        });
+        await waitForRecovery(recovery, recovery.delayMs);
         recovery.delayMs = Math.min(recovery.delayMs * 2, REFRESH_RETRY_MAX_MS);
       }
     })().finally(() => {
       if (conversationRefreshRecovery === recovery) stopConversationRefreshRecovery();
     });
+  };
+
+  // Places a resync against the newest position the page received for its
+  // conversation and generation: the applied view, or a received event the
+  // view could not apply yet (an open sequence gap). A finished visual's
+  // resync shares its terminal event's sequence, so it is "behind" even while
+  // a gap holds the view back. With no position to compare (no event, or no
+  // view of this conversation), assume behind: one recovery read is the safe
+  // cost.
+  const historyResyncPlace = (id: string, resync?: { generation: string; sequence: number }): HistoryResync => {
+    if (!resync || projection?.conversationId !== id) return "behind";
+    const applied = projection.generation === resync.generation ? projection.sequence : -1;
+    const received = Math.max(applied, streamEvents.latest(id, resync.generation) ?? -1);
+    return resync.sequence <= received ? "behind" : "ahead";
   };
 
   const installConversationSnapshot = (snapshot: ConversationSnapshot, acceptedDrafts: ChatProjection["acceptedDrafts"], token: number) => {
@@ -3048,6 +3146,9 @@ export function initChat(api = new ChatApiClient()): void {
   ): ChatEventStream =>
     api.stream(conversationId, cursor, {
       event: (event, cursor) => {
+        // Recorded even when this view no longer owns the stream: a refresh
+        // of the same conversation replays what it delivered.
+        streamEvents.record(event, cursor);
         if (!projection || token !== selectionGeneration) return;
         const result = applyChatEvent(projection, event, cursor);
         if (result.outcome === "gap" || result.outcome === "resync") {
@@ -3074,9 +3175,9 @@ export function initChat(api = new ChatApiClient()): void {
           scheduleRender(true, true, event.type === "item.text_delta" || (event.type === "item.upsert" && event.item.type === "assistant_message" && event.item.completedAt === undefined && isLiveConversationStatus(projection.status)));
         }
       },
-      resync: () => {
+      resync: event => {
         if (token !== selectionGeneration) return;
-        if (!composer.historyResync(conversationId)) recoverSelectedConversation(conversationId);
+        if (!composer.historyResync(conversationId, historyResyncPlace(conversationId, event))) recoverSelectedConversation(conversationId, true);
       },
       error: error => { if (token === selectionGeneration) interruptions.report("conversation", error); },
       // Transport is healthy again. Cursor replay and `resync` still own
@@ -3092,7 +3193,7 @@ export function initChat(api = new ChatApiClient()): void {
   // projection past its snapshot. That is not a failed read; the caller may
   // read again from the newer projection.
   async function readLoadedConversationRange(current: ChatProjection, signal: AbortSignal,
-    latest: () => ChatProjection | null, ownsOwner: () => boolean): Promise<{ snapshot: ConversationSnapshot; isCurrent(): boolean } | "superseded" | null> {
+    latest: () => ChatProjection | null, ownsOwner: () => boolean): Promise<{ snapshot: LoadedRange; isCurrent(): boolean } | "superseded" | null> {
     const id = current.conversationId;
     // Match TimelineRenderer's empty-markdown carrier rule. These rows keep
     // their accounting in the snapshot, but cannot locate the reader's range.
@@ -3113,85 +3214,151 @@ export function initChat(api = new ChatApiClient()): void {
         && (held.sequence > current.sequence || held.cursor === current.cursor && held.status === current.status && held.items === current.items
           && held.queued === current.queued && held.configuration === current.configuration && held.acceptedDrafts === current.acceptedDrafts);
     };
-    let snapshot = await api.snapshot(id, undefined, signal);
-    if (!ownsRead()) return null;
-    let pageReads = 0;
-    for (let pass = 0; pass < 2; pass++) {
-      const head = snapshot;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const head = await api.snapshot(id, undefined, signal);
+      if (!ownsRead()) return null;
       if (head.conversation.id !== id || head.generation === current.generation && projectionFromSnapshot(head).sequence < current.sequence) return null;
+      // One traversal. Each read answers at its own stream position; the range
+      // takes the head's (the earliest) as its cursor and remembers, per row,
+      // the position of the read its copy came from (design D8). A read
+      // without a change fence also names where it finished (`readThrough`):
+      // its rows may already hold a text delta published in between.
+      const headSequence = projectionFromSnapshot(head).sequence;
+      const rowReads = new Map(head.items.map(item => [item.id, headSequence]));
+      const readThroughs = new Map<string, number>();
+      const noteReadThrough = (items: readonly ConversationItem[], position: number, through = position) => {
+        for (const item of items) {
+          if (through > position) readThroughs.set(item.id, through);
+          else readThroughs.delete(item.id);
+        }
+      };
+      noteReadThrough(head.items, headSequence, head.readThrough);
+      let newestRead = Math.max(headSequence, head.readThrough ?? 0);
+      let replayFloor = head.replayFloor ?? 0;
+      let range: ConversationSnapshot = head;
       const cursors = new Set<string>();
-      let advanced = false;
+      let pageReads = 0;
       // Only the provider-page frontier proves contiguous coverage. Even a
       // visible answer can be backfilled by a concurrent native update. Older
       // producers without a frontier conservatively page to the beginning,
       // within the same read budget, rather than trusting arbitrary items.
-      const covered = () => current.olderCursor !== undefined && (!boundary || snapshot.historyStart !== undefined
-        && (snapshot.historyStart.id === boundary.id || snapshot.historyStart.createdAt < boundary.createdAt));
-      while (snapshot.olderCursor && !covered()) {
-        if (pageReads >= 1_000 || cursors.has(snapshot.olderCursor)) return null;
-        const cursor = snapshot.olderCursor;
+      const covered = () => current.olderCursor !== undefined && (!boundary || range.historyStart !== undefined
+        && (range.historyStart.id === boundary.id || range.historyStart.createdAt < boundary.createdAt));
+      while (range.olderCursor && !covered()) {
+        if (pageReads >= 1_000 || cursors.has(range.olderCursor)) return null;
+        const cursor = range.olderCursor;
         cursors.add(cursor);
         pageReads++;
         const page = await api.snapshot(id, cursor, signal).catch(error => {
-          // This is specifically a history-cursor GET. A source revision can
-          // invalidate its older-page cursor between requests; restart the
-          // owned range read, not the child layer or a provider mutation.
+          // This is specifically a history-cursor GET. Older-page cursors
+          // survive appends; a 409 means the history before it was rewritten.
+          // Restart the owned range read, not the child layer or a mutation.
           if (error instanceof ChatTransportError && error.status === 409) return null;
           throw error;
         });
         if (!page) return null;
         if (!ownsRead() || page.conversation.id !== id || page.generation !== head.generation) return null;
-        if (page.cursor !== snapshot.cursor) {
-          // The verifying pass expects a stable cursor. Moved there by a live
-          // event, an owned read is overtaken, not failed: read again.
-          if (pass !== 0) return ownsRead() ? "superseded" : null;
-          if (projectionFromSnapshot(page).sequence <= projectionFromSnapshot(snapshot).sequence) return null;
-          advanced = true;
-        }
-        snapshot = { ...head, cursor: page.cursor, items: prependSnapshot(projectionFromSnapshot(snapshot), page).items, olderCursor: page.olderCursor,
-          historyStart: page.historyStart ?? snapshot.historyStart };
+        const pageSequence = page.cursor === head.cursor ? headSequence : projectionFromSnapshot(page).sequence;
+        // A page behind the head, or one without a readable position, cannot be placed.
+        if (pageSequence < headSequence || page.cursor !== head.cursor && pageSequence === 0) return null;
+        newestRead = Math.max(newestRead, pageSequence, page.readThrough ?? 0);
+        replayFloor = Math.max(replayFloor, page.replayFloor ?? 0);
+        for (const item of page.items) rowReads.set(item.id, pageSequence);
+        noteReadThrough(page.items, pageSequence, page.readThrough);
+        range = { ...head, items: prependSnapshot(projectionFromSnapshot(range), page).items, olderCursor: page.olderCursor,
+          historyStart: page.historyStart ?? range.historyStart };
       }
-      if (!advanced) break;
-      // A cold native adapter publishes the older rows it first reads.
-      // Warm the entire range once, then verify one stable-cursor range.
-      // The wire has no separate source revision: monotonic advancement
-      // alone cannot distinguish page publication from a native mutation.
-      // This bounded second traversal is linear, not a retry per new page,
-      // and installs only fresh rows sharing the final replay boundary.
-      const previous = snapshot;
-      snapshot = await api.snapshot(id, undefined, signal);
-      if (!ownsRead() || snapshot.generation !== previous.generation
-        || projectionFromSnapshot(snapshot).sequence < projectionFromSnapshot(previous).sequence) return null;
+      // Bring the range to where the page's live view already is, and past its
+      // newest read, from the events the page's stream delivered: the view never
+      // goes back to an older state. Lacking those events while the view is no
+      // further than the head and the server still retains the head's cursor,
+      // install at the head's position so the subscription replays the rest
+      // without applying an event twice. Not when a read finished past its own
+      // position: the subscription would replay deltas its rows may already
+      // hold, so wait for those events, and if they include such a delta, read
+      // once more. Whatever cursor the range settles at must still reach the
+      // server's replay floor: older-page reads (e.g. a cold adapter warming
+      // over 256 KiB), or a legacy provider publishing during the head read
+      // itself, can evict it from the replay ring. Do not subscribe from an
+      // expired cursor: retry once now that the adapter is warm. (A caught-up
+      // range below the floor already holds the events it waits for, so it
+      // reaches that retry without waiting.)
+      const settle = (): LoadedRange | null => {
+        const held = latest();
+        const viewed = held?.generation === head.generation ? held.sequence : -1;
+        const target = Math.max(newestRead, viewed);
+        if (target === headSequence) return headSequence >= replayFloor ? range : null;
+        const events = streamEvents.since(id, head.generation, headSequence);
+        const caught = events && catchUpLoadedRange(range, rowReads, events, readThroughs);
+        if (caught && caught.sequence >= target) return caught.sequence >= replayFloor ? snapshotOfProjection(caught, range) : null;
+        if (viewed <= headSequence && headSequence >= replayFloor && readThroughs.size === 0) return { ...range, rowReads };
+        return null;
+      };
+      let snapshot = settle();
+      if (!snapshot) {
+        const held = latest();
+        const viewed = held?.generation === head.generation ? held.sequence : -1;
+        if (viewed <= headSequence && headSequence < replayFloor) {
+          if (attempt === 0) continue;
+          return null;
+        }
+        const target = Math.max(newestRead, viewed);
+        const reached = await streamEvents.waitFor(id, head.generation, target, RANGE_CATCH_UP_WAIT_MS, signal);
+        if (!ownsRead()) return null;
+        // A read that finished past its own position waits for events no
+        // stream may deliver (a rewrite's resync closed it): read once more.
+        if (!reached) {
+          if (attempt === 0 && readThroughs.size > 0) continue;
+          return null;
+        }
+        snapshot = settle();
+        if (!snapshot) {
+          if (attempt === 0) continue;
+          return null;
+        }
+      }
+      // Returning across await adds a microtask boundary. The installing
+      // surface must recheck this proof immediately before its synchronous
+      // swap; live events received meanwhile are replayed into the result.
+      const read = {
+        snapshot,
+        isCurrent: () => {
+          if (!ownsRead() || read.snapshot.conversation.id !== id) return false;
+          const held = latest()!;
+          if (read.snapshot.generation !== held.generation || projectionFromSnapshot(read.snapshot).sequence >= held.sequence) return true;
+          const next = settle();
+          if (!next || projectionFromSnapshot(next).sequence < held.sequence) return false;
+          read.snapshot = next;
+          return true;
+        },
+      };
+      if (read.isCurrent()) return read;
+      return ownsRead() && read.snapshot.conversation.id === id ? "superseded" : null;
     }
-    // Returning across await adds a microtask boundary. The installing
-    // surface must recheck this proof immediately before its synchronous swap.
-    const isCurrent = () => {
-      if (!ownsRead() || snapshot.conversation.id !== id) return false;
-      const held = latest()!;
-      return snapshot.generation !== held.generation || projectionFromSnapshot(snapshot).sequence >= held.sequence;
-    };
-    if (isCurrent()) return { snapshot, isCurrent };
-    return ownsRead() && snapshot.conversation.id === id ? "superseded" : null;
+    return null;
   }
 
-  async function refreshSelectedConversation(id: string, pendingEntry?: { id: string; action: PendingQueueAction }, attempts = 3): Promise<boolean> {
+  // `stillWanted`: whether the caller still wants this read's result
+  // (recovery stops wanting it once a resync arrives during the read).
+  async function refreshSelectedConversation(id: string, pendingEntry?: { id: string; action: PendingQueueAction }, attempts = 3,
+    stillWanted: () => boolean = () => true): Promise<boolean> {
     const token = selectionGeneration;
     const current = projection;
     if (!current || current.conversationId !== id || activeConversationId() !== id) return false;
     const epoch = projectionEpoch;
     const historyBusy = composer.historyBusy(id);
+    const resyncs = recoveryResyncs;
     try {
       const result = await runConversationRead<boolean | "superseded">("Updating conversation...", () => { void refreshSelectedConversation(id, pendingEntry); }, async signal => {
         const read = await readLoadedConversationRange(current, signal, () => projection, () => token === selectionGeneration
-          && projectionEpoch === epoch && activeConversationId() === id && composer.historyBusy(id) === historyBusy);
+          && projectionEpoch === epoch && activeConversationId() === id && composer.historyBusy(id) === historyBusy && stillWanted());
         if (read === "superseded") return read;
         if (!read?.isCurrent()) return false;
         const snapshot = composer.checkedSnapshot(id, read.snapshot, pendingEntry);
         const previousStream = stream;
         installConversationSnapshot(snapshot, projection!.acceptedDrafts, token);
-        if (conversationRefreshRecovery?.conversationId === id && conversationRefreshRecovery.token === token) {
-          stopConversationRefreshRecovery();
-        }
+        // A resync since this read started still owes recovery a re-read.
+        if (recoveryResyncs === resyncs && activeRecovery(id, token)) stopConversationRefreshRecovery();
         previousStream?.close();
         return true;
       });
@@ -3200,7 +3367,7 @@ export function initChat(api = new ChatApiClient()): void {
       // again from the newer projection rather than reporting a failure.
       const ownsRetry = attempts > 1 && token === selectionGeneration && projectionEpoch === epoch && activeConversationId() === id
         && projection?.conversationId === id && projection.generation === current.generation;
-      return ownsRetry ? await refreshSelectedConversation(id, pendingEntry, attempts - 1) : false;
+      return ownsRetry ? await refreshSelectedConversation(id, pendingEntry, attempts - 1, stillWanted) : false;
     } catch (error) {
       return false;
     }
@@ -3538,8 +3705,8 @@ export function initChat(api = new ChatApiClient()): void {
     configurationPicker?.open();
   });
   configurationTrigger.addEventListener("mousedown", event => keepTouchComposerFocus(event));
-  // Touch's usage pill can be tapped with the keyboard open (a standing keeps
-  // it in the compact composer): a glance at usage must not end the edit.
+  // Touch's usage pill can be tapped while editing with a hardware keyboard
+  // (the software keyboard hides it): a glance at usage must not end the edit.
   planUsageSummary?.addEventListener("mousedown", event => keepTouchComposerFocus(event));
   renderConfiguration();
   // With one agent there is no choice to offer; with more, creation asks.
@@ -4531,6 +4698,7 @@ export function initChat(api = new ChatApiClient()): void {
   ): ChatEventStream =>
     api.stream(id, cursor, {
       event: (event, cursor) => {
+        streamEvents.record(event, cursor);
         if (generation !== childGeneration || !entry.projection) return;
         const result = applyChatEvent(entry.projection, event, cursor);
         // A gap in a drill-down is refetched in place; it is a view over a
@@ -5104,11 +5272,12 @@ export function initChat(api = new ChatApiClient()): void {
     { renderer, rerender: () => scheduleRender(false), beforeFileNavigation: () => minimiseAside("file") }, parentScroll);
   const syncAsideViewport = () => {
     if (!asideDialog?.open) return;
-    const viewport = window.visualViewport;
-    asideDialog.style.setProperty("--chat-aside-top", `${(viewport?.offsetTop ?? 0) + 12}px`);
-    asideDialog.style.setProperty("--chat-aside-height", `${Math.max(0, (viewport?.height ?? window.innerHeight) - 24)}px`);
-    asideDialog.style.setProperty("--chat-aside-window-height", `${Math.max(0, (viewport?.height ?? window.innerHeight) - 72)}px`);
-    asideDialog.style.setProperty("--chat-aside-bottom", `${(viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight) - 12}px`);
+    // The screen with any page zoom taken out, as the Chat surface reads it.
+    const screen = screenViewport();
+    asideDialog.style.setProperty("--chat-aside-top", `${screen.top + 12}px`);
+    asideDialog.style.setProperty("--chat-aside-height", `${Math.max(0, screen.height - 24)}px`);
+    asideDialog.style.setProperty("--chat-aside-window-height", `${Math.max(0, screen.height - 72)}px`);
+    asideDialog.style.setProperty("--chat-aside-bottom", `${screen.top + screen.height - 12}px`);
   };
   window.visualViewport?.addEventListener("resize", syncAsideViewport);
   window.visualViewport?.addEventListener("scroll", syncAsideViewport);
@@ -5334,7 +5503,7 @@ export function initChat(api = new ChatApiClient()): void {
     if (workDock && document.documentElement.dataset.uiMode === "touch" && !workDock.hasAttribute("data-work-content-expanded")) {
       // Text enlargement can make fixed chrome taller than its percentage
       // budget. Secondary work yields before the primary composer does.
-      const visualHeight = window.visualViewport?.height ?? window.innerHeight;
+      const visualHeight = screenViewport().height;
       const readingBudget = visualHeight * (surface.clientWidth >= 768 && !document.documentElement.hasAttribute("data-chat-wide-short") ? 0.35 : 0.4);
       // clientHeight includes safe-area padding. Count all in-flow chrome, not
       // just header/composer, so removing a sheet cannot spend the reading floor.
@@ -5915,7 +6084,7 @@ export function initChat(api = new ChatApiClient()): void {
     }
   };
   const surfaceObserver = new MutationObserver(handleChatSurfaceState);
-  surfaceObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-chat-panel", "data-active-tab", "data-ui-mode", "data-notification-chat"] });
+  surfaceObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-chat-panel", "data-active-tab", "data-ui-mode", "data-notification-chat", "data-split-primary"] });
   document.addEventListener("visibilitychange", handleChatSurfaceState);
   onWorkspaceCredentialRefresh(() => {
     if (bootstrapped) {

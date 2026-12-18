@@ -62,11 +62,14 @@ test.describe("iPad touch mode", () => {
     // The bar carries only the four surface tabs; the mode switch lives
     // in the sidebar header, i.e. the Files tab's surface.
     await expect(page.locator("#touch-tab-bar [role=tab]")).toHaveCount(4);
-    // The workspace switcher's button is offered only in a Hub; this
-    // harness is not one.
-    await expect(page.locator("#touch-tab-bar button:visible")).toHaveCount(4);
+    // Beside them an iPad has the split control (split-view.e2e.ts). The
+    // workspace switcher's button is offered only in a Hub; this harness is
+    // not one.
+    await expect(page.locator("#touch-tab-bar button:visible")).toHaveCount(5);
+    await expect(page.locator("#split-toggle")).toBeVisible();
     await expect(page.locator("#switcher-button")).toBeHidden();
-    // One surface at a time applies on iPad exactly as on phones.
+    // The Preview tab shows Preview alone, on iPad as on phones.
+    await expect(page.locator("html")).toHaveAttribute("data-split", "off");
     await expect(page.locator(".sidebar")).toBeHidden();
     await expect(page.locator(".preview-shell")).toBeVisible();
     await page.locator("#touch-tab-files").click();
