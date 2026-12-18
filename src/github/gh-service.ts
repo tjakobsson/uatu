@@ -465,11 +465,19 @@ export class GhGithubService implements GithubService {
       state.list = { at: this.now(), value };
       return value;
     } catch (error) {
-      if (error instanceof GithubError) throw error;
+      // Only a passing failure answers the last list, as stale. A refusal
+      // (the credential, its access, the repository gone) forgets it, so a
+      // later outage can't answer a list this credential may not read.
+      if (error instanceof GithubError) {
+        state.list = null;
+        throw error;
+      }
       const failure = this.asFailure(error, "list");
       this.noteFailure(state, context, failure);
-      if (state.list && (failure.kind === "rate-limited" || failure.kind === "unavailable" || failure.kind === "timeout")) {
-        return staleList(state.list, failure.kind === "rate-limited" ? "rate-limited" : "unavailable");
+      if (failure.kind === "rate-limited" || failure.kind === "unavailable" || failure.kind === "timeout") {
+        if (state.list) return staleList(state.list, failure.kind === "rate-limited" ? "rate-limited" : "unavailable");
+      } else {
+        state.list = null;
       }
       throw this.githubError(failure, context);
     }

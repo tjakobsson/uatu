@@ -292,6 +292,19 @@ describe("detail", () => {
     await expect(fresh.service.pullRequests("repo")).rejects.toMatchObject({ httpStatus: 429 });
   });
 
+  test("a refusal forgets the last list, so a later outage refuses rather than answering it as stale", async () => {
+    for (const refusal of ["no-credential", "sso", "not-found"] as const) {
+      const { fake, service, clock } = harness(await repository());
+      await service.pullRequests("repo");
+      clock.advance(31_000);
+      fake.setFailure(refusal);
+      await expect(service.pullRequests("repo")).rejects.toMatchObject({ httpStatus: refusal === "no-credential" ? 401 : refusal === "sso" ? 403 : 404 });
+      clock.advance(31_000);
+      fake.setFailure("unavailable");
+      await expect(service.pullRequests("repo")).rejects.toMatchObject({ httpStatus: 503 });
+    }
+  });
+
   test("the open list names the base repository's local remote, which a check-out fetches from", async () => {
     // A fork layout: `origin` is the fork, `upstream` the base repository.
     const { fake, service } = harness(await repository({ remotes: { origin: "git@github.com:me/widgets.git", upstream: "https://github.com/acme/widgets.git" } }));
