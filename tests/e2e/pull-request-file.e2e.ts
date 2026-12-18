@@ -1036,6 +1036,28 @@ test.describe("touch", () => {
     await page.getByRole("button", { name: "File details" }).click();
     await expect(badge).toHaveCount(0);
   });
+
+  test("folded on a file the pull request deletes, the Base badge only says so: there is no head to go back to", async ({ page, request }) => {
+    await request.post("/__e2e/reset", { data: { git: true, github: true } });
+    await page.goto("/");
+    await page.evaluate(() => { try { window.localStorage.clear(); } catch { /* best-effort */ } });
+    // #639 deletes docs/terminal.md, as its detail says it.
+    await page.route(/\/api\/github\/pull-request\?/, async route => {
+      const answer = await route.fetch();
+      const detail = await answer.json() as { files: { path: string; status: string }[] };
+      for (const file of detail.files) if (file.path === "docs/terminal.md") file.status = "removed";
+      await route.fulfill({ response: answer, json: detail });
+    });
+    await page.goto("/?pr=639&path=docs/terminal.md");
+    await expect(page.locator(".pr-file-bar [data-pr-file-facts]")).toContainText("deleted by this pull request");
+    const badge = page.locator(".pr-file-bar .pr-file-rev-badge");
+    await expect(badge).toBeVisible();
+    await expect(badge).toHaveText(/^Base revision: deleted by this pull request, so only the file on main before it exists$/);
+    await expect(badge).not.toHaveAttribute("data-pr-file-to-head");
+    await expect(page.locator(".pr-file-bar").getByRole("button", { name: /Show the PR head/ })).toHaveCount(0);
+    expect(await badge.evaluate(element => element.tagName)).toBe("SPAN");
+    await expect(page.locator(".pr-file-bar .pr-file-rev-badge-close")).toHaveCount(0);
+  });
 });
 
 // The rest of the ux-loop file view probe (fv-checks), with real clicks and

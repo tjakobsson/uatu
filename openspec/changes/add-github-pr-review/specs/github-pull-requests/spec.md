@@ -621,6 +621,7 @@ The pull request view SHALL have a file view (`?pr=<n>&path=<path>[&rev=base]`) 
 - **AND** File details unfolds the facts line, Head / Base, the threads bar and the layout chooser, and stays unfolded from file to file until folded again; a notice that asks for something (new commits, with Reload) shows folded too
 - **AND** on a phone the threads bar keeps its counts short (`11 threads · 10 pending on this file`), inside its border, and is named by what it shows
 - **AND** while the base is shown, folded, a **Base ×** badge stays on that row beside the chooser, so the reader never takes the old file for the proposed one; it is a 44px button that goes back to the head in one tap, and it takes the threads' count's place (the threads are the head's; File details still shows them), so File details stays on the row; the document still starts within 220px
+- **AND** a file the pull request deletes, shown at its base because it has no head, gets a plain `Base` badge that is not a button and offers no way to the head
 - **AND** Rendered is the reading mode and Diff the commenting mode, with no new gestures
 - **AND** a Source line holding a thread takes a tap anywhere in a 44px band around it, though the line is no taller than its neighbours; of two marked lines side by side, each takes every tap within its own bounds
 

@@ -186,7 +186,8 @@ view chooser, the threads' count (💬 n, which opens them in Diff) and
 **File details** (⋯), which shows the revision and Head / Base, the size,
 the threads' summary and the layout chooser. While you read the base, a
 **Base ×** badge takes the count's place on the folded row; tap it to go
-back to the head. With many comments the tabs row's button keeps its count
+back to the head. A file the pull request deletes has only its base, so its
+badge reads just **Base**. With many comments the tabs row's button keeps its count
 and drops words ("✎ 10 Finish"), so nothing runs off the screen. While
 sending to GitHub is paused (rate-limited, unreachable), the tabs row's
 Review and the Pull request pane's carry a pause sign that says why; a

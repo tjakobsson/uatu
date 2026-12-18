@@ -16402,6 +16402,8 @@ html[data-preview-kind="pull-request"] :is(html[data-ui-mode="touch"] .preview-s
 
 .pr-file-rev-badge:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+.pr-file-rev-badge.is-static { cursor: default; }
+
 html[data-ui-mode="touch"] .pr-file-rev-badge { min-height: 44px; padding: 0 0.45rem; }
 
 html[data-preview-kind="pull-request"] :is(html[data-ui-mode="touch"] .preview-shell, .preview-shell[data-pr-narrow]) > .pr-file-bar.is-expanded {

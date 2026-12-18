@@ -571,10 +571,13 @@ function renderBar(current: State): void {
       ${(["head", "base"] as const).map(value => `<button type="button" class="view-segment${rev === value ? " is-active" : ""}" role="radio" aria-checked="${rev === value}" data-pr-file-rev="${value}" title="${value === "head" ? "The file as the pull request leaves it" : `The file on ${escapeHtmlAttribute(pr?.baseRefName ?? "the base")} before the pull request`}">${value === "head" ? "Head" : "Base"}</button>`).join("")}
     </span>` : "";
   // Folded, the bar hides Head / Base: a badge keeps the base in view, and
-  // one tap on it goes back to the head.
-  const revBadge = rev === "base" && mode !== "diff"
-    ? `<button type="button" class="pr-file-rev-badge" data-pr-file-to-head title="The file on ${escapeHtmlAttribute(pr?.baseRefName ?? "the base")} before the pull request: show the PR head">Base<span class="pr-file-rev-badge-close" aria-hidden="true">×</span><span class="sr-only"> revision: the file on ${escapeHtml(pr?.baseRefName ?? "the base")} before the pull request. Show the PR head</span></button>`
-    : "";
+  // one tap on it goes back to the head. A file the pull request deletes has
+  // no head: its badge only says why the base is shown.
+  const baseName = pr?.baseRefName ?? "the base";
+  const revBadge = rev !== "base" || mode === "diff" ? ""
+    : changed?.status !== "removed"
+      ? `<button type="button" class="pr-file-rev-badge" data-pr-file-to-head title="The file on ${escapeHtmlAttribute(baseName)} before the pull request: show the PR head">Base<span class="pr-file-rev-badge-close" aria-hidden="true">×</span><span class="sr-only"> revision: the file on ${escapeHtml(baseName)} before the pull request. Show the PR head</span></button>`
+      : `<span class="pr-file-rev-badge is-static" title="Deleted by this pull request: only the file on ${escapeHtmlAttribute(baseName)} before it exists">Base<span class="sr-only"> revision: deleted by this pull request, so only the file on ${escapeHtml(baseName)} before it exists</span></span>`;
   const local = current.local;
   const localHtml = !local || rev !== "head" || mode === "diff" ? ""
     : local.state === "same" ? `<span class="pr-file-local is-same">Same as your checkout <button type="button" class="gh-link-button" data-pr-file-open-local>Open in workspace</button></span>`
