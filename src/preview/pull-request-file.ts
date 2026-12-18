@@ -89,6 +89,9 @@ type State = {
   // The head commit the content was read at (a moved head says so).
   readAt: string | null;
   payload: Payload | null;
+  // Side by side or stacked, the other pane's payload: read on its own, so
+  // possibly at another commit than `payload` if the head moved between.
+  other: Payload | null;
   local: Local | null;
   comparing: boolean;
   fragment: string | null;
@@ -122,6 +125,7 @@ export function showPullRequestFile(context: FileViewContext, target: FileTarget
     rendering: 0,
     readAt: null,
     payload: null,
+    other: null,
     local: null,
     comparing: false,
     fragment: options.fragment ?? null,
@@ -259,6 +263,7 @@ async function renderNow(current: State, options: { force?: boolean }): Promise<
   if (mode === "diff") {
     if (!current.detail) { showMessage(current, "Reading the pull request…"); return; }
     current.payload = null;
+    current.other = null;
     mountLayoutToolbar(false);
     refreshOutline(null);
     clearPreviewType();
@@ -299,6 +304,7 @@ async function renderNow(current: State, options: { force?: boolean }): Promise<
     ]);
     if (!isCurrent()) return;
     current.payload = primary;
+    current.other = split ? other : null;
     current.readAt = rev === "head" ? primary.revision.oid : current.detail?.summary.headRefOid ?? null;
     setBase(primary.revision, current.target.path);
     setPreviewType(primary);
@@ -430,6 +436,7 @@ function showRefusal(current: State, error: unknown): void {
   current.shownKey = null;
   current.shownNode = previewElement.firstElementChild;
   current.payload = null;
+  current.other = null;
   renderBar(current);
 }
 
@@ -626,12 +633,19 @@ function truncate(text: string, length: number): string {
 // The head's lines that hold a review thread or a pending comment of the
 // reviewer's that starts one, when they are lines of the commit shown
 // (markableAnchors): Source marks those lines, Rendered the blocks that hold
-// them. Read-only; replies and edits are written in Diff.
+// them, each pane by the commit it was read at (side by side, the two are
+// read apart and the head may move between). Read-only; replies and edits
+// are written in Diff.
 function markThreads(current: State): void {
   if (state !== current) return;
-  const { threads, pending } = markableAnchors(current.detail, current.target.path, effectiveRev(current), current.payload?.revision.oid ?? null);
-  markThreadLines(threads, pending);
-  markThreadBlocks(threads, pending);
+  const anchorsFor = (view: "source" | "rendered") => {
+    const payload = [current.payload, current.other].find(candidate => candidate?.view === view);
+    return markableAnchors(current.detail, current.target.path, effectiveRev(current), payload?.revision.oid ?? null);
+  };
+  const lines = anchorsFor("source");
+  const blocks = anchorsFor("rendered");
+  markThreadLines(lines.threads, lines.pending);
+  markThreadBlocks(blocks.threads, blocks.pending);
 }
 
 // What a line or block holds, in words: `1 review thread and 1 pending

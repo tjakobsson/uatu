@@ -144,6 +144,31 @@ test.describe("desktop", () => {
     await expect(page.locator("#preview").getByText("Name the carry rule here")).toBeInViewport();
   });
 
+  test("side by side, each pane is marked by the commit it was read at: a Source pane read after the head moved keeps no marks", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await addPendingComment(page, 639, "docs/terminal.md", 5, "RIGHT", "Name the carry rule here");
+    await openFile(page, "pr=639&path=docs/terminal.md");
+    await chooseMode(page, "rendered");
+    await page.getByRole("button", { name: "File details" }).click();
+    await page.locator(".uatu-layout-toolbar [data-layout-value='split-h']").click();
+    await expect(page.locator("#preview")).toHaveClass(/is-split-h/);
+    // The head moves between the two reads: the Source pane is read at a
+    // newer commit than the Rendered one, whose threads and pending comment
+    // are on lines that commit may not have.
+    await page.route(/\/api\/github\/pull-request\/file\?/, async route => {
+      if (new URL(route.request().url()).searchParams.get("view") !== "source") { await route.continue(); return; }
+      const answer = await route.fetch();
+      const payload = await answer.json() as { revision: { oid: string } };
+      await route.fulfill({ response: answer, json: { ...payload, revision: { ...payload.revision, oid: "f".repeat(40) } } });
+    });
+    await page.reload();
+    await expect(page.locator("#preview")).toHaveClass(/is-split-h/);
+    await expect(page.locator("#preview .pr-block-thread")).toHaveAttribute("aria-label", "1 review thread and 1 pending comment of yours on lines 3, 5: Show in Diff");
+    await expect(page.locator("#preview pre.uatu-source-pre .uatu-cl")).not.toHaveCount(0);
+    await expect(page.locator("#preview .uatu-cl.has-pr-thread")).toHaveCount(0);
+    await expect(page.locator("#preview .uatu-cl.has-pr-pending")).toHaveCount(0);
+  });
+
   test("Source's marked line stays readable text that takes focus, like Rendered's marker: Enter or a click opens its thread in Diff", async ({ page }) => {
     await openFile(page, "pr=639&path=docs/terminal.md");
     await chooseMode(page, "source");

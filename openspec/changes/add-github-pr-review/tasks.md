@@ -283,6 +283,10 @@ Caching another repository's pull request list across openings, sources, refusal
 - [x] 26.1 Another repository's list shows only what its running checkout answered in this switcher opening, through the group's current source: the lists are cleared at each opening, an entry read through another source or with none running is dropped, and each read replaces the group's entry, so an answer from an earlier opening, an earlier source or a read Retry replaced is dropped. Any answer but a fresh list (no answer, a timeout, 5xx, a 401/403/404 refusal, a stopped checkout, or a list the server marks `stale`) shows its reason with Retry, Connect in Settings or Start, and no rows, checkout row names or search matches. Retry posts the checkout's refresh, then reads. The cache retention, the kept-list rule for another repository, its stale-row notes, `readThisOpening`/`readKey` and `OtherList.refreshAfter` are gone from `src/shell/switcher.ts`; the current repository's list keeps its stale-with-Retry behaviour. Verify with `switcher-pull-requests.e2e.ts` ("each opening starts collapsed", "said as stale with Retry, and none of its rows", "an answer from an earlier opening is dropped", "loses its GitHub credential", "loses access (single sign-on)", "the list follows the checkout").
 - [x] 26.2 The session's list cache forgets a list after a refusal (401, 403, 404), so a later outage or rate limit refuses rather than answering it as stale. Verify with `gh-service.test.ts` ("a refusal forgets the last list").
 
+## 27. Code review r5 (PR #659)
+
+- [x] 27.1 Side by side or stacked, the file view marks each pane by the commit it was read at (Source's lines by the Source payload's, Rendered's blocks by the Rendered payload's), so a pane read after the head moved keeps no marks from the older commit. Verify with `pull-request-file.e2e.ts` ("each pane is marked by the commit it was read at").
+
 ## Workflow follow-up
 
 - Archive the change after review and merge, then verify that the archived specs contain the new capabilities and the modified requirements.
