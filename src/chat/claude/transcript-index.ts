@@ -73,9 +73,6 @@ export type TranscriptView = {
   crons(now: number): { alive: TranscriptCron[]; created: Set<string> };
 };
 
-const TAIL_BYTES = EDGE_BYTES;
-const HEAD_BYTES = EDGE_BYTES;
-
 type Reading = {
   file: string;
   sidechains: boolean;
@@ -203,9 +200,9 @@ export class TranscriptIndex {
     const end = await transcriptScanner.scan(handle.fd, range, batch => {
       for (const entry of batch.entries) this.applyEntry(reading, entry);
       reading.offset = batch.offset;
-      recordEdges(reading, Buffer.from(batch.edges.buffer, batch.edges.byteOffset, batch.edges.length));
+      recordEdges(reading, asBuffer(batch.edges));
     });
-    reading.pending = Buffer.from(end.pending.buffer, end.pending.byteOffset, end.pending.length);
+    reading.pending = asBuffer(end.pending);
     this.work.bytesRead += end.bytesRead;
     countChatWork("claude-transcript-bytes", end.bytesRead);
   }
@@ -344,16 +341,21 @@ function attachNormalizer(reading: Reading, resolveModel: ((id: string) => strin
   });
 }
 
+/** A view of the bytes the scanner returned as a Buffer, without copying. */
+function asBuffer(bytes: Uint8Array): Buffer {
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length);
+}
+
 function recordEdges(reading: Reading, consumed: Buffer): void {
-  if (reading.head.length < HEAD_BYTES) {
-    const take = Math.min(HEAD_BYTES - reading.head.length, consumed.length);
+  if (reading.head.length < EDGE_BYTES) {
+    const take = Math.min(EDGE_BYTES - reading.head.length, consumed.length);
     reading.head = Buffer.concat([reading.head, consumed.subarray(0, take)]);
   }
-  if (consumed.length >= TAIL_BYTES) {
-    reading.tail = Buffer.from(consumed.subarray(consumed.length - TAIL_BYTES));
+  if (consumed.length >= EDGE_BYTES) {
+    reading.tail = Buffer.from(consumed.subarray(consumed.length - EDGE_BYTES));
   } else {
     const combined = Buffer.concat([reading.tail, consumed]);
-    reading.tail = combined.subarray(Math.max(0, combined.length - TAIL_BYTES));
+    reading.tail = combined.subarray(Math.max(0, combined.length - EDGE_BYTES));
   }
 }
 
@@ -368,9 +370,9 @@ async function extends_(handle: fs.FileHandle, reading: Reading): Promise<{ ok: 
     total += bytesRead;
     return bytesRead === expected.length && current.equals(expected);
   };
-  const pendingHead = reading.pending.subarray(0, HEAD_BYTES);
-  const pendingTail = reading.pending.length > HEAD_BYTES
-    ? reading.pending.subarray(reading.pending.length - TAIL_BYTES)
+  const pendingHead = reading.pending.subarray(0, EDGE_BYTES);
+  const pendingTail = reading.pending.length > EDGE_BYTES
+    ? reading.pending.subarray(reading.pending.length - EDGE_BYTES)
     : Buffer.alloc(0);
   const ok = await same(reading.head, 0)
     && await same(reading.tail, reading.offset - reading.tail.length)

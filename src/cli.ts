@@ -18,7 +18,7 @@ import index from "./index.html";
 import { parseCommand, serveRemovedText, usageText, versionText, type WatchOptions } from "./cli/parse";
 import { MultiAgentChatService } from "./chat/agents";
 import { registeredChatAgents } from "./chat/registered-agents";
-import { TRANSCRIPT_SCAN_WORKER_READY_GAUGE, transcriptScanner } from "./chat/claude/transcript-scan";
+import { TRANSCRIPT_SCAN_WORKER_CHECK_GAUGE, transcriptScanner } from "./chat/claude/transcript-scan";
 import { selectCanonicalChatRoot } from "./chat/workspace";
 import { runHashPassword, runHub } from "./hub/main";
 import { runStoredGitCredentialHelper } from "./hub/git-credential-helper";
@@ -491,10 +491,11 @@ async function runWatch(options: WatchOptions, childPolicy: ReturnType<typeof re
   let ndjsonAppender: NdjsonAppender | null = null;
   if (options.debug) {
     // Starts the transcript scan worker now rather than at the first Claude
-    // history read and reports whether it answered ready (1) or scans fall
-    // back to the main thread (0), so the compiled binary's debug smoke run
-    // can tell the bundled worker from the fallback.
-    void transcriptScanner.mode().then(mode => metrics.set(TRANSCRIPT_SCAN_WORKER_READY_GAUGE, mode === "worker" ? 1 : 0));
+    // history read and runs one tiny scan through it (a temporary file below
+    // the cache root): 1 when that scan ran in the worker and returned the
+    // expected entries, 0 otherwise, so the compiled binary's debug smoke run
+    // proves a scan works in the bundled worker, not just that it started.
+    void transcriptScanner.scanRunsInWorker(cacheRoot).then(ran => metrics.set(TRANSCRIPT_SCAN_WORKER_CHECK_GAUGE, ran ? 1 : 0));
     ndjsonAppender = new NdjsonAppender(ndjsonPath);
     const ndjsonHandle = setInterval(() => {
       void ndjsonAppender!.append(metrics.snapshot()).catch(() => undefined);

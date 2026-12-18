@@ -21,8 +21,8 @@
 //      document count (catches anything that keeps `loadInitialState()` from
 //      running, which the HTTP probes can't detect)
 //   3. Debug run — a second, separate hub with UATU_DEBUG set, whose session
-//      must report in /debug/metrics that the bundled transcript scan worker
-//      answered ready at boot. The runs above keep the normal configuration.
+//      must report in /debug/metrics that a transcript scan ran in the bundled
+//      worker at boot. The runs above keep the normal configuration.
 //
 // Runtime: ~15s. Intended for CI after `bun run build`.
 
@@ -32,7 +32,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { TRANSCRIPT_SCAN_WORKER_READY_GAUGE } from "../src/chat/claude/transcript-scan";
+import { TRANSCRIPT_SCAN_WORKER_CHECK_GAUGE } from "../src/chat/claude/transcript-scan";
 import {
   buildLiveStreamQuery,
   LIVE_ENVELOPE_EVENT,
@@ -555,33 +555,35 @@ try {
 // The compiled binary bundles the transcript scan worker as a second
 // entrypoint. A worker missing from the bundle would leave Claude history
 // parsing silently on the main thread. A debug session starts the worker at
-// boot and sets a readiness gauge, so this separate hub runs with UATU_DEBUG,
-// which reaches its sessions through its environment and mounts their
-// /debug/metrics; diagnostics go to the temp root rather than the real cache.
-// The gauge reads 1 once the worker answered ready, 0 when it did not within
-// its 5 s startup timeout.
+// boot and runs one small transcript scan through it (descriptor sharing and
+// entry cloning included), so this separate hub runs with UATU_DEBUG, which
+// reaches its sessions through its environment and mounts their
+// /debug/metrics; diagnostics and the scanned file go to the temp root rather
+// than the real cache. The gauge reads 1 once that scan ran in the worker and
+// returned the expected entries, 0 when it did not (including a worker that
+// did not answer within its 5 s startup timeout).
 const debugHub = startHub(await writeConfig("debug-hub"), { ...process.env, UATU_DEBUG: "1", XDG_CACHE_HOME: path.join(tempRoot, "cache") });
 try {
   const base = await booted(debugHub);
   const { sessionId, cookiePair } = await signIn(base);
   const { session } = await registerWatchDocs(base, sessionId);
   pass(`debug hub (UATU_DEBUG=1) listens at ${base}/ and started testdata/watch-docs`);
-  const ready = await (async () => {
+  const checked = await (async () => {
     const deadline = Date.now() + 15_000;
     while (Date.now() < deadline) {
       const response = await fetch(`${session}debug/metrics`, { headers: { cookie: cookiePair } });
       if (!response.ok) return `HTTP ${response.status}`;
       const { counters } = await response.json() as { counters: Record<string, number> };
-      const value = counters[TRANSCRIPT_SCAN_WORKER_READY_GAUGE];
+      const value = counters[TRANSCRIPT_SCAN_WORKER_CHECK_GAUGE];
       if (value !== undefined) return value;
       await sleep(100);
     }
     return "no report within 15s";
   })();
-  if (ready === 1) {
-    pass("the debug session's bundled transcript scan worker answered ready at boot");
+  if (checked === 1) {
+    pass("the debug session ran a transcript scan in the bundled worker at boot");
   } else {
-    fail(`the debug session's transcript scan worker did not answer ready (/debug/metrics ${TRANSCRIPT_SCAN_WORKER_READY_GAUGE}: ${ready})`);
+    fail(`the debug session's boot transcript scan did not run in the worker (/debug/metrics ${TRANSCRIPT_SCAN_WORKER_CHECK_GAUGE}: ${checked})`);
   }
 } catch (error) {
   reportFailure(error, debugHub);

@@ -160,6 +160,21 @@ test("read errors and a batch the caller cannot apply fail the scan", async () =
   }
 });
 
+test("the boot check answers whether a scan ran in the worker, and leaves nothing behind", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "uatu-transcript-scan-check-"));
+  roots.push(dir);
+  expect(await worker.scanRunsInWorker(dir)).toBe(true);
+  expect(await main.scanRunsInWorker(dir)).toBe(false);
+  expect(await new TranscriptScanner(new URL("./no-such-worker.ts", import.meta.url)).scanRunsInWorker(dir)).toBe(false);
+  // A worker that stops during the check leaves the scan to the main thread.
+  const stopping = new TranscriptScanner();
+  expect(await stopping.mode()).toBe("worker");
+  const checked = stopping.scanRunsInWorker(dir);
+  stopping.terminate();
+  expect(await checked).toBe(false);
+  expect(await fs.readdir(dir)).toEqual([]);
+});
+
 test("a worker that stops mid-scan leaves the rest of the scan to the main thread", async () => {
   const file = fixture(Array.from({ length: 200 }, (_, n) => user(n, "y".repeat(200))).join("\n") + "\n");
   const reference = plain(await scan(main, file, { chunkBytes: 1024 }));
