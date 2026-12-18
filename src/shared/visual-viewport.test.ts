@@ -308,6 +308,37 @@ describe("the screen with page zoom taken out", () => {
     expect(mayBeTyping(win)).toBe(true);
   });
 
+  test("where the keyboard shortens the window, a rotation keeps it", () => {
+    const body = { tagName: "BODY" };
+    const field = { tagName: "TEXTAREA" };
+    const doc = { documentElement: { clientWidth: 390, clientHeight: 844 }, activeElement: body as unknown, addEventListener: () => {} };
+    const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, width: 390, offsetLeft: 0, scale: 1 });
+    const win = { innerWidth: 390, innerHeight: 844, visualViewport: viewport, document: doc };
+    // An iPhone's installed app at rest, then its keyboard: the window
+    // shortened to 464 px, 380 px down the 844 the page keeps.
+    expect(mayBeTyping(win)).toBeUndefined();
+    doc.activeElement = field;
+    win.innerHeight = 464;
+    Object.assign(viewport, { height: 464, offsetTop: 380 });
+    expect(mayBeTyping(win)).toBe(true);
+    // Turned with the keyboard up: the window has its whole height on the new side.
+    Object.assign(win, { innerWidth: 844, innerHeight: 390 });
+    Object.assign(doc.documentElement, { clientWidth: 844, clientHeight: 390 });
+    Object.assign(viewport, { height: 180, offsetTop: 0, width: 844 });
+    expect(mayBeTyping(win)).toBe(true);
+    expect(screenViewport(win)).toMatchObject({ height: 180, keyboard: 210 });
+    // Turned back, the keyboard still up and the window still whole: the same.
+    Object.assign(win, { innerWidth: 390, innerHeight: 844 });
+    Object.assign(doc.documentElement, { clientWidth: 390, clientHeight: 844 });
+    Object.assign(viewport, { height: 464, offsetTop: 0, width: 390 });
+    expect(mayBeTyping(win)).toBe(true);
+    // A new width that is not the height the screen had is a fold: there the rule holds.
+    Object.assign(win, { innerWidth: 600, innerHeight: 900 });
+    Object.assign(doc.documentElement, { clientWidth: 600, clientHeight: 900 });
+    Object.assign(viewport, { height: 464, offsetTop: 0, width: 600 });
+    expect(mayBeTyping(win)).toBe(false);
+  });
+
   test("a computer's window made shorter with a field in focus has no keyboard", () => {
     const resized = (device: { navigator?: { maxTouchPoints?: number }; matchMedia?: (query: string) => { matches: boolean } }) => {
       const doc = { documentElement: { clientWidth: 1200, clientHeight: 900 }, activeElement: null as unknown, addEventListener: () => {} };
