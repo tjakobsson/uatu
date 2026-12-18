@@ -3,11 +3,13 @@ import { mkdtempSync, mkdirSync, writeFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { CRON_EXPIRY_MS, transcriptCrons, claudeProjectDir, foldCommandMarkup, listTranscriptSessions, parseTaskNotification, promptText, readSessionTranscript, readTranscriptTitles, sessionTranscriptPath } from "./transcript";
+import { CRON_EXPIRY_MS, transcriptCrons, claudeProjectDir, foldCommandMarkup, listTranscriptSessions, parseTaskNotification, promptText, readSessionTranscript, readTranscriptTitles, reversibleTurnText, sessionTranscriptPath } from "./transcript";
 import { normalizeTranscriptEntries } from "./normalization";
+import { compactWorkerEvidence } from "../worker-dismissal-evidence";
 import spikeWakeups from "../../../tests/fixtures/claude-sdk/spike-wakeups.json";
 import spikeRevival from "../../../tests/fixtures/claude-sdk/spike-cron-revival.json";
 import { nextCronFire } from "./cron";
+import { queuedCommandRecord, taskNotificationEnvelope } from "../../../tests/fixtures/claude-queued-notification";
 
 function line(value: unknown): string {
   return `${JSON.stringify(value)}\n`;
@@ -150,9 +152,100 @@ describe("reading one transcript", () => {
     expect(sessions[0]!.firstPrompt).toBe("what happened?");
   });
 
+  test("a task notification delivered mid-turn as a queued_command attachment settles the same task row as the user record", async () => {
+    const { workspace, configDir, projectDir } = fixture();
+    const notification = taskNotificationEnvelope({ toolUseId: "toolu_bg", summary: 'Background command "CI" completed (exit code 0)' });
+    const launch = line({ type: "assistant", uuid: "a1", parentUuid: "u1", isSidechain: false, timestamp: "2026-09-09T04:47:01.000Z", message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_bg", name: "Bash", input: { command: "gh run watch", description: "CI", run_in_background: true } }] } });
+    const attachment = (type: string, prompt: string) => queuedCommandRecord({ parentUuid: "a1", prompt, commandMode: "task-notification", attachmentType: type });
+    const read = async (name: string, ...rest: string[]) => {
+      const file = path.join(projectDir, `${name}.jsonl`);
+      writeFileSync(file, [userLine("u1", "go", "2026-09-09T04:47:00.000Z", { origin: { kind: "human" }, cwd: workspace }), launch, ...rest].join(""));
+      return normalizeTranscriptEntries((await readSessionTranscript(file)).entries).items.filter(item => item.type === "background_task");
+    };
+    const viaUser = await read("user", userLine("n1", notification, "2026-09-09T04:47:02.000Z", { parentUuid: "a1", origin: { kind: "task-notification" } }));
+    const viaAttachment = await read("attached", attachment("queued_command", notification));
+    expect(viaUser).toEqual([expect.objectContaining({ id: "task:bp1", taskId: "bp1", toolUseId: "toolu_bg", status: "completed" })]);
+    expect(viaAttachment).toEqual(viaUser);
+    // The Hub's dismissal check reads this evidence: the finished worker the
+    // live stream shows must be in it, or a batch containing it is refused.
+    const evidence = compactWorkerEvidence(viaAttachment);
+    expect(evidence.filter(entry => entry.dismissible).map(entry => entry.executionId).sort())
+      .toEqual(["worker-dismissal:task:bp1", "worker-dismissal:tool:toolu_bg"]);
+    // Other attachments and queued commands that are not notifications render nothing.
+    expect(await read("other", attachment("queued_command", "hello"), attachment("todo_reminder", notification))).toEqual([]);
+  });
+
+  test("a queued_command the person typed is not a task notification, even when it pastes an envelope", async () => {
+    const { workspace, projectDir } = fixture();
+    const envelope = "<task-notification>\n<task-id>bp1</task-id>\n<status>completed</status>\n<summary>done</summary>\n</task-notification>";
+    const file = path.join(projectDir, "typed.jsonl");
+    writeFileSync(file, [
+      userLine("u1", "go", "2026-09-09T04:47:00.000Z", { origin: { kind: "human" }, cwd: workspace }),
+      queuedCommandRecord({ prompt: envelope, commandMode: "prompt" }),
+    ].join(""));
+    const { entries } = await readSessionTranscript(file);
+    expect(entries.map(entry => entry.uuid)).toEqual(["u1"]);
+    expect(normalizeTranscriptEntries(entries).items.filter(item => item.type === "background_task")).toEqual([]);
+  });
+
+  test("a stored user-form notice still counts as a reversible turn; a converted queued one does not", async () => {
+    const envelope = taskNotificationEnvelope({ taskId: "b1" });
+    expect(reversibleTurnText({ kind: "user", message: { content: "go" } })).toBe("go");
+    // Saved rewind boundaries are turn indexes, so the old counting holds.
+    expect(reversibleTurnText({ kind: "user", message: { content: envelope } })).toBe(envelope);
+    expect(reversibleTurnText({ kind: "user", fromQueuedCommand: true, message: { content: envelope } })).toBeNull();
+    const { workspace, projectDir } = fixture();
+    const file = path.join(projectDir, "turns.jsonl");
+    writeFileSync(file, [
+      userLine("u1", "go", "2026-09-09T04:47:00.000Z", { origin: { kind: "human" }, cwd: workspace }),
+      queuedCommandRecord({ prompt: envelope, commandMode: "task-notification" }),
+    ].join(""));
+    const { entries } = await readSessionTranscript(file);
+    expect(entries.map(entry => reversibleTurnText(entry))).toEqual(["go", null]);
+  });
+
+  test("a stored user record carrying fromQueuedCommand still counts as a reversible turn", async () => {
+    const { workspace, projectDir } = fixture();
+    const file = path.join(projectDir, "forged.jsonl");
+    writeFileSync(file, userLine("u1", "go", "2026-09-09T04:47:00.000Z", { origin: { kind: "human" }, cwd: workspace, fromQueuedCommand: true }));
+    const { entries } = await readSessionTranscript(file);
+    expect(entries.map(entry => reversibleTurnText(entry))).toEqual(["go"]);
+  });
+
+  test("a queued_command with an explicit non-notification origin is not converted, and a block-array prompt is", async () => {
+    const { workspace, projectDir } = fixture();
+    const envelope = taskNotificationEnvelope();
+    const file = path.join(projectDir, "forms.jsonl");
+    writeFileSync(file, [
+      userLine("u1", "go", "2026-09-09T04:47:00.000Z", { origin: { kind: "human" }, cwd: workspace }),
+      // The real shape: authorship sits on the attachment.
+      queuedCommandRecord({ uuid: "h1", prompt: envelope, origin: { kind: "human" } }),
+      // An outer origin is honoured too.
+      queuedCommandRecord({ uuid: "h2", prompt: envelope, outer: { origin: { kind: "human" } } }),
+      queuedCommandRecord({ uuid: "t1", prompt: envelope, commandMode: "task-notification", origin: { kind: "task-notification" } }),
+      queuedCommandRecord({ uuid: "b1", prompt: [{ type: "text", text: envelope.slice(0, 20) }, { type: "image" }, { type: "text", text: envelope.slice(20) }] }),
+    ].join(""));
+    const { entries } = await readSessionTranscript(file);
+    expect(entries.map(entry => entry.uuid)).toEqual(["u1", "t1", "b1"]);
+    expect(normalizeTranscriptEntries(entries).items.filter(item => item.type === "background_task")).toEqual([expect.objectContaining({ taskId: "bp1", status: "completed" })]);
+  });
+
+  test("a statusless queued notice is not converted; every terminal status is", async () => {
+    const { workspace, projectDir } = fixture();
+    const file = path.join(projectDir, "statuses.jsonl");
+    writeFileSync(file, [
+      userLine("u1", "go", "2026-09-09T04:47:00.000Z", { origin: { kind: "human" }, cwd: workspace }),
+      queuedCommandRecord({ uuid: "none", prompt: taskNotificationEnvelope({ status: null }), commandMode: "task-notification" }),
+      ...["completed", "failed", "killed", "stopped"].map(status => queuedCommandRecord({ uuid: status, prompt: taskNotificationEnvelope({ taskId: status, status }), commandMode: "task-notification" })),
+      queuedCommandRecord({ uuid: "weird", prompt: taskNotificationEnvelope({ status: "running" }), commandMode: "task-notification" }),
+    ].join(""));
+    const { entries } = await readSessionTranscript(file);
+    expect(entries.map(entry => entry.uuid)).toEqual(["u1", "completed", "failed", "killed", "stopped"]);
+  });
+
   test("a legacy notification is not a session's first prompt, but a person's envelope is", async () => {
     const { workspace, configDir, projectDir } = fixture();
-    const envelope = "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>done</summary>\n</task-notification>";
+    const envelope = taskNotificationEnvelope({ taskId: "b1" });
     // Written before `origin` existed: only the shape says what it is, and
     // the title must read it the same way the replayed timeline does.
     writeFileSync(path.join(projectDir, "legacy.jsonl"), [
