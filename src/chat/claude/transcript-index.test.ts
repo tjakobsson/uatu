@@ -193,12 +193,12 @@ test("crons, launchers and accounting come from the same pass", async () => {
 test("retention drops the least recently used indexes beyond its bounds, never the one just read", async () => {
   const files = ["a", "b", "c"].map(name => transcriptFile(row(name, name.repeat(1_000))));
   const indexes = new TranscriptIndexes(2_500, 10);
-  for (const [i, file] of files.entries()) await indexes.read(String(i), source(file));
+  for (const [i, file] of files.entries()) await indexes.read(String(i), source(file), undefined, { background: false });
   expect(indexes.size).toBe(2);
   const before = indexes.work.rebuilds;
-  await indexes.read("2", source(files[2]!));
+  await indexes.read("2", source(files[2]!), undefined, { background: false });
   expect(indexes.work.rebuilds).toBe(before);
-  await indexes.read("0", source(files[0]!));
+  await indexes.read("0", source(files[0]!), undefined, { background: false });
   expect(indexes.work.rebuilds).toBe(before + 1);
 
   const single = new TranscriptIndexes(10, 10);
@@ -228,15 +228,15 @@ test("a parent larger than the budget keeps the subagent just read retained", as
   const parent = transcriptFile(row("p", "p".repeat(3_000)));
   const [first, second] = ["x", "y"].map(name => transcriptFile(row(name, name.repeat(500))));
   const indexes = new TranscriptIndexes(1_500, 10);
-  await indexes.read("parent", source(parent));
-  await indexes.read("sub:1", source(first!, { sidechains: true }), "parent");
+  await indexes.read("parent", source(parent), undefined, { background: false });
+  await indexes.read("sub:1", source(first!, { sidechains: true }), "parent", { background: false });
   const rebuilds = indexes.work.rebuilds;
   // A history read reads a subagent twice in a row (session, then page).
-  await indexes.read("sub:1", source(first!, { sidechains: true }), "parent");
-  await indexes.read("parent", source(parent));
+  await indexes.read("sub:1", source(first!, { sidechains: true }), "parent", { background: false });
+  await indexes.read("parent", source(parent), undefined, { background: false });
   expect(indexes.work.rebuilds).toBe(rebuilds);
-  await indexes.read("sub:2", source(second!, { sidechains: true }), "parent");
-  await indexes.read("sub:2", source(second!, { sidechains: true }), "parent");
+  await indexes.read("sub:2", source(second!, { sidechains: true }), "parent", { background: false });
+  await indexes.read("sub:2", source(second!, { sidechains: true }), "parent", { background: false });
   expect(indexes.work.rebuilds).toBe(rebuilds + 1);
 });
 
@@ -244,16 +244,16 @@ test("a conversation larger than the budget stays retained while transcripts rea
   const big = transcriptFile(row("p", "p".repeat(3_000)));
   const [child, other] = ["x", "y"].map(name => transcriptFile(row(name, name.repeat(500))));
   const indexes = new TranscriptIndexes(1_500, 10);
-  await indexes.read("big", source(big));
+  await indexes.read("big", source(big), undefined, { background: false });
   const rebuilds = indexes.work.rebuilds;
   // A subagent transcript read in the background on behalf of another
   // conversation does not evict the conversation in front.
   await indexes.read("sub:other:1", source(child!, { sidechains: true }), "other", { background: true });
-  await indexes.read("big", source(big));
+  await indexes.read("big", source(big), undefined, { background: false });
   expect(indexes.work.rebuilds).toBe(rebuilds + 1);
   // Reading another conversation for itself moves that exemption to it.
-  await indexes.read("other", source(other!));
-  await indexes.read("big", source(big));
+  await indexes.read("other", source(other!), undefined, { background: false });
+  await indexes.read("big", source(big), undefined, { background: false });
   expect(indexes.work.rebuilds).toBe(rebuilds + 3);
 });
 
@@ -261,19 +261,19 @@ test("a background read of another conversation leaves the one in front retained
   const front = transcriptFile(row("p", "p".repeat(3_000)));
   const other = transcriptFile(row("o", "o".repeat(3_000)));
   const indexes = new TranscriptIndexes(1_500, 10);
-  await indexes.read("front", source(front));
+  await indexes.read("front", source(front), undefined, { background: false });
   // Title repair and worker reconstruction read other conversations in the
   // background; neither moves the exemption from the conversation in front.
   await indexes.read("other", source(other), undefined, { background: true });
   const rebuilds = indexes.work.rebuilds;
   const bytes = indexes.work.bytesRead;
-  await indexes.read("front", source(front));
+  await indexes.read("front", source(front), undefined, { background: false });
   expect(indexes.work.rebuilds).toBe(rebuilds);
   expect(indexes.work.bytesRead).toBe(bytes);
   // The background index itself was trimmed like any other.
   await indexes.read("other", source(other), undefined, { background: true });
   expect(indexes.work.rebuilds).toBe(rebuilds + 1);
-  await indexes.read("front", source(front));
+  await indexes.read("front", source(front), undefined, { background: false });
   expect(indexes.work.rebuilds).toBe(rebuilds + 1);
 });
 
@@ -281,24 +281,41 @@ test("an opened subagent transcript holds the exemption, with its parent kept be
   const sub = transcriptFile(row("s", "s".repeat(3_000)));
   const [parent, other] = ["p", "o"].map(name => transcriptFile(row(name, name.repeat(500))));
   const indexes = new TranscriptIndexes(1_500, 10);
+  const foreground = { background: false };
+  await indexes.read("parent", source(parent!), undefined, foreground);
   // Opening the subagent's own transcript reads it on its parent's behalf.
-  await indexes.read("sub:parent:1", source(sub!, { sidechains: true }), "parent");
+  await indexes.read("sub:parent:1", source(sub!, { sidechains: true }), "parent", foreground);
+  // A background read of another conversation trims to what is exempt, and
+  // the parent is exempt while its subagent is in front.
   await indexes.read("other", source(other!), undefined, { background: true });
   const rebuilds = indexes.work.rebuilds;
-  await indexes.read("sub:parent:1", source(sub!, { sidechains: true }), "parent");
+  await indexes.read("sub:parent:1", source(sub!, { sidechains: true }), "parent", foreground);
+  await indexes.read("parent", source(parent!), undefined, { background: true });
   expect(indexes.work.rebuilds).toBe(rebuilds);
-  // The parent is kept while the subagent is read for it.
+  // Once the front moves to a read naming no parent, the parent is trimmed.
+  await indexes.read("other", source(other!), undefined, foreground);
+  await indexes.read("x", source(other!), undefined, { background: true });
+  const before = indexes.work.rebuilds;
   await indexes.read("parent", source(parent!), undefined, { background: true });
-  await indexes.read("sub:parent:1", source(sub!, { sidechains: true }), "parent");
+  expect(indexes.work.rebuilds).toBe(before + 1);
+});
+
+test("a forgotten parent no longer rides with its subagent in front", async () => {
+  const sub = transcriptFile(row("s", "s".repeat(3_000)));
+  const parent = transcriptFile(row("p", "p".repeat(1_000)));
+  const indexes = new TranscriptIndexes(1_500, 10);
+  await indexes.read("sub:parent:1", source(sub!, { sidechains: true }), "parent", { background: false });
+  indexes.forget("sub:parent:1");
   await indexes.read("parent", source(parent!), undefined, { background: true });
-  expect(indexes.work.rebuilds).toBe(rebuilds + 1);
+  await indexes.read("other", source(parent!), undefined, { background: true });
+  expect(indexes.size).toBe(1);
 });
 
 test("a forgotten conversation no longer holds the exemption", async () => {
   const front = transcriptFile(row("p", "p".repeat(3_000)));
   const [first, second] = ["x", "y"].map(name => transcriptFile(row(name, name.repeat(1_000))));
   const indexes = new TranscriptIndexes(1_500, 10);
-  await indexes.read("front", source(front));
+  await indexes.read("front", source(front), undefined, { background: false });
   indexes.forget("front");
   // A new index under the forgotten key starts unexempt: read in the
   // background, it is trimmed like any other.

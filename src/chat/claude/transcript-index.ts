@@ -270,9 +270,10 @@ export const TRANSCRIPT_RETENTION_COUNT = 256;
  * kept too — a parent over the budget then retains just the subagent being
  * read beside it, while its other subagent readings come and go. The
  * transcript in front — the latest foreground read, a session's or an opened
- * subagent's — is kept as well, so background reads of other transcripts
- * never cost it a rebuild from byte 0. Only a foreground read moves that
- * exemption, and a dropped index loses it. Which reads are foreground is
+ * subagent's — is kept as well, with the parent that read named, so
+ * background reads of other transcripts never cost either a rebuild from
+ * byte 0. A read is background unless it passes `background: false`; only a
+ * foreground read moves that exemption, and a dropped index loses it. Which reads are foreground is
  * the provider's rule, owned by its `readTranscript`.
  */
 export class TranscriptIndexes {
@@ -280,6 +281,8 @@ export class TranscriptIndexes {
   private readonly indexes = new Map<string, TranscriptIndex>();
   /** The transcript in front: the key of the latest foreground read. */
   private front: string | undefined;
+  /** The parent the front read named, kept beside it while it is in front. */
+  private frontRelated: string | undefined;
   private disposed = false;
 
   constructor(private readonly byteLimit = TRANSCRIPT_RETENTION_BYTES, private readonly countLimit = TRANSCRIPT_RETENTION_COUNT) {}
@@ -291,7 +294,10 @@ export class TranscriptIndexes {
     const index = this.indexes.get(key) ?? new TranscriptIndex(this.work);
     this.indexes.delete(key);
     this.indexes.set(key, index);
-    if (!options.background) this.front = key;
+    if (options.background === false) {
+      this.front = key;
+      this.frontRelated = related;
+    }
     const companion = related === undefined ? undefined : this.indexes.get(related);
     if (companion) {
       this.indexes.delete(related!);
@@ -306,6 +312,7 @@ export class TranscriptIndexes {
       const retained = new Set([key]);
       if (related !== undefined) retained.add(related);
       if (this.front !== undefined) retained.add(this.front);
+      if (this.frontRelated !== undefined) retained.add(this.frontRelated);
       this.trim(retained);
     }
   }
@@ -316,15 +323,20 @@ export class TranscriptIndexes {
     this.disposed = true;
     this.indexes.clear();
     this.front = undefined;
+    this.frontRelated = undefined;
   }
 
   private drop(key: string): void {
     this.indexes.delete(key);
-    if (this.front === key) this.front = undefined;
+    if (this.front === key) {
+      this.front = undefined;
+      this.frontRelated = undefined;
+    }
+    if (this.frontRelated === key) this.frontRelated = undefined;
   }
 
   /** Drops least recently used indexes beyond the bounds, never the one just
-   * read, the parent it was read for, or the transcript in front. */
+   * read, the parent it was read for, the transcript in front or its parent. */
   private trim(kept: ReadonlySet<string>): void {
     let bytes = 0;
     for (const index of this.indexes.values()) bytes += index.retainedBytes;
