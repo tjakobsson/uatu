@@ -163,9 +163,11 @@ export class AntigravityProvider implements ChatProvider {
   private readonly sessions = new Map<string, ProviderSession>();
   // Sessions created here that agy has not listed yet.
   private readonly created = new Set<string>();
-  // The listing running (or just ended, until the next takes over), and the
-  // one that callers arriving meanwhile share.
+  // The listing running (or just ended, until the next takes over), its
+  // reading while that runs, and the next one, which callers needing a
+  // listing that starts after they ask share.
   private listing: Promise<ProviderSession[]> | undefined;
+  private reading: Promise<ProviderSession[]> | undefined;
   private nextListing: Promise<ProviderSession[]> | undefined;
   private readonly released = new WeakSet<AcpProcess>();
   private readonly processes = new Set<AcpProcess>();
@@ -233,14 +235,18 @@ export class AntigravityProvider implements ChatProvider {
    * sessions already known stand in.
    *
    * One listing runs at a time, so each is applied in the order agy read it
-   * and none can undo what a later reading found. Every caller gets a listing
-   * that started after it asked (ensureProcess relies on that): callers
-   * arriving while one runs share the next, which starts when it ends. The
-   * slot stays taken until the next takes it over, so a caller arriving
-   * during that handoff shares the next rather than starting one beside it.
+   * and none can undo what a later reading found. A `fresh` caller gets a
+   * listing that started after it asked (ensureProcess relies on that):
+   * arriving while one runs, it shares the next, which starts when it ends.
+   * Any other caller (the chooser, a lookup) shares the listing running, so
+   * it waits for one listing at most, as when every caller listed on its
+   * own. The slot stays taken until the next takes it over, so a caller
+   * arriving during that handoff shares the next rather than starting one
+   * beside it.
    */
-  private inventory(): Promise<ProviderSession[]> {
+  private inventory(fresh = false): Promise<ProviderSession[]> {
     if (!this.listing) return this.startListing();
+    if (!fresh && this.reading) return this.reading;
     this.nextListing ??= this.listing.catch(() => undefined).then(() => {
       this.nextListing = undefined;
       return this.startListing();
@@ -249,7 +255,12 @@ export class AntigravityProvider implements ChatProvider {
   }
 
   private startListing(): Promise<ProviderSession[]> {
-    const listing = this.readInventory().finally(() => { if (this.listing === listing && !this.nextListing) this.listing = undefined; });
+    const reading = this.readInventory();
+    const listing = reading.finally(() => {
+      if (this.reading === reading) this.reading = undefined;
+      if (this.listing === listing && !this.nextListing) this.listing = undefined;
+    });
+    this.reading = reading;
     this.listing = listing;
     return listing;
   }
@@ -410,7 +421,7 @@ export class AntigravityProvider implements ChatProvider {
     if (input.delivery === "steer") return this.steer(conversation, input);
     if (conversation.turn) throw new Error("Antigravity is still answering this conversation");
     // A login made through `agy` since the last listing clears the notice.
-    if (this.login === "missing") await this.listSessions().catch(() => undefined);
+    if (this.login === "missing") await this.inventory(true).catch(() => undefined);
     // Held while it is prepared, so idle release cannot end the process
     // between loading it and sending the prompt.
     conversation.holds += 1;
@@ -838,7 +849,7 @@ export class AntigravityProvider implements ChatProvider {
       // since dropped would load "successfully" and break the next prompt.
       // Positive evidence only: agy must list the id (an unavailable
       // listing fails the load rather than vouching for it).
-      if (!(await this.inventory()).some(session => session.id === conversation.sessionId)) {
+      if (!(await this.inventory(true)).some(session => session.id === conversation.sessionId)) {
         throw new ConversationNotFoundError();
       }
       const process = await this.startProcess();
