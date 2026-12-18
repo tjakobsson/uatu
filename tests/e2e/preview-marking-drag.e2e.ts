@@ -568,10 +568,14 @@ for (const engine of ["chromium", "webkit"] as const) {
       }, { message: "the fling comes to rest" }).toBe(true);
       const paragraph = await box(scope, "#s12");
       const outline = scope.locator("uatu-picker-overlay .mark");
-      if (paragraph.y + paragraph.height <= main.y) await expect(outline).toBeHidden();
-      else {
+      // Outlines are cut to the frame's edges, not to main's: one scrolled
+      // under main's top may still show over the header band above it, and
+      // is hidden only once it has left main's view.
+      if (await outline.isVisible()) {
         const mark = (await outline.boundingBox())!;
         expect(Math.abs(mark.y + mark.height - (paragraph.y + paragraph.height))).toBeLessThan(2);
+      } else {
+        expect(paragraph.y + paragraph.height).toBeLessThanOrEqual(main.y);
       }
     });
   });
