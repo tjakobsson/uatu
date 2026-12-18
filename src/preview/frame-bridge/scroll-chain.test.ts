@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { EDGE_SCROLL_MAX_PX } from "./press-rules";
-import { canScroll, edgeScrollChoice, overflowScrolls, scrollCandidates, scrollRails, type AxisScroll, type ScrollEdges, type ScrollState } from "./scroll-chain";
+import { bodyOverflowIsViewports, canScroll, edgeScrollChoice, overflowScrolls, scrollCandidates, scrollRails, viewportScrolls, type AxisScroll, type ScrollEdges, type ScrollState } from "./scroll-chain";
 
 const axis = (position: number, max: number, scrolls = true): AxisScroll => ({ scrolls, position, max });
 const still: AxisScroll = axis(0, 0);
@@ -9,6 +9,38 @@ describe("overflowScrolls", () => {
   test("auto, scroll and overlay let the user scroll; visible, hidden and clip do not", () => {
     for (const value of ["auto", "scroll", "overlay"]) expect(overflowScrolls(value)).toBe(true);
     for (const value of ["visible", "hidden", "clip", ""]) expect(overflowScrolls(value)).toBe(false);
+  });
+});
+
+describe("viewportScrolls", () => {
+  const both = (value: string) => ({ x: value, y: value });
+
+  test("the body's overflow is the viewport's only while the root's is visible", () => {
+    expect(bodyOverflowIsViewports(both("visible"))).toBe(true);
+    expect(bodyOverflowIsViewports({ x: "hidden", y: "auto" })).toBe(false);
+    expect(bodyOverflowIsViewports(both("clip"))).toBe(false);
+  });
+
+  test("visible, auto and scroll let the user scroll the viewport", () => {
+    expect(viewportScrolls(both("visible"), both("visible"))).toEqual({ x: true, y: true });
+    expect(viewportScrolls(both("visible"), null)).toEqual({ x: true, y: true });
+    expect(viewportScrolls(both("auto"), both("visible"))).toEqual({ x: true, y: true });
+    expect(viewportScrolls(both("scroll"), both("hidden"))).toEqual({ x: true, y: true });
+  });
+
+  test("html, body { overflow-x: hidden } hides the sideways overflow: the root's own value is the viewport's", () => {
+    expect(viewportScrolls({ x: "hidden", y: "auto" }, { x: "hidden", y: "auto" })).toEqual({ x: false, y: true });
+  });
+
+  test("the body's hidden or clipped axis is the viewport's while the root's is visible", () => {
+    expect(viewportScrolls(both("visible"), { x: "hidden", y: "auto" })).toEqual({ x: false, y: true });
+    expect(viewportScrolls(both("visible"), { x: "auto", y: "hidden" })).toEqual({ x: true, y: false });
+    expect(viewportScrolls(both("visible"), both("clip"))).toEqual({ x: false, y: false });
+  });
+
+  test("a scroll-locked root wins over the body's own overflow", () => {
+    expect(viewportScrolls(both("hidden"), both("auto"))).toEqual({ x: false, y: false });
+    expect(viewportScrolls({ x: "auto", y: "hidden" }, both("visible"))).toEqual({ x: true, y: false });
   });
 });
 

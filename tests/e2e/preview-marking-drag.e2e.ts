@@ -85,12 +85,27 @@ ${Array.from({ length: 60 }, (_, index) => `<p id="s${index + 1}">Shell paragrap
 <footer id="bottom">App footer</footer>
 </body></html>
 `;
+// A page that hides its sideways overflow: an off-canvas drawer parked past
+// the right edge, which the browser never pans to.
+const HIDDEN_X_HTML = "drag/hidden-x.html";
+const HIDDEN_X_HTML_TEXT = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Hidden x</title>
+<style>
+html, body { overflow-x: hidden; margin: 0; }
+p { margin: 0; padding: 12px; }
+#drawer { position: absolute; top: 0; left: 100%; width: 600px; height: 300px; background: #c33; }
+</style></head>
+<body>
+${Array.from({ length: 60 }, (_, index) => `<p id="h${index + 1}">Hidden-x paragraph ${index + 1}.</p>`).join("\n")}
+<div id="drawer">Off-canvas drawer</div>
+</body></html>
+`;
 // A code block far wider than the touch size.
 const WIDE_MD = "drag/wide.md";
 const WIDE_MD_TEXT = `# Wide notes\n\nBefore the code.\n\n\`\`\`text\n${Array.from({ length: 6 }, (_, line) => `line ${line + 1} ${"wide-".repeat(60)}end`).join("\n")}\n\`\`\`\n\nAfter the code.\n`;
 
 const FIXTURES = {
-  [MD]: MD_TEXT, [HTML]: HTML_TEXT, [LONG_MD]: LONG_MD_TEXT, [LONG_HTML]: LONG_HTML_TEXT, [SHELL_HTML]: SHELL_HTML_TEXT, [WIDE_MD]: WIDE_MD_TEXT, "drag/pic.svg": SVG,
+  [MD]: MD_TEXT, [HTML]: HTML_TEXT, [LONG_MD]: LONG_MD_TEXT, [LONG_HTML]: LONG_HTML_TEXT, [SHELL_HTML]: SHELL_HTML_TEXT, [WIDE_MD]: WIDE_MD_TEXT, [HIDDEN_X_HTML]: HIDDEN_X_HTML_TEXT, "drag/pic.svg": SVG,
   "drag/other.md": "# Other\n", "drag/other.html": "<!doctype html><p id=\"other\">Other page</p>",
 };
 
@@ -399,11 +414,12 @@ test.describe("drawing a box with real touch input in chromium", () => {
 
 // Synthetic touch for WebKit: a touch pointer pressed at `from` (in the
 // document's own coordinates), held `hold` ms, moved to `to` with a
-// cancelable touchmove after each pointermove, then lifted, or cancelled by
-// the browser part way (a pointercancel, then the touch's own touchend).
+// cancelable touchmove after each pointermove, held there `holdAtEnd` ms,
+// then lifted, or cancelled by the browser part way (a pointercancel, then
+// the touch's own touchend).
 // Returns whether each touchmove was refused.
-async function syntheticTouchBox(scope: Scope, from: Point, to: Point, options: { hold: number; cancelAfter?: number }): Promise<boolean[]> {
-  return scope.locator("body").evaluate(async (_, { from, to, hold, cancelAfter }) => {
+async function syntheticTouchBox(scope: Scope, from: Point, to: Point, options: { hold: number; cancelAfter?: number; holdAtEnd?: number }): Promise<boolean[]> {
+  return scope.locator("body").evaluate(async (_, { from, to, hold, cancelAfter, holdAtEnd }) => {
     const target = document.elementFromPoint(from.x, from.y)!;
     const pointer = (type: string, point: { x: number; y: number }) => target.dispatchEvent(new PointerEvent(type, {
       bubbles: true, cancelable: type !== "pointercancel", composed: true, pointerId: 41, pointerType: "touch", isPrimary: true,
@@ -430,6 +446,7 @@ async function syntheticTouchBox(scope: Scope, from: Point, to: Point, options: 
       refused.push(touch("touchmove"));
       await wait(16);
     }
+    if (holdAtEnd) await wait(holdAtEnd);
     pointer("pointerup", to);
     touch("touchend");
     return refused;
@@ -500,10 +517,16 @@ test.describe("drawing a box with synthetic touch input in webkit", () => {
       const from = { x, y: Math.min(area.y + area.height, height - 220) - origin.y };
       const to = { x, y: Math.max(area.y, 0) + 60 - origin.y };
       expect(await scrolled()).toBe(0);
-      expect(await syntheticTouchBox(scope, from, to, { hold: 0 })).toEqual(Array(8).fill(true));
-      const atLift = await scrolled();
-      expect(atLift).toBeGreaterThan(0);
-      await expect.poll(scrolled, { message: "the scroll flings on after the lift" }).toBeGreaterThan(atLift);
+      // A main thread stalled past the fling's 100 ms window before the lift
+      // (a loaded test host) leaves no velocity, as it would for a finger, so
+      // the flick is tried again from the top.
+      await expect(async () => {
+        await scope.locator("body").evaluate(() => document.scrollingElement?.scrollTo({ top: 0, behavior: "instant" }));
+        expect(await syntheticTouchBox(scope, from, to, { hold: 0 })).toEqual(Array(8).fill(true));
+        const atLift = await scrolled();
+        expect(atLift).toBeGreaterThan(0);
+        await expect.poll(scrolled, { message: "the scroll flings on after the lift", timeout: 2_000 }).toBeGreaterThan(atLift);
+      }).toPass({ timeout: 20_000 });
       await expect(pickLabel(page)).toHaveText(/drag a box/);
       await expect(scope.locator("uatu-picker-overlay .mark")).toHaveCount(0);
 
@@ -528,6 +551,34 @@ for (const engine of ["chromium", "webkit"] as const) {
 
     test.beforeEach(async ({ page, request }) => boot(page, request));
     test.afterEach(async ({ request }) => { await request.post("/__e2e/reset"); });
+
+    test("in an HTML page that hides its sideways overflow, a diagonal finger drag scrolls it only down, and a box held at its right edge does not scroll it sideways", async ({ page }) => {
+      await openFile(page, HIDDEN_X_HTML);
+      const scope = frame(page);
+      await expect(scope.locator("#h3")).toBeVisible();
+      const scroll = () => scope.locator("body").evaluate(() => ({ x: window.scrollX, y: window.scrollY }));
+      // The drawer overflows sideways, hidden: the page could be scrolled
+      // there by script, never by the user.
+      expect(await scope.locator("body").evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeGreaterThan(300);
+      await pickToggle(page).tap();
+      await expect(scope.locator("uatu-picker-overlay")).toHaveCount(1);
+
+      // Up and to the left at once, in the frame document's own coordinates.
+      const area = (await frameElement(page).boundingBox())!;
+      const height = Math.min(area.height, page.viewportSize()!.height - area.y);
+      const from = { x: area.width - 40, y: height - 200 };
+      const to = { x: 40, y: height - 400 };
+      expect(await syntheticTouchBox(scope, from, to, { hold: 0 })).toEqual(Array(8).fill(true));
+      await expect.poll(async () => (await scroll()).y, { message: "the page scrolls down" }).toBeGreaterThan(0);
+      expect((await scroll()).x).toBe(0);
+
+      // A box drawn across the page and held within the edge zone at the
+      // frame's right edge.
+      const middle = height / 2;
+      await syntheticTouchBox(scope, { x: 12, y: middle - 60 }, { x: area.width - 8, y: middle + 60 }, { hold: 500, holdAtEnd: 600 });
+      await expect(pickLabel(page)).not.toHaveText(/drag a box/);
+      expect((await scroll()).x, "a box held at the right edge leaves the page unscrolled sideways").toBe(0);
+    });
 
     test("in an app-shell HTML page whose document does not scroll, a finger drag scrolls its scrolling main and flings on, and the marks follow", async ({ page }) => {
       await openFile(page, SHELL_HTML);

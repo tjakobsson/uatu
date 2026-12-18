@@ -65,6 +65,10 @@ describe("quoteChipMarkup", () => {
     expect(host).toContain(`title="Quote from d/p.html, line 3 (p), with note"`);
     expect(quoteChipMarkup(formatQuote({ path: "a.md", text: "x" }))).not.toContain("chat-quote-chip-detail");
   });
+
+  test("a path with $ patterns keeps them in the title", () => {
+    expect(quoteChipMarkup(formatQuote({ path: "docs/$'price/$$a.md", text: "x" }))).toContain(`title="Quote from docs/$&#39;price/$$a.md"`);
+  });
 });
 
 describe("attachmentCountLabel", () => {

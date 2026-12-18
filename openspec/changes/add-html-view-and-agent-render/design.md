@@ -292,8 +292,17 @@ page has an opaque origin wherever it is opened. Uatu never adds
   nearest scroller around the pressed element that can still move in the
   drag's direction (overflow `auto`, `scroll` or `overlay`; the body only
   when its overflow is its own), chaining outward per move and per fling
-  frame, and falls back to the picking area's viewport, scrolled whatever
-  its overflow. So an app-shell page whose document never scrolls (its
+  frame, and falls back to the picking area's viewport, scrolled on the
+  axes its overflow lets the user scroll: the root's, or the body's when
+  CSS hands that to the viewport (the root's `visible`), with `visible`
+  scrolling and `hidden` or `clip` not. A page that sets
+  `html, body { overflow-x: hidden }` to park an off-canvas drawer, or
+  locks its scroll under a modal, is not scrolled on that axis while
+  picking, as the browser would not; the first version scrolled the
+  viewport whatever its overflow and revealed such content. An in-page
+  preview scroller that is an element (the preview shell, a split's
+  rendered pane, the installed app's body under a clipping root) is read
+  by its own overflow. So an app-shell page whose document never scrolls (its
   `<main>` does), a wide table and a code block's `<code>` all scroll by
   touch while picking. The first move past 8 px picks the axes: one when it
   is at least twice as long along it as across, both otherwise, so a

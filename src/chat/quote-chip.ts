@@ -108,7 +108,7 @@ export function quoteChipMarkup(quote: string): string {
   const place = label.shortPlace ? `<span class="chat-quote-chip-place">${escapeHtml(label.shortPlace)}</span>` : "";
   const note = label.note ? `<span class="chat-quote-chip-note">${label.shortPlace ? "· " : ""}with note</span>` : "";
   const detail = place || note ? `<span class="chat-quote-chip-detail">${place}${note}</span>` : "";
-  const title = label.path ? label.name.replace(`Quote from ${label.file}`, `Quote from ${label.path}`) : label.name;
+  const title = label.path ? label.name.replace(`Quote from ${label.file}`, () => `Quote from ${label.path}`) : label.name;
   return `<button type="button" class="chat-quote-chip" ${TEXT}="${attribute(quote)}" aria-label="${attribute(label.name)}" title="${attribute(title)}"><span class="chat-quote-chip-icon" aria-hidden="true">❝</span><span class="chat-quote-chip-text"><span class="chat-quote-chip-file">${escapeHtml(label.shortFile)}</span>${detail}</span></button>`;
 }
 

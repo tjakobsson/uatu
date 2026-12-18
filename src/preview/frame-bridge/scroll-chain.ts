@@ -32,6 +32,28 @@ export function overflowScrolls(value: string): boolean {
   return value === "auto" || value === "scroll" || value === "overlay";
 }
 
+// An element's computed `overflow-x` and `overflow-y`.
+export type Overflow = Record<ScrollAxis, string>;
+
+// Whether the body's overflow is the viewport's, not its own: CSS hands it
+// to the viewport while the root's is `visible` (on both axes, as a computed
+// `visible` beside anything else is `auto`).
+export function bodyOverflowIsViewports(root: Overflow): boolean {
+  return root.x === "visible" && root.y === "visible";
+}
+
+// Per axis, whether the user can scroll the viewport, from the root's and
+// the body's computed overflow: the viewport's overflow is the root's, else
+// the body's when that is handed to it (`body` null: none). On the viewport
+// `visible` scrolls as `auto` does; `hidden` and `clip` hide that axis's
+// overflow from the user, as a page does to keep an off-canvas drawer out of
+// reach or to lock its scroll under a modal.
+export function viewportScrolls(root: Overflow, body: Overflow | null): Record<ScrollAxis, boolean> {
+  const overflow = body && bodyOverflowIsViewports(root) ? body : root;
+  const scrolls = (value: string) => value === "visible" || overflowScrolls(value);
+  return { x: scrolls(overflow.x), y: scrolls(overflow.y) };
+}
+
 // Whether `axis` can still move by `delta` (positive: further along, as
 // `scrollBy` takes it).
 export function canScroll(axis: AxisScroll, delta: number): boolean {

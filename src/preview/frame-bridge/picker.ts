@@ -52,7 +52,7 @@ import {
   cancelOutcome, FLING_VELOCITY_WINDOW_MS, flingStep, flingVelocity, LONG_PRESS_MS, nextPressState, pressOutcome,
   type MoveSample, type PressState,
 } from "./press-rules";
-import { edgeScrollChoice, overflowScrolls, scrollCandidates, scrollRails, type ScrollAxis, type ScrollState } from "./scroll-chain";
+import { bodyOverflowIsViewports, edgeScrollChoice, overflowScrolls, scrollCandidates, scrollRails, viewportScrolls, type Overflow, type ScrollAxis, type ScrollState } from "./scroll-chain";
 
 // The viewport the picking area scrolls in.
 export type PickerEdges = { top: number; bottom: number; left: number; right: number };
@@ -383,11 +383,9 @@ export function startPicker(options: PickerOptions): Picker {
     setMarked(result.marked, result.limited);
   };
 
-  // The body's overflow is the viewport's (not its own) while the root's is
-  // visible.
-  const bodyOverflowIsViewports = () => {
-    const style = win.getComputedStyle(doc.documentElement);
-    return style.overflowX === "visible" && style.overflowY === "visible";
+  const overflowOf = (element: Element): Overflow => {
+    const style = win.getComputedStyle(element);
+    return { x: style.overflowX, y: style.overflowY };
   };
 
   // The scrollers around `from` that the user could scroll, innermost first,
@@ -397,19 +395,27 @@ export function startPicker(options: PickerOptions): Picker {
     const chain: Element[] = [];
     for (let element = from; element && element !== end; element = element.parentElement) {
       if (element === doc.documentElement || element === doc.scrollingElement) break;
-      if (element === doc.body && bodyOverflowIsViewports()) continue;
-      const style = win.getComputedStyle(element);
-      if (overflowScrolls(style.overflowX) || overflowScrolls(style.overflowY)) chain.push(element);
+      if (element === doc.body && bodyOverflowIsViewports(overflowOf(doc.documentElement))) continue;
+      const overflow = overflowOf(element);
+      if (overflowScrolls(overflow.x) || overflowScrolls(overflow.y)) chain.push(element);
     }
     chain.push(end);
     return chain;
   };
 
+  // The document's scroller scrolls the viewport, on the axes the viewport's
+  // overflow (the root's, or the body's handed to it) lets the user scroll;
+  // any other scroller (an element of the page, the in-page preview's shell,
+  // or a body that scrolls under a clipping root) on its own overflow's.
   const scrollState = (element: Element): ScrollState => {
-    const style = element === viewport.scroller() ? null : win.getComputedStyle(element);
+    const isViewport = element === doc.documentElement || element === doc.scrollingElement;
+    const own = isViewport ? null : overflowOf(element);
+    const scrolls = own
+      ? { x: overflowScrolls(own.x), y: overflowScrolls(own.y) }
+      : viewportScrolls(overflowOf(doc.documentElement), doc.body ? overflowOf(doc.body) : null);
     return {
-      x: { scrolls: !style || overflowScrolls(style.overflowX), position: element.scrollLeft, max: element.scrollWidth - element.clientWidth },
-      y: { scrolls: !style || overflowScrolls(style.overflowY), position: element.scrollTop, max: element.scrollHeight - element.clientHeight },
+      x: { scrolls: scrolls.x, position: element.scrollLeft, max: element.scrollWidth - element.clientWidth },
+      y: { scrolls: scrolls.y, position: element.scrollTop, max: element.scrollHeight - element.clientHeight },
     };
   };
 

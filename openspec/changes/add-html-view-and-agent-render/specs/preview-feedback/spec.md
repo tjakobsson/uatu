@@ -322,7 +322,7 @@ While the picker is on, a one-finger or pen drag over the preview SHALL scroll i
 - **THEN** the element is marked
 
 ### Requirement: The picker scrolls the nearest scrolling area that can move
-The picker's own scrolling (a finger's drag and its fling) SHALL scroll, on each axis, the nearest scrolling element around the pressed point that can still move in the drag's direction, then the ones around it, then the preview itself, as the browser's own scrolling would.
+The picker's own scrolling (a finger's drag, its fling and a box held at an edge) SHALL scroll, on each axis, the nearest scrolling element around the pressed point that can still move in the drag's direction, then the ones around it, then the preview itself, as the browser's own scrolling would. It SHALL NOT scroll the page on an axis whose overflow the page hides from the user (`hidden` or `clip` on the root, or on the body when the body's overflow is the viewport's).
 
 #### Scenario: A drag scrolls a scrolling area inside the page
 - **WHEN** the picker is on over a rendered page whose document does not scroll but whose main area does, and the user drags one finger over that area
@@ -331,6 +331,10 @@ The picker's own scrolling (a finger's drag and its fling) SHALL scroll, on each
 #### Scenario: A sideways drag pans wide content
 - **WHEN** the picker is on and the user drags one finger sideways over a code block or table wider than the preview
 - **THEN** that block scrolls sideways and the preview does not scroll
+
+#### Scenario: A page that hides its overflow on an axis is not scrolled on that axis
+- **WHEN** the picker is on over a rendered page that sets `html, body { overflow-x: hidden }` to hide an off-canvas element past its right edge, and the user drags one finger diagonally over it or holds a box at the picking area's right edge
+- **THEN** the page scrolls vertically with the finger but never sideways, so the hidden element stays out of view
 
 ### Requirement: Uatu scrolls the picking area itself
 While the picker is on with touch input, Uatu SHALL do the picking area's scrolling itself, so the browser never pans it and cannot take a touch before the long press decides what it is: the area SHALL be `touch-action: none` and its touchmoves SHALL be prevented, and pinch zoom SHALL be off there. Turning the picker off, or picking ending because the page reloaded or another file opened, SHALL restore the area's own touch behavior.
