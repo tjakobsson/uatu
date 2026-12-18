@@ -6354,6 +6354,42 @@ describe("Dock wiring (src/chat/adapter/dock.ts)", () => {
     } finally { composer.dispose(); child.stop(true); await adapter.dispose(); await pump; }
   });
 
+  test("Stop goes ahead of a steer the agent has not answered, and the steer then settles", async () => {
+    // Were Stop to wait in the admission lane, it would run only once the
+    // steer's admission gave up, after this bound.
+    const { adapter, provider, status } = immediate({ steerAdmissionTimeoutMs: 2_000 });
+    const pump = adapter.startEventPump(); void pump.catch(() => undefined);
+    try {
+      await status("running");
+      // Both prompts are pending with the agent: the turn's own, and the
+      // steer, which the agent answers only when the turn ends.
+      let settleSteer!: () => void;
+      let steerSent!: () => void;
+      const sent = new Promise<void>(resolve => { steerSent = resolve; });
+      provider.prompt = () => new Promise((_, reject) => {
+        settleSteer = () => reject(new OperationOutcomeUnknownError());
+        steerSent();
+      });
+      const held = await adapter.prompt("session", "r-q", "held", undefined, undefined, undefined, undefined, "queue");
+      const settled: string[] = [];
+      const steering = adapter.prompt("session", "r-s", "into the turn", undefined, undefined, undefined, undefined, "steer");
+      void steering.then(() => settled.push("steer"), () => settled.push("steer"));
+      await sent;
+      // Stop answers while the steer is still unanswered: it is not held
+      // behind the steer's admission in the lane.
+      const stopping = adapter.abort("session", "stop");
+      void stopping.then(() => settled.push("stop"), () => settled.push("stop"));
+      expect(await stopping).toEqual({ cancelled: true });
+      expect(settled).toEqual(["stop"]);
+      expect(provider.interrupts).toEqual(["session"]);
+      settleSteer();
+      await expect(steering).rejects.toBeInstanceOf(OperationOutcomeUnknownError);
+      expect(settled).toEqual(["stop", "steer"]);
+      // Stop's queue pause still holds the held message.
+      expect(((await adapter.history("session")).queued ?? []).map(entry => [entry.id, entry.paused])).toEqual([[held.messageId, true]]);
+    } finally { await adapter.dispose(); }
+  }, 10_000);
+
   for (const removal of ["left the workspace", "was deleted"] as const) test(`a conversation that ${removal} forgets its refusal notices`, async () => {
     const { adapter, provider, projections, settle, steer, status } = immediate();
     const pump = adapter.startEventPump(); void pump.catch(() => undefined);
