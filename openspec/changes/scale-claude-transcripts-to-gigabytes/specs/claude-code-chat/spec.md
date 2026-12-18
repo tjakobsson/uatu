@@ -4,12 +4,12 @@
 
 ### Requirement: Claude transcripts of several gigabytes stay readable
 
-Reading a Claude Code transcript SHALL NOT hold the whole file as one string or buffer, so a transcript larger than the runtime's string or buffer limits stays readable. A read that a decision depends on (a resumed session's rebuilt crons, recovery of an interrupted revert commit) MUST report a failure other than a missing file instead of discarding it. For huge Claude transcripts, the memory a workspace session holds for them SHALL stay under 512 MiB.
+Reading a Claude Code transcript SHALL NOT hold the whole file as one string or buffer, so a transcript beyond the runtime's limits stays readable. A transcript read or existence check that a decision depends on (resumed crons, revert-commit recovery, whether a session start resumes) MUST report a failure other than a missing file. For huge transcripts, a workspace session SHALL hold under 512 MiB for them.
 
 #### Scenario: A resumed session reads its rebuilt crons without rereading the transcript
 - **WHEN** a conversation that was just opened is resumed
 - **THEN** its rebuilt crons are read from the conversation's existing transcript reading, reading only bytes appended since
-- **AND** a resume with a different model than the stored one rebuilds that reading once from the start, until model attribution moves to page build (phase 2)
+- **AND** an attribution change (a different model, or a model catalog that arrived since the reading was warmed) rebuilds that reading once from the start, until model attribution moves to page build (phase 2)
 - **AND** the transcript is never read as one string
 
 #### Scenario: Recovery of an interrupted revert commit reads only as far as its answer
@@ -20,6 +20,10 @@ Reading a Claude Code transcript SHALL NOT hold the whole file as one string or 
 #### Scenario: An unreadable transcript is reported
 - **WHEN** a transcript exists but cannot be read while restoring a resumed session's crons or recovering a revert commit
 - **THEN** the failure is logged without transcript content and the read is treated as empty, as before
+
+#### Scenario: A transcript whose existence cannot be checked is reported at session start
+- **WHEN** starting a session finds that the transcript's existence check fails with an error other than a missing file
+- **THEN** the failure is logged without transcript content and the start does not resume that transcript, as before
 
 #### Scenario: A huge transcript stays within the memory ceiling
 - **WHEN** a workspace session opens and pages a Claude transcript of several gigabytes

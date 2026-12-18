@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { claudeHistoryWorkload } from "../../../tests/fixtures/chat-performance";
 import { normalizeTranscriptEntries } from "./normalization";
-import { readSessionTranscript, transcriptCrons } from "./transcript";
+import { transcriptCrons } from "./transcript";
+import { readSessionTranscript } from "../../../tests/claude-transcript";
 import { TranscriptIndex, TranscriptIndexes, type TranscriptSource } from "./transcript-index";
 
 const roots: string[] = [];

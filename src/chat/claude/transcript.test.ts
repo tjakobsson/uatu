@@ -5,7 +5,8 @@ import path from "node:path";
 
 import { recordWholeFileReads } from "../../../tests/whole-file-reads";
 
-import { CRON_EXPIRY_MS, transcriptCrons, claudeProjectDir, foldCommandMarkup, listTranscriptSessions, parseTaskNotification, promptText, readSessionTranscript, readTranscriptTitles, parseTranscriptLine, scanTranscript, sessionTranscriptPath, type TranscriptEntry } from "./transcript";
+import { CRON_EXPIRY_MS, transcriptCrons, claudeProjectDir, foldCommandMarkup, listTranscriptSessions, parseTaskNotification, promptText, readTranscriptTitles, parseTranscriptLine, scanTranscript, sessionTranscriptPath, type TranscriptEntry } from "./transcript";
+import { readSessionTranscript } from "../../../tests/claude-transcript";
 import { normalizeTranscriptEntries } from "./normalization";
 import spikeWakeups from "../../../tests/fixtures/claude-sdk/spike-wakeups.json";
 import spikeRevival from "../../../tests/fixtures/claude-sdk/spike-cron-revival.json";

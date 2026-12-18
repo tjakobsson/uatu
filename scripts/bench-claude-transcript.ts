@@ -20,15 +20,18 @@
  * file), so peak RSS covers all of them together and the after-GC figures
  * include the reading the first step retains:
  *
+ * - recovery scan: the interrupted-commit recovery scan over the whole file
+ *   when no turn is past the boundary, its worst case (a P1 path). It runs
+ *   first, before any index exists, so it still reports if cold indexing dies;
  * - cold read: a transcript index's first read and newest page, as the
  *   provider performs it on first open;
  * - older page: the page before it, from the same reading;
  * - resume crons: the crons a resumed session reads from the warm index
  *   (a P1 path; it should read 0 bytes);
- * - recovery scan: the interrupted-commit recovery scan over the whole file
- *   when no turn is past the boundary, its worst case (the other P1 path).
  *
- * Reported per step: wall time, transcript bytes read, longest event-loop
+ * Each step is reported as soon as it finishes (on stderr under `--json`), so
+ * a run that dies on a later step (for example out of memory while indexing
+ * 4 GiB) still shows the earlier ones. Reported per step: wall time, transcript bytes read, longest event-loop
  * stall (a 10 ms interval timer's largest gap), and for the process: peak
  * RSS, and heap and RSS after a full GC with the reading still retained.
  */
@@ -58,7 +61,9 @@ const { values: options } = parseArgs({
 });
 
 if (options.measure) {
-  console.log(JSON.stringify(await measure(options.measure)));
+  // One line per finished step, then the summary: the parent relays them live.
+  const result = await measure(options.measure, step => console.log(JSON.stringify({ step })));
+  console.log(JSON.stringify({ summary: result }));
   process.exit(0);
 }
 
@@ -74,55 +79,81 @@ try {
     await generate(file, Number(options.gb) * GIB, options.seed);
     if (!options.json) console.error(`generated ${((await stat(file)).size / GIB).toFixed(2)} GiB in ${((performance.now() - started) / 1000).toFixed(1)} s: ${file}`);
   }
-  const child = Bun.spawnSync([process.execPath, import.meta.path, "--measure", file], { stdout: "pipe", stderr: "inherit" });
-  if (child.exitCode !== 0) throw new Error(`measurement failed with exit code ${child.exitCode}`);
+  const child = Bun.spawn([process.execPath, import.meta.path, "--measure", file], { stdout: "pipe", stderr: "inherit" });
+  let measurement: Measurement | undefined;
+  let pending = "";
+  const handle = (line: string) => {
+    if (!line.trim()) return;
+    const message = JSON.parse(line) as { step?: NamedStep; summary?: Measurement };
+    if (message.step) (options.json ? console.error : console.log)(describe(message.step.name, message.step.result));
+    if (message.summary) measurement = message.summary;
+  };
+  for await (const chunk of child.stdout) {
+    pending += Buffer.from(chunk).toString();
+    const lines = pending.split("\n");
+    pending = lines.pop()!;
+    lines.forEach(handle);
+  }
+  handle(pending);
+  const exitCode = await child.exited;
+  if (exitCode !== 0 || !measurement) throw new Error(`measurement failed with exit code ${exitCode}; the steps above finished first`);
   const report = { revision: Bun.spawnSync(["git", "rev-parse", "--short", "HEAD"]).stdout.toString().trim(), bun: Bun.version,
     host: { platform: os.platform(), cpu: os.cpus()[0]?.model, cores: os.cpus().length, memoryGiB: +(os.totalmem() / GIB).toFixed(1) },
-    ...JSON.parse(child.stdout.toString()) as Measurement };
+    ...measurement };
   if (options.json) console.log(JSON.stringify(report, null, 2));
-  else print(report);
+  else printSummary(report);
 } finally {
   if (directory && !options.keep) await rm(directory, { recursive: true, force: true });
   else if (directory) console.error(`kept ${directory}`);
 }
 
+type StepName = "coldRead" | "olderPage" | "resumeCrons" | "recoveryScan";
+type NamedStep = { name: StepName; result: Step };
 type Step = { ms: number; bytesRead: number; longestStallMs: number; [detail: string]: number | boolean };
 type Measurement = {
   fileBytes: number;
-  steps: Record<"coldRead" | "olderPage" | "resumeCrons" | "recoveryScan", Step>;
+  steps: Record<StepName, Step>;
   peakRssMiB: number;
   afterGc: { heapMiB: number; rssMiB: number };
 };
 
 /** Runs in the child: every step against one transcript index. */
-async function measure(transcript: string): Promise<Measurement> {
+async function measure(transcript: string, report: (step: NamedStep) => void): Promise<Measurement> {
   const fileBytes = (await stat(transcript)).size;
   const index = new TranscriptIndex();
   const source: TranscriptSource = { file: transcript, sidechains: false, parentSessionId: "bench", attribution: "bench" };
   const bytes = () => index.work.bytesRead;
-  let cursor: string | undefined;
-  const coldRead = await step(bytes, async () => {
-    const page = (await index.read(source)).page(undefined, 50);
-    cursor = page.nextCursor;
-    return { items: page.items.length, entriesNormalized: index.work.entriesNormalized };
-  });
-  const olderPage = await step(bytes, async () => ({ items: (await index.read(source)).page(cursor, 50).items.length, rebuilds: index.work.rebuilds }));
-  const resumeCrons = await step(bytes, async () => ({ crons: (await index.read(source)).crons(Date.now()).alive.length }));
+  const steps = {} as Record<StepName, Step>;
+  const run = async (name: StepName, measured: () => Promise<Step>) => {
+    const result = await measured();
+    steps[name] = result;
+    report({ name, result });
+  };
+  // First, before any index exists: the scan holds nothing, so it reports
+  // even if indexing the file later runs out of memory.
   let scanned = 0;
-  const recoveryScan = await step(() => scanned, async () => {
+  await run("recoveryScan", () => step(() => scanned, async () => {
     let turns = 0;
     const result = await scanTranscript(transcript, line => {
       if (isReversibleTurn(line)) turns++;
     });
     scanned = result.bytesRead;
     return { turns };
-  });
+  }));
+  let cursor: string | undefined;
+  await run("coldRead", () => step(bytes, async () => {
+    const page = (await index.read(source)).page(undefined, 50);
+    cursor = page.nextCursor;
+    return { items: page.items.length, entriesNormalized: index.work.entriesNormalized };
+  }));
+  await run("olderPage", () => step(bytes, async () => ({ items: (await index.read(source)).page(cursor, 50).items.length, rebuilds: index.work.rebuilds })));
+  await run("resumeCrons", () => step(bytes, async () => ({ crons: (await index.read(source)).crons(Date.now()).alive.length })));
   Bun.gc(true);
   const memory = process.memoryUsage();
   const retained = (await index.read(source)).length;
   return {
     fileBytes,
-    steps: { coldRead: { ...coldRead, retainedItems: retained }, olderPage, resumeCrons, recoveryScan },
+    steps: { ...steps, coldRead: { ...steps.coldRead, retainedItems: retained } },
     peakRssMiB: Math.round(process.resourceUsage().maxRSS / 1024),
     afterGc: { heapMiB: Math.round(memory.heapUsed / MIB), rssMiB: Math.round(memory.rss / MIB) },
   };
@@ -188,11 +219,12 @@ function rewriteIds(text: string, copy: number): string {
     .replace(/\b(toolu|msg|req)_/g, (_, prefix: string) => `${prefix}_c${tag}`);
 }
 
-function print(report: Measurement & Record<string, unknown>): void {
+function describe(name: string, result: Step): string {
+  const { ms, bytesRead, longestStallMs, ...details } = result;
+  const extra = Object.entries(details).map(([key, value]) => `${key}=${value}`).join(" ");
+  return `  ${name.padEnd(13)} ${String(ms).padStart(7)} ms  read ${(bytesRead / MIB).toFixed(1).padStart(8)} MiB  longest stall ${String(longestStallMs).padStart(6)} ms  ${extra}`;
+}
+
+function printSummary(report: Measurement): void {
   console.log(`transcript ${(report.fileBytes / GIB).toFixed(2)} GiB · peak RSS ${report.peakRssMiB} MiB · after GC heap ${report.afterGc.heapMiB} MiB, RSS ${report.afterGc.rssMiB} MiB`);
-  for (const [name, result] of Object.entries(report.steps)) {
-    const { ms, bytesRead, longestStallMs, ...details } = result;
-    const extra = Object.entries(details).map(([key, value]) => `${key}=${value}`).join(" ");
-    console.log(`  ${name.padEnd(13)} ${String(ms).padStart(7)} ms  read ${(bytesRead / MIB).toFixed(1).padStart(8)} MiB  longest stall ${String(longestStallMs).padStart(6)} ms  ${extra}`);
-  }
 }

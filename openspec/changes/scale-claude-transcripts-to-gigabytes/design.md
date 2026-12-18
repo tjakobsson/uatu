@@ -88,7 +88,8 @@ product callers change:
   already covers the whole file regardless of the staged boundary and
   ignores sidechain entries, so the answer is unchanged. Exception until
   phase 2: the index's source identity includes the model attribution key,
-  so resuming with a different model than the stored one rebuilds the index
+  so any attribution change (a different model than the stored one, or a
+  model catalog that arrived after the index was warmed) rebuilds the index
   once from byte 0 (still streamed, never whole-file).
 - Interrupted-commit recovery in `restoreDurableState` asks whether the
   fork holds more mainline reversible turns than the boundary. The fork is
@@ -99,11 +100,11 @@ product callers change:
   boundary is seen. The work counter `claude-scan-bytes` records what it
   read.
 
-`readSessionTranscript` is reimplemented on `scanTranscript` for its test
-and fixture callers, so nothing in `src/chat/claude/` reads a transcript
-as one string.
+`readSessionTranscript` moved out of `src/` to `tests/claude-transcript.ts`
+(built on `scanTranscript`) for its test and fixture callers, so nothing in
+`src/chat/claude/` reads a transcript as one string.
 
-Both paths used to swallow every error. A missing file still means an empty
+Both paths used to swallow every error (as did the session start's existence check). A missing file still means an empty
 transcript; any other failure is now logged (`console.warn`, code only,
 never content) and handled as before (no crons rebuilt; commit not
 accepted).

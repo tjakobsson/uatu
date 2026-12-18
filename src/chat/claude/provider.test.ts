@@ -7965,8 +7965,8 @@ describe("scheduled wakeups hold, fire, release, and lose (claude-scheduled-wake
     });
 
     test("a resumed session whose transcript cannot be read says so instead of losing its crons silently", async () => {
-      const { provider, queries, workspace } = transcriptProvider("missed", () => 0);
-      const file = path.join(claudeProjectDir(workspace, path.join(path.dirname(workspace), "config")), "resumable.jsonl");
+      const { provider, queries, workspace, configDir } = transcriptProvider("missed", () => 0);
+      const file = path.join(claudeProjectDir(workspace, configDir), "resumable.jsonl");
       let resuming = false;
       const warnings = await captureWarnings({
         access: (target, access) => { if (target === file) resuming = true; return access(); },
@@ -7984,8 +7984,8 @@ describe("scheduled wakeups hold, fire, release, and lose (claude-scheduled-wake
     });
 
     test("a transcript whose access is denied is reported, and the spawn does not switch to resume", async () => {
-      const { provider, queries, workspace } = transcriptProvider("missed", () => 0);
-      const file = path.join(claudeProjectDir(workspace, path.join(path.dirname(workspace), "config")), "resumable.jsonl");
+      const { provider, queries, workspace, configDir } = transcriptProvider("missed", () => 0);
+      const file = path.join(claudeProjectDir(workspace, configDir), "resumable.jsonl");
       const denied = () => Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
       // The conversation is known before the spawn (listed from the same file);
       // from the spawn's own existence check on, the file is not permitted.

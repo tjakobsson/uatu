@@ -15,14 +15,15 @@
 - [ ] 2.1 Store raw model ids; resolve attribution when a page is built; drop the attribution key from the index's source identity, so resuming with a different model no longer rebuilds the index
 - [ ] 2.2 Record timeline length and item versions per reversible turn; version chains for items updated after a boundary
 - [ ] 2.3 Serve a staged boundary as a view; drop the boundary from the source identity
-- [ ] 2.4 Tests: `rebuilds` and `entriesNormalized` stay 0 across undo, redo, restore and attribution changes; pages equal a full reread's
+- [ ] 2.4 Modify the rebuild requirement of `fast-claude-history-loading` (`specs/claude-code-chat/spec.md`, "Mutations and uncertain freshness require authoritative reconciliation") so a moved boundary or an attribution change no longer rebuilds, keeping rebuilds for real file mutations (replace, truncate, delete, in-place rewrite)
+- [ ] 2.5 Tests: `rebuilds` and `entriesNormalized` stay 0 across undo, redo, restore and attribution changes; pages equal a full reread's
 
 ## 3. Normalized item log (phase 3)
 
 - [ ] 3.1 Worker pass writes normalized item versions to a log (after `perf/claude-transcript-worker` merges)
 - [ ] 3.2 Main-thread compact tables; pages through a byte-bounded LRU
 - [ ] 3.3 `TranscriptIndexes` weighs indexes by heap held; 512 MiB per session (replaces D7 of `fast-claude-history-loading`)
-- [ ] 3.4 Tests: log bytes per page bounded; log pages equal `TranscriptNormalizer` at every turn boundary; LRU cap; opt-in heap-under-cap check on a generated 1 GB file
+- [ ] 3.4 Tests: log bytes per page bounded; log pages equal `TranscriptNormalizer` at every turn boundary; LRU cap; opt-in check on a generated 1 GB file that measures the session process's peak RSS against the 512 MiB ceiling (heap alone misses off-heap buffers and pre-GC peaks)
 
 ## 4. Persistent cache and newest-first open (phase 4)
 
