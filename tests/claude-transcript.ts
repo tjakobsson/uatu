@@ -1,4 +1,11 @@
-import { scanTranscript, type TranscriptEntry, type TranscriptReadResult } from "../src/chat/claude/transcript";
+import { scanTranscript, type TranscriptEntry } from "../src/chat/claude/transcript";
+
+export type TranscriptReadResult = {
+  entries: TranscriptEntry[];
+  // Lines that carried nothing for the timeline, counted by their declared
+  // type ("" for unparseable JSON). Honest bookkeeping, never payloads.
+  skipped: Record<string, number>;
+};
 
 /**
  * Reads a whole transcript into memory. For tests and fixtures only: it holds

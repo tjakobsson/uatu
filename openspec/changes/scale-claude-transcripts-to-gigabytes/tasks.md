@@ -49,7 +49,7 @@ Design study (copies of a real session, ids rewritten per copy):
 | 1 GB | 2.0 s | 850 MiB | ≈27% of file |
 | 4 GB | 8.7 s | 2.5 GiB | ≈27% of file |
 
-Phase 1 (the benchmark also has a "resume crons, attribution changed" step: the phase-1 rebuild risk, no figures recorded yet), `bun run bench:claude-transcript -- --gb 1 --dir /var/tmp/...`
+Phase 1 (the benchmark also has a "resume crons, attribution changed" step: the phase-1 rebuild risk; figures in the small run below), `bun run bench:claude-transcript -- --gb 1 --dir /var/tmp/...`
 (synthetic seed, shared development machine):
 
 | Step | Time | Bytes read | Longest stall |
@@ -60,3 +60,18 @@ Phase 1 (the benchmark also has a "resume crons, attribution changed" step: the 
 | Recovery scan (whole file, worst case) | 1,384 ms | 1,029 MiB | 11 ms |
 
 Process: peak RSS 2,887 MiB; after GC heap 1,089 MiB, RSS 1,340 MiB.
+
+Small run (`bun run bench:claude-transcript --gb 0.02`; 0.03 GiB actually
+written, 26.6 MiB read per full pass, shared development machine):
+
+| Step | Time | Bytes read | Longest stall |
+| --- | --- | --- | --- |
+| Recovery scan | 204 ms | 26.6 MiB | 101 ms |
+| Cold read (index, newest page) | 437 ms | 26.6 MiB | 162 ms |
+| Older page | 7 ms | 0 | 0 ms |
+| Resume crons (warm index) | 1 ms | 0 | 0 ms |
+| Resume crons, attribution changed (rebuild) | 291 ms | 26.6 MiB | 90 ms |
+
+Process: peak RSS 185 MiB; after GC heap 31 MiB, RSS 110 MiB. The
+attribution-change resume rereads the whole file (one extra index rebuild),
+as D6 expects.

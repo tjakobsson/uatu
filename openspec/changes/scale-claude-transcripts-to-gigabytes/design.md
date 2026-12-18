@@ -190,8 +190,9 @@ change (a follow-up, not part of this change).
   recently used entries; newest-first open shows the newest turn and no older
   cursor until the background pass finishes.
 - Opt-in: a heap-under-cap check on a generated 1 GB file
-  (`bun run bench:claude-transcript`, then asserting heap after GC under the
-  512 MiB ceiling once phase 3 lands). Never part of the default unit run.
+  (`bun run bench:claude-transcript`, then asserting the session process's peak RSS under the
+  512 MiB ceiling once phase 3 lands; heap alone misses off-heap buffers and
+  pre-GC peaks). Never part of the default unit run.
 - Tests never write into `openspec/`.
 
 ## Risks / Trade-offs

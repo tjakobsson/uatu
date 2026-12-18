@@ -102,13 +102,6 @@ export type TranscriptEntry = {
   error?: string;
 };
 
-export type TranscriptReadResult = {
-  entries: TranscriptEntry[];
-  // Lines that carried nothing for the timeline, counted by their declared
-  // type ("" for unparseable JSON). Honest bookkeeping, never payloads.
-  skipped: Record<string, number>;
-};
-
 /** A parsed, non-blank transcript line (see `parseTranscriptLine`). */
 export type TranscriptLine = { entry: TranscriptEntry } | { skipped: string };
 
@@ -130,6 +123,7 @@ export async function scanTranscript(
   visit: (line: TranscriptLine) => boolean | void,
   chunkBytes = TRANSCRIPT_CHUNK_BYTES,
 ): Promise<{ bytesRead: number; stopped: boolean }> {
+  // Not the index's chunk loop: a scan visits an unterminated last line, while the index carries it over and tracks offsets; only the chunk size is shared.
   const handle = await fs.open(file, "r");
   let bytesRead = 0;
   try {
@@ -168,8 +162,8 @@ export async function scanTranscript(
 /**
  * One transcript line: its entry, the declared type of a line that carries
  * nothing for the timeline ("" when it is not JSON), or null for a blank
- * line. The single admission rule for whole-file reads and the transcript
- * index alike.
+ * line. The single admission rule for `scanTranscript`, the transcript
+ * index and the tests' whole-file helper.
  */
 export function parseTranscriptLine(line: string): TranscriptLine | null {
   if (!line.trim()) return null;

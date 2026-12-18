@@ -3311,7 +3311,8 @@ export class ClaudeProvider implements ChatProvider {
     let alive: TranscriptCron[];
     try {
       alive = (await this.readTranscript(sessionId)).crons(this.now()).alive;
-    } catch {
+    } catch (error) {
+      warnUnreadTranscript("listing a conversation's paused wakeups", error);
       return [];
     }
     const cancelled = this.cancelledWakeups.get(sessionId);

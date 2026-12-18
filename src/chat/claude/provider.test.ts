@@ -7983,6 +7983,20 @@ describe("scheduled wakeups hold, fire, release, and lose (claude-scheduled-wake
       await provider.dispose();
     });
 
+    test("a paused-wakeup listing whose transcript cannot be read says so and lists nothing", async () => {
+      const { provider, workspace, configDir } = transcriptProvider("delete", () => 0);
+      const file = path.join(claudeProjectDir(workspace, configDir), "resumable.jsonl");
+      const warnings = await captureWarnings({
+        open: (target, open) => { if (target === file) throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" }); return open(); },
+      }, async () => {
+        expect(await provider.listPausedWakeups("resumable")).toEqual([]);
+      });
+      expect(warnings).toEqual([expect.stringContaining("Claude transcript")]);
+      expect(warnings[0]).toContain("EIO");
+      expect(warnings[0]).not.toContain("i/o error");
+      await provider.dispose();
+    });
+
     test("a transcript whose access is denied is reported, and the spawn does not switch to resume", async () => {
       const { provider, queries, workspace, configDir } = transcriptProvider("missed", () => 0);
       const file = path.join(claudeProjectDir(workspace, configDir), "resumable.jsonl");
