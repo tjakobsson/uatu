@@ -373,12 +373,15 @@ function keyboardStillUp(win: ViewportWindow, watch: FocusWatch): boolean {
 
 /**
  * A new layout width is a new shape: from here a keyboard is doubted. A new
- * width that is the height the old shape had is the same screen turned.
+ * width that is the height the old shape had, with a field focused, is the
+ * same screen turned while typing.
  */
 function noteShape(win: ViewportWindow, watch: FocusWatch): void {
   const width = shapeWidth(win);
   if (watch.width !== null && width !== watch.width) {
-    watch.turned = Math.abs(width - watch.height) <= 1;
+    // Only a turn made while typing carries a keyboard; a field focused
+    // after a turn made without one is doubted like any other.
+    watch.turned = Math.abs(width - watch.height) <= 1 && takesText(win.document?.activeElement);
     watch.height = 0;
     watch.doubted = true;
     watch.awaiting = false;

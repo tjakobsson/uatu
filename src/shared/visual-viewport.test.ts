@@ -339,6 +339,33 @@ describe("the screen with page zoom taken out", () => {
     expect(mayBeTyping(win)).toBe(false);
   });
 
+  test("a rotation made with no field focused carries no keyboard", () => {
+    const body = { tagName: "BODY" };
+    const field = { tagName: "TEXTAREA" };
+    const doc = { documentElement: { clientWidth: 390, clientHeight: 844 }, activeElement: body as unknown, addEventListener: () => {} };
+    const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, width: 390, offsetLeft: 0, scale: 1 });
+    const win = { innerWidth: 390, innerHeight: 844, visualViewport: viewport, document: doc };
+    // The installed app's keyboard has been seen to shorten the window once.
+    expect(mayBeTyping(win)).toBeUndefined();
+    doc.activeElement = field;
+    win.innerHeight = 464;
+    Object.assign(viewport, { height: 464, offsetTop: 380 });
+    expect(mayBeTyping(win)).toBe(true);
+    // Typing ends and the keyboard goes before the screen turns.
+    doc.activeElement = body;
+    win.innerHeight = 844;
+    Object.assign(viewport, { height: 844, offsetTop: 0 });
+    mayBeTyping(win);
+    // Turned with nothing focused, the viewport still reporting a short height.
+    Object.assign(win, { innerWidth: 844, innerHeight: 390 });
+    Object.assign(doc.documentElement, { clientWidth: 844, clientHeight: 390 });
+    Object.assign(viewport, { height: 180, offsetTop: 0, width: 844 });
+    mayBeTyping(win);
+    // A field focused by script brings no keyboard, and the whole window says so.
+    doc.activeElement = field;
+    expect(mayBeTyping(win)).toBe(false);
+  });
+
   test("a computer's window made shorter with a field in focus has no keyboard", () => {
     const resized = (device: { navigator?: { maxTouchPoints?: number }; matchMedia?: (query: string) => { matches: boolean } }) => {
       const doc = { documentElement: { clientWidth: 1200, clientHeight: 900 }, activeElement: null as unknown, addEventListener: () => {} };
