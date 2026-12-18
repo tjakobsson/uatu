@@ -433,12 +433,19 @@ test.describe("another repository's pull requests", () => {
     await expect(prRows(page, "beacon")).toHaveCount(1);
     await search(page).fill("");
 
-    // Closed and opened again: collapsed, the list kept until expanded.
+    // Closed and opened again: collapsed, and nothing of the last opening's
+    // read is kept (not even its count) until it is expanded and read again.
     await page.keyboard.press("Escape");
     await openWorkspaceSwitcher(page);
     await expect(expander(page, "beacon")).toHaveAttribute("aria-expanded", "false");
-    await expect(expander(page, "beacon")).toHaveAccessibleName("Pull requests in beacon, 4 open");
+    await expect(expander(page, "beacon")).toHaveAccessibleName("Pull requests in beacon");
     await expect(menu(page).locator("[data-pr-row]")).toHaveCount(0);
+    await search(page).fill("sprites");
+    await expect(prRows(page, "beacon")).toHaveCount(0);
+    await search(page).fill("");
+    await expander(page, "beacon").click();
+    await expect(prRows(page, "beacon")).toHaveCount(3);
+    expect(reads.filter(path => path.startsWith("/s/beacon/"))).toEqual(["/s/beacon/api/github/pull-requests", "/s/beacon/api/github/pull-requests"]);
   });
 
   test("another repository's pull request URL makes its row active, and Enter opens its choice", async ({ hub, hubContext }) => {
@@ -508,23 +515,39 @@ test.describe("another repository's pull requests", () => {
     }
   });
 
-  test("another repository's checkout that can't ask GitHub answers its last list: shown as stale, with Retry", async ({ hub, hubContext }) => {
+  test("another repository's checkout that can't ask GitHub answers its last list: said as stale with Retry, and none of its rows, checkout labels or search matches", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);
     const scenario = (name: string) => page.evaluate(async name => {
       const response = await fetch("/s/beacon/api/github/dev/scenario", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(name === "reset" ? { reset: true } : { scenario: name }) });
       return response.ok;
     }, name);
+    // beacon's #208 is on feat/search, its stopped worktree: that checkout's
+    // row is named by it whenever beacon's list is listed.
+    await page.route(/\/s\/beacon\/api\/github\/pull-requests$/, async route => {
+      const answer = await route.fetch();
+      if (!answer.ok()) { await route.fulfill({ response: answer }); return; }
+      const list = await answer.json() as { pullRequests: { number: number; headRefName: string }[] };
+      for (const item of list.pullRequests) if (item.number === 208) item.headRefName = "feat/search";
+      await route.fulfill({ response: answer, json: list });
+    });
+    const worktreeRow = page.locator('#switcher-checkouts [data-workspace-id="feat-search"]');
     try {
       expect(await scenario("rate-limited")).toBe(true);
       await openWorkspaceSwitcher(page);
       await expander(page, "beacon").click();
-      await expect(prRows(page, "beacon")).toHaveCount(3);
       const note = block(page, "beacon").locator(".switcher-pr-notes");
       await expect(note).toHaveText(/^Rate-limited · as of \d{1,2}:\d{2}/);
       await expect(expander(page, "beacon")).toHaveAccessibleDescription(/^Rate-limited · as of/);
+      await expect(expander(page, "beacon")).toHaveAccessibleName("Pull requests in beacon");
+      await expect(prRows(page, "beacon")).toHaveCount(0);
+      await expect(worktreeRow.locator(".switcher-row-line1")).not.toContainText("#208");
       const retry = block(page, "beacon").locator('[data-pr-action="retry"]');
       await expect(retry).toHaveAccessibleName("Retry reading pull requests in beacon");
+      await search(page).fill("sprites");
+      await expect(prRows(page, "beacon")).toHaveCount(0);
+      await expect(worktreeRow).toHaveCount(0);
+      await search(page).fill("");
       // GitHub answers again: Retry reads a fresh list, and the note goes.
       // Retry is a real refresh of that checkout (past its cache and its
       // rate-limit gate), not the same read again.
@@ -534,65 +557,42 @@ test.describe("another repository's pull requests", () => {
       await refreshed;
       await expect(note).toHaveCount(0);
       await expect(prRows(page, "beacon")).toHaveCount(3);
+      await expect(worktreeRow.locator(".switcher-row-line1")).toContainText("#208");
     } finally {
       await scenario("reset");
     }
   });
 
-  test("Retry on another repository's list while it is being read refreshes that checkout once the read settles, then reads it again", async ({ hub, hubContext }) => {
+  test("an answer from an earlier opening is dropped: the list shown is the one read in this opening", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);
-    const scenario = (name: string) => page.evaluate(async name => {
-      const response = await fetch("/s/beacon/api/github/dev/scenario", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(name === "reset" ? { reset: true } : { scenario: name }) });
-      return response.ok;
-    }, name);
-    try {
-      expect(await scenario("rate-limited")).toBe(true);
-      // The first opening reads beacon's stale list.
-      await openWorkspaceSwitcher(page);
-      await expander(page, "beacon").click();
-      const note = block(page, "beacon").locator(".switcher-pr-notes");
-      await expect(note).toHaveText(/^Rate-limited · as of/);
-      await page.keyboard.press("Escape");
-      await expect(menu(page)).toBeHidden();
-      // The next opening reads it again: that read is held, answering the
-      // stale list it fetched, until Retry has been pressed during it.
-      const sent: string[] = [];
-      let release!: () => void;
-      const released = new Promise<void>(resolve => { release = resolve; });
-      let held = false;
-      await page.route(/\/s\/beacon\/api\/github\/(pull-requests|refresh)$/, async route => {
-        const kind = new URL(route.request().url()).pathname.endsWith("/refresh") ? "refresh" : "read";
-        sent.push(kind);
-        if (kind === "read" && !held) {
-          held = true;
-          const answer = await route.fetch();
-          const stale = await answer.json();
-          await released;
-          await route.fulfill({ response: answer, json: stale });
-          return;
-        }
-        await route.continue();
-      });
-      await openWorkspaceSwitcher(page);
-      await expander(page, "beacon").click();
-      await expect.poll(() => sent).toEqual(["read"]);
-      const retry = block(page, "beacon").locator('[data-pr-action="retry"]');
-      await expect(retry).toBeVisible();
-      await retry.click();
-      // GitHub answers again; the held read settles with its stale answer,
-      // which is dropped for a refresh and a fresh read.
-      expect(await scenario("ready")).toBe(true);
-      const refreshed = page.waitForRequest(request => request.method() === "POST" && new URL(request.url()).pathname === "/s/beacon/api/github/refresh", { timeout: 10_000 });
-      release();
-      await refreshed;
-      await expect(note).toHaveCount(0);
-      await expect(prRows(page, "beacon")).toHaveCount(3);
-      expect(sent).toEqual(["read", "refresh", "read"]);
-    } finally {
-      await page.unrouteAll({ behavior: "ignoreErrors" });
-      await scenario("reset");
-    }
+    // The first opening's read is held until the second opening has listed
+    // its own answer; then it settles with a refusal, which must not replace it.
+    let release!: () => void;
+    const released = new Promise<void>(resolve => { release = resolve; });
+    let held = false;
+    await page.route(/\/s\/beacon\/api\/github\/pull-requests$/, async route => {
+      if (held) { await route.continue(); return; }
+      held = true;
+      await released;
+      await route.fulfill({ status: 403, json: { error: "An answer from an earlier opening." } });
+    });
+    const first = page.waitForRequest(request => new URL(request.url()).pathname === "/s/beacon/api/github/pull-requests");
+    await openWorkspaceSwitcher(page);
+    await expander(page, "beacon").click();
+    const heldRequest = await first;
+    await expect(block(page, "beacon")).toContainText("Reading pull requests…");
+    await page.keyboard.press("Escape");
+    await expect(menu(page)).toBeHidden();
+    await openWorkspaceSwitcher(page);
+    await expander(page, "beacon").click();
+    await expect(prRows(page, "beacon")).toHaveCount(3);
+    release();
+    await (await heldRequest.response())?.finished();
+    // Two frames: the page has had the late answer and drawn whatever it does with it.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(prRows(page, "beacon")).toHaveCount(3);
+    await expect(block(page, "beacon")).not.toContainText("earlier opening");
   });
 
   test("another repository's checkout that loses its GitHub credential lists none of the pull requests it read before", async ({ hub, hubContext }) => {

@@ -318,12 +318,12 @@ The workspace SHALL list the resolved repository's open pull requests in the wor
 - **THEN** Pull requests is one line of guidance with `Open Hub Settings → Credentials` (outside a Hub, the `gh auth login` step; in a Hub's group, `GitHub isn't connected` with a `Connect in Settings ↗` row), and no pull request rows
 
 ### Requirement: Each repository's pull requests are listed under its Checkouts group
-In a Hub, from any workspace whose session has not said GitHub is off, the switcher SHALL list every checked-out repository's open pull requests under that repository's group in Checkouts, each list collapsed until expanded and read when first expanded, from a running checkout of that repository with that checkout's credential. A workspace in no repository family SHALL keep its session's own list in the Pull requests section beside the groups.
+In a Hub, unless the session said GitHub is off, the switcher SHALL list each checked-out repository's open pull requests under its Checkouts group, collapsed until expanded and read then through a running checkout of it. Another repository's list SHALL show only a fresh answer from its current checkout in the current opening; any other answer SHALL show its reason and nothing from that list. A workspace in no repository family SHALL keep its own list in the Pull requests section.
 
 #### Scenario: Every repository's pull requests start collapsed
 - **WHEN** the user opens the switcher in a Hub whose checkouts span the repositories `atlas` and `beacon`
 - **THEN** each repository's group ends with a `Pull requests` expander, collapsed: atlas's (the current one, whose list the session reads as the dialog opens) says `6 open`, beacon's no count until it is read
-- **AND** each time the switcher opens they are collapsed again; an expanded group shows the first three and `Show all n`
+- **AND** each time the switcher opens they are collapsed again, and beacon's says no count until it is expanded and read again in that opening; an expanded group shows the first three and `Show all n`
 
 #### Scenario: Another repository's pull requests come from its own checkout
 - **WHEN** the user expands beacon's `Pull requests` from atlas
@@ -333,14 +333,21 @@ In a Hub, from any workspace whose session has not said GitHub is off, the switc
 #### Scenario: A repository with no running checkout
 - **WHEN** no checkout of beacon runs and the user expands its `Pull requests`
 - **THEN** the group says `No checkout of beacon is running.` and offers `Start beacon to list its pull requests`, which starts beacon's main checkout without leaving the page; once the Hub says it runs, the list is read and shown
-- **AND** a failure to read the list (no credential, rate limit, GitHub unreachable, not on GitHub) is said inside that group, with Retry or Connect in Settings where they help
-- **AND** when GitHub refuses the checkout's credential, the group lists no pull requests, not even those read before, and offers Connect in Settings; no checkout row keeps a pull request's number and title from that earlier list, and a search no longer finds a checkout by them
-- **AND** when GitHub refuses that credential access to the repository (forbidden, or an organization's single sign-on not authorized for it), the group likewise lists none of them, keeps no checkout row's name or search match from them, and says GitHub's reason with Retry; only a passing failure (rate limit, GitHub unreachable) keeps the last list
+
+#### Scenario: Another repository's list that is not a fresh answer
+- **WHEN** reading beacon's list fails in this opening (no answer, a timeout, GitHub unreachable, the rate limit, a credential or access refusal, not on GitHub)
+- **THEN** beacon's group says why and lists no pull requests, not even those read in an earlier opening; no checkout row is named by a pull request from beacon's list, and a search finds nothing by them
+- **AND** a credential refusal offers Connect in Settings; an access refusal (forbidden, or an organization's single sign-on not authorized for the credential) says GitHub's reason with Retry; any other failure says its reason with Retry
 
 #### Scenario: A stale list from another repository's checkout
-- **WHEN** beacon's checkout is rate-limited or can't reach GitHub and answers the last list it read
-- **THEN** beacon's group shows that list under `Rate-limited · as of 14:02` (or `GitHub unreachable · as of 14:02`) with Retry, never as a fresh list
-- **AND** Retry asks beacon's checkout for a manual refresh first, as the current repository's Retry does, so the list is asked of GitHub again past that checkout's cache and rate-limit gate, not answered from them; Retry pressed while beacon's list is being read drops that read's answer and refreshes, then reads again, once it settles
+- **WHEN** beacon's checkout is rate-limited or can't reach GitHub and answers the last list it read, marked stale
+- **THEN** beacon's group says `Rate-limited · as of 14:02` (or `GitHub unreachable · as of 14:02`) with Retry, and lists none of that list's pull requests, checkout row names or search matches
+- **AND** Retry asks beacon's checkout for a manual refresh first, as the current repository's Retry does, then reads the list, so it is asked of GitHub again past that checkout's cache and rate-limit gate, not answered from them
+- **AND** the current repository's own list keeps showing its last list as stale with Retry
+
+#### Scenario: An answer from an earlier opening or source
+- **WHEN** a read of beacon's list from an earlier opening of the switcher, or through a checkout that is no longer beacon's source, answers after the switcher reads it again
+- **THEN** that answer is dropped, and beacon's group shows only the answer read in this opening through its current source
 
 #### Scenario: The checkout a list comes through changes
 - **WHEN** beacon's list was read through its main checkout and then the main checkout stops while a worktree of beacon runs, or no checkout of beacon runs and the user starts one
@@ -365,7 +372,7 @@ In a Hub, from any workspace whose session has not said GitHub is off, the switc
 
 #### Scenario: Searching across the repositories' lists
 - **WHEN** the user types in the switcher's search
-- **THEN** every list already read shows its matching pull requests, expanded or not, and no list is read for a search; a repository whose name matches keeps its expander, so its list can be expanded and read from there
+- **THEN** every list already read (another repository's: a fresh answer in this opening) shows its matching pull requests, expanded or not, and no list is read for a search; a repository whose name matches keeps its expander, so its list can be expanded and read from there
 
 ### Requirement: The pull request view renders the description and conversation
 The pull request view SHALL render the description and the conversation in time order: comments, submitted reviews with their bodies, and review threads with their file path, resolved and outdated flags, and replies. All GitHub-authored Markdown SHALL be rendered with the same sanitizer used for documents. Large conversations SHALL be bounded with a link to GitHub.

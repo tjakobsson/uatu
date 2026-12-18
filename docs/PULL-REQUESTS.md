@@ -29,13 +29,15 @@ Diff, comment on lines and finish a review. Merging stays on GitHub.
   its group in Checkouts, collapsed until you expand it, from any workspace,
   a plain folder included. Another repository's
   list is read from a running checkout of it, with that checkout's GitHub
-  credential; when none runs, the group offers to start one. If that checkout
-  is rate-limited or can't reach GitHub, the group shows the last list it read
-  with the time and Retry, which asks GitHub again through that checkout; if GitHub refuses that checkout's credential, the
-  group lists none (nor names a checkout row by one) and offers **Connect in
-  Settings ↗**. If GitHub refuses that credential access to the repository
-  (forbidden, or single sign-on not authorized for it), the group lists none
-  either, says GitHub's reason and offers Retry for after you authorize it. Its pull requests
+  credential; when none runs, the group offers to start one. It is read
+  again each time you open the switcher and expand it, and shows only what
+  that checkout answered then. When the checkout can't give a fresh list
+  (it is rate-limited or can't reach GitHub, GitHub refuses its credential or
+  its access to the repository, or it doesn't answer), the group lists no
+  pull requests (nor names a checkout row or a search match by one) and says
+  why: the time of its last list and Retry, which asks GitHub again through
+  that checkout; **Connect in Settings ↗** for a refused credential; or
+  GitHub's reason with Retry, for example after you authorize single sign-on. Its pull requests
   offer **View in <repository>** (that checkout, on the pull request, with
   Preview in front on a phone) and
   **Check out as a worktree…**, which makes the new folder in that
