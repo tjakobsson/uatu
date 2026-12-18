@@ -433,8 +433,10 @@ export class RenderRequests {
     if (!page) return { ok: false, status: 404, error: "the conversation has no render page" };
     if (!this.sameUser(page.user, user)) return { ok: false, status: 403, error: "render page belongs to another user" };
     if (page.claimId !== claimId) return { ok: false, status: 409, error: "render page is held by another tab" };
-    if (seq <= page.moves) return { ok: false, status: 409, error: "a later move of the render page was already reported" };
-    page.moves = seq;
+    // Leaving is final for the page, so a leave report is never stale: a
+    // result made before it can arrive first with the same number.
+    if (path !== null && seq <= page.moves) return { ok: false, status: 409, error: "a later move of the render page was already reported" };
+    page.moves = Math.max(page.moves, seq);
     if (path !== null) this.notePage(conversationId, claimId, path);
     else {
       // The page is still held (its next call reports that it left), but it

@@ -338,6 +338,23 @@ describe("render requests", () => {
     expect(requests.pageOf("opencode:a")).toBe("e.html");
   });
 
+  test("a leave reported after a result with the same number still clears the indicator", async () => {
+    const { requests, pages } = fixture();
+    const open = requests.request("opencode:a", "open", {}, { newPage: true });
+    requests.claim("req-1", "alice");
+    requests.result("req-1", "alice", { claimId: "claim-1", page: "a.html", data: null, seq: 0 });
+    await open;
+    // A call in flight when the page left: its result (still naming a.html)
+    // and the leave report both carry 1, and the result arrives first.
+    const pending = requests.request("opencode:a", "snapshot", {});
+    requests.claim("req-2", "alice", "claim-1");
+    requests.result("req-2", "alice", { claimId: "claim-1", page: "a.html", error: "left", seq: 1 });
+    await pending.catch(() => undefined);
+    expect(requests.moved("opencode:a", "alice", "claim-1", null, 1)).toEqual({ ok: true });
+    expect(requests.pageOf("opencode:a")).toBeNull();
+    expect(pages.at(-1)).toEqual(["opencode:a", null]);
+  });
+
   test("a result made before a move it arrives after never puts the older path back; one made after it applies", async () => {
     const { requests, pages } = fixture();
     const open = requests.request("opencode:a", "open", {}, { newPage: true });
