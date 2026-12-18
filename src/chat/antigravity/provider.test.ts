@@ -1001,4 +1001,35 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       expect(carriers(upserts, session.id)[0]!.usage).not.toHaveProperty("costUsd");
     });
   });
+
+  describe("history seam", () => {
+    test("pages use append-stable history positions, return facts without timeline by default, and isolate timeline snapshots", async () => {
+      const { provider, run } = await setup();
+      const session = await provider.createSession("paging");
+      await run(session.id, "First turn");
+      await run(session.id, "Second turn");
+      await run(session.id, "Third turn");
+
+      const first = await provider.listMessages(session.id, { limit: 2 });
+      expect(first.nextCursor).toBeDefined();
+      expect(first.timeline).toBeUndefined();
+      expect(first.facts).toMatchObject({ launchers: expect.any(Array), pricedCarriers: expect.any(Array) });
+
+      const full = await provider.listMessages(session.id, { limit: 2, timeline: true });
+      const snapshotLength = full.timeline!.length;
+      expect(snapshotLength).toBeGreaterThan(first.items.length);
+      const oldest = full.timeline![0]!;
+      expect(first.facts!.item(oldest.id)?.id).toBe(oldest.id);
+
+      // Appending another turn leaves the earlier older-page cursor valid and
+      // does not mutate the previously returned timeline snapshot.
+      await run(session.id, "Fourth turn");
+      expect(full.timeline).toHaveLength(snapshotLength);
+      const older = await provider.listMessages(session.id, { cursor: first.nextCursor, limit: 2 });
+      expect(older.items.map(item => item.id)).toEqual(full.timeline!.slice(snapshotLength - 4, snapshotLength - 2).map(item => item.id));
+
+      // A cursor whose prefix fingerprint does not match is refused as changed history.
+      await expect(provider.listMessages(session.id, { cursor: "invalid-cursor", limit: 2 })).rejects.toThrow("history changed");
+    });
+  });
 });

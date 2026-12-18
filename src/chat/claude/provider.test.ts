@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { claudeHistoryWorkload } from "../../../tests/fixtures/chat-performance";
 import { notificationPipeline } from "../../../tests/notification-pipeline";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { promises as fsPromises } from "node:fs";
@@ -165,36 +166,92 @@ function collect(provider: ClaudeProvider): { events: NormalizedProviderEvent[];
   return { events, stop: () => abort.abort() };
 }
 
-test("verified Claude history avoids repeated processing and reconciles native file mutations", async () => {
+test("Claude history is read incrementally, survives appends and reconciles native file mutations", async () => {
   const { provider, configDir, workspace, queries } = fixture();
   const file = path.join(claudeProjectDir(workspace, configDir), "reuse-session.jsonl");
   const row = (id: string, text: string) => JSON.stringify({ type: "user", uuid: id, parentUuid: null, isSidechain: false, timestamp: "2026-09-01T12:00:00Z", message: { role: "user", content: text } }) + "\n";
   writeFileSync(file, row("one", "first") + row("two", "second"));
   const previous = globalThis.__uatuChatPerformance;
-  globalThis.__uatuChatPerformance = { counts: {}, durations: {} };
+  const work = globalThis.__uatuChatPerformance = { counts: {}, durations: {} } as NonNullable<typeof globalThis.__uatuChatPerformance>;
   try {
     const first = await provider.listMessages("reuse-session", { limit: 1 });
     const older = await provider.listMessages("reuse-session", { limit: 1, cursor: first.nextCursor });
     expect(older.items).toMatchObject([{ text: "first" }]);
-    expect(globalThis.__uatuChatPerformance.counts["claude-read"]).toBe(1);
-    expect(globalThis.__uatuChatPerformance.counts["claude-normalize"]).toBe(1);
+    // The older page processed nothing again.
+    expect(work.counts["claude-transcript-entries"]).toBe(2);
+    expect(work.counts["claude-transcript-bytes"]).toBe(Buffer.byteLength(row("one", "first") + row("two", "second")));
     const appended = row("three", "third");
     appendFileSync(file, appended.slice(0, 30));
     expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toHaveLength(2);
     appendFileSync(file, appended.slice(30));
     expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toHaveLength(3);
-    await expect(provider.listMessages("reuse-session", { limit: 1, cursor: first.nextCursor })).rejects.toThrow("history changed");
+    expect(work.counts["claude-transcript-entries"]).toBe(3);
+    // An append keeps the older-page cursor: it continues where the page stopped.
+    expect((await provider.listMessages("reuse-session", { limit: 1, cursor: first.nextCursor })).items).toMatchObject([{ text: "first" }]);
     writeFileSync(file, row("one", "edited"));
     expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toMatchObject([{ text: "edited" }]);
     writeFileSync(file + ".replacement", row("replacement", "replaced"));
     renameSync(file + ".replacement", file);
     expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toMatchObject([{ text: "replaced" }]);
+    // The history before the cursor was rewritten: the cursor refuses.
+    await expect(provider.listMessages("reuse-session", { limit: 1, cursor: first.nextCursor })).rejects.toThrow("history changed");
     writeFileSync(file, "");
     expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toEqual([]);
     rmSync(file);
     await expect(provider.listMessages("reuse-session", { limit: 10 })).rejects.toThrow("unknown Claude conversation");
     expect(queries).toHaveLength(0);
   } finally { globalThis.__uatuChatPerformance = previous; await provider.dispose(); }
+});
+
+test("a finished subagent's session and history share one transcript read", async () => {
+  const { provider, configDir, workspace } = fixture();
+  const parentId = "12345678-aaaa-4bbb-8ccc-dddddddddddd", agentId = "a0123456789abcdef";
+  const line = (uuid: string, at: string, sidechain: boolean) => JSON.stringify({ type: "user", uuid, parentUuid: null, isSidechain: sidechain, timestamp: at, cwd: workspace, message: { role: "user", content: uuid } }) + "\n";
+  writeFileSync(path.join(claudeProjectDir(workspace, configDir), `${parentId}.jsonl`), line("p1", "2026-08-30T10:00:00.000Z", false));
+  const dir = path.join(claudeProjectDir(workspace, configDir), parentId, "subagents");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, `agent-${agentId}.jsonl`), line("c1", "2026-08-30T10:01:00.000Z", true) + line("c2", "2026-08-30T10:02:00.000Z", true));
+  const previous = globalThis.__uatuChatPerformance;
+  const work = globalThis.__uatuChatPerformance = { counts: {}, durations: {} } as NonNullable<typeof globalThis.__uatuChatPerformance>;
+  try {
+    const id = `sub:${parentId}:${agentId}`;
+    for (let read = 0; read < 3; read++) {
+      expect(await provider.getSession(id)).toMatchObject({ parentId, createdAt: Date.parse("2026-08-30T10:01:00.000Z"), updatedAt: Date.parse("2026-08-30T10:02:00.000Z") });
+      expect((await provider.listMessages(id, { limit: 10 })).items).toHaveLength(2);
+    }
+    // One read of the child file (and none of the parent's): the rest are
+    // answered by the transcript index without reading again.
+    expect(work.counts["claude-read"]).toBe(1);
+  } finally { globalThis.__uatuChatPerformance = previous; await provider.dispose(); }
+});
+
+test("Claude history reads succeed while the transcript is being appended to", async () => {
+  const { provider, configDir, workspace } = fixture();
+  const file = path.join(claudeProjectDir(workspace, configDir), "busy-session.jsonl");
+  const lines = claudeHistoryWorkload(2_000).split(/(?<=\n)/);
+  writeFileSync(file, lines.slice(0, 1_500).join(""));
+  let next = 1_500;
+  // A writer that appends a line (sometimes half a line) between every read.
+  const writer = setInterval(() => {
+    const line = lines[next];
+    if (!line) return;
+    appendFileSync(file, line.slice(0, Math.ceil(line.length / 2)));
+    appendFileSync(file, line.slice(Math.ceil(line.length / 2)));
+    next++;
+  }, 1);
+  try {
+    let cursor: string | undefined;
+    const seen = new Set<string>();
+    for (let read = 0; read < 40; read++) {
+      const page = await provider.listMessages("busy-session", { limit: 20, ...(cursor ? { cursor } : {}) });
+      for (const item of page.items) seen.add(item.id);
+      // Page older and older while the session grows.
+      cursor = page.nextCursor;
+      await new Promise(resolve => setTimeout(resolve, 2));
+    }
+    expect(seen.size).toBeGreaterThan(100);
+    expect(next).toBeGreaterThan(1_500);
+  } finally { clearInterval(writer); await provider.dispose(); }
 });
 
 test("native turn metadata survives provider history pagination and cached reads", async () => {
@@ -4222,8 +4279,12 @@ describe("ClaudeProvider sessions", () => {
     writeFileSync(path.join(subagentDir, `agent-${agentId}.jsonl`), turn);
     // The parent fails workspace confinement, so its child is unreachable
     // through the synthetic id too.
-    expect(await provider.getSession(`sub:${foreignId}:${agentId}`)).toBeNull();
-    await expect(provider.listMessages(`sub:${foreignId}:${agentId}`, { limit: 10 })).rejects.toThrow("unknown Claude subagent");
+    const foreignChild = `sub:${foreignId}:${agentId}`;
+    expect(await provider.getSession(foreignChild)).toBeNull();
+    await expect(provider.listMessages(foreignChild, { limit: 10 })).rejects.toThrow("unknown Claude subagent");
+    expect(await provider.getReversibleHistoryState(foreignChild)).toEqual({ staged: false, canUndo: false, canRedo: false, revertedMessages: [] });
+    expect(await provider.undo(foreignChild)).toEqual({ outcome: "nothing-to-undo", state: { staged: false, canUndo: false, canRedo: false, revertedMessages: [] } });
+    expect(await provider.listPausedWakeups(foreignChild)).toEqual([]);
     await provider.dispose();
   });
 
@@ -5788,6 +5849,10 @@ describe("ClaudeProvider sessions", () => {
     expect(childPage.items.map(item => item.type)).toEqual(["user_message", "assistant_message"]);
     expect(childPage.items[1]).toEqual(expect.objectContaining({ markdown: "Two findings, both fixed." }));
     await expect(provider.prompt(childId, { id: "r1", text: "no", delivery: "queue" })).rejects.toThrow("read-only");
+    // Subagent transcripts are non-reversible and carry no paused wakeups.
+    expect(await provider.getReversibleHistoryState(childId)).toEqual({ staged: false, canUndo: false, canRedo: false, revertedMessages: [] });
+    expect(await provider.undo(childId)).toEqual({ outcome: "nothing-to-undo", state: { staged: false, canUndo: false, canRedo: false, revertedMessages: [] } });
+    expect(await provider.listPausedWakeups(childId)).toEqual([]);
 
     // Children never enter the inventory.
     expect((await provider.listSessions()).map(session => session.id)).not.toContain(childId);
@@ -5807,9 +5872,9 @@ describe("ClaudeProvider sessions", () => {
     expect(page.items.map(item => item.id)).toEqual(["message:u1", "message:a1", "usage:a1"]);
     expect(page.accounting).toEqual([expect.objectContaining({ messageId: "a1", usage: expect.objectContaining({ input: 10, output: 3 }), model: "claude-opus-5" })]);
 
-    const newest = await provider.listMessages(storedId, { limit: 1 });
+    const newest = await provider.listMessages(storedId, { limit: 1, timeline: true });
     expect(newest.items.map(item => item.id)).toEqual(["usage:a1"]);
-    expect(newest.completeItems?.length).toBe(3);
+    expect(newest.timeline?.length).toBe(3);
     expect(newest.nextCursor).toEqual(expect.any(String));
     const older = await provider.listMessages(storedId, { limit: 10, cursor: newest.nextCursor });
     expect(older.items.map(item => item.id)).toEqual(["message:u1", "message:a1"]);
@@ -7683,19 +7748,19 @@ describe("scheduled wakeups hold, fire, release, and lose (claude-scheduled-wake
       const { provider } = transcriptProvider("delete", () => 0);
       const { events, stop } = collect(provider);
       const [paused] = await provider.listPausedWakeups("resumable");
-      const readFile = fsPromises.readFile;
+      const openFile = fsPromises.open;
       let looking: (() => void) | undefined;
       const lookupStarted = new Promise<void>(resolve => { looking = resolve; });
       let release: (() => void) | undefined;
       // The cancel's transcript lookup is held until shutdown has started.
-      fsPromises.readFile = (async (...args: Parameters<typeof readFile>) => {
+      fsPromises.open = (async (...args: Parameters<typeof openFile>) => {
         if (String(args[0]).endsWith("resumable.jsonl")) {
-          fsPromises.readFile = readFile;
+          fsPromises.open = openFile;
           looking!();
           await new Promise<void>(resolve => { release = resolve; });
         }
-        return readFile(...args);
-      }) as typeof readFile;
+        return openFile(...args);
+      }) as typeof openFile;
       const stateFile = path.join((provider as unknown as { workspacePath: string }).workspacePath, ".uatu-test-state.json");
       let cancelling: Promise<void>;
       let recordedByDispose = "";
@@ -7708,7 +7773,7 @@ describe("scheduled wakeups hold, fire, release, and lose (claude-scheduled-wake
         // Recorded before dispose returned.
         recordedByDispose = existsSync(stateFile) ? readFileSync(stateFile, "utf8") : "";
       } finally {
-        fsPromises.readFile = readFile;
+        fsPromises.open = openFile;
       }
       await cancelling;
       expect(recordedByDispose).toContain(paused!.wakeupId);
