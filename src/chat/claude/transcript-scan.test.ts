@@ -118,6 +118,35 @@ test("a scan continues from a carried partial line and samples the consumed edge
   }
 });
 
+test("a batch holds at most batchBytes of lines, unless a single line is longer", async () => {
+  // Short lines around the long one, so batches close inside chunks and at
+  // the line a chunk boundary split.
+  const many = [...Array.from({ length: 40 }, (_, n) => user(10 + n, "v".repeat(n * 7))), ...lines, ...Array.from({ length: 40 }, (_, n) => user(60 + n, "t"))];
+  const text = Buffer.from(many.join("\n") + "\n");
+  const all = many.map(line => parseTranscriptLine(line)).flatMap(parsed => parsed && "entry" in parsed ? [parsed.entry] : []);
+  const file = fixture(text.toString("utf8"));
+  for (const chunkBytes of [64, 4096, 1 << 20]) {
+    for (const batchBytes of [1, 300, 2000]) {
+      const fromWorker = plain(await scan(worker, file, { chunkBytes, batchBytes }));
+      expect(fromWorker).toEqual(plain(await scan(main, file, { chunkBytes, batchBytes })));
+      expect(fromWorker.batches.flatMap(batch => batch.entries)).toEqual(all);
+      expect(fromWorker.bytesRead).toBe(text.length);
+      let start = 0;
+      for (const batch of fromWorker.batches) {
+        const consumed = text.subarray(start, batch.offset);
+        // Larger than the cap only as one line, whose newline is its last byte.
+        if (consumed.length > batchBytes) expect(consumed.indexOf(0x0a)).toBe(consumed.length - 1);
+        const sample = consumed.length <= 128 ? consumed : Buffer.concat([consumed.subarray(0, 64), consumed.subarray(consumed.length - 64)]);
+        expect(batch.edges).toEqual([...sample]);
+        start = batch.offset;
+      }
+      expect(start).toBe(text.length);
+      // A cap below every line makes each line its own batch.
+      if (batchBytes === 1) expect(fromWorker.batches.length).toBe(many.length);
+    }
+  }
+});
+
 test("the event loop turns between the worker's batches", async () => {
   const file = fixture(Array.from({ length: 200 }, (_, n) => user(n, "x".repeat(200))).join("\n") + "\n");
   let turns = 0;
@@ -165,11 +194,12 @@ test("a worker that stops mid-scan leaves the rest of the scan to the main threa
   const reference = plain(await scan(main, file, { chunkBytes: 1024 }));
   // Stopped by the caller, and failing inside (a message its handler throws on).
   const crash = (scanner: TranscriptScanner): unknown => (scanner as unknown as { worker: Promise<Worker | null> }).worker.then(running => running?.postMessage(null));
-  for (const stop of [(scanner: TranscriptScanner) => scanner.terminate(), crash]) {
+  // One batch per chunk, and several batches per chunk.
+  for (const [stop, sizes] of [(scanner: TranscriptScanner) => scanner.terminate(), crash].flatMap(stop => [{ chunkBytes: 1024 }, { chunkBytes: 1024, batchBytes: 300 }].map(sizes => [stop, sizes] as const))) {
     const scanner = new TranscriptScanner();
     expect(await scanner.mode()).toBe("worker");
     let stopped = false;
-    const { batches, end } = await scan(scanner, file, { chunkBytes: 1024 }, () => { if (!stopped) { stopped = true; void stop(scanner); } });
+    const { batches, end } = await scan(scanner, file, sizes, () => { if (!stopped) { stopped = true; void stop(scanner); } });
     // Every entry once, in order, ending where the main-thread scan ends.
     expect(batches.flatMap(batch => batch.entries)).toEqual(reference.batches.flatMap(batch => batch.entries));
     expect(batches.at(-1)!.offset).toBe(reference.batches.at(-1)!.offset);
@@ -246,12 +276,15 @@ test("a batch the caller cannot apply stops the worker's scan", async () => {
     let posted = 0;
     running.addEventListener("message", (event: MessageEvent<ScanReply>) => { if ("batch" in event.data) posted++; });
     const refused = new Error("cannot apply");
-    let applied = 0;
-    expect(await failure(scan(scanner, file, { chunkBytes: 1024 }, () => { applied++; throw refused; }))).toBe(refused);
-    expect(applied).toBe(1);
     // Cancelled at the first batch: the worker posted no more than its window
-    // of the file's dozens of chunks.
-    expect(posted).toBeLessThanOrEqual(SCAN_WINDOW);
+    // of the file's dozens of chunks, or of one chunk's many batches.
+    for (const sizes of [{ chunkBytes: 1024 }, { chunkBytes: 1 << 20, batchBytes: 300 }]) {
+      posted = 0;
+      let applied = 0;
+      expect(await failure(scan(scanner, file, sizes, () => { applied++; throw refused; }))).toBe(refused);
+      expect(applied).toBe(1);
+      expect(posted).toBeLessThanOrEqual(SCAN_WINDOW);
+    }
     // The worker is still usable.
     expect(plain(await scan(scanner, file))).toEqual(plain(await scan(main, file)));
   } finally {

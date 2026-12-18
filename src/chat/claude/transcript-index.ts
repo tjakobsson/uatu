@@ -194,7 +194,8 @@ export class TranscriptIndex {
   }
 
   /** Parses the bytes after what the reading holds (in the scan worker, in
-   * 8 MiB chunks) and normalizes each chunk's entries as they arrive. */
+   * 8 MiB chunks, posted in batches of up to 1 MiB of lines) and normalizes
+   * each batch's entries as they arrive. */
   private async consume(handle: fs.FileHandle, reading: Reading, size: number): Promise<void> {
     const range = { position: reading.offset + reading.pending.length, size, carry: reading.pending };
     const end = await transcriptScanner.scan(handle.fd, range, batch => {

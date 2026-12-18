@@ -6,15 +6,17 @@ import { parseTranscriptLine, type TranscriptEntry } from "./transcript";
  * parsing its complete lines into entries, off the main thread.
  *
  * Splitting lines and `JSON.parse` are most of a large transcript's read
- * cost, so one shared Bun Worker does them and posts each chunk's entries
- * back as one batch; the transcript index normalizes a batch as it arrives,
- * and the event loop runs other work between batches. The worker reads the
+ * cost, so one shared Bun Worker does them and posts the entries back in
+ * batches of at most SCAN_BATCH_BYTES of lines; the transcript index
+ * normalizes a batch as it arrives, and the event loop runs other work
+ * between batches. The worker reads the
  * index's own open file descriptor (threads share descriptors), so it sees
  * exactly the file the index checked. When the worker cannot start, does not
  * answer, or stops, the same scan runs (or continues) on the main thread.
  */
 
-/** One chunk's complete lines. */
+/** Complete lines from one chunk: up to SCAN_BATCH_BYTES of them, or a single
+ * longer line. */
 export type ScanBatch = {
   /** The entries those lines held, in file order. */
   entries: TranscriptEntry[];
@@ -43,9 +45,16 @@ export type ScanRange = {
   /** An incomplete line read before, which the first chunk continues. */
   carry: Uint8Array;
   chunkBytes?: number;
+  batchBytes?: number;
 };
 
 export const SCAN_CHUNK_BYTES = 8 * 1024 * 1024;
+/** The most bytes of complete lines one batch holds, unless a single line is
+ * longer. Batches are smaller than chunks because the main thread receives
+ * each one in a single task: deserializing a batch's entries costs about as
+ * much as parsing them, so a whole chunk's batch would stall it as long as
+ * parsing there would. */
+export const SCAN_BATCH_BYTES = 1024 * 1024;
 /** How many bytes of a reading's start and of the bytes before its offset the
  * transcript index keeps to check that a grown file still extends them; each
  * batch's edges carry that many from either end. */
@@ -57,6 +66,7 @@ export const SCAN_WINDOW = 2;
  * thread instead. */
 export const SCAN_WORKER_READY_MS = 5000;
 const NEWLINE = 0x0a;
+const EMPTY = Buffer.alloc(0);
 
 /** The worker's file, beside this module. */
 export const TRANSCRIPT_SCAN_WORKER_FILE = "transcript-scan-worker.ts";
@@ -71,6 +81,7 @@ type ReadAt = (buffer: Buffer, position: number) => Promise<number>;
  * next read. */
 export async function scanRange(read: ReadAt, range: ScanRange, onBatch: (batch: ScanBatch) => void | Promise<void>, signal?: AbortSignal): Promise<ScanEnd> {
   const chunkBytes = range.chunkBytes ?? SCAN_CHUNK_BYTES;
+  const batchBytes = range.batchBytes ?? SCAN_BATCH_BYTES;
   let position = range.position;
   // The unfinished line, kept in parts and joined once its newline arrives,
   // so a line longer than many chunks is copied once, not once per chunk.
@@ -91,17 +102,34 @@ export async function scanRange(read: ReadAt, range: ScanRange, onBatch: (batch:
       parts.push(fresh);
       continue;
     }
-    const head = Buffer.concat([...parts, fresh.subarray(0, first + 1)]);
-    const entries: TranscriptEntry[] = [];
+    // The line the bytes before this chunk left unfinished, ended by its first
+    // newline, opens the chunk's first batch; later batches start at a line
+    // boundary inside the chunk.
+    let head = Buffer.concat([...parts, fresh.subarray(0, first + 1)]);
+    let entries: TranscriptEntry[] = [];
     collect(entries, head.toString("utf8", 0, head.length - 1));
+    let batchStart = first + 1;
     let lineStart = first + 1;
+    const post = async (): Promise<void> => {
+      await onBatch({ entries, offset: chunkStart + lineStart, edges: edges(head, fresh.subarray(batchStart, lineStart)), bytesRead });
+      head = EMPTY;
+      entries = [];
+      batchStart = lineStart;
+    };
     for (let newline = fresh.indexOf(NEWLINE, lineStart); newline >= 0; newline = fresh.indexOf(NEWLINE, lineStart)) {
+      // A batch closes before the line that would take it past batchBytes;
+      // only a single line longer than that makes a batch larger.
+      const held = head.length + lineStart - batchStart;
+      if (held > 0 && held + newline + 1 - lineStart > batchBytes) {
+        await post();
+        signal?.throwIfAborted();
+      }
       collect(entries, fresh.toString("utf8", lineStart, newline));
       lineStart = newline + 1;
     }
     // A copy, so the reading's pending line does not hold the whole chunk.
     parts = lineStart < fresh.length ? [Buffer.from(fresh.subarray(lineStart))] : [];
-    await onBatch({ entries, offset: chunkStart + lineStart, edges: edges(head, fresh.subarray(first + 1, lineStart)), bytesRead });
+    await post();
   }
   const carry = parts.length ? Buffer.concat(parts) : null;
   const last = carry ? carry.toString("utf8") : "";
