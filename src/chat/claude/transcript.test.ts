@@ -478,8 +478,9 @@ describe("enumerating a workspace's sessions", () => {
       const id = `fresh-${copies++}`;
       const copy = path.join(projectDir, `${id}.jsonl`);
       copyFileSync(file, copy);
-      const { atime, mtime } = statSync(file);
-      utimesSync(copy, atime, mtime);
+      // In fractional seconds: a Date would drop the sub-millisecond part.
+      const { atimeMs, mtimeMs } = statSync(file);
+      utimesSync(copy, atimeMs / 1000, mtimeMs / 1000);
       const summary = await readTranscriptSession(workspace, id, configDir);
       return summary && { ...summary, id: "untyped" };
     };
