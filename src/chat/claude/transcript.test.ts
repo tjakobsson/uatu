@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, realpathSync, statSync } from "node:fs";
-import { readFileSync } from "node:fs";
-import { withoutWholeFileReads } from "../../../tests/whole-file-reads";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+
+import { recordWholeFileReads } from "../../../tests/whole-file-reads";
 
 import { CRON_EXPIRY_MS, transcriptCrons, claudeProjectDir, foldCommandMarkup, listTranscriptSessions, parseTaskNotification, promptText, readSessionTranscript, readTranscriptTitles, parseTranscriptLine, scanTranscript, sessionTranscriptPath, type TranscriptEntry } from "./transcript";
 import { normalizeTranscriptEntries } from "./normalization";
@@ -82,7 +82,7 @@ describe("streaming one transcript", () => {
       else expected.skipped[parsed.skipped] = (expected.skipped[parsed.skipped] ?? 0) + 1;
     }
     expect(expected.entries.length).toBeGreaterThan(2);
-    const { wholeReads } = await withoutWholeFileReads(async () => {
+    const { wholeReads } = await recordWholeFileReads(async () => {
       for (const chunkBytes of [1, 3, 7, 64, 1 << 20]) {
         const entries: TranscriptEntry[] = [];
         const skipped: Record<string, number> = {};

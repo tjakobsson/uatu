@@ -431,7 +431,7 @@ is path-filtered (`.github/workflows/desktop-ci.yml`); it builds with plain
   workers: on an 8-core machine up to 7 beside one perf worker, 6 beside two
   (CI's 4-core runners run `perf` in its own job). For the old load, run
   `bun run test:e2e:perf` alone or set `UATU_TEST_WORKERS=4`.
-- `bun run bench:claude-transcript -- --gb <N> [--dir <disk path>] [--seed <file>] [--keep] [--json]`
+- `bun run bench:claude-transcript -- --gb <N> [--dir <disk path>] [--seed <file>] [--file <transcript>] [--keep] [--json]`
   — opt-in benchmark: generates an N GiB Claude transcript in a temporary
   directory (pass a disk `--dir` for large sizes; `/tmp` may be RAM-backed)
   and reports cold read, older page, resume crons and recovery scan time,

@@ -109,6 +109,11 @@ export type TranscriptReadResult = {
   skipped: Record<string, number>;
 };
 
+/**
+ * Reads a whole transcript into memory. For tests and fixtures only (no
+ * product code calls it): it holds every entry at once, which a transcript of
+ * gigabytes cannot afford. Product reads go through the transcript index.
+ */
 export async function readSessionTranscript(file: string): Promise<TranscriptReadResult> {
   const finish = measureChatWork("claude-read");
   try {

@@ -1975,9 +1975,12 @@ export class ClaudeProvider implements ChatProvider {
     const known = this.pending.has(sessionId) || await this.getSession(sessionId);
     if (!known) throw new Error(`unknown Claude conversation: ${sessionId}`);
     const nativeId = this.nativeId(sessionId);
-    // Only a missing transcript is absent; one that exists but cannot be
-    // read still reaches primeRevivedCrons, whose warning says so.
-    const hasTranscript = await fs.access(sessionTranscriptPath(this.workspacePath, nativeId, this.configDir)).then(() => true, (error: NodeJS.ErrnoException) => error?.code !== "ENOENT");
+    // The spawn resumes only a transcript that is there. One that cannot be
+    // checked (not ENOENT) is reported, and the spawn is left as it was.
+    const hasTranscript = await fs.access(sessionTranscriptPath(this.workspacePath, nativeId, this.configDir)).then(() => true, (error: unknown) => {
+      warnUnreadTranscript("starting a Claude session", error);
+      return false;
+    });
     // A start that outlived the workspace's shutdown (it was waiting above)
     // must not leave a process behind: it starts no query and fails its
     // caller as a disposed provider does.

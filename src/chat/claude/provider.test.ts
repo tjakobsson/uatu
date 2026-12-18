@@ -19,7 +19,7 @@ import { ClaudeProvider, presentationHookCommand, SDK_CLOSE_BUDGET_MS, SHUTDOWN_
 import type { QuestionRequest } from "../types";
 import { BackgroundTaskUnavailableError, ReleaseUnavailableError, ScheduledWakeupUnavailableError } from "../provider";
 import { claudeProjectDir } from "./transcript";
-import { withoutWholeFileReads } from "../../../tests/whole-file-reads";
+import { recordWholeFileReads } from "../../../tests/whole-file-reads";
 import { contextReadout } from "../context-readout";
 import { CHAT_PRESENTATION_GUIDANCE } from "../presentation-guidance";
 
@@ -386,6 +386,34 @@ async function waitFor(predicate: () => boolean): Promise<void> {
     await Bun.sleep(2);
   }
   throw new Error("condition never became true");
+}
+
+type FsHook<R> = (target: string, original: () => Promise<R>) => Promise<R> | R;
+
+/**
+ * Runs `during` with console.warn collected into the array it is given, and
+ * optionally with `fs.promises.access`/`open` intercepted per target path
+ * (a hook calls `original()` to defer). Everything is restored afterwards.
+ */
+async function captureWarnings(
+  hooks: { access?: FsHook<void>; open?: FsHook<Awaited<ReturnType<typeof fsPromises.open>>> },
+  during: (warnings: string[]) => Promise<void>,
+): Promise<string[]> {
+  const access = fsPromises.access;
+  const open = fsPromises.open;
+  const warn = console.warn;
+  const warnings: string[] = [];
+  if (hooks.access) fsPromises.access = (async (...args: Parameters<typeof access>) => hooks.access!(String(args[0]), () => access(...args))) as typeof access;
+  if (hooks.open) fsPromises.open = (async (...args: Parameters<typeof open>) => hooks.open!(String(args[0]), () => open(...args))) as typeof open;
+  console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(" ")); };
+  try {
+    await during(warnings);
+  } finally {
+    fsPromises.access = access;
+    fsPromises.open = open;
+    console.warn = warn;
+  }
+  return warnings;
 }
 
 describe("normalization against the recorded SDK traffic", () => {
@@ -4889,7 +4917,7 @@ describe("ClaudeProvider sessions", () => {
       writeFileSync(path.join(projectDir, `${storedId}.jsonl`), [turn("u1", "keep this"), turn("u2", "revert this")].join("\n"));
       const forkFile = path.join(projectDir, `${forkId}.jsonl`);
       if (forkLines === "unreadable") mkdirSync(forkFile);
-      else writeFileSync(forkFile, forkLines.map(line => line.startsWith("{") ? line : turn(...(line.split("=") as [string, string]))).join("\n") + "\n");
+      else writeFileSync(forkFile, forkLines.map(line => line.startsWith("{") ? line : turn(line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1))).join("\n") + "\n");
       writeFileSync(path.join(workspace, ".uatu-test-state.json"), JSON.stringify({
         staged: { [storedId]: { boundaryIndex: 1, tipSnapshot: {}, commit: { fork: forkId } } },
         activeNative: { [storedId]: forkId },
@@ -4903,7 +4931,7 @@ describe("ClaudeProvider sessions", () => {
 
     test("a fork that never took the replacement prompt is un-committed: the boundary and Redo stay real", async () => {
       const { provider } = interruptedCommit(["u1=keep this"]);
-      const { result: state, wholeReads } = await withoutWholeFileReads(() => provider.getReversibleHistoryState!(storedId));
+      const { result: state, wholeReads } = await recordWholeFileReads(() => provider.getReversibleHistoryState!(storedId));
       expect(state).toMatchObject({ staged: true, canRedo: true });
       expect(wholeReads).toEqual([]);
       // Routing went back to the original transcript, cut at the boundary.
@@ -4928,7 +4956,7 @@ describe("ClaudeProvider sessions", () => {
       const previous = globalThis.__uatuChatPerformance;
       const work = globalThis.__uatuChatPerformance = { counts: {}, durations: {} } as NonNullable<typeof globalThis.__uatuChatPerformance>;
       try {
-        const { result: state, wholeReads } = await withoutWholeFileReads(() => provider.getReversibleHistoryState!(storedId));
+        const { result: state, wholeReads } = await recordWholeFileReads(() => provider.getReversibleHistoryState!(storedId));
         expect(state).toMatchObject({ staged: false, canRedo: false });
         expect(wholeReads).toEqual([]);
         expect(work.counts["claude-scan-bytes"]).toBeGreaterThan(0);
@@ -4942,14 +4970,9 @@ describe("ClaudeProvider sessions", () => {
 
     test("a fork transcript that cannot be read is reported, and the commit is undone as when nothing was accepted", async () => {
       const { provider } = interruptedCommit("unreadable");
-      const warn = console.warn;
-      const warnings: string[] = [];
-      console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(" ")); };
-      try {
+      const warnings = await captureWarnings({}, async () => {
         expect(await provider.getReversibleHistoryState!(storedId)).toMatchObject({ staged: true, canRedo: true });
-      } finally {
-        console.warn = warn;
-      }
+      });
       expect(warnings).toEqual([expect.stringContaining("Claude transcript")]);
       expect(warnings[0]).toContain("EISDIR");
       await provider.dispose();
@@ -7919,7 +7942,7 @@ describe("scheduled wakeups hold, fire, release, and lose (claude-scheduled-wake
       const [paused] = await provider.listPausedWakeups("resumable");
       const previous = globalThis.__uatuChatPerformance;
       const work = globalThis.__uatuChatPerformance = { counts: {}, durations: {} } as NonNullable<typeof globalThis.__uatuChatPerformance>;
-      const { wholeReads } = await withoutWholeFileReads(async () => {
+      const { wholeReads } = await recordWholeFileReads(async () => {
         try {
           await provider.prompt("resumable", { id: "r1", text: "hello", delivery: "queue" });
           const query = queries[0]!;
@@ -7944,28 +7967,14 @@ describe("scheduled wakeups hold, fire, release, and lose (claude-scheduled-wake
     test("a resumed session whose transcript cannot be read says so instead of losing its crons silently", async () => {
       const { provider, queries, workspace } = transcriptProvider("missed", () => 0);
       const file = path.join(claudeProjectDir(workspace, path.join(path.dirname(workspace), "config")), "resumable.jsonl");
-      const access = fsPromises.access;
-      const open = fsPromises.open;
-      const warn = console.warn;
-      const warnings: string[] = [];
       let resuming = false;
-      fsPromises.access = (async (...args: Parameters<typeof access>) => {
-        if (String(args[0]) === file) resuming = true;
-        return access(...args);
-      }) as typeof access;
-      fsPromises.open = (async (...args: Parameters<typeof open>) => {
-        if (resuming && String(args[0]) === file) throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
-        return open(...args);
-      }) as typeof open;
-      console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(" ")); };
-      try {
+      const warnings = await captureWarnings({
+        access: (target, access) => { if (target === file) resuming = true; return access(); },
+        open: (target, open) => { if (resuming && target === file) throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" }); return open(); },
+      }, async warned => {
         await provider.prompt("resumable", { id: "r1", text: "hello", delivery: "queue" });
-        await waitFor(() => warnings.length > 0);
-      } finally {
-        fsPromises.access = access;
-        fsPromises.open = open;
-        console.warn = warn;
-      }
+        await waitFor(() => warned.length > 0);
+      });
       expect(queries[0]!.input.options.resume).toBe("resumable");
       expect(warnings).toEqual([expect.stringContaining("Claude transcript")]);
       expect(warnings[0]).toContain("EIO");
@@ -7974,37 +7983,20 @@ describe("scheduled wakeups hold, fire, release, and lose (claude-scheduled-wake
       await provider.dispose();
     });
 
-    test("a resumed session whose transcript access is denied still reports it, not as an absent transcript", async () => {
+    test("a transcript whose access is denied is reported, and the spawn does not switch to resume", async () => {
       const { provider, queries, workspace } = transcriptProvider("missed", () => 0);
       const file = path.join(claudeProjectDir(workspace, path.join(path.dirname(workspace), "config")), "resumable.jsonl");
-      const access = fsPromises.access;
-      const open = fsPromises.open;
-      const warn = console.warn;
-      const warnings: string[] = [];
-      let resuming = false;
       const denied = () => Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
-      // The conversation is known before the resume (listed from the same file);
-      // from the resume's own existence check on, the file is not permitted.
-      fsPromises.access = (async (...args: Parameters<typeof access>) => {
-        if (String(args[0]) !== file) return access(...args);
-        resuming = true;
-        throw denied();
-      }) as typeof access;
-      fsPromises.open = (async (...args: Parameters<typeof open>) => {
-        if (resuming && String(args[0]) === file) throw denied();
-        return open(...args);
-      }) as typeof open;
-      console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(" ")); };
-      try {
+      // The conversation is known before the spawn (listed from the same file);
+      // from the spawn's own existence check on, the file is not permitted.
+      const warnings = await captureWarnings({
+        access: (target, access) => { if (target === file) throw denied(); return access(); },
+      }, async warned => {
         await provider.prompt("resumable", { id: "r1", text: "hello", delivery: "queue" });
-        await waitFor(() => warnings.length > 0);
-      } finally {
-        fsPromises.access = access;
-        fsPromises.open = open;
-        console.warn = warn;
-      }
-      // Present but unreadable still resumes (the CLI decides) and says so.
-      expect(queries[0]!.input.options.resume).toBe("resumable");
+        await waitFor(() => warned.length > 0);
+      });
+      expect(queries[0]!.input.options.resume).toBeUndefined();
+      expect(queries[0]!.input.options.sessionId).toBe("resumable");
       expect(warnings[0]).toContain("EACCES");
       await provider.dispose();
     });

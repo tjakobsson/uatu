@@ -194,8 +194,9 @@ change (a follow-up, not part of this change).
 
 - Phase 1 reads resume crons through the index. If the live session's
   attribution key differs from the one the conversation was opened with,
-  the index rebuilds once: no worse than the old whole-file read, and phase 2
-  removes the key.
+  the index rebuilds once. That read streams, but the rebuilt index stays
+  cached after priming the crons, so it retains the conversation's entries
+  where the old whole-file read released them; phase 2 removes the key.
 - The recovery scan stops at chunk granularity: it reads at least one
   8 MiB chunk (or the file).
 - The cache (phase 4) holds transcript content on disk outside Claude's

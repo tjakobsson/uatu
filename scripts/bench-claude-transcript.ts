@@ -16,7 +16,9 @@
  * (default: the OS temp directory; on Linux that is often RAM-backed tmpfs, so
  * pass a disk path for large sizes) and is removed afterwards unless `--keep`.
  *
- * Each measurement runs in a fresh child process so its peak RSS is its own:
+ * The steps run in one child process (apart from this one, which generates the
+ * file), so peak RSS covers all of them together and the after-GC figures
+ * include the reading the first step retains:
  *
  * - cold read: a transcript index's first read and newest page, as the
  *   provider performs it on first open;
@@ -40,6 +42,7 @@ import { claudeHistoryWorkload } from "../tests/fixtures/chat-performance";
 
 const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
+const MAX_SEED_BYTES = 64 * MIB;
 
 const { values: options } = parseArgs({
   args: Bun.argv.slice(2),
@@ -148,13 +151,19 @@ async function step(bytes: () => number, run: () => Promise<Record<string, numbe
 
 /** Writes copies of the seed until the file reaches `target` bytes. */
 async function generate(output: string, target: number, seedFile: string | undefined): Promise<void> {
+  // A seed is a template that is copied, not a transcript to replicate.
+  if (seedFile && (await stat(seedFile)).size > MAX_SEED_BYTES) {
+    throw new Error(`--seed ${seedFile} is larger than ${MAX_SEED_BYTES / MIB} MiB; pass a smaller transcript as the seed (it is repeated up to --gb)`);
+  }
   let seed = seedFile ? await Bun.file(seedFile).text() : syntheticSeed();
   if (!seed.endsWith("\n")) seed += "\n";
-  const seedBytes = Buffer.byteLength(seed);
   const writer = Bun.file(output).writer({ highWaterMark: 8 * MIB });
   try {
-    for (let copy = 0, written = 0; written < target; copy++, written += seedBytes) {
-      writer.write(rewriteIds(seed, copy));
+    // Count what is written: rewriting ids lengthens each copy past the seed.
+    for (let copy = 0, written = 0; written < target; copy++) {
+      const text = rewriteIds(seed, copy);
+      writer.write(text);
+      written += Buffer.byteLength(text);
       await writer.flush();
     }
   } finally {
