@@ -7934,6 +7934,12 @@ describe("prompt, abort, permission, and question mutations", () => {
       provider.sessions[0] = renamed;
       return renamed;
     };
+    const probes: Array<{ background?: boolean }> = [];
+    const read = provider.listMessages.bind(provider);
+    provider.listMessages = async (id, options) => {
+      if (options.limit === 1 && !(options as { timeline?: boolean }).timeline) probes.push(options as { background?: boolean });
+      return read(id, options);
+    };
     const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", id: () => "message" });
     const inventory = adapter.subscribeInventory();
     await expectInventorySignal(inventory);
@@ -7943,6 +7949,9 @@ describe("prompt, abort, permission, and question mutations", () => {
     expect(provider.modelSwitches).toEqual([]);
     expect(accepted.conversation?.title).toBe("Implement model selection cleanly across the workspace");
     expect(provider.sessions[0]!.title).toBe("Implement model selection cleanly across the workspace");
+    // The first-prompt probe can run for a queued delivery nobody is viewing.
+    expect(probes.length).toBeGreaterThan(0);
+    expect(probes.every(options => options.background === true)).toBe(true);
     await expectInventorySignal(inventory);
 
     await expect(adapter.prompt("session", "other", "retry", { providerId: "anthropic", modelId: "missing" }))

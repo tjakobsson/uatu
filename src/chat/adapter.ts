@@ -3671,7 +3671,8 @@ export class ChatAdapter {
     // from a message that was never accepted.
     let renameToFirstPrompt = false;
     if (this.provider.renameSession && isDefaultConversationTitle(session.title)) {
-      const page = await this.provider.listMessages(conversationId, { limit: 1 });
+      // Background: queued delivery dispatches for conversations nobody views.
+      const page = await this.provider.listMessages(conversationId, { limit: 1, background: true });
       renameToFirstPrompt = page.items.length === 0;
     }
     let conversation: ConversationSummary | undefined;
@@ -4217,7 +4218,7 @@ export class ChatAdapter {
     return { ...result, restoredDraft };
   }
 
-  private async reconcileReversibleHistory(conversationId: string, isCurrent?: () => boolean): Promise<ReversibleHistoryState> {
+  private async reconcileReversibleHistory(conversationId: string, isCurrent?: () => boolean, read: { background?: boolean } = {}): Promise<ReversibleHistoryState> {
     if (this.provider.waitForEventStream) {
       if (!this.pumpPromise) void this.startEventPump().catch(() => undefined);
       const projection = this.projection(conversationId);
@@ -4233,7 +4234,7 @@ export class ChatAdapter {
     }
     const provider = this.requireReversibleHistoryProvider();
     const [items, state] = await Promise.all([
-      this.authoritativeVisibleHistory(conversationId, isCurrent),
+      this.authoritativeVisibleHistory(conversationId, isCurrent, read),
       provider.getReversibleHistoryState(conversationId),
     ]);
     if (this.disposed || (isCurrent && !isCurrent())) throw new Error("reversible history reconciliation was cancelled");
@@ -4352,7 +4353,8 @@ export class ChatAdapter {
         if (!isCurrent()) return;
         await this.requireSession(conversationId);
         if (!isCurrent()) return;
-        await this.reconcileReversibleHistory(conversationId, isCurrent);
+        // A delayed retry, not a read for the conversation in front.
+        await this.reconcileReversibleHistory(conversationId, isCurrent, { background: true });
       });
       pending.running = false;
       pending.failures = 0;
@@ -4395,12 +4397,12 @@ export class ChatAdapter {
     this.revertReconciliations.delete(conversationId);
   }
 
-  private async authoritativeVisibleHistory(conversationId: string, isCurrent?: () => boolean): Promise<ConversationItem[]> {
+  private async authoritativeVisibleHistory(conversationId: string, isCurrent?: () => boolean, read: { background?: boolean } = {}): Promise<ConversationItem[]> {
     const items: ConversationItem[] = [];
     let cursor: string | undefined;
     do {
       if (isCurrent && !isCurrent()) throw new Error("reversible history reconciliation was cancelled");
-      const page = await this.provider.listMessages(conversationId, { cursor, limit: RECONSTRUCTION_READ_LIMIT });
+      const page = await this.provider.listMessages(conversationId, { cursor, limit: RECONSTRUCTION_READ_LIMIT, ...(read.background ? { background: true } : {}) });
       items.push(...page.items);
       cursor = page.nextCursor;
     } while (cursor !== undefined);

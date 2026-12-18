@@ -269,16 +269,17 @@ export const TRANSCRIPT_RETENTION_COUNT = 256;
  * behalf of its parent, so reading it names the parent as related, which is
  * kept too — a parent over the budget then retains just the subagent being
  * read beside it, while its other subagent readings come and go. The
- * conversation most recently read for itself (no related parent) is kept as
- * well, so reading some other conversation's subagent transcript never costs
- * the conversation in front a rebuild from byte 0; reading another
- * conversation for itself moves that exemption to it, unless the read is a
- * background one (title repair, worker reconstruction), which never does.
+ * transcript in front — the latest foreground read, a session's or an opened
+ * subagent's — is kept as well, so background reads of other transcripts
+ * (title repair, worker reconstruction, reconciliation) never cost it a
+ * rebuild from byte 0. Only a foreground read moves that exemption, and a
+ * dropped index loses it.
  */
 export class TranscriptIndexes {
   readonly work: TranscriptWork = { reads: 0, rebuilds: 0, bytesRead: 0, entriesNormalized: 0 };
   private readonly indexes = new Map<string, TranscriptIndex>();
-  private latestPrimary: string | undefined;
+  /** The transcript in front: the key of the latest foreground read. */
+  private front: string | undefined;
   private disposed = false;
 
   constructor(private readonly byteLimit = TRANSCRIPT_RETENTION_BYTES, private readonly countLimit = TRANSCRIPT_RETENTION_COUNT) {}
@@ -290,7 +291,7 @@ export class TranscriptIndexes {
     const index = this.indexes.get(key) ?? new TranscriptIndex(this.work);
     this.indexes.delete(key);
     this.indexes.set(key, index);
-    if (related === undefined && !options.background) this.latestPrimary = key;
+    if (!options.background) this.front = key;
     const companion = related === undefined ? undefined : this.indexes.get(related);
     if (companion) {
       this.indexes.delete(related!);
@@ -299,22 +300,28 @@ export class TranscriptIndexes {
     try {
       return await index.read(source);
     } catch (error) {
-      if (this.indexes.get(key) === index) this.indexes.delete(key);
+      if (this.indexes.get(key) === index) this.drop(key);
       throw error;
     } finally {
-      this.trim(new Set([key, ...[related, this.latestPrimary].filter(kept => kept !== undefined)]));
+      this.trim(new Set([key, ...[related, this.front].filter(kept => kept !== undefined)]));
     }
   }
 
-  forget(key: string): void { this.indexes.delete(key); }
+  forget(key: string): void { this.drop(key); }
 
   dispose(): void {
     this.disposed = true;
     this.indexes.clear();
+    this.front = undefined;
+  }
+
+  private drop(key: string): void {
+    this.indexes.delete(key);
+    if (this.front === key) this.front = undefined;
   }
 
   /** Drops least recently used indexes beyond the bounds, never the one just
-   * read, the parent it was read for, or the latest read for itself. */
+   * read, the parent it was read for, or the transcript in front. */
   private trim(kept: ReadonlySet<string>): void {
     let bytes = 0;
     for (const index of this.indexes.values()) bytes += index.retainedBytes;

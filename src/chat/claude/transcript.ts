@@ -411,6 +411,24 @@ type TitleScan = FileStamp & {
 };
 const titleCache = new Map<string, TitleScan>();
 
+// Both per-file scan caches hold this many files, dropping the least recently
+// used beyond it (a Map iterates in insertion order; use moves an entry to
+// the end), so a project with more transcripts keeps the active ones' offsets.
+const SCAN_CACHE_LIMIT = 4_096;
+function cacheGet<V>(cache: Map<string, V>, key: string): V | undefined {
+  const value = cache.get(key);
+  if (value !== undefined) {
+    cache.delete(key);
+    cache.set(key, value);
+  }
+  return value;
+}
+function cacheSet<V>(cache: Map<string, V>, key: string, value: V): void {
+  cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > SCAN_CACHE_LIMIT) cache.delete(cache.keys().next().value!);
+}
+
 /** The last title each marker names within `bytes` (whole lines only), written over `titles`. */
 function scanTitleLines(bytes: Buffer, titles: TranscriptTitles): void {
   for (const [marker, key, field] of TITLE_MARKERS) {
@@ -432,7 +450,6 @@ function scanTitleLines(bytes: Buffer, titles: TranscriptTitles): void {
     }
   }
 }
-const TITLE_CACHE_LIMIT = 4_096;
 
 /** The session's own titles from its transcript, cached per file version. */
 export async function readTranscriptTitles(file: string): Promise<TranscriptTitles> {
@@ -442,7 +459,7 @@ export async function readTranscriptTitles(file: string): Promise<TranscriptTitl
   } catch {
     return {};
   }
-  const cached = titleCache.get(file);
+  const cached = cacheGet(titleCache, file);
   if (cached && unchanged(cached, info)) return cached.titles;
   const resume = cached && sameFile(cached, info) && info.size > cached.size ? cached : undefined;
   const complete: TranscriptTitles = { ...resume?.complete };
@@ -488,8 +505,7 @@ export async function readTranscriptTitles(file: string): Promise<TranscriptTitl
   } catch {
     return {};
   }
-  if (titleCache.size >= TITLE_CACHE_LIMIT) titleCache.clear();
-  titleCache.set(file, { ...stampOf(info), offset, complete, titles });
+  cacheSet(titleCache, file, { ...stampOf(info), offset, complete, titles });
   return titles;
 }
 
@@ -580,34 +596,81 @@ async function summarizeTranscript(file: string, id: string, canonicalWorkspace:
 }
 
 type SummaryFacts = { recordedCwd: string | undefined; firstPrompt: string | null; createdAt: number; updatedAt: number };
+/** What the head scan gathered from the mainline entries it parsed. */
+type HeadFacts = { entries: number; createdAt: number; lastAt: number; recordedCwd?: string; firstPrompt?: string };
 type SummaryScan = FileStamp & {
   /** Null for a file with no mainline entry. */
   facts: SummaryFacts | null;
-  /** The end of the head-window chunk in which the identity facts (a
-   * mainline entry, a recorded cwd, a typed prompt) were all first found. A
-   * scan of the same file grown past it stops there with the same facts. */
-  identityEnd: number | undefined;
+  /** The offset past which growth no longer changes the facts: the end of
+   * the head-window chunk in which the identity facts (a mainline entry, a
+   * recorded cwd, a typed prompt) were all first found, or where the scan
+   * stopped at its parsed or single-record limit without them. A scan of the
+   * same file grown past it stops at the same place with the same facts. */
+  settledAt: number | undefined;
+  /** Set when the scan read the whole file: the facts of the complete lines
+   * before `offset`, from which a scan of the same file grown continues. */
+  resume: { offset: number; head: HeadFacts } | undefined;
 };
-// The head scan's answer per file. An unchanged file is not read; a file that
-// only grew (same device and inode) past the chunk where its identity facts
-// were found keeps them — they are its first entries — and takes its mtime as
-// its recency, which is exactly what a fresh scan would answer. Anything else
-// scans again.
+// The head scan's answer per file. An unchanged file is not read. A file that
+// only grew (same device and inode) past `settledAt` keeps its facts — they
+// are its first entries — and takes its mtime as its recency, which is
+// exactly what a fresh scan would answer. One that grew while its identity is
+// still incomplete (an image-only first prompt, only CLI-authored records so
+// far) continues the scan from its last complete line rather than byte 0, so
+// a streaming session pays for what it appended. Anything else scans again.
 const summaryCache = new Map<string, SummaryScan>();
-const SUMMARY_CACHE_LIMIT = 4_096;
 
 async function readSummaryFacts(file: string): Promise<SummaryFacts | null> {
   const info = await fs.stat(file);
-  const cached = summaryCache.get(file);
+  const cached = cacheGet(summaryCache, file);
   if (cached && sameFile(cached, info)) {
     if (unchanged(cached, info)) return cached.facts;
-    if (cached.facts && cached.identityEnd !== undefined && info.size > cached.size && info.size > cached.identityEnd) {
-      cached.facts = { ...cached.facts, updatedAt: Math.round(info.mtimeMs) };
+    if (info.size > cached.size && cached.settledAt !== undefined && info.size > cached.settledAt) {
+      cached.facts = cached.facts && { ...cached.facts, updatedAt: Math.round(info.mtimeMs) };
       cached.size = info.size;
       cached.mtimeMs = info.mtimeMs;
       return cached.facts;
     }
+    if (info.size > cached.size && cached.resume) return scanSummaryHead(file, info, cached.resume);
   }
+  return scanSummaryHead(file, info);
+}
+
+const identityComplete = (head: HeadFacts): boolean =>
+  head.entries > 0 && Boolean(head.recordedCwd) && head.firstPrompt !== undefined;
+
+/** Folds the mainline entries among `text`'s lines into `head`. */
+function foldSummaryLines(head: HeadFacts, text: string): void {
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let entry;
+    try {
+      entry = validateEntry(JSON.parse(line));
+    } catch {
+      // Unparseable lines contribute nothing to a summary.
+      continue;
+    }
+    if (!entry || entry.isSidechain) continue;
+    if (head.entries === 0) head.createdAt = entry.timestamp;
+    head.entries += 1;
+    head.lastAt = entry.timestamp;
+    if (!head.recordedCwd && entry.cwd) head.recordedCwd = entry.cwd;
+    if (head.firstPrompt === undefined && entry.kind === "user") {
+      const prompt = promptText(entry);
+      if (prompt !== null) head.firstPrompt = prompt;
+    }
+  }
+}
+
+/**
+ * Scans the head of `file` for its summary facts and caches the answer, from
+ * byte 0 or continuing an earlier whole-file scan of the same file (`from`).
+ * Either way the answer is the one a scan from byte 0 gives: the scan reads
+ * in head-window chunks that start at multiples of the window, and checks
+ * its stopping rules only at their ends, so a continued scan stops where a
+ * fresh one would.
+ */
+async function scanSummaryHead(file: string, info: FileStamp, from?: { offset: number; head: HeadFacts }): Promise<SummaryFacts | null> {
   // The head can be defeated by a single oversized first line — an image
   // prompt's base64 easily exceeds it — and a session must not vanish from
   // the chooser for that. Grow the window until at least one mainline entry
@@ -617,25 +680,30 @@ async function readSummaryFacts(file: string): Promise<SummaryFacts | null> {
   // stops as soon as the identity facts are in hand, and a file that yields
   // no mainline entry within the scan limit — sidechain-only, corrupt — is
   // skipped rather than read whole.
-  let wholeFileRead = false;
-  let identityEnd: number | undefined;
-  const mainline: TranscriptEntry[] = [];
+  const head: HeadFacts = from ? { ...from.head } : { entries: 0, createdAt: 0, lastAt: 0 };
+  // Complete lines before `lineStart` are folded into `head`; the bytes from
+  // there to `offset` are an unfinished line.
+  let lineStart = from?.offset ?? 0;
+  let offset = lineStart;
+  let settledAt: number | undefined;
+  // The facts with the file's unterminated last line folded in, once the
+  // scan reaches the end.
+  let atEndFacts: HeadFacts | undefined;
   const handle = await fs.open(file, "r");
   countChatWork("claude-scan-opens", 1);
   try {
     let residualParts: Buffer[] = [];
-    let residualBytes = 0;
-    let offset = 0;
-    let parsedBytes = 0;
-    const identityComplete = () =>
-      mainline.length > 0 && mainline.some(entry => entry.cwd)
-      && mainline.some(entry => entry.kind === "user" && promptText(entry) !== null);
+    // Mid-chunk is only where a continued scan starts; a fresh scan did not
+    // stop there, so neither does it.
     while (
-      offset < info.size && identityEnd === undefined
-      && parsedBytes < SUMMARY_PARSED_LIMIT_BYTES
-      && residualBytes < SUMMARY_RECORD_LIMIT_BYTES
+      offset < info.size && (offset % SUMMARY_HEAD_BYTES !== 0 || (
+        settledAt === undefined
+        && lineStart < SUMMARY_PARSED_LIMIT_BYTES
+        && offset - lineStart < SUMMARY_RECORD_LIMIT_BYTES
+      ))
     ) {
-      const length = Math.min(SUMMARY_HEAD_BYTES, info.size - offset);
+      const chunkEnd = (Math.floor(offset / SUMMARY_HEAD_BYTES) + 1) * SUMMARY_HEAD_BYTES;
+      const length = Math.min(chunkEnd, info.size) - offset;
       const buffer = Buffer.alloc(length);
       const { bytesRead } = await handle.read(buffer, 0, length, offset);
       if (bytesRead === 0) break;
@@ -647,53 +715,40 @@ async function readSummaryFacts(file: string): Promise<SummaryFacts | null> {
       // concat happens once, when a delimiter finally arrives.
       if (!atEnd && chunk.indexOf(0x0a) < 0) {
         residualParts.push(chunk);
-        residualBytes += chunk.length;
         continue;
       }
-      let combined = Buffer.concat([...residualParts, chunk]);
-      residualParts = [];
-      residualBytes = 0;
-      if (!atEnd) {
-        const lastNewline = combined.lastIndexOf(0x0a);
-        residualParts = [combined.subarray(lastNewline + 1)];
-        residualBytes = residualParts[0]!.length;
-        combined = combined.subarray(0, lastNewline + 1);
+      const combined = residualParts.length ? Buffer.concat([...residualParts, chunk]) : chunk;
+      const complete = combined.subarray(0, combined.lastIndexOf(0x0a) + 1);
+      const rest = combined.subarray(complete.length);
+      foldSummaryLines(head, complete.toString("utf8"));
+      lineStart += complete.length;
+      residualParts = rest.length ? [rest] : [];
+      if (atEnd) {
+        atEndFacts = { ...head };
+        foldSummaryLines(atEndFacts, rest.toString("utf8"));
       }
-      parsedBytes += combined.length;
-      for (const line of combined.toString("utf8").split("\n")) {
-        if (!line.trim()) continue;
-        try {
-          const entry = validateEntry(JSON.parse(line));
-          if (entry && !entry.isSidechain) mainline.push(entry);
-        } catch {
-          // Unparseable lines contribute nothing to a summary.
-        }
-      }
-      if (atEnd) wholeFileRead = true;
       // The first chunk parses in full so a small file keeps its
       // deterministic timestamps; beyond it, stop once the identity facts are
-      // known. Chunks start at multiples of the window, so the chunk's end in
-      // a file grown past it is the next multiple.
-      if (identityComplete()) identityEnd = Math.ceil(offset / SUMMARY_HEAD_BYTES) * SUMMARY_HEAD_BYTES;
+      // known. A file grown past this chunk's end stops here too.
+      if (identityComplete(atEndFacts ?? head)) settledAt = Math.ceil(offset / SUMMARY_HEAD_BYTES) * SUMMARY_HEAD_BYTES;
     }
-    // Stopped by the parsed limit short of the end: the head facts are final
-    // however the file grows, so growth past this point is served from cache.
-    if (identityEnd === undefined && offset < info.size && parsedBytes >= SUMMARY_PARSED_LIMIT_BYTES) identityEnd = offset;
+    // Stopped by a limit short of the end: the head facts are final however
+    // the file grows, so growth past this point is served from cache.
+    if (settledAt === undefined && offset < info.size) settledAt = offset;
   } finally {
     await handle.close();
   }
-  const firstUser = mainline.find(entry => entry.kind === "user" && promptText(entry) !== null);
-  const facts: SummaryFacts | null = mainline.length === 0 ? null : {
-    recordedCwd: mainline.find(entry => entry.cwd)?.cwd,
-    firstPrompt: firstUser ? promptText(firstUser) : null,
-    createdAt: mainline[0]!.timestamp,
+  const found = atEndFacts ?? head;
+  const facts: SummaryFacts | null = found.entries === 0 ? null : {
+    recordedCwd: found.recordedCwd,
+    firstPrompt: found.firstPrompt ?? null,
+    createdAt: found.createdAt,
     // Deterministic from entries when the head covered the whole file; a
     // file too large for that uses its mtime — recency is what the ordering
     // needs, and reading the tail would defeat the bound.
-    updatedAt: wholeFileRead ? mainline[mainline.length - 1]!.timestamp : Math.round(info.mtimeMs),
+    updatedAt: atEndFacts ? atEndFacts.lastAt : Math.round(info.mtimeMs),
   };
-  if (summaryCache.size >= SUMMARY_CACHE_LIMIT) summaryCache.clear();
-  summaryCache.set(file, { ...stampOf(info), facts, identityEnd });
+  cacheSet(summaryCache, file, { ...stampOf(info), facts, settledAt, resume: atEndFacts ? { offset: lineStart, head } : undefined });
   return facts;
 }
 

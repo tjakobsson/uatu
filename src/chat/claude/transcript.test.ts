@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { appendFileSync, mkdtempSync, mkdirSync, renameSync, writeFileSync, realpathSync, statSync, utimesSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdtempSync, mkdirSync, renameSync, writeFileSync, realpathSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -461,6 +461,97 @@ describe("enumerating a workspace's sessions", () => {
       expect(headBytes() - before).toBeLessThan(1024);
     } finally { globalThis.__uatuChatPerformance = previous; }
   });
+
+  test("a head without a typed prompt resumes its scan on growth and answers as a fresh scan would", async () => {
+    const { workspace, configDir, projectDir } = fixture();
+    const file = path.join(projectDir, "untyped.jsonl");
+    const image = JSON.stringify({
+      type: "user", uuid: "u1", parentUuid: null, isSidechain: false,
+      timestamp: "2026-08-22T10:00:00.000Z", cwd: workspace,
+      message: { role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "A" } }] },
+    });
+    const meta = (uuid: string, at: string) => userLine(uuid, "<local-command-stdout>ok</local-command-stdout>", at, { cwd: workspace, isMeta: true });
+    writeFileSync(file, `${image}\n${meta("m1", "2026-08-22T10:00:01.000Z")}`);
+    // The answer a fresh scan gives: the same bytes and mtime under a new name.
+    let copies = 0;
+    const fresh = async () => {
+      const id = `fresh-${copies++}`;
+      const copy = path.join(projectDir, `${id}.jsonl`);
+      copyFileSync(file, copy);
+      const { atime, mtime } = statSync(file);
+      utimesSync(copy, atime, mtime);
+      const summary = await readTranscriptSession(workspace, id, configDir);
+      return summary && { ...summary, id: "untyped" };
+    };
+    const previous = globalThis.__uatuChatPerformance;
+    const work = globalThis.__uatuChatPerformance = { counts: {}, durations: {} } as NonNullable<typeof globalThis.__uatuChatPerformance>;
+    const scanned = () => work.counts["claude-scan-bytes"] ?? 0;
+    const read = async () => {
+      const before = scanned();
+      const summary = await readTranscriptSession(workspace, "untyped", configDir);
+      return { summary, bytes: scanned() - before };
+    };
+    try {
+      expect((await read()).summary).toEqual(await fresh());
+      // Each append scans about what it added, in the head scan and the title
+      // scan alike, never the file from byte 0: across the head window too.
+      for (let event = 0; event < 40; event += 1) {
+        const appended = assistantLine(`a${event}`, "x".repeat(20_000), `2026-08-22T10:01:${String(event).padStart(2, "0")}.000Z`, { cwd: workspace });
+        appendFileSync(file, appended);
+        const { summary, bytes } = await read();
+        expect(bytes).toBeLessThanOrEqual(2 * Buffer.byteLength(appended));
+        expect(summary).toEqual(await fresh());
+      }
+      expect(statSync(file).size).toBeGreaterThan(3 * 256 * 1024);
+      // A record split across appends: its first half is no entry yet.
+      const typed = userLine("u2", "now a typed prompt", "2026-08-22T10:02:00.000Z", { cwd: workspace });
+      appendFileSync(file, typed.slice(0, 40));
+      expect((await read()).summary).toEqual(await fresh());
+      appendFileSync(file, typed.slice(40));
+      const completed = await read();
+      expect(completed.summary?.firstPrompt).toBe("now a typed prompt");
+      expect(completed.summary).toEqual(await fresh());
+      // Identity is complete past the window: growth is served from cache.
+      appendFileSync(file, assistantLine("late", "y".repeat(300_000), "2026-08-22T10:03:00.000Z"));
+      const settled = await read();
+      expect(settled.summary).toEqual(await fresh());
+      expect(settled.summary?.updatedAt).toBe(Math.round(statSync(file).mtimeMs));
+    } finally { globalThis.__uatuChatPerformance = previous; }
+  });
+
+  test("a project with more transcripts than the caches hold keeps the active one's scan position", async () => {
+    const { workspace, configDir, projectDir } = fixture();
+    const active = path.join(projectDir, "active.jsonl");
+    writeFileSync(active, userLine("u1", "first question", "2026-08-22T10:00:00.000Z", { cwd: workspace }) + assistantLine("a1", "x".repeat(300_000), "2026-08-22T10:00:01.000Z"));
+    const previous = globalThis.__uatuChatPerformance;
+    const work = globalThis.__uatuChatPerformance = { counts: {}, durations: {} } as NonNullable<typeof globalThis.__uatuChatPerformance>;
+    const scanned = () => work.counts["claude-scan-bytes"] ?? 0;
+    // Bytes read for the active transcript alone.
+    let activeBytes = 0;
+    const readActive = async () => {
+      const before = scanned();
+      const summary = await readTranscriptSession(workspace, "active", configDir);
+      activeBytes += scanned() - before;
+      return summary;
+    };
+    try {
+      expect(await readActive()).not.toBeNull();
+      activeBytes = 0;
+      // More transcripts than either cache holds, the active one used throughout.
+      for (let other = 0; other < 4_200; other += 1) {
+        writeFileSync(path.join(projectDir, `other-${other}.jsonl`), userLine("u", "other", "2026-08-22T09:00:00.000Z", { cwd: workspace }));
+        await readTranscriptSession(workspace, `other-${other}`, configDir);
+        if (other % 100 === 99) await readActive();
+      }
+      await readActive();
+      expect(activeBytes).toBe(0);
+      const appended = assistantLine("a2", "more", "2026-08-22T10:00:02.000Z");
+      appendFileSync(active, appended);
+      expect((await readActive())?.firstPrompt).toBe("first question");
+      // The title scan reads the appended bytes; the head scan reads none.
+      expect(activeBytes).toBe(Buffer.byteLength(appended));
+    } finally { globalThis.__uatuChatPerformance = previous; }
+  }, 30_000);
 
   test("a corrupt file degrades to a skip, never a failed enumeration", async () => {
     const { workspace, configDir, projectDir } = fixture();

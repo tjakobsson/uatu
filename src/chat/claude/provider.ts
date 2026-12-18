@@ -1305,21 +1305,26 @@ export class ClaudeProvider implements ChatProvider {
   async listSessions(): Promise<ProviderSession[]> {
     await this.restoreDurableState();
     const { sessions } = await listTranscriptSessions(this.workspacePath, this.configDir);
-    // A redirected conversation keeps its public id but lives on its fork:
-    // the summary (title, timestamps) must describe the fork's transcript,
-    // or later turns never update the chooser and a reverted first prompt
-    // stays on as the title.
     const byNative = new Map(sessions.map(session => [session.id, session]));
     const stored = sessions.filter(session => !this.hiddenNative.has(session.id))
-      .map(session => this.storedSession(session.id, byNative.get(this.nativeId(session.id)) ?? session));
+      .map(session => {
+        const fork = this.forkOf(session.id);
+        return this.storedSession(session.id, session, fork === undefined ? undefined : byNative.get(fork));
+      });
     const onDisk = new Set(stored.map(session => session.id));
     const fresh = [...this.pending.values()].filter(session => !onDisk.has(session.id));
     return [...fresh, ...stored];
   }
 
-  /** A stored conversation as listed, described by `summary`: its own
-   * transcript's, or its fork's when the conversation was redirected. */
-  private storedSession(id: string, summary: TranscriptSessionSummary): ProviderSession {
+  /**
+   * A stored conversation as listed. A redirected conversation keeps its
+   * public id but lives on its fork, so the fork's summary (title,
+   * timestamps) describes it — or later turns never update the chooser and a
+   * reverted first prompt stays on as the title. Its own summary stands in
+   * only while the fork offers none (not written yet, or not offered here).
+   */
+  private storedSession(id: string, own: TranscriptSessionSummary, fork?: TranscriptSessionSummary | null): ProviderSession {
+    const summary = fork ?? own;
     return {
       id,
       // A UatuCode rename wins, then Claude Code's own generated title,
@@ -1405,9 +1410,8 @@ export class ClaudeProvider implements ChatProvider {
     if (this.hiddenNative.has(id)) return null;
     const own = await readTranscriptSession(this.workspacePath, id, this.configDir);
     if (!own) return null;
-    const native = this.nativeId(id);
-    const summary = native === id ? own : await readTranscriptSession(this.workspacePath, native, this.configDir) ?? own;
-    return this.storedSession(id, summary);
+    const fork = this.forkOf(id);
+    return this.storedSession(id, own, fork === undefined ? undefined : await readTranscriptSession(this.workspacePath, fork, this.configDir));
   }
 
   async getConversationConfiguration(sessionId: string): Promise<ConversationConfiguration> {
@@ -1461,8 +1465,9 @@ export class ClaudeProvider implements ChatProvider {
   /**
    * The transcript index's current reading of a conversation's transcript:
    * a subagent run's own file, or the session's mainline up to any staged
-   * revert boundary. Throws ENOENT when the file does not exist. A background
-   * read leaves the conversation in front exempt from eviction.
+   * revert boundary. Throws ENOENT when the file does not exist. A
+   * foreground read makes it the transcript in front, exempt from eviction;
+   * a background read leaves that exemption where it is.
    */
   private readTranscript(sessionId: string, background = false): Promise<TranscriptView> {
     const child = parseSubagentId(sessionId);
@@ -1472,7 +1477,7 @@ export class ClaudeProvider implements ChatProvider {
         sidechains: true,
         attribution: JSON.stringify([...this.modelAliases]),
         resolveModel: id => this.modelAliases.get(id) ?? id,
-      }, child.parentSessionId);
+      }, child.parentSessionId, { background });
     }
     const chosen = this.live.get(sessionId)?.windowSelection ?? this.configurations.get(sessionId)?.model?.modelId;
     return this.transcripts.read(sessionId, {
@@ -2601,6 +2606,12 @@ export class ClaudeProvider implements ChatProvider {
 
   private nativeId(sessionId: string): string {
     return this.activeNative.get(sessionId) ?? sessionId;
+  }
+
+  /** The fork a redirected conversation lives on, or undefined when it lives on its own transcript. */
+  private forkOf(sessionId: string): string | undefined {
+    const native = this.nativeId(sessionId);
+    return native === sessionId ? undefined : native;
   }
 
   /** One lazy read per provider; in-memory state is newer and wins. */
