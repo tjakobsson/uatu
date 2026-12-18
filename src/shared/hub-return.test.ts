@@ -10,6 +10,9 @@ describe("what the Back control names", () => {
     expect(hubLocationDetail(url("/s/uatu/docs/hub%20guide.md#setup"), base)).toBe("docs/hub guide.md");
     expect(hubLocationDetail(url("/s/uatu/?repository=r&commit=0123456789abcdef"), base)).toBe("commit 0123456");
     expect(hubLocationDetail(url("/s/uatu/"), base)).toBeNull();
+    expect(hubLocationDetail(url("/s/uatu/?pr=642&tab=files"), base, n => (n === 642 ? "Add review" : null))).toBe("#642 Add review");
+    expect(hubLocationDetail(url("/s/uatu/?pr=642"), base)).toBe("#642");
+    expect(hubLocationDetail(url("/s/uatu/?pr=0"), base)).toBeNull();
   });
 
   test("the label is the workspace name, then what is open", () => {

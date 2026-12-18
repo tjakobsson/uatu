@@ -19,10 +19,13 @@ import { appState } from "./state";
 import { clearDocumentSelection, resumeDocumentSelection, setPreviewMode, setSelectedId } from "./selection";
 import {
   activateCommitPreview,
+  activatePullRequestPreview,
   commitPreviewParamsFromUrl,
+  pullRequestPreviewParamsFromUrl,
 } from "./url";
 import { previewScrollRoot } from "./preview-scroll-root";
 import { setSessionUrl } from "./hub-return";
+import { pullRequestRepository } from "../github/pull-request-store";
 
 // Local query for the preview body. We can't import this from `../app`
 // without widening the type to `HTMLElement | null` for consumers — the
@@ -53,6 +56,28 @@ export function pushSelection(documentId: string, relativePath: string, hash = "
   setSessionUrl("push", { documentId }, carryNotificationTarget(url + hash, window.location.search));
 }
 
+// The workspace's default view: the default document, or the empty preview
+// when there is none. Used by Back with no document in the URL, and by a
+// surface preview (a picked pull request) closing back to the workspace.
+export function showDefaultDocument(options: { pushHistory: boolean }): void {
+  resumeDocumentSelection();
+  const fallbackId = defaultDocumentId(appState.roots);
+  const fallback = fallbackId ? findDocumentById(fallbackId) : null;
+  if (fallbackId && fallback) {
+    setSelectedId(fallbackId);
+    setPreviewMode({ kind: "document" });
+    if (options.pushHistory) pushSelection(fallbackId, fallback.relativePath);
+    renderSidebar();
+    void loadDocument(fallbackId);
+  } else {
+    setSelectedId(null);
+    setPreviewMode({ kind: "empty" });
+    if (options.pushHistory) recordEmptySelection();
+    renderSidebar();
+    renderEmptyPreview("No document selected", "Waiting for viewable files");
+  }
+}
+
 export function recordEmptySelection(replace = false): void {
   setSessionUrl(replace ? "replace" : "push", { selectionCleared: true }, carryNotificationTarget(appUrl("/"), window.location.search));
 }
@@ -71,6 +96,47 @@ export function pushCommitPreview(repositoryId: string, sha: string) {
     return;
   }
   setSessionUrl("push", { commitRepositoryId: repositoryId, commitSha: sha }, nextPath);
+}
+
+// `?pr=<n>` addresses a pull request preview; `tab=files` opens it on Files
+// changed, and `file=<path>` scrolls to one file there, `thread=<id>` to one
+// review thread (focused). `path=<path>` opens the pull request file view on
+// that file at the head (`rev=base`: at the base). The repository (its
+// root path) is left out when it is the workspace's pull request repository,
+// as it is for every pull request the pane shows; `repository=<id>` URLs
+// keep working. Switching Conversation / Files changed / a file pushes an
+// entry too, so Back returns to the other tab before it leaves the pull
+// request.
+export type PullRequestPreviewTab = "conversation" | "files" | "file";
+export type PullRequestPreviewAnchor = { file?: string; thread?: string; path?: string; rev?: "head" | "base" };
+
+export function buildPullRequestPreviewPath(repositoryId: string, number: number, tab: PullRequestPreviewTab = "conversation", anchor?: string | PullRequestPreviewAnchor): string {
+  const { file, thread, path, rev } = typeof anchor === "string" ? { file: anchor, thread: undefined, path: undefined, rev: undefined } : anchor ?? {};
+  const url = new URL(appUrl("/"), window.location.origin);
+  if (repositoryId !== pullRequestRepository(appState.repositories)?.id) url.searchParams.set("repository", repositoryId);
+  url.searchParams.set("pr", String(number));
+  if (tab === "file" && path) {
+    url.searchParams.set("path", path);
+    if (rev === "base") url.searchParams.set("rev", "base");
+  }
+  if (tab === "files") url.searchParams.set("tab", "files");
+  if (tab === "files" && thread) url.searchParams.set("thread", thread);
+  else if (tab === "files" && file) url.searchParams.set("file", file);
+  return carryNotificationTarget(`${url.pathname}${url.search}`, window.location.search);
+}
+
+export function pushPullRequestPreview(repositoryId: string, number: number, tab: PullRequestPreviewTab = "conversation", anchor?: string | PullRequestPreviewAnchor) {
+  const nextPath = buildPullRequestPreviewPath(repositoryId, number, tab, anchor);
+  if (`${window.location.pathname}${window.location.search}` === nextPath) return;
+  setSessionUrl("push", { pullRequestRepositoryId: repositoryId, pullRequest: number }, nextPath);
+}
+
+// The same entry, now anchored elsewhere (a jump within Files changed): the
+// URL follows without adding a Back step.
+export function replacePullRequestPreview(repositoryId: string, number: number, tab: PullRequestPreviewTab, anchor?: PullRequestPreviewAnchor) {
+  const nextPath = buildPullRequestPreviewPath(repositoryId, number, tab, anchor);
+  if (`${window.location.pathname}${window.location.search}` === nextPath) return;
+  setSessionUrl("replace", { pullRequestRepositoryId: repositoryId, pullRequest: number }, nextPath);
 }
 
 // Replace the current history entry with a new selection. Used for follow-mode
@@ -176,78 +242,79 @@ export function attachPopstateHandler() {
       return;
     }
 
-    if (appState.followEnabled) {
-      setFollowEnabled(false);
-      syncFollowToggle();
-    }
+    showLocationFromUrl(event.state);
+  });
+}
 
-    const commitPreview = commitPreviewParamsFromUrl();
-    if (commitPreview) {
-      activateCommitPreview(commitPreview, { pushHistory: false });
-      return;
-    }
+// What the URL names, shown: Back and Forward, and the viewed pull request's
+// ← Back, which pushes the location it was opened from and then shows it.
+// `state` is the history entry's state (an emptied selection says so there).
+export function showLocationFromUrl(state: unknown): void {
+  if (appState.followEnabled) {
+    setFollowEnabled(false);
+    syncFollowToggle();
+  }
 
-    const urlRelativePath = appDocumentRelativePath(window.location.pathname);
+  const commitPreview = commitPreviewParamsFromUrl();
+  if (commitPreview) {
+    activateCommitPreview(commitPreview, { pushHistory: false });
+    return;
+  }
+  const pullRequestPreview = pullRequestPreviewParamsFromUrl();
+  if (pullRequestPreview) {
+    activatePullRequestPreview(pullRequestPreview, { pushHistory: false });
+    return;
+  }
 
-    if (!urlRelativePath && event.state?.selectionCleared === true) {
-      clearDocumentSelection();
-      setPreviewMode({ kind: "empty" });
-      renderSidebar();
-      renderEmptyPreview("No document selected", "Waiting for viewable files");
-      return;
-    }
-    resumeDocumentSelection();
+  const urlRelativePath = appDocumentRelativePath(window.location.pathname);
 
-    if (!urlRelativePath) {
-      const fallbackId = defaultDocumentId(appState.roots);
-      if (fallbackId) {
-        setSelectedId(fallbackId);
-        setPreviewMode({ kind: "document" });
-        renderSidebar();
-        void loadDocument(fallbackId);
-      } else {
-        setSelectedId(null);
-        setPreviewMode({ kind: "empty" });
-        renderSidebar();
-        renderEmptyPreview("No document selected", "Waiting for viewable files");
-      }
-      return;
-    }
-
-    const requestedDoc = findDocumentByRelativePath(urlRelativePath);
-    // History can return to documents, images, and paused media previews.
-    // The independent audition session is not replaced by navigation.
-    if (requestedDoc && isPreviewableFile(requestedDoc)) {
-      setSelectedId(requestedDoc.id);
-      setPreviewMode({ kind: "document" });
-      renderSidebar();
-      // A load that did not present the document may leave an older render
-      // on screen, where the fragment can be somewhere else. Scroll only once
-      // this one landed (#698).
-      void loadDocument(requestedDoc.id).then(presented => {
-        if (!presented || appState.selectedId !== requestedDoc.id || appState.previewMode.kind !== "document") return;
-        if (window.location.hash) {
-          scrollToFragment(window.location.hash.slice(1));
-        }
-      });
-      return;
-    }
-
-    if (appState.scope.kind === "file") {
-      const pinnedDoc = appState.selectedId ? findDocumentById(appState.selectedId) : null;
-      renderSidebar();
-      renderEmptyPreview(
-        "Session pinned",
-        pinnedDoc
-          ? `Session pinned to ${pinnedDoc.relativePath}. Unpin to view other documents.`
-          : "Session pinned to another file. Unpin to view other documents.",
-      );
-      return;
-    }
-
-    setSelectedId(null);
+  if (!urlRelativePath && (state as { selectionCleared?: unknown } | null)?.selectionCleared === true) {
+    clearDocumentSelection();
     setPreviewMode({ kind: "empty" });
     renderSidebar();
-    renderEmptyPreview("Document not found", `Document not found at ${urlRelativePath}.`);
-  });
+    renderEmptyPreview("No document selected", "Waiting for viewable files");
+    return;
+  }
+  resumeDocumentSelection();
+
+  if (!urlRelativePath) {
+    showDefaultDocument({ pushHistory: false });
+    return;
+  }
+
+  const requestedDoc = findDocumentByRelativePath(urlRelativePath);
+  // History can return to documents, images, and paused media previews.
+  // The independent audition session is not replaced by navigation.
+  if (requestedDoc && isPreviewableFile(requestedDoc)) {
+    setSelectedId(requestedDoc.id);
+    setPreviewMode({ kind: "document" });
+    renderSidebar();
+    // A load that did not present the document may leave an older render
+    // on screen, where the fragment can be somewhere else. Scroll only once
+    // this one landed (#698).
+    void loadDocument(requestedDoc.id).then(presented => {
+      if (!presented || appState.selectedId !== requestedDoc.id || appState.previewMode.kind !== "document") return;
+      if (window.location.hash) {
+        scrollToFragment(window.location.hash.slice(1));
+      }
+    });
+    return;
+  }
+
+  if (appState.scope.kind === "file") {
+    const pinnedDoc = appState.selectedId ? findDocumentById(appState.selectedId) : null;
+    renderSidebar();
+    renderEmptyPreview(
+      "Session pinned",
+      pinnedDoc
+        ? `Session pinned to ${pinnedDoc.relativePath}. Unpin to view other documents.`
+        : "Session pinned to another file. Unpin to view other documents.",
+    );
+    return;
+  }
+
+  setSelectedId(null);
+  setPreviewMode({ kind: "empty" });
+  renderSidebar();
+  renderEmptyPreview("Document not found", `Document not found at ${urlRelativePath}.`);
 }

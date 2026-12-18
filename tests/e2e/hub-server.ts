@@ -24,6 +24,14 @@
 //                                workspace with that id (default "alpha")
 //   UATU_E2E_HUB_WORKTREES       "1" makes every workspace a committed Git
 //                                repository and serves the worktree API
+//   UATU_E2E_HUB_GIT_REMOTES     JSON `{ "<workspace>": "<url>" }`: that
+//                                repository's `origin` (with WORKTREES)
+//   UATU_E2E_HUB_FOLDERS         JSON `{ "<id>": "<path>" }`: more started
+//                                workspaces, each a folder at that path under
+//                                the workspaces root holding a README.md and
+//                                no repository of its own (`atlas/guides`: a
+//                                folder inside atlas's repository; `notes`:
+//                                a plain folder). Ids as for WORKSPACES.
 //   UATU_E2E_HUB_PUSH            "1" observes the children's notification
 //                                feeds as the real hub does and records every
 //                                push it would send, one JSON line each, in
@@ -145,6 +153,11 @@ const CHILD_START_TIMEOUT_MS = 30_000;
 const TERM_GRACE_MS = 2_000;
 const KILL_WAIT_MS = 3_000;
 const WORKTREES = process.env.UATU_E2E_HUB_WORKTREES === "1";
+// `{ "<workspace>": "<url>" }`: an `origin` remote for that workspace's
+// repository (with WORKTREES), so the GitHub fake answers for the repository
+// it names. Nothing is fetched from it.
+const GIT_REMOTES = JSON.parse(process.env.UATU_E2E_HUB_GIT_REMOTES || "{}") as Record<string, string>;
+const FOLDERS = JSON.parse(process.env.UATU_E2E_HUB_FOLDERS || "{}") as Record<string, string>;
 const CREDENTIALS = process.env.UATU_E2E_HUB_CREDENTIALS === "1";
 const PUSH = process.env.UATU_E2E_HUB_PUSH === "1";
 const AGENT_ACCOUNTS = process.env.UATU_E2E_HUB_AGENT_ACCOUNTS === "1";
@@ -410,11 +423,21 @@ for (const name of WORKSPACE_NAMES) {
     await fs.writeFile(path.join(folder, "NOTES.md"), `${name} source notes\n`);
     await git(folder, ["add", "."]);
     await git(folder, ["-c", "user.name=Uatu Test", "-c", "user.email=uatu@example.test", "commit", "-m", "initial"]);
+    const remote = GIT_REMOTES[name];
+    if (remote) await git(folder, ["remote", "add", "origin", remote]);
   }
   const entry = await registry.register(folder);
   if (entry.id !== name) {
     throw new Error(`workspace '${name}' registered as '${entry.id}'; use slug-shaped names`);
   }
+  workspaces.push({ id: entry.id, path: folder, sessionUrl: "", childOrigin: "" });
+}
+for (const [name, relative] of Object.entries(FOLDERS)) {
+  const folder = path.join(tempRoot, "workspaces", relative);
+  await fs.mkdir(folder, { recursive: true });
+  await fs.writeFile(path.join(folder, "README.md"), `# ${name}\n`);
+  const entry = await registry.register(folder);
+  if (entry.id !== name) throw new Error(`folder '${relative}' registered as '${entry.id}'; name it by its basename`);
   workspaces.push({ id: entry.id, path: folder, sessionUrl: "", childOrigin: "" });
 }
 for (const workspace of workspaces) {

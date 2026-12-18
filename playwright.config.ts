@@ -23,7 +23,9 @@ const PERF = /@perf\b/;
 // three large new chat suites gives 636 versus 645. Counts guard against
 // drift (scripts/e2e-partition.test.ts); CI worker time remains the authority
 // for rebalancing, especially for suites that launch WebKit. The workspace
-// switcher's suite is short and in leg 1; hub-return lands in leg 2.
+// switcher's suite is short and in leg 1; hub-return lands in leg 2. The pull
+// request suites that replaced the ux-loop probes (pull-request-read,
+// pull-request-review-touch) are short and in leg 1 too.
 // The foldable suites all landed in leg 2 and added about 10 worker-minutes
 // to it: run 49745135558 spent 96 worker-minutes there on 4 workers and was
 // stopped at the 25m step limit with every failure passed on retry, while
@@ -42,7 +44,8 @@ const LEG_ONE_FILES = [
   "media-browsing", "media-layout", "media-navigation", "media-playback", "media-workflow",
   "media-zoom", "metadata-card", "mobile", "notification-layout",
   "notification-presence", "notifications", "outline-presentation", "preview-renderers",
-  "project-search", "pwa", "recent-files", "split-view",
+  "project-search", "pull-request-read", "pull-request-review-touch", "pwa", "recent-files",
+  "split-view",
   "terminal-clipboard", "terminal-font",
   "terminal-session-manager", "terminal-switcher", "terminal", "theme",
   "touch-scroll", "typing-layout", "view-and-layout", "workspace-switcher",

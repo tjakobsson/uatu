@@ -5,6 +5,7 @@
 // resolution.
 
 import { appDocumentRelativePath, appUrl } from "../shared/app-url";
+import { showToast } from "../preview/review-dialogs";
 import { findDocumentById, findDocumentByRelativePath, syncStateGeneration } from "./storage";
 import { loadDocument } from "../preview/mount";
 import { renderEmptyPreview } from "../preview/empty";
@@ -33,12 +34,18 @@ import {
 import { applyWatchContext } from "../shared/watch-context";
 import { clearDocumentSelection, resumeDocumentSelection, setPreviewMode, setSelectedId, setPendingDocumentPath } from "./selection";
 import { readSelectionCleared } from "./selection-storage";
+import { pullRequestStore } from "../github/pull-request-store";
 import { setShowIgnored } from "./ignored-visibility";
 import { resolveIgnoredVisibility } from "./ignored-default";
 import {
+  awaitPullRequestRepository,
   commitPreviewParamsFromUrl,
-  renderCommitPreview,
+  pullRequestPreviewParamsFromUrl,
+  renderSurfacePreview,
+  revealArrivedFile,
 } from "./url";
+import { takeViewIntent } from "./view-intent";
+import { revealPreviewSurface } from "./tab-bar";
 
 export async function loadInitialState(onWorkspaceReady?: () => void) {
   // Decode the requested URL path BEFORE fetching state so we can decide
@@ -50,6 +57,8 @@ export async function loadInitialState(onWorkspaceReady?: () => void) {
   // scroll has nothing to scroll to.
   const initialHash = window.location.hash;
   const hasExplicitRoute = Boolean(urlRelativePath || initialHash);
+  // The switcher's View in another workspace brought the reader here.
+  const viewIntent = takeViewIntent();
 
   // Before any rendering: the tracker sets the theme-color meta for the
   // resolved scheme and starts listening for OS scheme flips (mermaid and
@@ -93,14 +102,50 @@ export async function loadInitialState(onWorkspaceReady?: () => void) {
   let directLinkMessage: { title: string; body: string } | null = null;
   let explicitDocumentPath: string | null = null;
   const initialCommitPreview = commitPreviewParamsFromUrl();
+  const initialPullRequestPreview = initialCommitPreview ? null : pullRequestPreviewParamsFromUrl();
+  // `?pr=` that names nothing showable says so, over the default document
+  // it falls back to. A valid number with Git data still being collected
+  // waits for the repositories instead (resolvePendingPullRequestPreview).
+  const unresolvedPullRequest = initialCommitPreview || initialPullRequestPreview || urlRelativePath
+    ? null : new URL(window.location.href).searchParams.get("pr");
+  const awaitedPullRequest = unresolvedPullRequest !== null && /^\d{1,9}$/.test(unresolvedPullRequest) && Number(unresolvedPullRequest) > 0
+    && appState.repositoryFreshness.status === "pending" ? Number(unresolvedPullRequest) : null;
+  const sayPullRequestUnresolved = (value: string) => showToast(/^\d{1,9}$/.test(value) && Number(value) > 0
+    ? `Pull request #${value} can't be shown: this workspace has no Git repository to read it from.`
+    : `“${value}” isn't a pull request number, so the workspace's default view is shown.`, "alert");
+  if (unresolvedPullRequest !== null && awaitedPullRequest === null) sayPullRequestUnresolved(unresolvedPullRequest);
   // A commit surface is not document resumption. Preserve browser-local
   // close intent so a later root arrival remains empty.
-  if (hasExplicitRoute && !initialCommitPreview) resumeDocumentSelection();
+  if (hasExplicitRoute && !initialCommitPreview && !initialPullRequestPreview && awaitedPullRequest === null) resumeDocumentSelection();
 
   if (initialCommitPreview) {
     setFollowEnabled(false);
     setSelectedId(null);
     setPreviewMode({ kind: "commit", ...initialCommitPreview });
+  } else if (initialPullRequestPreview) {
+    setFollowEnabled(false);
+    setSelectedId(null);
+    setPreviewMode({ kind: "pull-request", repositoryId: initialPullRequestPreview.repositoryId, number: initialPullRequestPreview.number });
+    pullRequestStore.chooseRepository(initialPullRequestPreview.repositoryId);
+    pullRequestStore.select(initialPullRequestPreview.number);
+    revealArrivedFile(initialPullRequestPreview);
+    if (viewIntent) revealPreviewSurface();
+  } else if (awaitedPullRequest !== null) {
+    setFollowEnabled(false);
+    setSelectedId(null);
+    setPreviewMode({ kind: "empty" });
+    awaitPullRequestRepository(awaitedPullRequest, () => {
+      // Git data came with no repository: the notice, over the default view.
+      sayPullRequestUnresolved(String(awaitedPullRequest));
+      const fallback = payload.defaultDocumentId;
+      setSelectedId(fallback);
+      setPreviewMode({ kind: "document" });
+      renderSidebar();
+      if (fallback) void loadDocument(fallback);
+      else renderEmptyPreview("No document selected", "Waiting for viewable files");
+    });
+    directLinkMessage = { title: `Pull request #${awaitedPullRequest}`, body: "Reading the repository…" };
+    if (viewIntent) revealPreviewSurface();
   } else if (!hasExplicitRoute && readSelectionCleared()) {
     clearDocumentSelection();
     setFollowEnabled(false);
@@ -170,7 +215,7 @@ export async function loadInitialState(onWorkspaceReady?: () => void) {
   // while the initial preview request is pending: never drop those writes or
   // overwrite them later with the initial route's intent.
   enablePersonalStatePersistence();
-  if (initialCommitPreview || hasExplicitRoute) {
+  if (initialCommitPreview || initialPullRequestPreview || awaitedPullRequest !== null || hasExplicitRoute) {
     persistPersonalWorkspaceState({
       follow: false,
       ...(explicitDocumentPath ? { documentPath: explicitDocumentPath } : {}),
@@ -194,8 +239,8 @@ export async function loadInitialState(onWorkspaceReady?: () => void) {
   // Local snapshot so the discriminant narrowing survives into the closures
   // below (narrowing on a mutable property does not).
   const previewMode = appState.previewMode;
-  if (previewMode.kind === "commit") {
-    renderCommitPreview(previewMode);
+  if (previewMode.kind === "commit" || previewMode.kind === "pull-request") {
+    renderSurfacePreview(previewMode);
   } else if (directLinkMessage) {
     renderEmptyPreview(directLinkMessage.title, directLinkMessage.body);
   } else if (appState.selectedId) {

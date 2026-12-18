@@ -14,10 +14,13 @@
 import { hubWorkspaceUrl } from "../shared/app-url";
 import {
   checkoutName,
+  checkoutRepositoryKey,
   checkoutRow,
   layoutCheckouts,
   checkoutDetail,
+  repositoryPullRequests,
   type HubWorkspaceSummary,
+  type RepositoryPullRequests,
   type WorkspaceActivityMap,
 } from "./checkout-model";
 import { closeSwitcher, focusSwitcherControl, refreshSwitcher, switcherPanel } from "./switcher";
@@ -128,6 +131,8 @@ type RowNodes = {
   more: HTMLButtonElement | null;
   mark: HTMLSpanElement;
   first: HTMLSpanElement;
+  // `#n` before the title while line 1 names the checkout's pull request.
+  number: HTMLSpanElement | null;
   title: HTMLElement;
   second: HTMLSpanElement;
   secondSignature: string;
@@ -151,8 +156,19 @@ export type CheckoutsViewHost = {
   refreshHubState(): Promise<boolean>;
 };
 
+// The pull request a branch of a repository (by its group's key) has, for
+// line 1: known once that repository's pull requests have been read.
+export type PullRequestForBranch = (branch: string, repositoryKey: string) => { number: number; title: string } | null;
+
+// A repository's pull requests block (the switcher's: an expander and, once
+// expanded, the list), kept as the same node by the switcher and placed
+// after the repository's rows; null when there is none to show.
+export type PullRequestBlock = (repository: RepositoryPullRequests) => HTMLElement | null;
+
 export type CheckoutsView = {
-  renderCheckouts(container: HTMLElement, query: string): void;
+  renderCheckouts(container: HTMLElement, query: string, pullRequestFor?: PullRequestForBranch, pullRequestBlock?: PullRequestBlock): void;
+  // The main checkout this session belongs to.
+  mainCheckout(): HubWorkspaceSummary | undefined;
   newControl(returnFocus: () => HTMLElement): HTMLButtonElement | null;
   ownsPopup(node: Node): boolean;
   closePopup(restoreFocus?: boolean): boolean;
@@ -203,7 +219,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
     container.addEventListener("pointerdown", event => {
       if (event.button !== 0 && event.button !== 1) return;
       const target = event.target as HTMLElement | null;
-      if (!target?.closest(".switcher-row, .switcher-row-more")) return;
+      if (!target?.closest(".switcher-row, .switcher-row-more, .switcher-pr-expander, .switcher-pr-action")) return;
       pointerHeld = true;
       window.addEventListener("pointerup", release, true);
       window.addEventListener("pointercancel", release, true);
@@ -425,7 +441,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
     });
 
     item.append(link);
-    const nodes: RowNodes = { item, link, more: null, mark, first, title, second, secondSignature: "" };
+    const nodes: RowNodes = { item, link, more: null, mark, first, number: null, title, second, secondSignature: "" };
     rowNodes.set(workspaceId, nodes);
     return nodes;
   };
@@ -533,7 +549,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
     positionRowActions(layer);
   };
 
-  const renderCheckoutsNow = (container: HTMLElement, query: string) => {
+  const renderCheckoutsNow = (container: HTMLElement, query: string, pullRequestFor?: PullRequestForBranch, pullRequestBlock?: PullRequestBlock) => {
     lastQuery = query;
     const latest = host.workspaces();
     const activity = host.activity();
@@ -543,13 +559,17 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
     // One row, or null when the search leaves it out. A search matches the
     // row's repository too, so typing a repository's name lists its rows.
     const buildRow = (workspace: HubWorkspaceSummary, repository: string | null): HTMLElement | null => {
-      const row = checkoutRow(latest, workspace, activity);
+      // A pull request names a checkout from its own repository's list.
+      const repositoryKey = checkoutRepositoryKey(latest, workspace);
+      const pullRequest = repositoryKey !== null && workspace.branch && !workspace.detached ? pullRequestFor?.(workspace.branch, repositoryKey) ?? null : null;
+      const row = checkoutRow(latest, workspace, activity, { pullRequest });
+      const line1 = row.pullRequest ? `#${row.pullRequest.number} ${row.pullRequest.title}` : row.name;
       const pending = rowStart.get(workspace.id);
       if (workspace.running && !workspace.availability) rowStart.delete(workspace.id);
       const state = !workspace.running && !workspace.availability && pending
         ? { text: START_WORDS[pending], tone: "stopped" as const }
         : row.state;
-      if (!matchesSearch([row.name, workspace.branch, workspace.displayName, workspace.id, ...row.spokenFacts, state?.text, repository], query)) {
+      if (!matchesSearch([line1, row.name, workspace.branch, workspace.displayName, workspace.id, ...row.spokenFacts, state?.text, repository], query)) {
         return null;
       }
 
@@ -576,8 +596,21 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
         ? "indicator-dot switcher-spinner"
         : `indicator-dot${row.mark === "live" ? " is-live" : " is-hollow"}`;
       if (mark.className !== markClass) mark.className = markClass;
-      if (title.textContent !== row.name) title.textContent = row.name;
-      if (first.title !== row.name) first.title = row.name;
+      if (row.pullRequest) {
+        if (!nodes.number) {
+          nodes.number = document.createElement("span");
+          nodes.number.className = "switcher-row-number";
+          first.prepend(nodes.number, " ");
+        }
+        const number = `#${row.pullRequest.number}`;
+        if (nodes.number.textContent !== number) nodes.number.textContent = number;
+      } else if (nodes.number) {
+        first.replaceChildren(title);
+        nodes.number = null;
+      }
+      const titleText = row.pullRequest?.title ?? row.name;
+      if (title.textContent !== titleText) title.textContent = titleText;
+      if (first.title !== line1) first.title = line1;
 
       const secondSignature = JSON.stringify([row.facts, state?.tone ?? null, state?.text ?? null]);
       if (nodes.secondSignature !== secondSignature) {
@@ -613,7 +646,8 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
       // Both lines and the state in words, then what Enter does.
       const spokenState = state?.tone === "working" ? "Agent working" : state?.text;
       const action = workspace.availability ? "Not available" : !workspace.running ? "Start and go to checkout" : "Go to checkout";
-      const ariaLabel = `${[row.name, ...row.spokenFacts, ...(spokenState ? [spokenState] : [])].join(", ")}. ${action}`;
+      const spokenFirst = row.pullRequest ? `Pull request ${row.pullRequest.number}, ${row.pullRequest.title}` : row.name;
+      const ariaLabel = `${[spokenFirst, ...row.spokenFacts, ...(spokenState ? [spokenState] : [])].join(", ")}. ${action}`;
       if (link.getAttribute("aria-label") !== ariaLabel) link.setAttribute("aria-label", ariaLabel);
 
       const detail = checkoutDetail(latest, workspace);
@@ -627,8 +661,14 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
         rowNames.delete(id);
       }
     }
-    const layout = layoutCheckouts(latest, activity, host.currentId());
+    const layout = layoutCheckouts(latest, activity, host.currentId(), { keepCurrent: pullRequestBlock !== undefined });
     container.classList.toggle("is-grouped", layout.headings);
+    // A repository's pull requests, after its rows (the switcher's block).
+    const blockFor = (key: string | null): HTMLElement[] => {
+      if (key === null || !pullRequestBlock) return [];
+      const block = pullRequestBlock(repositoryPullRequests(latest, activity, key, host.currentId(), id => rowStart.get(id) ?? null));
+      return block ? [block] : [];
+    };
     // Every row on screen, wherever it sits: when the list flips between
     // flat and grouped (a second repository registered or forgotten), each
     // row moves to its new place as the same node, so a press on it lands.
@@ -637,7 +677,9 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
       // One repository: one flat list in status order, no heading.
       const next = layout.rows.map(({ workspace, repository }) => buildRow(workspace, repository))
         .filter((row): row is HTMLElement => row !== null);
-      reconcileCheckoutEntries(container, next, shownRows);
+      // At most one repository here: its pull requests close the list.
+      const keys = new Set(latest.map(workspace => checkoutRepositoryKey(latest, workspace)).filter(key => key !== null));
+      reconcileCheckoutEntries(container, [...next, ...blockFor(keys.values().next().value ?? null)], shownRows);
       placeRowActions(container);
       syncRowMenu();
       return;
@@ -647,8 +689,11 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
     // its rows reconciled inside it, so a press on a row survives a refresh.
     const nextGroups: Element[] = [];
     for (const group of layout.groups) {
-      const rows = group.workspaces.map(workspace => buildRow(workspace, group.key === null ? null : group.name))
-        .filter((row): row is HTMLElement => row !== null);
+      const rows = [
+        ...group.workspaces.map(workspace => buildRow(workspace, group.key === null ? null : group.name))
+          .filter((row): row is HTMLElement => row !== null),
+        ...blockFor(group.key),
+      ];
       if (rows.length === 0) continue;
       const key = group.key ?? "";
       let element = [...container.children].find(
@@ -700,14 +745,14 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
   // regrouping, and disambiguation updates; while a pointer press is active on
   // a row, background refreshes with the same query wait until release so a
   // newly inserted heading cannot shift the row away under the pointer.
-  const renderCheckouts = (container: HTMLElement, query: string) => {
+  const renderCheckouts = (container: HTMLElement, query: string, pullRequestFor?: PullRequestForBranch, pullRequestBlock?: PullRequestBlock) => {
     bindPointerGuard(container);
     if (pointerHeld && query === lastQuery) {
       deferredRender = container;
       return;
     }
     deferredRender = null;
-    renderCheckoutsNow(container, query);
+    renderCheckoutsNow(container, query, pullRequestFor, pullRequestBlock);
   };
 
   // `+ New` in the Checkouts heading: the worktree menu of the current
@@ -786,6 +831,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
 
   return {
     renderCheckouts,
+    mainCheckout,
     newControl,
     ownsPopup: node => popup !== null && popup.isConnected && popup.contains(node),
     closePopup,

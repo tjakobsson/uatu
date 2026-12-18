@@ -57,11 +57,19 @@ import { CHILD_POLICY_HEADER, CHAT_ACTION_BODY_BYTES, isChildPolicyAction, type 
 import type { ChatActionContext } from "../chat/types";
 import { SideGenerationUnsupportedError } from "../chat/adapter";
 import { findDocument, isViewMode } from "../shared/types";
+import { pullRequestRepository } from "../shared/github-contract";
 import { parseWatchContext, type WatchContext } from "../shared/watch-context";
 import { documentErrorStatus, renderDocument } from "./render-dispatch";
 import { buildSearchPattern, searchDocuments } from "./search";
 import { isDocumentVisible } from "../shared/file-visibility";
 import { FolderListingError, type WatchSession } from "./watch-session";
+import { documentDiffReview } from "../github/anchoring";
+import { githubRouteHandlers } from "../github/http";
+import type { GithubService } from "../github/service";
+
+// How long a pull request list asked for without a repository waits for a
+// just-started session's first look at its repositories.
+const FIRST_REPOSITORY_LOOK_MS = 10_000;
 
 // Bun.serve's idleTimeout. 0 = disabled: SSE connections and long-lived
 // terminal WebSockets must never be reaped by an idle timer.
@@ -116,6 +124,11 @@ type BaseDeps = {
   // (dashboard, login, sibling sessions) as in-app, so an installed webapp
   // never shows iOS's out-of-scope browser chrome navigating between them.
   manifestScope?: "base-path" | "origin";
+  // GitHub pull request service behind /api/github/*. Absent means every
+  // such route answers 404. cli.ts passes the real `gh api` service (or the
+  // fake with UATU_GITHUB_FAKE=1); the e2e server passes the in-memory fake
+  // only when a test's reset asks for it (src/github/service.ts).
+  github?: GithubService | null;
   // Optional metrics registry, shared with the watch session so document and
   // Chat stream lifecycles land in one snapshot.
   metrics?: import("../debug/metrics").MetricsRegistry;
@@ -179,6 +192,25 @@ export function buildRoutes(deps: BuildRoutesDeps): Serve.Routes<unknown, string
     return getSession().mediaResponse(request);
   };
   const provenance = new Map<string, Promise<unknown>>();
+  const github = githubRouteHandlers(() => deps.github ?? null, request => {
+    if (!hasValidWorkspaceCredentials(request, new URL(request.url), deps.getWorkspaceCredential())) return new Response("Unauthorized", { status: 401 });
+    if (!isAllowedOrigin(request.headers.get("origin"), new URL(request.url))) return new Response("Forbidden", { status: 403 });
+    return null;
+  }, {
+    repositoryIds: () => (getSession().getRepositories() ?? []).map(repository => repository.id),
+    // A session started a moment ago (another workspace's switcher started
+    // it to list its pull requests) may not have looked at its repositories
+    // yet: it does now, and the answer waits for that first look, bounded.
+    defaultRepositoryId: async () => {
+      const session = getSession();
+      if (session.repositoryGeneration() === 0) {
+        session.requestRepositoryCollection();
+        const until = Date.now() + FIRST_REPOSITORY_LOOK_MS;
+        while (session.repositoryGeneration() === 0 && Date.now() < until) await Bun.sleep(50);
+      }
+      return pullRequestRepository(session.getRepositories() ?? [])?.id ?? null;
+    },
+  });
 
   const modeRoutes =
     deps.mode === "prod"
@@ -444,7 +476,13 @@ export function buildRoutes(deps: BuildRoutesDeps): Serve.Routes<unknown, string
           const fileFacts = doc && rootPath
             ? await collectFileFacts({ absolutePath: doc.id, rootPath })
             : undefined;
-          return Response.json({ ...payload, ...(fileFacts ? { fileFacts } : {}) });
+          // Whether this diff is the checked-out branch's pull request's own
+          // diff of the file (src/github/anchoring.ts, design D8), from the
+          // GitHub service's memory and the checkout: never a GitHub request.
+          const review = payload.kind === "text" || payload.kind === "unchanged"
+            ? await documentDiffReview(deps.github ?? null, roots, documentId, context.compareTarget).catch(() => null)
+            : null;
+          return Response.json({ ...payload, ...(fileFacts ? { fileFacts } : {}), ...(review ? { review } : {}) });
         } catch (error) {
           const message = error instanceof Error ? error.message : "";
           if (message === "document not found") {
@@ -454,6 +492,29 @@ export function buildRoutes(deps: BuildRoutesDeps): Serve.Routes<unknown, string
         }
       },
     },
+    // GitHub pull requests (src/github/http.ts adapts each entry to the
+    // GithubService seam). Reads are GETs; every write is POST/PATCH/DELETE
+    // behind the workspace credential and origin check.
+    [p("/api/github/availability")]: { GET: github.availability },
+    [p("/api/github/summary")]: { GET: github.summary },
+    [p("/api/github/refresh")]: { POST: github.refresh },
+    [p("/api/github/pull-request")]: { GET: github.pullRequest },
+    [p("/api/github/pull-requests")]: { GET: github.pullRequests },
+    [p("/api/github/markdown")]: { POST: github.markdown },
+    [p("/api/github/comments")]: { POST: github.comment },
+    [p("/api/github/review")]: { DELETE: github.discardReview },
+    [p("/api/github/review/submit")]: { POST: github.submitReview },
+    [p("/api/github/review/threads")]: { POST: github.createThread },
+    [p("/api/github/review/threads/:threadId/replies")]: { POST: github.reply },
+    [p("/api/github/review/threads/:threadId/resolution")]: { POST: github.resolve },
+    [p("/api/github/review/comments/:commentId")]: { PATCH: github.editPendingComment, DELETE: github.deletePendingComment },
+    [p("/api/github/dev/scenario")]: { POST: github.devScenario },
+    // The pull request file view: its explicit head fetch, a file rendered
+    // at head or base, the head's tree, and raw blobs for relative images.
+    [p("/api/github/fetch-refs")]: { POST: github.fetchRefs },
+    [p("/api/github/pull-request/file")]: { GET: github.pullRequestFile },
+    [p("/api/github/pull-request/tree")]: { GET: github.pullRequestTree },
+    [p("/api/github/pr-blob/*")]: { GET: github.pullRequestBlob },
     [p(SESSION_DOCUMENT_EVENTS_PATH)]: {
       GET: (request: Request) => {
         const context = requestContext(request);
