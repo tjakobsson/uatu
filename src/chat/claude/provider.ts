@@ -2646,18 +2646,18 @@ export class ClaudeProvider implements ChatProvider {
           if (!staged.commit) continue;
           // Accepted once the fork holds a reversible turn past the
           // boundary; the scan stops as soon as it finds one.
-          let turns = 0;
+          let turnsSeen = 0;
           try {
             await scanTranscript(sessionTranscriptPath(this.workspacePath, staged.commit.fork, this.configDir), line => {
-              if (isReversibleTurn(line)) turns++;
-              return turns <= staged.boundaryIndex;
+              if (isReversibleTurn(line)) turnsSeen++;
+              return turnsSeen <= staged.boundaryIndex;
             });
           } catch (error) {
             // No fork transcript: nothing was accepted. Any other failure is
             // treated the same, but said, since it decides the routing.
             warnUnreadTranscript("recovering an interrupted revert commit", error);
           }
-          const accepted = turns > staged.boundaryIndex;
+          const accepted = turnsSeen > staged.boundaryIndex;
           if (accepted) {
             // The continuation happened; the lost finalization is replayed.
             this.staged.delete(id);

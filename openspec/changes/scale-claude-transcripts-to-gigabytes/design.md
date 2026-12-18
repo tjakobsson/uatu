@@ -90,7 +90,10 @@ product callers change:
   phase 2: the index's source identity includes the model attribution key,
   so any attribution change (a different model than the stored one, or a
   model catalog that arrived after the index was warmed) rebuilds the index
-  once from byte 0 (still streamed, never whole-file).
+  once from byte 0 (still streamed, never whole-file). This is a phase-1
+  exception, not the end state: the spec requires no reread on an
+  attribution change, which phase 2 delivers; the benchmark measures both
+  resumes.
 - Interrupted-commit recovery in `restoreDurableState` asks whether the
   fork holds more mainline reversible turns than the boundary. The fork is
   not the conversation's indexed file (the index is keyed by conversation

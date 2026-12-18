@@ -112,7 +112,8 @@ export type TranscriptReadResult = {
 /** A parsed, non-blank transcript line (see `parseTranscriptLine`). */
 export type TranscriptLine = { entry: TranscriptEntry } | { skipped: string };
 
-const SCAN_CHUNK_BYTES = 8 * 1024 * 1024;
+/** Bytes read per chunk by the scan and the transcript index. */
+export const TRANSCRIPT_CHUNK_BYTES = 8 * 1024 * 1024;
 const NEWLINE = 0x0a;
 
 /**
@@ -127,7 +128,7 @@ const NEWLINE = 0x0a;
 export async function scanTranscript(
   file: string,
   visit: (line: TranscriptLine) => boolean | void,
-  chunkBytes = SCAN_CHUNK_BYTES,
+  chunkBytes = TRANSCRIPT_CHUNK_BYTES,
 ): Promise<{ bytesRead: number; stopped: boolean }> {
   const handle = await fs.open(file, "r");
   let bytesRead = 0;

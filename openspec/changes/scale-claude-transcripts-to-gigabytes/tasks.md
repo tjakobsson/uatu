@@ -2,7 +2,7 @@
 
 ## 1. No whole-file transcript reads (phase 1)
 
-- [x] 1.1 Add `scanTranscript` (bounded chunks, size statted at open, early stop, `claude-scan-bytes` counter); rebuild `readSessionTranscript` on it
+- [x] 1.1 Add `scanTranscript` (bounded chunks, size statted at open, early stop, `claude-scan-bytes` counter); rebuild the full-file `readSessionTranscript` test helper (`tests/claude-transcript.ts`) on it
 - [x] 1.2 `primeRevivedCrons` reads crons from the conversation's transcript index
 - [x] 1.3 Interrupted-commit recovery counts the fork's reversible turns with `scanTranscript`, stopping past the boundary
 - [x] 1.4 Log read failures other than ENOENT on both paths
@@ -38,7 +38,7 @@
 
 ## 6. Follow-ups
 
-- [ ] 6.1 Archive `fast-claude-history-loading` before this change (its D7 is superseded by D6 here)
+- [ ] 6.1 Archive (or sync) `fast-claude-history-loading` before this change, so the main spec holds its rebuild requirement first; then archive this change with task 2.4's modification applied, so the main spec never holds both "boundary move or attribution change rebuilds" and "does not reread" (its D7 is superseded by D6 here)
 
 ## Evidence
 
@@ -49,7 +49,7 @@ Design study (copies of a real session, ids rewritten per copy):
 | 1 GB | 2.0 s | 850 MiB | ≈27% of file |
 | 4 GB | 8.7 s | 2.5 GiB | ≈27% of file |
 
-Phase 1, `bun run bench:claude-transcript -- --gb 1 --dir /var/tmp/...`
+Phase 1 (the benchmark also has a "resume crons, attribution changed" step: the phase-1 rebuild risk, no figures recorded yet), `bun run bench:claude-transcript -- --gb 1 --dir /var/tmp/...`
 (synthetic seed, shared development machine):
 
 | Step | Time | Bytes read | Longest stall |

@@ -8,8 +8,7 @@ Reading a Claude Code transcript SHALL NOT hold the whole file as one string or 
 
 #### Scenario: A resumed session reads its rebuilt crons without rereading the transcript
 - **WHEN** a conversation that was just opened is resumed
-- **THEN** its rebuilt crons are read from the conversation's existing transcript reading, reading only bytes appended since
-- **AND** an attribution change (a different model, or a model catalog that arrived since the reading was warmed) rebuilds that reading once from the start, until model attribution moves to page build (phase 2)
+- **THEN** its rebuilt crons are read from the conversation's existing transcript reading under an unchanged model attribution, reading only bytes appended since
 - **AND** the transcript is never read as one string
 
 #### Scenario: Recovery of an interrupted revert commit reads only as far as its answer
