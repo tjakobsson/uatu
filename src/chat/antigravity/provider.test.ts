@@ -299,7 +299,9 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
     });
 
     // Each listing runs in an agy process of its own. One that agy answered
-    // before a newer reading must not undo what the newer one found.
+    // before a newer reading must not undo what the newer one found, so the
+    // provider runs one listing at a time and a later one reads only after
+    // the earlier is applied.
     const heldListing = async (fake: Awaited<ReturnType<typeof setup>>["fake"], provider: AntigravityProvider) => {
       await fake.setFlag("hold-next-list", true);
       const listing = provider.listSessions();
@@ -307,10 +309,25 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       expect(await fake.hasFlag("list-held")).toBe(true);
       return { listing, release: async () => { await fake.setFlag("list-held", false); return listing; } };
     };
-    // Were listings to overlap, one asked for while another is held would be
-    // applied first; give it the time to be. Listings that never overlap
-    // cannot, and the test moves on.
-    const overlapAllowance = (listing: Promise<unknown>) => Promise.race([listing.then(() => undefined, () => undefined), Bun.sleep(1_000)]);
+    const listReads = async (fake: Awaited<ReturnType<typeof setup>>["fake"]) => (await fake.log()).filter(entry => entry.method === "session/list").length;
+    // Waits on work a provider on an agy of its own finishes: two whole
+    // listings, each starting a process, initializing and reading. A listing
+    // the provider under test started when asked would have read by then, so
+    // the reads on its agy are those it made.
+    const afterOtherListings = async () => {
+      const other = await installFakeAgy();
+      const reader = new AntigravityProvider({ workspacePath: other.workspace, executable: other.executable, env: other.env });
+      cleanups.push(async () => { await reader.dispose(); await other.remove(); });
+      await reader.listSessions();
+      await reader.listSessions();
+    };
+    // The newer listing read agy's sessions after the held one let go.
+    const readAfterRelease = async (fake: Awaited<ReturnType<typeof setup>>["fake"]) => {
+      const methods = (await fake.log()).map(entry => entry.method);
+      const released = methods.indexOf("session/list-released");
+      expect(released).toBeGreaterThan(-1);
+      expect(methods.indexOf("session/list", released)).toBeGreaterThan(released);
+    };
 
     test("an older listing held after its read does not delete a session created here before a newer one listed it", async () => {
       const { fake, provider, events } = await setup();
@@ -320,10 +337,13 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       const created = await provider.createSession("a");
       // A newer listing, asked for now, sees it, so it stops being "created here, not listed yet".
       const newer = provider.listSessions();
-      await overlapAllowance(newer);
+      await afterOtherListings();
+      expect(await listReads(fake)).toBe(1);
       const stale = await older.release();
       expect(stale.map(session => session.id)).toEqual([created.id]);
       expect((await newer).map(session => session.id)).toEqual([created.id]);
+      expect(await listReads(fake)).toBe(2);
+      await readAfterRelease(fake);
       expect(deletions()).toEqual([]);
       expect(await provider.getSession(created.id)).not.toBeNull();
     });
@@ -333,15 +353,19 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       const deletions = () => events.filter(event => event.sessionLifecycle?.kind === "deleted");
       const known = await provider.createSession("a");
       await provider.listSessions();
+      const reads = await listReads(fake);
       const older = await heldListing(fake, provider);
       // A session appears in agy (made elsewhere) after the older listing read.
       const [stored] = await fake.sessions();
       const elsewhere = { ...stored!, sessionId: crypto.randomUUID(), replay: [] };
       await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify([stored, elsewhere]));
       const newer = provider.listSessions();
-      await overlapAllowance(newer);
+      await afterOtherListings();
+      expect(await listReads(fake)).toBe(reads + 1);
       expect((await older.release()).map(session => session.id)).toEqual([known.id]);
       expect((await newer).map(session => session.id).sort()).toEqual([known.id, elsewhere.sessionId].sort());
+      expect(await listReads(fake)).toBe(reads + 2);
+      await readAfterRelease(fake);
       expect(deletions()).toEqual([]);
       expect(await provider.getSession(elsewhere.sessionId)).not.toBeNull();
     });
@@ -354,21 +378,17 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       const first = provider.listSessions();
       for (let i = 0; i < 1_600 && !(await fake.hasFlag("initialize-held")); i++) await Bun.sleep(5);
       expect(await fake.hasFlag("initialize-held")).toBe(true);
-      // ...when a second is asked for. Were listings to overlap, the second
-      // would read agy's sessions now and hold its answer; give it the time
-      // to. Listings that never overlap read nothing here.
-      await fake.setFlag("hold-next-list", true);
+      // ...when a second is asked for. It waits: agy has read nothing for it.
       const second = provider.listSessions();
-      for (let i = 0; i < 200 && !(await fake.hasFlag("list-held")); i++) await Bun.sleep(5);
-      await fake.setFlag("hold-next-list", false);
-      // The conversation is created after that read and is live.
+      await afterOtherListings();
+      expect(await listReads(fake)).toBe(0);
+      // The conversation is created, then the first listing starts, reads and is applied.
       const created = await provider.createSession("a");
-      // The first listing starts, reads agy's sessions with it, and is applied.
       await fake.setFlag("initialize-held", false);
       expect((await first).map(session => session.id)).toEqual([created.id]);
-      // An answer read before the conversation existed must not prune it.
-      await fake.setFlag("list-held", false);
+      // The second read only after, so it finds the conversation.
       expect((await second).map(session => session.id)).toEqual([created.id]);
+      expect(await listReads(fake)).toBe(2);
       expect(deletions()).toEqual([]);
       expect(await provider.getSession(created.id)).not.toBeNull();
     });

@@ -37,7 +37,8 @@
 //   no-legacy-models     present: session answers carry no legacy model list
 //   hang-list            present: `session/list` never answers
 //   hold-next-list       present: the next `session/list` takes the flag, reads
-//                        its answer, then holds it while `list-held` exists
+//                        its answer, then holds it while `list-held` exists and
+//                        logs `session/list-released` when it lets go
 //   hang-new, hang-load  present: `session/new` or `session/load` never answers
 //   orphan-child         present: each process starts a `sleep 30` worker in its
 //                        group, its pid in `orphans`
@@ -184,7 +185,11 @@ app.onRequest(methods.agent.session.list, async ({ params }) => {
   if (flag("hang-list")) await new Promise(() => undefined);
   requireLogin();
   const sessions = readSessions().filter(session => !params.cwd || session.cwd === params.cwd).map(session => ({ sessionId: session.sessionId, cwd: session.cwd, ...(session.title ? { title: session.title } : {}), updatedAt: session.updatedAt }));
-  if (takeFlag("hold-next-list", "list-held")) while (flag("list-held")) await Bun.sleep(5);
+  if (takeFlag("hold-next-list", "list-held")) {
+    while (flag("list-held")) await Bun.sleep(5);
+    // Where the held answer leaves, for tests asserting what ran after it.
+    log({ method: "session/list-released" });
+  }
   if (!flag("paged-list")) return { sessions };
   // One session per page, the cursor naming the next one.
   const start = Number(params.cursor ?? 0);
