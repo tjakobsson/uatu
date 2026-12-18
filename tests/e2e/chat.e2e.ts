@@ -253,7 +253,10 @@ test.describe("desktop OpenCode chat", () => {
     const send = async (text: string) => {
       await input.fill(text);
       // A slash text opens the palette, whose Enter would choose rather than send.
-      if (await page.locator("#chat-command-menu").isVisible()) await page.keyboard.press("Escape");
+      if (text.startsWith("/")) {
+        await expect(page.locator("#chat-command-menu")).toBeVisible();
+        await page.keyboard.press("Escape");
+      }
       const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
       await input.press("Enter");
       await accepted;
@@ -282,7 +285,10 @@ test.describe("desktop OpenCode chat", () => {
     const input = page.locator("#chat-input");
     const send = async (text: string) => {
       await input.fill(text);
-      if (await page.locator("#chat-command-menu").isVisible()) await page.keyboard.press("Escape");
+      if (text.startsWith("/")) {
+        await expect(page.locator("#chat-command-menu")).toBeVisible();
+        await page.keyboard.press("Escape");
+      }
       const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
       await input.press("Enter");
       await accepted;
