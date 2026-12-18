@@ -16,9 +16,10 @@
 // The coordinator reports
 // status changes (`statusChanged`), dispatches (`dispatching`), Stop
 // (`stopping`) and conversation removal (`forget`). Removal retires the
-// conversation's admission fences and clears its settlement marker and
-// refusal notices, which nothing else would settle; its held and pending
-// messages stay, as they always have. Projection eviction is not reported
+// conversation's admission fences and unsettled immediate steers, so an
+// answer the agent gives afterwards settles nothing, and clears its
+// settlement marker and refusal notices, which nothing else would settle;
+// its held and pending messages stay, as they always have. Projection eviction is not reported
 // here, so settlement markers survive it within the retention bound (D16).
 // A history read takes part through `stageHistory` (design D9).
 
@@ -264,6 +265,9 @@ export class Dock {
   // latest few): the provider's history never holds them, so a snapshot
   // carries them, and a client that missed one live still restores its draft.
   private readonly steerRefusals = new Map<string, NoticeItem[]>();
+  // Immediate steers whose outcome has not settled, by conversation. Removal
+  // retires them, so an answer the agent gives afterwards settles nothing.
+  private readonly unsettledImmediateSteers = new Map<string, Set<{ retired: boolean }>>();
   private inboxClock = 0;
   // Internal held-submission order survives delivery switches and uncertain
   // admissions. Retained only on bounded pending owners/admission fences, not
@@ -515,14 +519,16 @@ export class Dock {
 
   /**
    * The conversation left the workspace or was deleted: nothing will settle
-   * what was kept for it. Admission fences retire, and its settlement
-   * marker and refusal notices go.
+   * what was kept for it. Admission fences and unsettled immediate steers
+   * retire, and its settlement marker and refusal notices go.
    */
   forget(conversationId: string): void {
     for (const [key, admission] of this.admittingSteers) if (admission.conversationId === conversationId) {
       admission.retired = true;
       this.admittingSteers.delete(key);
     }
+    for (const steer of this.unsettledImmediateSteers.get(conversationId) ?? []) steer.retired = true;
+    this.unsettledImmediateSteers.delete(conversationId);
     this.settledTurns.delete(conversationId);
     this.steerRefusals.delete(conversationId);
   }
@@ -1274,6 +1280,9 @@ export class Dock {
    */
   private async dispatchImmediateSteer(conversationId: string, projection: ConversationProjection, input: { messageId: string; text: string; requestId: string; attachments: MessageAttachment[] }): Promise<{ messageId: string; awaitingConfirmation?: true }> {
     const providerAttachments = await this.ctx.locateAttachments(input.attachments);
+    const steer = { retired: false };
+    const unsettled = this.unsettledImmediateSteers.get(conversationId) ?? new Set();
+    this.unsettledImmediateSteers.set(conversationId, unsettled.add(steer));
     const admission = Promise.resolve().then(() => this.ctx.provider.prompt(conversationId, {
       id: input.messageId, text: input.text, delivery: "steer",
       ...(providerAttachments.length ? { attachments: providerAttachments } : {}),
@@ -1291,34 +1300,50 @@ export class Dock {
         // bound settles like a timely one, so the client's unconfirmed draft
         // settles against the delivered row, or returns on a refusal.
         void admission.then(
-          late => this.settleImmediateSteer(conversationId, late, input),
-          late => { if (!(late instanceof OperationOutcomeUnknownError)) this.settleImmediateSteer(conversationId, { outcome: "refused", reason: errorMessage(late) }, input); },
+          late => this.settleImmediateSteer(conversationId, steer, late, input),
+          late => {
+            if (late instanceof OperationOutcomeUnknownError) this.endImmediateSteer(conversationId, steer);
+            else this.settleImmediateSteer(conversationId, steer, { outcome: "refused", reason: errorMessage(late) }, input);
+          },
         );
         throw error;
       }
+      this.endImmediateSteer(conversationId, steer);
       throw new SteerRefusedError(errorMessage(error));
     }
     if (accepted.confirmation) {
       // Sent, not yet confirmed: the conversation is free again at once, and
       // the agent's answer settles the steer later. An unknown outcome stays
       // unconfirmed with the submitting client and is never resent.
-      this.settleImmediateSteer(conversationId, accepted, input);
+      this.settleImmediateSteer(conversationId, steer, accepted, input);
       return { messageId: accepted.messageId, awaitingConfirmation: true };
     }
-    this.recordImmediateSteer(projection, accepted, input);
+    if (this.endImmediateSteer(conversationId, steer)) this.recordImmediateSteer(projection, accepted, input);
     return accepted;
+  }
+
+  /** The steer's outcome is in: false when its conversation was removed first and nothing may settle. */
+  private endImmediateSteer(conversationId: string, steer: { retired: boolean }): boolean {
+    if (steer.retired) return false;
+    const unsettled = this.unsettledImmediateSteers.get(conversationId);
+    unsettled?.delete(steer);
+    if (unsettled?.size === 0) this.unsettledImmediateSteers.delete(conversationId);
+    return true;
   }
 
   // The one settlement for a steer's outcome, timely or late: a row for an
   // acceptance, a `steer-refused` notice naming the request for a refusal,
   // and a confirmation still to come is awaited first, so a "sent" never
-  // records a row that the agent later refuses.
-  private settleImmediateSteer(conversationId: string, outcome: { messageId: string; createdAt?: number; confirmation?: Promise<SteerConfirmation> } | SteerConfirmation, input: { text: string; requestId: string; attachments: MessageAttachment[] }): void {
-    if (this.disposed) return;
+  // records a row that the agent later refuses. Once the conversation is
+  // removed nothing settles: a returning id must not show what was kept for
+  // the old one.
+  private settleImmediateSteer(conversationId: string, steer: { retired: boolean }, outcome: { messageId: string; createdAt?: number; confirmation?: Promise<SteerConfirmation> } | SteerConfirmation, input: { text: string; requestId: string; attachments: MessageAttachment[] }): void {
+    if (this.disposed || steer.retired) return;
     if ("confirmation" in outcome && outcome.confirmation) {
-      void outcome.confirmation.then(confirmation => this.settleImmediateSteer(conversationId, confirmation, input));
+      void outcome.confirmation.then(confirmation => this.settleImmediateSteer(conversationId, steer, confirmation, input));
       return;
     }
+    this.endImmediateSteer(conversationId, steer);
     if ("outcome" in outcome && outcome.outcome === "refused") {
       const notice = steerRefusedNotice(input.requestId, outcome.reason, Date.now());
       this.steerRefusals.set(conversationId, [...(this.steerRefusals.get(conversationId) ?? []).filter(known => known.id !== notice.id), notice].slice(-STEER_REFUSALS_LIMIT));

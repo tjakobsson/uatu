@@ -3785,5 +3785,54 @@ describe("design decisions (opencode-v2-steering, add-antigravity-chat D9)", () 
         expect((await fixture.history("session")).items.find(item => item.id === "notice:steer-refused:r-away")).toBeUndefined();
       } finally { await fixture.dispose(); }
     });
+
+    // Each route by which the agent's answer can arrive after the steer was
+    // handed over: a confirmation to come, a late admission, a slow one.
+    const answeredAfterRemoval = {
+      "a refused confirmation": { timeoutMs: undefined, outcome: "awaiting" },
+      "an accepted confirmation": { timeoutMs: undefined, outcome: "awaiting" },
+      "a late admission": { timeoutMs: 10, outcome: "unknown" },
+      "an admission answering within its bound": { timeoutMs: 10_000, outcome: "accepted" },
+    } as const;
+    for (const [route, { timeoutMs, outcome }] of Object.entries(answeredAfterRemoval)) test(`${route} the agent gives after the conversation was removed settles nothing, so a returning id starts clean`, async () => {
+      const { provider, fixture, steer } = immediateAgent({ steerAdmissionTimeoutMs: timeoutMs });
+      try {
+        fixture.status("running");
+        let admit!: (value: { messageId: string; createdAt: number; confirmation?: Promise<SteerConfirmation> }) => void;
+        provider.prompt = () => new Promise(resolve => { admit = resolve; });
+        const steered = steer("r-gone", "answered after removal");
+        await waitUntil(() => admit !== undefined);
+        if (outcome === "unknown") await expect(steered).rejects.toBeInstanceOf(OperationOutcomeUnknownError);
+        let settle: ((confirmation: SteerConfirmation) => void) | undefined;
+        if (outcome === "awaiting") {
+          admit({ messageId: "provisional", createdAt: 5, confirmation: new Promise<SteerConfirmation>(resolve => { settle = resolve; }) });
+          expect(await steered).toEqual(expect.objectContaining({ awaitingConfirmation: true }));
+        }
+        // Deleted (agy's listing dropped it) before the agent answered.
+        fixture.dock.forget("session");
+        if (settle) settle(route === "a refused confirmation" ? { outcome: "refused", reason: "not taken" } : { outcome: "accepted", messageId: "provisional", createdAt: 5 });
+        else admit({ messageId: "provisional", createdAt: 5 });
+        if (outcome === "accepted") await steered;
+        await Bun.sleep(0);
+        expect(fixture.projection("session").items()).toEqual([]);
+        expect((await fixture.history("session")).items).toEqual([]);
+      } finally { await fixture.dispose(); }
+    });
+
+    test("D16: a refusal the agent gives after the projection was evicted still reaches the conversation's snapshot", async () => {
+      const { provider, fixture, steer } = immediateAgent();
+      try {
+        fixture.status("running");
+        let refuse!: (confirmation: SteerConfirmation) => void;
+        provider.prompt = async () => ({ messageId: "provisional", createdAt: 5, confirmation: new Promise<SteerConfirmation>(resolve => { refuse = resolve; }) });
+        await steer("r-evicted", "refused after eviction");
+        const original = fixture.projection("session");
+        for (let index = 0; index < 70; index++) fixture.projection(`other-${index}`);
+        expect(fixture.projection("session")).not.toBe(original);
+        refuse({ outcome: "refused", reason: "not taken" });
+        await Bun.sleep(0);
+        expect((await fixture.history("session")).items).toContainEqual(expect.objectContaining({ id: "notice:steer-refused:r-evicted", message: "not taken" }));
+      } finally { await fixture.dispose(); }
+    });
   });
 });
