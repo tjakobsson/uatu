@@ -4,6 +4,7 @@ import { openChatPanel } from "./chat-helpers";
 import { captureScreenshot, saveEvidence } from "./evidence";
 import type { Locator } from "@playwright/test";
 import { expectWorkControlVisible, expectWorkLayoutReady } from "./work-panel-assertions";
+import { focusOnNewShape } from "./keyboard-helpers";
 
 const test = withEngineBrowsers(base);
 attachPageDiagnosticsOnFailure(test);
@@ -97,6 +98,8 @@ for (const engine of ["chromium", "webkit"] as const) for (const touch of [false
         const scenes = touch ? [{ width: 390, height: 844, visual: 844 }, { width: 320, height: 568, visual: 568 }, { width: 390, height: 844, visual: 450 }, { width: 390, height: 844, visual: 380 }, { width: 844, height: 390, visual: 230 }] : [{ width: 1280, height: 900, visual: 900 }, { width: 1280, height: 480, visual: 480 }];
         for (const scene of scenes) {
           await page.setViewportSize({ width: scene.width, height: scene.height });
+          // A short band is a keyboard's, which came up for the composer on this shape.
+          if (touch) await focusOnNewShape(page);
           await page.evaluate(scene => { Object.assign(window.visualViewport!, { height: scene.visual, width: scene.width }); window.visualViewport!.dispatchEvent(new Event("resize")); }, scene);
           await page.locator("#chat-input").fill("Keep the composing draft");
           for (const expanded of [false, true]) {

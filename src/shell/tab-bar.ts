@@ -10,6 +10,7 @@
 // tab changes to run its show/keep-attached semantics, and the tree's Rule A
 // selection handler calls setActiveTab("preview") on a document pick.
 
+import { syncScreenEdges } from "./screen-edges-stamp";
 import { ACTIVE_TAB_KEY, appState, safeLocalStorage, type TouchTab } from "./state";
 import { onUiModeChange, setUiMode, uiMode } from "./ui-mode";
 import { isChatPanelOpen } from "../chat/surface";
@@ -72,16 +73,34 @@ export function setActiveTab(tab: TouchTab, options: TabChangeOptions = {}): voi
   }
 }
 
-/** A user navigation just changed what the preview shows — a document pick
- *  (tree row, search result), a commit click. In
- *  touch mode that intent includes SEEING it, so the Preview surface comes
- *  forward; in desktop mode the preview is already visible and this is a
- *  no-op. Programmatic updates (follow Rules C/D, file events) must never
- *  call this. */
+/** A user navigation just changed what the preview shows (a document pick
+ *  from a tree row or a search result, a commit click, a file named in Chat),
+ *  or something in Preview is about to take focus (its find bar). In touch
+ *  mode that includes SEEING it, so the Preview surface comes forward. Where
+ *  a split already shows it beside the active surface the tab stays, and a
+ *  Preview pane the keyboard has hidden, a stacked split with the keyboard
+ *  open for the other pane and no room for both, is put back on screen: a
+ *  match cannot be scrolled to in a hidden pane and focus cannot enter one.
+ *  In desktop mode the preview is already visible and this is a no-op.
+ *  Programmatic updates (follow Rules C/D, file events) must never call this. */
 export function revealPreviewSurface(): void {
-  if (uiMode() === "touch") {
-    setActiveTab("preview");
-  }
+  if (uiMode() !== "touch") return;
+  if (previewBeside()) showSplitPane("preview");
+  else setActiveTab("preview");
+}
+
+// Whether Preview already shows beside the active surface (touch-split-view).
+// shell/split.ts answers; it registers here because it imports this module.
+let previewBeside: () => boolean = () => false;
+let showSplitPane: (pane: "preview" | "primary") => void = () => {};
+
+/** In a split, a navigation to preview content shows it in the Preview pane
+ *  and leaves the active tab alone. `check` says whether that is the case,
+ *  and `show` puts a pane back on screen when the keyboard, open for the
+ *  other one, has hidden it. */
+export function setPreviewBesideCheck(check: () => boolean, show: (pane: "preview" | "primary") => void = () => {}): void {
+  previewBeside = check;
+  showSplitPane = show;
 }
 
 /** The Files counterpart: a user action is about to act on something in the
@@ -91,9 +110,23 @@ export function revealPreviewSurface(): void {
  *  sidebar hidden, so the shortcut was consumed and looked dead (#192). A
  *  no-op in desktop mode, where the sidebar is part of the layout. */
 export function revealFilesSurface(): void {
-  if (uiMode() === "touch") {
-    setActiveTab("files");
-  }
+  if (uiMode() !== "touch") return;
+  setActiveTab("files");
+  // Already the active tab, Files can still be out of sight: in a stacked
+  // split, under Preview while its find field has the keyboard. (A change of
+  // tab in that state shows the new one: shell/split.ts.)
+  showSplitPane("primary");
+}
+
+/** The Terminal counterpart: a shortcut is about to act in the terminal, a new
+ *  pane or the session picker, so the terminal has to be on screen. It becomes
+ *  the active tab where it is not, and comes back from under Preview where a
+ *  stacked split has given Preview the room above the keyboard. A no-op in
+ *  desktop mode, where the panel shows wherever it is docked. */
+export function revealTerminalSurface(): void {
+  if (uiMode() !== "touch") return;
+  setActiveTab("terminal");
+  showSplitPane("primary");
 }
 
 /** The vertical space the tab bar occupies at the bottom of the layout
@@ -101,10 +134,34 @@ export function revealFilesSurface(): void {
  *  rendered. The terminal panel subtracts the bar's still-visible portion
  *  from its visual-viewport height so fullscreen ends at the bar's top edge
  *  while the keyboard is down, and reclaims the space once the keyboard
- *  covers the bar. */
+ *  covers the bar.
+ *
+ *  A rail sits in a side inset and takes no strip along the bottom. What it
+ *  keeps is the bottom safe edge, which it pads by itself: the surfaces end
+ *  there while the rail shows, as they end at the bar's top edge. */
 export function tabBarBottomInset(): number {
   if (uiMode() !== "touch" || !barElement) return 0;
-  return barElement.offsetHeight;
+  const height = barElement.offsetHeight;
+  const bottom = syncScreenEdges().tabBar === "bottom";
+  if (bottom && height > 0) shownBarHeight = height;
+  if (height === 0 || bottom) return height;
+  return Number.parseFloat(getComputedStyle(barElement).paddingBottom) || 0;
+}
+
+/** The bottom bar's height when it last showed. */
+let shownBarHeight = 0;
+
+/**
+ * The same inset as the bar has while it shows, whether it shows now or not.
+ * A keyboard hides the bar, and Chat's controller shows it again a frame
+ * after the keyboard has gone. A surface that sizes itself in between, on the
+ * keyboard's own event, reads this: by `tabBarBottomInset()` it would take
+ * the bar's room for that frame and give it back in the next.
+ */
+export function tabBarRestingInset(): number {
+  if (uiMode() !== "touch" || !barElement) return 0;
+  if (syncScreenEdges().tabBar !== "bottom") return Number.parseFloat(getComputedStyle(barElement).paddingBottom) || 0;
+  return tabBarBottomInset() || shownBarHeight;
 }
 
 /** Backend-off sessions keep the four-surface navigation stable but disable
@@ -207,6 +264,20 @@ export function initTabBar(): () => void {
     }
   }));
   syncModeToggleLabels();
+
+  // A rail's tabs are a column: the tablist says so. The arrow keys already
+  // move both ways along either axis.
+  const tabList = barElement.querySelector<HTMLElement>('[role="tablist"]');
+  const syncOrientation = () => {
+    const rail = (document.documentElement.getAttribute("data-tab-bar") ?? "bottom") !== "bottom";
+    tabList?.setAttribute("aria-orientation", rail ? "vertical" : "horizontal");
+  };
+  if (typeof MutationObserver === "function") {
+    const placementObserver = new MutationObserver(syncOrientation);
+    placementObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-tab-bar"] });
+    cleanups.push(() => placementObserver.disconnect());
+  }
+  syncOrientation();
 
   // appState.activeTab was restored from storage at state-module init;
   // stamp it so the first paint lands on the persisted surface.

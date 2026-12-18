@@ -18,6 +18,8 @@
 // scroll?" instead of "are we in touch mode?" — so a fourth layout that hands
 // scrolling to the page is handled without touching this file.
 
+import { pageScroller } from "../shared/page-scroller";
+
 // The document's own scroller. `scrollingElement` is <html> in standards mode;
 // the fallback is for a document that somehow has none.
 function viewportScroller(): HTMLElement {
@@ -37,7 +39,9 @@ function isScrollContainer(element: HTMLElement): boolean {
 // Split layout first: the rendered pane is its own scroll container and owns
 // the content inside it, which is the one case that already worked. Then the
 // shell, if it is currently a scroller. Otherwise the page, which is always a
-// scroller and so always terminates the search.
+// scroller and so always terminates the search. What scrolls the page is the
+// document's scroller, or the body in an installed app in touch mode
+// (shared/page-scroller.ts).
 //
 // Generic in the element type because the unit suite's DOM (linkedom) has no
 // `getComputedStyle`, no `scrollingElement`, and no `clientHeight` — faking
@@ -63,7 +67,7 @@ export function previewScrollRoot(): HTMLElement {
     {
       renderedPane: document.querySelector<HTMLElement>("#preview .preview-pane-rendered"),
       shell: document.querySelector<HTMLElement>(".preview-shell"),
-      viewport: viewportScroller(),
+      viewport: pageScroller(),
     },
     isScrollContainer,
   );

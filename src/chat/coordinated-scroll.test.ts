@@ -68,9 +68,9 @@ function toggleFixture() {
 /** The band the platform leaves above the software keyboard. While a request
  *  is answered the scroller keeps its full height and the keyboard covers its
  *  lower part, so this is the only thing that says where the reader can see. */
-function withVisibleBand(band: { height: number; offsetTop: number }, run: () => void): void {
+function withVisibleBand(band: { height: number; offsetTop: number; width?: number; scale?: number }, run: () => void, layout: { innerWidth?: number; innerHeight?: number } = {}): void {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
-  Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: { visualViewport: band } });
+  Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: { visualViewport: band, ...layout } });
   try { run(); } finally {
     if (previous) Object.defineProperty(globalThis, "window", previous);
     else Reflect.deleteProperty(globalThis, "window");
@@ -2055,6 +2055,29 @@ describe("coordinated scrolling", () => {
       f.flush();
     });
     expect(f.writes).toEqual([370]);
+  });
+  test("on a page zoomed to 2x a reveal clears the keyboard in the part of the page that shows", () => {
+    const f = fixture();
+    // The same field. The screen is 400 px of page with zoom taken out, and
+    // the reader sees 200 of them: the top half, with the keyboard below.
+    stubRect(f.element, () => ({ top: 0, bottom: 300 }));
+    const field = f.document.createElement("input");
+    f.element.append(field);
+    stubRect(field, () => ({ top: 250, bottom: 270 }));
+    f.grow(900); f.move(300); f.owner.pause();
+
+    withVisibleBand({ height: 200, offsetTop: 0, width: 200, scale: 2 }, () => {
+      f.owner.reveal(field as unknown as HTMLElement);
+      f.flush();
+    }, { innerWidth: 400, innerHeight: 400 });
+    expect(f.writes).toEqual([370]);
+
+    // Panned 60 px down the page, the band is 60 to 260: the field ends 10 px under it.
+    withVisibleBand({ height: 200, offsetTop: 60, width: 200, scale: 2 }, () => {
+      f.owner.reveal(field as unknown as HTMLElement);
+      f.flush();
+    }, { innerWidth: 400, innerHeight: 400 });
+    expect(f.writes).toEqual([370, 380]);
   });
   test("an end-aligned reveal puts the field and its answer controls at the bottom of the band", () => {
     const f = fixture();

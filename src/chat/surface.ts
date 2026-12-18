@@ -18,7 +18,7 @@
 // scoped to desktop mode.
 
 import { appState, safeLocalStorage } from "../shell/state";
-import { onUiModeChange } from "../shell/ui-mode";
+import { onUiModeChange, uiMode } from "../shell/ui-mode";
 
 export const CHAT_PANEL_KEY = "uatu:chat-panel";
 
@@ -191,8 +191,15 @@ export function initChatPanel(): void {
   collapseButton?.addEventListener("click", () => setChatPanelOpen(false));
   expandButton?.addEventListener("click", () => setChatPanelOpen(true));
 
+  // The guard is desktop mode's. Touch mode shows Chat as a surface of its
+  // own and hides the work row behind it, so a width read there says nothing
+  // about the panel. Judging it anyway announced a surface change after each
+  // rotation and split change, when the layout had already moved, and Chat
+  // took its reading position from the new layout.
+  let evaluateGuard = (): void => {};
   if (workRow) {
-    const evaluateGuard = (): void => {
+    evaluateGuard = (): void => {
+      if (uiMode() === "touch") return;
       const next = !chatPanelFits(workRow.clientWidth, window.innerWidth);
       if (next !== guardCollapsed) {
         guardCollapsed = next;
@@ -218,9 +225,12 @@ export function initChatPanel(): void {
   onUiModeChange(mode => {
     if (mode === "desktop" && appState.activeTab === "chat") {
       setChatPanelOpen(true);
+      // The work row has its desktop width now: judge the guard it skipped in touch mode.
+      evaluateGuard();
       return;
     }
     applyChatPanelDom();
+    evaluateGuard();
   });
 
   applyChatPanelDom();

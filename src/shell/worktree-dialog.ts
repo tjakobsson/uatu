@@ -665,7 +665,9 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     notice.dataset.worktreeConfirmation = "";
     notice.dataset.tone = "success";
     notice.setAttribute("role", "status");
-    notice.style.cssText = "position:fixed;z-index:2100;top:calc(16px + var(--titlebar-inset,0px));left:50%;transform:translateX(-50%);box-sizing:border-box;width:max-content;max-width:calc(100vw - 32px);display:flex;align-items:center;gap:12px;padding:10px 14px;border:1px solid var(--success,#2da44e);border-radius:8px;background:var(--success-soft,#dafbe1);color:var(--text-strong,#1f2328);box-shadow:0 4px 24px #0003;font:14px/20px system-ui";
+    // Below the top inset and centred between the side insets. Both
+    // stylesheets define --usable-*.
+    notice.style.cssText = "position:fixed;z-index:2100;top:calc(16px + var(--titlebar-inset,0px) + var(--usable-top,0px));left:calc(50% + (var(--usable-left,0px) - var(--usable-right,0px)) / 2);transform:translateX(-50%);box-sizing:border-box;width:max-content;max-width:calc(100vw - 32px - var(--usable-left,0px) - var(--usable-right,0px));display:flex;align-items:center;gap:12px;padding:10px 14px;border:1px solid var(--success,#2da44e);border-radius:8px;background:var(--success-soft,#dafbe1);color:var(--text-strong,#1f2328);box-shadow:0 4px 24px #0003;font:14px/20px system-ui";
     const check = document.createElement("span");
     check.textContent = "\u2713";
     check.setAttribute("aria-hidden", "true");
@@ -820,7 +822,10 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     if (!api) return;
     const dialog = document.createElement("dialog");
     dialog.setAttribute("aria-label", "Worktrees");
-    dialog.style.cssText = "width:min(420px,calc(100vw - 24px));max-height:calc(100dvh - 48px - var(--titlebar-inset,0px));margin:calc(24px + var(--titlebar-inset,0px)) auto 24px;padding:0;border:1px solid var(--border-medium);border-radius:12px;background:var(--surface);color:var(--text-strong);box-shadow:0 16px 64px #0004";
+    // A modal dialog is laid out in its inset box. That box is the usable
+    // area, so the dialog starts below the top inset and is centred between
+    // the side insets.
+    dialog.style.cssText = "inset:var(--usable-top,0px) var(--usable-right,0px) var(--usable-bottom,0px) var(--usable-left,0px);width:min(420px,calc(100vw - 24px - var(--usable-left,0px) - var(--usable-right,0px)));max-height:calc(100dvh - 48px - var(--titlebar-inset,0px) - var(--usable-top,0px) - var(--usable-bottom,0px));margin:calc(24px + var(--titlebar-inset,0px)) auto 24px;padding:0;border:1px solid var(--border-medium);border-radius:12px;background:var(--surface);color:var(--text-strong);box-shadow:0 16px 64px #0004";
     const host = document.createElement("div");
     dialog.append(host);
     const root = host.attachShadow({ mode: "open" });
@@ -828,7 +833,10 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     // <h2>, which focuses it and labels the dialog, and its own Cancel. The
     // retired general inventory was the only wide view, and the only one
     // that needed a separate title bar and Close button.
-    root.innerHTML = `<style>:host{font:14px system-ui}main{padding:16px}button,input,select{font:inherit;padding:8px;max-width:100%;box-sizing:border-box}a{color:inherit}button,a{cursor:pointer}[hidden]{display:none!important}</style><main></main>`;
+    // The page's rule that keeps a focused field from zooming iOS does not
+    // reach into a shadow root, so the fields here carry their own copy
+    // (shared/zoom-free-text). `--zoom-free-text` is inherited from the root.
+    root.innerHTML = `<style>:host{font:14px system-ui}main{padding:16px}button,input,select{font:inherit;padding:8px;max-width:100%;box-sizing:border-box}@media (any-pointer:coarse){input:not([type=checkbox],[type=radio],[type=hidden]),select,textarea{font-size:max(var(--zoom-free-text,16px),1em)}}a{color:inherit}button,a{cursor:pointer}[hidden]{display:none!important}</style><main></main>`;
     const main = root.querySelector("main")!;
     const close = () => dialog.close();
 

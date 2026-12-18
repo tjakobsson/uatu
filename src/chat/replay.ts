@@ -96,6 +96,11 @@ export class ConversationReplay {
     return encodeReplayCursor({ generation: this.generation, sequence: this.sequence });
   }
 
+  /** Lowest cursor sequence `replayInto` can accept without a retention gap. */
+  replayFloor(): number {
+    return (this.events[0]?.event.sequence ?? this.sequence + 1) - 1;
+  }
+
   publish(payload: EventPayload): ChatEvent {
     this.advance(1);
     const event = { ...payload, generation: this.generation, sequence: this.sequence, conversationId: this.conversationId } as ChatEvent;
