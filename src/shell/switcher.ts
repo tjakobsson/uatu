@@ -1520,15 +1520,18 @@ function filterHtml(inGroups: boolean): string {
 
 // The filter and repository controls live in the Pull requests section's
 // heading, or in a Hub in Checkouts' heading, before + New: the same nodes,
-// moved.
-function placePullRequestControls(panel: HTMLElement, inGroups: boolean): void {
-  const head = panel.querySelector<HTMLElement>(inGroups ? "#switcher-checkouts-section .switcher-section-head" : "#switcher-pull-requests-section .switcher-section-head");
-  if (!head) return;
+// moved. `filterInCheckouts`: the filter alone in Checkouts' heading, while
+// the section keeps the rest (its own list has nothing to filter, the
+// repository groups beside it do).
+function placePullRequestControls(panel: HTMLElement, inGroups: boolean, filterInCheckouts = inGroups): void {
+  const checkoutsHead = panel.querySelector<HTMLElement>("#switcher-checkouts-section .switcher-section-head");
+  const head = inGroups ? checkoutsHead : panel.querySelector<HTMLElement>("#switcher-pull-requests-section .switcher-section-head");
+  if (!head || !checkoutsHead) return;
   const repoMenu = panel.querySelector<HTMLElement>("#switcher-repo-menu-slot");
   const filter = panel.querySelector<HTMLElement>("#switcher-filter-slot");
   const repo = panel.querySelector<HTMLElement>("#switcher-pr-repo");
+  const before = checkoutsHead.querySelector("#switcher-new-slot");
   if (inGroups) {
-    const before = head.querySelector("#switcher-new-slot");
     for (const element of [repo, repoMenu, filter]) {
       if (element && element.parentElement !== head) head.insertBefore(element, before);
     }
@@ -1536,9 +1539,9 @@ function placePullRequestControls(panel: HTMLElement, inGroups: boolean): void {
   }
   const title = head.querySelector("h3");
   if (repo && title && repo.parentElement !== title) title.append(repo);
-  for (const element of [repoMenu, filter]) {
-    if (element && element.parentElement !== head) head.append(element);
-  }
+  if (repoMenu && repoMenu.parentElement !== head) head.append(repoMenu);
+  if (filter && filterInCheckouts && filter.parentElement !== checkoutsHead) checkoutsHead.insertBefore(filter, before);
+  else if (filter && !filterInCheckouts && filter.parentElement !== head) head.append(filter);
 }
 
 // What a pull request list says: notes (their HTML), the rows, what follows
@@ -1809,7 +1812,15 @@ function renderPullRequests(panel: HTMLElement): void {
   const notOnGithub = storeState.summary?.status === "not-github";
   const selectorOnly = !enabled && storeState.repositoryId !== null && pullRequestStore.repositories().length > 1 && (notOnGithub || storeState.enabled === null);
   const inGroups = pullRequestsInGroups() && (ownListInGroup() || !(enabled || selectorOnly));
-  placePullRequestControls(panel, inGroups);
+  // The session's own list in its section, and whether it lists anything to
+  // filter (not when stopped or without a credential).
+  const model = !inGroups && enabled && !selectorOnly ? currentListModel() : null;
+  const ownListed = model !== null && (model.count !== null || model.reading || model.notes.some(note => note.retry));
+  // With nothing of its own to filter, the repository groups beside it (in a
+  // Hub) still list theirs: the filter they share moves to Checkouts'
+  // heading, as it sits for a plain folder.
+  const filterInCheckouts = inGroups || (model !== null && !ownListed && pullRequestsInGroups());
+  placePullRequestControls(panel, inGroups, filterInCheckouts);
   // In a Hub each repository's pull requests are in its Checkouts group;
   // the filter (and the repository selector, with more than one Git
   // repository in this session) sits in Checkouts' heading.
@@ -1838,7 +1849,7 @@ function renderPullRequests(panel: HTMLElement): void {
   }
   renderRepository(repoSlot, repoMenuSlot, set);
   const searching = state.query.trim() !== "";
-  const model = currentListModel();
+  if (!model) return;
   const noteHtml = (note: ListNote) => {
     if (note.connect) return connectGithubHtml("line", workspaceName());
     const retry = note.retry ? `${note.retry === "dot" ? " · " : " "}<button type="button" class="gh-link-button" data-switcher-retry>Retry</button>` : "";
@@ -1846,10 +1857,11 @@ function renderPullRequests(panel: HTMLElement): void {
     return `<p class="switcher-note${note.kind === "error" ? " is-error" : ""}"${role}>${note.html}${retry}</p>`;
   };
   const listed = model.count !== null;
-  // Nothing listed (stopped, no credential): no filter, and while searching
-  // the section folds away.
-  set(filterSlot, listed || model.reading || model.notes.some(note => note.retry) ? filterHtml(false) : "");
-  if (!listed && !model.reading && !model.notes.some(note => note.retry)) {
+  // Nothing listed (stopped, no credential): no filter of its own (the
+  // groups' in Checkouts' heading), and while searching the section folds
+  // away.
+  set(filterSlot, ownListed ? filterHtml(false) : filterInCheckouts ? filterHtml(true) : "");
+  if (!ownListed) {
     set(listbox, ""); set(more, "");
     set(notes, model.notes.map(noteHtml).join(""));
     section.hidden = searching;

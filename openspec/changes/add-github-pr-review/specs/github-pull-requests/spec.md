@@ -362,6 +362,7 @@ In a Hub, unless the session said GitHub is off, the switcher SHALL list each ch
 - **WHEN** the current workspace is a folder inside a repository registered on its own (its session reads that repository's pull requests, but the Hub groups it with no repository), or a plain folder
 - **THEN** every repository group still ends with its `Pull requests` expander, read through that repository's own checkout
 - **AND** the folder inside a repository shows its session's own list in the Pull requests section beside the groups, which the Pull request pane's Browse opens the switcher at; a plain folder has no such section, and the filter sits in Checkouts' heading
+- **AND** when the folder inside a repository has no GitHub credential, its section says so and the filter the groups share stays, in Checkouts' heading, searching too
 
 #### Scenario: Viewing or checking out another repository's pull request
 - **WHEN** the user chooses beacon's #208 from atlas

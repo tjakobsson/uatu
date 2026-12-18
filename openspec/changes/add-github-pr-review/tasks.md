@@ -286,6 +286,7 @@ Caching another repository's pull request list across openings, sources, refusal
 ## 27. Code review r5 (PR #659)
 
 - [x] 27.1 Side by side or stacked, the file view marks each pane by the commit it was read at (Source's lines by the Source payload's, Rendered's blocks by the Rendered payload's), so a pane read after the head moved keeps no marks from the older commit. Verify with `pull-request-file.e2e.ts` ("each pane is marked by the commit it was read at").
+- [x] 27.2 A workspace in no repository family whose own list has nothing to filter (no GitHub credential, or stopped) keeps the groups' shared state filter, moved to Checkouts' heading. Verify with `switcher-pull-requests-folders.e2e.ts` ("without a GitHub credential keeps the shared filter", desktop and phone).
 
 ## Workflow follow-up
 

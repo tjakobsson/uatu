@@ -53,6 +53,41 @@ for (const [size, device] of [["desktop", { viewport: { width: 1440, height: 900
       }
     });
 
+    test("a folder inside a repository without a GitHub credential keeps the shared filter for the groups beside it", async ({ hub, hubContext }) => {
+      const page = await hubContext.newPage();
+      await page.goto(`${hub.origin}/s/guides/`);
+      await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+      const scenario = (name: string) => page.evaluate(async name => {
+        const response = await fetch("/s/guides/api/github/dev/scenario", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(name === "reset" ? { reset: true } : { scenario: name }) });
+        return response.ok;
+      }, name);
+      try {
+        expect(await scenario("no-credential")).toBe(true);
+        await page.reload();
+        await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+        await openWorkspaceSwitcher(page, { tap: size === "phone" });
+        const section = page.locator("#switcher-pull-requests-section");
+        await expect(section).toContainText("GitHub isn't connected");
+        await expect(section.locator("[data-switcher-menu-toggle=filter]")).toHaveCount(0);
+        // The groups beside it read theirs with their own credentials, so the
+        // filter they share stays, in Checkouts' heading, searching too.
+        const filter = page.locator("#switcher-checkouts-section .switcher-section-head [data-switcher-menu-toggle=filter]");
+        await expect(filter).toHaveAccessibleName("Pull request filter: Open");
+        if (size === "phone") await tapCentre(page, expander(page, "beacon"));
+        else await expander(page, "beacon").click();
+        await expect(prRows(page, "beacon")).toHaveCount(3);
+        await page.locator("#switcher-search").fill("sprites");
+        await expect(prRows(page, "beacon")).toHaveCount(1);
+        await expect(filter).toBeVisible();
+        await page.locator("#switcher-search").fill("");
+        await filter.click();
+        await page.locator('[data-switcher-filter="mine"]').click();
+        await expect(filter).toHaveAccessibleName("Pull request filter: Mine");
+      } finally {
+        await scenario("reset");
+      }
+    });
+
     test("a plain folder browses every repository's pull requests through their checkouts", async ({ hub, hubContext }) => {
       const page = await hubContext.newPage();
       await page.goto(`${hub.origin}/s/notes/`);
