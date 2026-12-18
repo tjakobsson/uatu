@@ -6,7 +6,8 @@
 // origin is opaque, so messages go to `parent` with target origin "*", and
 // commands are accepted only from `parent`, only when they validate
 // (protocol.ts), and only when they carry this document's load id, which the
-// bridge announces in `ready`. On pagehide it says `unload`, so the host
+// bridge announces in `ready` (a `probe`, which asks only that, answers
+// whatever load id it carries). On pagehide it says `unload`, so the host
 // stops sending before the frame shows whatever comes next. The page's own scripts share this realm and can forge frame
 // messages; the host validates them, and the worst outcome is a wrong quote
 // the user reviews (design D4).
@@ -143,15 +144,16 @@ const RESOURCES_DEBOUNCE_MS = 100;
       });
     },
     "picker-clear": () => picker?.clear(),
+    probe: command => post({ kind: "present", requestId: command.requestId }),
     render: command => {
       void renderOps.run(command).then(result => post({ kind: "render-result", requestId: command.requestId, result }));
     },
   };
 
   window.addEventListener("message", event => {
-    if (event.source !== host || envelopeLoad(event.data) !== load) return;
+    if (event.source !== host) return;
     const command = parseHostCommand(event.data);
-    if (!command) return;
+    if (!command || (command.kind !== "probe" && envelopeLoad(event.data) !== load)) return;
     (COMMANDS[command.kind] as (command: HostCommand) => void)(command);
   });
 

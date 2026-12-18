@@ -342,7 +342,7 @@ for (const size of SIZES) {
 
         // The page's own script leaves the workspace: no file is shown, so
         // the comment waits under Other files and nothing can be sent.
-        await frame.locator("body").evaluate(origin => { location.href = `${origin}/landing.html`; }, externalOrigin);
+        await frame.locator("body").evaluate((_body, origin) => { location.href = `${origin}/landing.html`; }, externalOrigin);
         await expect(page.locator("#html-linked-notice")).toContainText("outside the workspace");
         await expect(shownGroup).toHaveCount(0);
         const others = panel(page).locator(".preview-review-others");

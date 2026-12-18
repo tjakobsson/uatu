@@ -1,12 +1,14 @@
 import { describe, expect, test } from "bun:test";
 
-import { acceptFrameMessage, connectFrameBridge, LOAD_READY_GRACE_MS, RENDER_PAGE_LEFT } from "./host";
+import { acceptFrameMessage, connectFrameBridge, LOAD_PROBE_TIMEOUT_MS, LOAD_READY_GRACE_MS, RENDER_PAGE_LEFT } from "./host";
 import { BRIDGE_CHANNEL, BRIDGE_VERSION, envelope, envelopeLoad, newLoadId, parseHostCommand, type FrameMessage, type HostCommand } from "./protocol";
 
 const LOAD_A = newLoadId();
 const LOAD_B = newLoadId();
 const scroll = envelope({ kind: "scroll", y: 40 }, LOAD_A);
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+// Long enough for an unpaired load's grace period and the probe that follows.
+const LEAVE_DECIDED_MS = LOAD_READY_GRACE_MS + LOAD_PROBE_TIMEOUT_MS + 50;
 
 describe("acceptFrameMessage", () => {
   const frame = { name: "frame" };
@@ -37,11 +39,26 @@ function harness() {
     addEventListener: (_: string, listener: (event: MessageEvent) => void) => listeners.add(listener),
     removeEventListener: (_: string, listener: (event: MessageEvent) => void) => listeners.delete(listener),
   } as unknown as Window;
+  // What the host posted to the frame, probes aside (`probes` counts those).
   const sent: Array<{ command: HostCommand | null; load: string | null; targetOrigin: string }> = [];
-  const contentWindow = { postMessage: (data: unknown, targetOrigin: string) => sent.push({ command: parseHostCommand(data), load: envelopeLoad(data), targetOrigin }) };
-  const loadListeners = new Set<() => void>();
+  let probes = 0;
   // Whether the frame has a src: without one, a load is the initial about:blank.
-  const frameState = { hasSrc: true };
+  // `document`: the load id of the bridge in the document the frame shows
+  // now, which answers a probe; null for a document without the bridge.
+  const frameState: { hasSrc: boolean; document: string | null } = { hasSrc: true, document: null };
+  const contentWindow = {
+    postMessage: (data: unknown, targetOrigin: string) => {
+      const command = parseHostCommand(data);
+      if (command?.kind === "probe") {
+        probes += 1;
+        const answering = frameState.document;
+        if (answering !== null) setTimeout(() => deliver(envelope({ kind: "present", requestId: command.requestId }, answering)), 0);
+        return;
+      }
+      sent.push({ command, load: envelopeLoad(data), targetOrigin });
+    },
+  };
+  const loadListeners = new Set<() => void>();
   const iframe = {
     contentWindow,
     hasAttribute: (name: string) => name === "src" && frameState.hasSrc,
@@ -54,7 +71,7 @@ function harness() {
   const frameSays = (message: FrameMessage, load = LOAD_A) => deliver(envelope(message, load));
   // The frame element's `load` event: a document finished loading in it.
   const frameLoaded = () => { for (const listener of loadListeners) listener(); };
-  return { target, iframe, sent, deliver, frameSays, frameLoaded, listeners, loadListeners, frameState };
+  return { target, iframe, sent, deliver, frameSays, frameLoaded, listeners, loadListeners, frameState, probes: () => probes };
 }
 
 describe("connectFrameBridge", () => {
@@ -185,7 +202,7 @@ describe("connectFrameBridge", () => {
     frameLoaded();
     const fill = bridge.render("fill", { ref: "e1", text: "secret" }, 60_000);
     const selection = bridge.requestSelection(60_000);
-    await wait(LOAD_READY_GRACE_MS + 50);
+    await wait(LEAVE_DECIDED_MS);
     expect(left).toBe(1);
     expect(await pending).toEqual({ ok: false, error: RENDER_PAGE_LEFT });
     expect(await fill).toEqual({ ok: false, error: RENDER_PAGE_LEFT });
@@ -210,7 +227,7 @@ describe("connectFrameBridge", () => {
     // message from a document being unloaded).
     frameLoaded();
     bridge.setPicker(false);
-    await wait(LOAD_READY_GRACE_MS + 50);
+    await wait(LEAVE_DECIDED_MS);
     expect(left).toBe(1);
     expect(sent.map(entry => entry.command)).toEqual([{ kind: "picker", on: true }]);
   });
@@ -234,7 +251,7 @@ describe("connectFrameBridge", () => {
     expect(sent.at(-1)).toEqual({ command: { kind: "picker", on: true }, load: LOAD_A, targetOrigin: "*" });
     // The page then leaves the workspace: a load with no bridge.
     frameLoaded();
-    await wait(LOAD_READY_GRACE_MS + 50);
+    await wait(LEAVE_DECIDED_MS);
     expect(left).toBe(1);
     expect(await bridge.render("click", { ref: "e1" })).toEqual({ ok: false, error: RENDER_PAGE_LEFT });
   });
@@ -248,7 +265,7 @@ describe("connectFrameBridge", () => {
     frameSays({ kind: "unload" });
     frameLoaded();
     frameSays({ kind: "restored" });
-    await wait(LOAD_READY_GRACE_MS + 50);
+    await wait(LEAVE_DECIDED_MS);
     expect(left).toBe(0);
   });
 
@@ -261,7 +278,97 @@ describe("connectFrameBridge", () => {
     frameSays({ kind: "unload" });
     frameLoaded();
     frameSays({ kind: "ready" }, LOAD_B);
-    await wait(LOAD_READY_GRACE_MS + 50);
+    await wait(LEAVE_DECIDED_MS);
     expect(left).toBe(0);
+  });
+
+  // An iframe `load` event names no document, so a load left over from a
+  // page without the bridge cannot be told from the next page's own load by
+  // counting: the host asks the document now in the frame instead.
+  test("a load without the bridge, then a workspace page's ready and load within the grace period, keeps the channel", async () => {
+    const { target, iframe, frameSays, frameLoaded, frameState, sent } = harness();
+    let left = 0;
+    const bridge = connectFrameBridge(iframe, { onLeave: () => { left += 1; } }, { window: target });
+    frameSays({ kind: "ready" });
+    frameLoaded();
+    // The stopped page (or an external page) loads: no bridge.
+    frameLoaded();
+    // Within the grace period a workspace page loads: ready, then its load.
+    frameState.document = LOAD_B;
+    frameSays({ kind: "ready" }, LOAD_B);
+    frameLoaded();
+    bridge.setPicker(true);
+    await wait(LEAVE_DECIDED_MS);
+    expect(left).toBe(0);
+    expect(sent.at(-1)).toEqual({ command: { kind: "picker", on: true }, load: LOAD_B, targetOrigin: "*" });
+  });
+
+  test("a load without the bridge, then a workspace page's load and ready within the grace period, keeps the channel", async () => {
+    const { target, iframe, frameSays, frameLoaded, frameState, sent } = harness();
+    let left = 0;
+    const bridge = connectFrameBridge(iframe, { onLeave: () => { left += 1; } }, { window: target });
+    frameLoaded();
+    frameState.document = LOAD_B;
+    frameLoaded();
+    frameSays({ kind: "ready" }, LOAD_B);
+    await wait(LEAVE_DECIDED_MS);
+    expect(left).toBe(0);
+    bridge.setPicker(true);
+    expect(sent.at(-1)).toEqual({ command: { kind: "picker", on: true }, load: LOAD_B, targetOrigin: "*" });
+  });
+
+  test("a workspace page whose load comes after the grace period of an earlier load without the bridge keeps the channel", async () => {
+    const { target, iframe, frameSays, frameLoaded, frameState, sent } = harness();
+    let left = 0;
+    const bridge = connectFrameBridge(iframe, { onLeave: () => { left += 1; } }, { window: target });
+    frameLoaded();
+    frameState.document = LOAD_B;
+    frameSays({ kind: "ready" }, LOAD_B);
+    // A slow image holds the page's load event past the grace period.
+    await wait(LOAD_READY_GRACE_MS + 50);
+    frameLoaded();
+    bridge.setPicker(true);
+    await wait(LEAVE_DECIDED_MS);
+    expect(left).toBe(0);
+    expect(sent.at(-1)).toEqual({ command: { kind: "picker", on: true }, load: LOAD_B, targetOrigin: "*" });
+  });
+
+  test("a load without the bridge after such a recovery still retires the channel, and only a page without the bridge is probed for nothing", async () => {
+    const { target, iframe, frameSays, frameLoaded, frameState, sent, probes } = harness();
+    let left = 0;
+    const bridge = connectFrameBridge(iframe, { onLeave: () => { left += 1; } }, { window: target });
+    frameLoaded();
+    frameState.document = LOAD_B;
+    frameSays({ kind: "ready" }, LOAD_B);
+    frameLoaded();
+    await wait(LEAVE_DECIDED_MS);
+    expect(left).toBe(0);
+    // The workspace page then takes the frame outside the workspace.
+    frameState.document = null;
+    frameLoaded();
+    await wait(LEAVE_DECIDED_MS);
+    expect(left).toBe(1);
+    expect(probes()).toBeGreaterThan(0);
+    expect(await bridge.render("click", { ref: "e1" })).toEqual({ ok: false, error: RENDER_PAGE_LEFT });
+    expect(sent).toEqual([]);
+  });
+
+  test("an unmatched load is probed, the answer binds the document that gave it, and a present that answers no probe is ignored", async () => {
+    const { target, iframe, frameSays, frameLoaded, frameState, probes, sent } = harness();
+    let left = 0;
+    const bridge = connectFrameBridge(iframe, { onLeave: () => { left += 1; } }, { window: target });
+    frameState.document = LOAD_A;
+    frameSays({ kind: "ready" });
+    frameLoaded();
+    frameLoaded();
+    // A present nobody asked for binds nothing.
+    frameSays({ kind: "present", requestId: 77 }, LOAD_B);
+    bridge.setPicker(true);
+    expect(sent).toEqual([]);
+    await wait(LEAVE_DECIDED_MS);
+    expect(probes()).toBe(1);
+    expect(left).toBe(0);
+    // The probe's answer bound the load that gave it; the waiting command went there.
+    expect(sent).toEqual([{ command: { kind: "picker", on: true }, load: LOAD_A, targetOrigin: "*" }]);
   });
 });

@@ -215,8 +215,9 @@ function visibilityOf(element: Element): Visibility {
   return display === "contents" ? "boxless" : "hidden";
 }
 
-// Characters that would make the hint ambiguous on its line.
-const HINT_UNSAFE = /[\s<>[\]"]/;
+// Characters that would make the hint ambiguous on its line, including its
+// own separators: `w-1.5` would read as classes `w-1` and `5`.
+const HINT_UNSAFE = /[\s<>[\]".#]/;
 
 /**
  * `<tag#id.class1.class2>` for an element with an id or a class, else "".

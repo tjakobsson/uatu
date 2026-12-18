@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { BRIDGE_CHANNEL, BRIDGE_LIMITS, BRIDGE_VERSION, envelope, envelopeLoad, newLoadId, parseFrameMessage, parseHostCommand } from "./protocol";
+import { ANY_LOAD, BRIDGE_CHANNEL, BRIDGE_LIMITS, BRIDGE_VERSION, envelope, envelopeLoad, newLoadId, parseFrameMessage, parseHostCommand } from "./protocol";
 
 const wire = (payload: Record<string, unknown>) => ({ channel: BRIDGE_CHANNEL, v: BRIDGE_VERSION, ...payload });
 const element = { text: "Choose your plan", truncated: false, elementPath: "main > section.pricing > h2", lines: { start: 42, end: 57 } };
@@ -44,6 +44,17 @@ describe("frame messages", () => {
     expect(parseFrameMessage({ ...envelope({ kind: "restored" }, load), extra: 1 })).toEqual({ kind: "restored" });
     expect(envelopeLoad(envelope({ kind: "restored" }, load))).toBe(load);
     expect(envelopeLoad(envelope({ kind: "ready" }, load))).toBe(load);
+    // A probe asks whichever document is shown; its answer names the load.
+    expect(parseHostCommand({ ...envelope({ kind: "probe", requestId: 4 }, ANY_LOAD), extra: 1 })).toEqual({ kind: "probe", requestId: 4 });
+    expect(envelopeLoad(envelope({ kind: "probe", requestId: 4 }, ANY_LOAD))).toBe(ANY_LOAD);
+    expect(parseFrameMessage({ ...envelope({ kind: "present", requestId: 4 }, load), extra: 1 })).toEqual({ kind: "present", requestId: 4 });
+    for (const requestId of [undefined, -1, 1.5, "4"]) {
+      expect(parseHostCommand(wire({ kind: "probe", requestId }))).toBeNull();
+      expect(parseFrameMessage(wire({ kind: "present", requestId }))).toBeNull();
+    }
+    // Each is one side's only.
+    expect(parseFrameMessage(wire({ kind: "probe", requestId: 4 }))).toBeNull();
+    expect(parseHostCommand(wire({ kind: "present", requestId: 4 }))).toBeNull();
   });
 
   test("load ids are fresh 32-digit hex; anything else is no load id", () => {

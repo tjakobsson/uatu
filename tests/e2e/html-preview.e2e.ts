@@ -434,8 +434,9 @@ for (const size of SIZES) {
         await expect(frame(page).locator("body")).toContainText("could not be reloaded");
         await expect(frame(page).locator("#heading")).toHaveCount(0);
         // The stopped page is Uatu's own, not a page outside the workspace:
-        // past the bridge's 1 s wait for a page without it, no notice says so.
-        await page.waitForTimeout(1_500);
+        // past the host's 1 s wait for a ready and its 0.5 s probe, no notice
+        // says so.
+        await page.waitForTimeout(2_000);
         await expect(page.locator("#html-linked-notice")).toBeHidden();
       } finally {
         await page.unrouteAll({ behavior: "ignoreErrors" });

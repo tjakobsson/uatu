@@ -768,7 +768,7 @@ for (const size of SIZES) {
       await openFile(page, HTML);
       await expect(frame(page).locator("#plans")).toBeVisible();
       // The page's own script leaves the workspace.
-      const leave = () => frame(page).locator("body").evaluate(origin => { location.href = `${origin}/landing.html`; }, externalOrigin);
+      const leave = () => frame(page).locator("body").evaluate((_body, origin) => { location.href = `${origin}/landing.html`; }, externalOrigin);
 
       // Picking with a mark: the bar and the picker end with the page.
       await press(page, pickToggle(page));
@@ -792,6 +792,34 @@ for (const size of SIZES) {
       await expect(page.locator("#html-linked-notice")).toContainText("outside the workspace");
       await expect(addButton(page)).toBeHidden();
       await expect(pickToggle(page)).toBeHidden();
+    });
+
+    test("a page that leaves the workspace and comes straight back is not treated as outside it", async ({ page, request }) => {
+      await selectSeededConversation(page, request, "");
+      await openFile(page, HTML);
+      await expect(frame(page).locator("#plans")).toBeVisible();
+      await expect(pickToggle(page)).toBeVisible();
+      // The page goes to a document without the bridge (a missing file's 404:
+      // Chromium keeps a public origin from navigating back to loopback), and
+      // as soon as that has loaded, back to the workspace page. Its load event
+      // goes unmatched, and the workspace page's ready and load follow well
+      // inside the 1 s the host waits for a ready.
+      const inner = await page.locator("#preview > iframe.uatu-html-frame").elementHandle().then(handle => handle?.contentFrame());
+      if (!inner) throw new Error("no preview frame");
+      const back = await inner.evaluate(() => location.href);
+      await inner.evaluate(() => { location.href = "missing-bounce.html"; });
+      await inner.waitForURL(/missing-bounce\.html$/);
+      await inner.waitForLoadState("load");
+      await inner.evaluate(url => { location.replace(url); }, back);
+      await expect(frame(page).locator("#plans")).toBeVisible();
+      // Past the host's wait for a ready and its question to the page.
+      await page.waitForTimeout(2_000);
+      await expect(page.locator("#html-linked-notice")).toBeHidden();
+      await expect(pickToggle(page)).toBeVisible();
+      await press(page, pickToggle(page));
+      await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "true");
+      await press(page, frame(page).locator("#plans"));
+      await expect(pickLabel(page)).toHaveText("h2#plans");
     });
 
     test("the element picker quotes an HTML element through the bridge, and the page's click handler does not run", async ({ page, request }, testInfo) => {

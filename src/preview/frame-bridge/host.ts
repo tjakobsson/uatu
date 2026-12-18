@@ -17,8 +17,17 @@
 // bridge (the page sent the frame outside the workspace) retires the
 // channel: what waits or is pending fails, and later commands fail at once,
 // until a bridge says `ready` again.
+//
+// A frame `load` event names no document, and it may come before or after
+// its document's `ready`, so counting cannot tell a load left over from a
+// page without the bridge from the next page's own load. Counting only
+// decides when to wait; the leave itself is decided by asking: a load still
+// unmatched after the grace period sends a `probe` that whichever document
+// the frame shows by then answers if it has the bridge (`present`, under its
+// load id, which binds the channel). Only a probe left unanswered retires it.
 
 import {
+  ANY_LOAD,
   BRIDGE_LIMITS,
   envelope,
   envelopeLoad,
@@ -42,6 +51,9 @@ export const RENDER_REQUEST_TIMEOUT_MS = 25_000;
 // DOMContentLoaded, but the browser may deliver it just after the load event;
 // commands wait meanwhile, so this only delays the failure.
 export const LOAD_READY_GRACE_MS = 1_000;
+// How long the document shown after an unmatched load has to answer the
+// probe before the channel retires. The bridge answers at once.
+export const LOAD_PROBE_TIMEOUT_MS = 500;
 
 export const RENDER_PAGE_LEFT = "The render page left the workspace; call render_open again.";
 const RENDER_PAGE_NAVIGATED = "The render page moved to another page before answering.";
@@ -124,6 +136,8 @@ export function connectFrameBridge(
   let unpairedLoads = 0;
   let retired = false;
   let leaveTimer: ReturnType<typeof setTimeout> | undefined;
+  // The probe asking the frame's document whether it has the bridge.
+  let probe: { requestId: number; timer: ReturnType<typeof setTimeout> } | undefined;
   // Commands waiting for the next load's `ready`, with their request ids.
   let waiting: Array<{ command: HostCommand; requestId?: number }> = [];
 
@@ -165,9 +179,15 @@ export function connectFrameBridge(
     else if (!retired) waiting.push({ command, ...(requestId !== undefined ? { requestId } : {}) });
   };
 
+  const cancelProbe = () => {
+    clearTimeout(probe?.timer);
+    probe = undefined;
+  };
+
   const retire = () => {
     clearTimeout(leaveTimer);
     leaveTimer = undefined;
+    cancelProbe();
     bound = null;
     retired = true;
     unpairedReadies = 0;
@@ -193,25 +213,30 @@ export function connectFrameBridge(
     bind(load);
   };
 
-  const bind = (load: string) => {
+  // `announce`: a newly started (or restored) bridge, the moment to restore
+  // scroll; a probe's answer comes from a document that already said so.
+  const bind = (load: string, announce = true) => {
     bound = load;
     retired = false;
     if (unpairedLoads === 0) {
       clearTimeout(leaveTimer);
       leaveTimer = undefined;
+      cancelProbe();
     }
     // Requests sent to an earlier document will not be answered.
     failRequests(RENDER_PAGE_NAVIGATED, load);
     const queued = waiting;
     waiting = [];
     for (const { command, requestId } of queued) post(command, load, requestId);
-    handlers.onReady?.();
+    if (announce) handlers.onReady?.();
   };
 
   // A frame `load` event pairs with a `ready` already in, or else is a new
   // document whose bridge has not spoken yet: it gets nothing until its
-  // `ready`, and without one within the grace period it has no bridge. The
-  // initial about:blank (no src yet) is no document of the page.
+  // `ready`, and with loads still unmatched after the grace period the frame
+  // is asked. A load while a probe is out asks again: the probe went to the
+  // document before it. The initial about:blank (no src yet) is no document
+  // of the page.
   const onFrameLoad = () => {
     if (!iframe.hasAttribute("src") && !iframe.hasAttribute("srcdoc")) return;
     if (unpairedReadies > 0) {
@@ -220,11 +245,32 @@ export function connectFrameBridge(
     }
     unpairedLoads += 1;
     bound = null;
-    if (leaveTimer === undefined) leaveTimer = setTimeout(leaveIfUnpaired, LOAD_READY_GRACE_MS);
+    if (probe) sendProbe();
+    else if (leaveTimer === undefined) leaveTimer = setTimeout(probeIfUnpaired, LOAD_READY_GRACE_MS);
   };
-  const leaveIfUnpaired = () => {
+  const probeIfUnpaired = () => {
     leaveTimer = undefined;
-    if (unpairedLoads > 0 && !retired) retire();
+    if (unpairedLoads > 0 && !retired) sendProbe();
+  };
+  const sendProbe = () => {
+    cancelProbe();
+    const requestId = nextRequestId++;
+    probe = {
+      requestId,
+      timer: setTimeout(() => {
+        probe = undefined;
+        if (unpairedLoads > 0 && !retired) retire();
+      }, LOAD_PROBE_TIMEOUT_MS),
+    };
+    iframe.contentWindow?.postMessage(envelope({ kind: "probe", requestId }, ANY_LOAD), "*");
+  };
+  // The document shown now has the bridge: the loads still unmatched belong
+  // to documents it replaced.
+  const onPresent = (requestId: number, load: string) => {
+    if (probe?.requestId !== requestId) return;
+    cancelProbe();
+    unpairedLoads = 0;
+    bind(load, false);
   };
 
   const listener = (event: MessageEvent) => {
@@ -237,6 +283,10 @@ export function connectFrameBridge(
     }
     if (message.kind === "restored") {
       onRestored(load);
+      return;
+    }
+    if (message.kind === "present") {
+      onPresent(message.requestId, load);
       return;
     }
     // An answer counts from the load its request went to.
@@ -316,6 +366,7 @@ export function connectFrameBridge(
       target.removeEventListener("message", listener);
       iframe.removeEventListener("load", onFrameLoad);
       clearTimeout(leaveTimer);
+      cancelProbe();
       waiting = [];
       for (const requestId of [...pending.keys()]) settle(requestId, null);
       for (const requestId of [...renders.keys()]) settleRender(requestId, { ok: false, error: "The render page was closed." });

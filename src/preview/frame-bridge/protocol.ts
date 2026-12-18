@@ -14,7 +14,9 @@
 // back/forward-cache restore), stamps it on everything it
 // sends, and obeys only commands carrying it; the host sends only to the load
 // whose `ready` it has seen (host.ts). A command therefore never runs in, and
-// is never sent on to, a document the frame navigated to afterwards.
+// is never sent on to, a document the frame navigated to afterwards. The one
+// exception is `probe`, which carries ANY_LOAD and asks whichever document
+// the frame shows now for its load id (`present`); it changes nothing there.
 //
 // Extending: add a kind to the union, a parser to FRAME_PARSERS or
 // HOST_PARSERS, and a handler on each side. Render operations (design D7)
@@ -29,6 +31,8 @@ export const BRIDGE_VERSION = 1;
 
 // A load id: 32 lowercase hex digits from the bridge's random source.
 const LOAD_ID_PATTERN = /^[0-9a-f]{32}$/;
+// The load id a `probe` carries: it is meant for whatever document is shown.
+export const ANY_LOAD = "0".repeat(32);
 
 export const BRIDGE_LIMITS = {
   // Selection text; the bridge cuts longer text and sets `truncated`.
@@ -133,6 +137,8 @@ export type FrameMessage =
   | { kind: "restored" }
   // The document is being unloaded (pagehide): nothing more may go to it.
   | { kind: "unload" }
+  // The answer to a `probe`: this document, under its load id, has the bridge.
+  | { kind: "present"; requestId: number }
   // Unsolicited on selection change (null when collapsed), or the answer to a
   // get-selection command carrying its requestId.
   | { kind: "selection"; requestId: number | null; selection: BridgeSelection | null }
@@ -167,6 +173,9 @@ export type HostCommand =
   | { kind: "picker"; on: boolean }
   // Empties the picker's marked set, leaving the picker on.
   | { kind: "picker-clear" }
+  // Asks the document shown now, whatever its load id, whether it has the
+  // bridge (host.ts, when a frame `load` event went unmatched).
+  | { kind: "probe"; requestId: number }
   // One render operation (design D7).
   | RenderCommand;
 
@@ -338,6 +347,10 @@ const FRAME_PARSERS: { [K in FrameMessage["kind"]]: (data: Record_) => Extract<F
   ready: () => ({ kind: "ready" }),
   restored: () => ({ kind: "restored" }),
   unload: () => ({ kind: "unload" }),
+  present: data => {
+    const requestId = parseRequestId(data.requestId);
+    return requestId === undefined ? null : { kind: "present", requestId };
+  },
   selection: data => {
     const requestId = data.requestId === null ? null : parseRequestId(data.requestId);
     if (requestId === undefined) return null;
@@ -399,6 +412,10 @@ const HOST_PARSERS: { [K in HostCommand["kind"]]: (data: Record_) => Extract<Hos
   "restore-scroll": data => (boundedNumber(data.y, 0, BRIDGE_LIMITS.scrollY) ? { kind: "restore-scroll", y: data.y } : null),
   picker: data => (typeof data.on === "boolean" ? { kind: "picker", on: data.on } : null),
   "picker-clear": () => ({ kind: "picker-clear" }),
+  probe: data => {
+    const requestId = parseRequestId(data.requestId);
+    return requestId === undefined ? null : { kind: "probe", requestId };
+  },
   render: data => {
     const requestId = parseRequestId(data.requestId);
     if (requestId === undefined || !isRenderOp(data.op)) return null;

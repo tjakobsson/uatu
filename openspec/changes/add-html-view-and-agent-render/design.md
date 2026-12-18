@@ -195,6 +195,22 @@ page has an opaque origin wherever it is opened. Uatu never adds
   - scroll capture and restore across reloads;
   - external-resource block reports from `securitypolicyviolation` events;
   - render commands (D7).
+- **Load binding and leave detection.** Every message carries the load id of
+  one document, and the host sends only to the load whose `ready` came last.
+  A document with the bridge brings one `ready` and one frame `load` event,
+  in either order (a cross-process frame gives no ordering), and a load
+  restored from the back/forward cache says `restored` with no `load`. A
+  frame `load` event names no document, so counts alone cannot tell a load
+  left by a page without the bridge (an external page, Uatu's own stopped
+  page) from the next workspace page's own load. Counting therefore only
+  decides when commands wait. A `load` still unpaired after 1 s makes the
+  host ask: a `probe`, the one command the bridge answers whatever load id
+  it carries, reaches whichever document the frame shows by then, and a
+  bridge there answers `present` under its own load id, which binds the
+  channel and clears the stale count. Another unpaired `load` while a probe
+  is out probes again. Only a probe unanswered for 0.5 s retires the channel
+  as a page outside the workspace. The probe tells the page only that a
+  bridge is being looked for; a page could already forge `ready` itself.
 - **Followed links.** A link followed inside the frame navigates it to
   another page in the root; the bridge reports that page's path with its
   resources. The host (`preview/html-frame.ts`) keeps the header naming the

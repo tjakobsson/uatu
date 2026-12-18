@@ -903,10 +903,16 @@ Source and Diff stay on the code path.
   the host sends only to the load whose `ready` came last and counts a
   reply only from the load its request went to, and between documents
   commands wait. Every document with the bridge brings one `ready` and one
-  frame `load` event, in either order; a `load` left unpaired for 1 s is a
-  document without the bridge (the page's script took the frame outside the
-  workspace), which retires the channel: waiting and pending commands fail,
-  and later ones fail at once until a bridge says `ready` again. A document
+  frame `load` event, in either order. A `load` event names no document, so
+  a load left over from a page without the bridge cannot be told from the
+  next page's own load by counting: when a `load` is still unpaired after
+  1 s, the host sends a `probe` (carrying no particular load id) that
+  whichever document the frame shows by then answers with `present` under
+  its load id if it has the bridge, which binds the channel and drops the
+  stale count. Only a probe unanswered for 0.5 s is a document without the
+  bridge (the page's script took the frame outside the workspace), which
+  retires the channel: waiting and pending commands fail, and later ones
+  fail at once until a bridge says `ready` again. A document
   restored from the back/forward cache says `restored` instead: it binds the
   channel like `ready` but pairs with no `load` (a restore fires none), and
   clears the unpaired counts of the documents it replaced. A

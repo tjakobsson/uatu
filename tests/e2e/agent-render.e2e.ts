@@ -300,8 +300,14 @@ test.describe("agent render operations", () => {
     // bring the viewing indicator back with the path it last showed.
     const listed = async () => (await page.evaluate(async () => (await fetch("/api/render/pages")).json()) as { pages: Array<{ conversationId: string; path: string }> }).pages;
     expect((await listed()).filter(entry => entry.conversationId === RENDER_CONVERSATION)).toEqual([]);
-    // Nothing the tab sent reached the external document.
-    expect(await external()!.locator("#received").textContent()).toBe("");
+    // No command the tab sent reached the external document. The only thing
+    // it may have heard is the host's probe asking whether a bridge is there,
+    // which carries nothing of the page or the agent.
+    const received = (await external()!.locator("#received").textContent() ?? "").split("\n").filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>);
+    for (const message of received) {
+      expect(Object.keys(message).sort()).toEqual(["channel", "kind", "load", "requestId", "v"]);
+      expect(message).toMatchObject({ kind: "probe", load: "0".repeat(32) });
+    }
   });
 
   test("a link whose handler rewrites it and stops propagation still loads only the classified workspace page", async ({ page, request }) => {

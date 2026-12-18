@@ -101,6 +101,11 @@ describe("render snapshot element hints", () => {
     expect(elementHint(odd!)).toBe("<p.ok>");
     expect(elementHint(document.querySelector("article")!)).toBe("");
   });
+
+  test("leaves out an id or class holding the hint's own separators", () => {
+    const { document } = parseHTML(`<html><body><p id="module-foo.bar" class="w-1.5 c#1 ok">Dotted</p></body></html>`);
+    expect(elementHint(document.querySelector("p")!)).toBe("<p.ok>");
+  });
 });
 
 describe("render snapshot of display:contents", () => {
