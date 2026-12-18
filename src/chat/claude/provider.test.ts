@@ -7997,6 +7997,19 @@ describe("scheduled wakeups hold, fire, release, and lose (claude-scheduled-wake
       await provider.dispose();
     });
 
+    test("a paused-wakeup listing that keeps failing logs once", async () => {
+      const { provider, workspace, configDir } = transcriptProvider("delete", () => 0);
+      const file = path.join(claudeProjectDir(workspace, configDir), "resumable.jsonl");
+      const warnings = await captureWarnings({
+        open: (target, open) => { if (target === file) throw Object.assign(new Error("EACCES: denied"), { code: "EACCES" }); return open(); },
+      }, async () => {
+        expect(await provider.listPausedWakeups("resumable")).toEqual([]);
+        expect(await provider.listPausedWakeups("resumable")).toEqual([]);
+      });
+      expect(warnings).toHaveLength(1);
+      await provider.dispose();
+    });
+
     test("a transcript whose access is denied is reported, and the spawn does not switch to resume", async () => {
       const { provider, queries, workspace, configDir } = transcriptProvider("missed", () => 0);
       const file = path.join(claudeProjectDir(workspace, configDir), "resumable.jsonl");

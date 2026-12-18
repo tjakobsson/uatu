@@ -3,7 +3,7 @@ import { TimelinePositions } from "../history-position";
 import { countChatWork, measureChatWork } from "../performance";
 import type { ConversationItem } from "../types";
 import { TranscriptNormalizer, type TranscriptAccounting } from "./normalization";
-import { parseTranscriptLine, reversibleTurnText, TRANSCRIPT_CHUNK_BYTES, TranscriptCronFold, type ReversibleClaudeTurn, type TranscriptCron } from "./transcript";
+import { NEWLINE, parseTranscriptLine, reversibleTurnText, TRANSCRIPT_CHUNK_BYTES, TranscriptCronFold, type ReversibleClaudeTurn, type TranscriptCron } from "./transcript";
 
 /**
  * The transcript index: Uatu's incrementally maintained reading of one Claude
@@ -74,7 +74,6 @@ export type TranscriptView = {
 
 const TAIL_BYTES = 64;
 const HEAD_BYTES = 64;
-const NEWLINE = 0x0a;
 
 type Reading = {
   file: string;

@@ -107,7 +107,7 @@ export type TranscriptLine = { entry: TranscriptEntry } | { skipped: string };
 
 /** Bytes read per chunk by the scan and the transcript index. */
 export const TRANSCRIPT_CHUNK_BYTES = 8 * 1024 * 1024;
-const NEWLINE = 0x0a;
+export const NEWLINE = 0x0a;
 
 /**
  * One pass over a transcript file in bounded chunks, handing each non-blank

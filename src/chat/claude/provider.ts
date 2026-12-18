@@ -811,6 +811,8 @@ export class ClaudeProvider implements ChatProvider {
   // enforced here, durably: a cancelled wakeup never holds a session and
   // its fires are blocked at the UserPromptSubmit hook (D12).
   private readonly cancelledWakeups = new Map<string, Map<string, string>>();
+  /** Paused listings already reported unreadable (`session:code`), so a page read that keeps failing logs once. */
+  private readonly unreadPausedListings = new Set<string>();
   // Where each task's output file is, by session and task (`taskOutputKey`),
   // kept past the task's settling and the session's retirement (bounded):
   // the reader's last refresh after a settle must still find it. Never a
@@ -3311,8 +3313,13 @@ export class ClaudeProvider implements ChatProvider {
     let alive: TranscriptCron[];
     try {
       alive = (await this.readTranscript(sessionId)).crons(this.now()).alive;
+      for (const key of this.unreadPausedListings) if (key.startsWith(`${sessionId}:`)) this.unreadPausedListings.delete(key);
     } catch (error) {
-      warnUnreadTranscript("listing a conversation's paused wakeups", error);
+      const key = `${sessionId}:${(error as NodeJS.ErrnoException | undefined)?.code ?? (error instanceof Error ? error.name : "unknown")}`;
+      if (!this.unreadPausedListings.has(key)) {
+        this.unreadPausedListings.add(key);
+        warnUnreadTranscript("listing a conversation's paused wakeups", error);
+      }
       return [];
     }
     const cancelled = this.cancelledWakeups.get(sessionId);
