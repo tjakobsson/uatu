@@ -8,10 +8,13 @@
  * Antigravity and OpenCode 1.x never receive the tools.
  *
  * The timeline and the media viewer show "Render: open" instead; the raw
- * name stays on the row for debugging. Any other tool name, an MCP tool of
- * another server included, is not Uatu's and gets null. A new group or tool
- * is named by the same rule, with nothing to add here. Browser-safe: no
- * imports, so the client bundle and the server registry share it.
+ * name stays on the row for debugging. Only the groups and tools Uatu offers
+ * (UATU_OFFERED_TOOLS) are renamed: any other tool name, another MCP
+ * server's included, even one named `uatu-<something>`, is not Uatu's and
+ * gets null. A new group or tool is named by the same rule once it is added
+ * to that list; display-name.test.ts keeps the list equal to the groups
+ * cli.ts registers. Browser-safe: no imports, so the client bundle and the
+ * server registry share it.
  */
 
 export const UATU_SERVER_PREFIX = "uatu-";
@@ -23,8 +26,20 @@ export const UATU_TOOL_NAME = /^[a-zA-Z0-9_-]+$/;
 
 export type UatuToolName = { group: string; tool: string };
 
-/** The Uatu group and tool a raw agent tool name names, or null when it is not one of Uatu's. */
+/** The tools of each group Uatu's registry offers to agents, by group. */
+export const UATU_OFFERED_TOOLS: Readonly<Record<string, readonly string[]>> = {
+  render: ["render_open", "render_screenshot", "render_snapshot", "render_click", "render_fill", "render_press", "render_scroll"],
+};
+
+const offered = (name: UatuToolName | null): UatuToolName | null =>
+  name && Object.hasOwn(UATU_OFFERED_TOOLS, name.group) && UATU_OFFERED_TOOLS[name.group]!.includes(name.tool) ? name : null;
+
+/** The Uatu group and tool a raw agent tool name names, or null when it is not one Uatu offers. */
 export function parseUatuToolName(raw: string): UatuToolName | null {
+  return offered(parseToolName(raw));
+}
+
+function parseToolName(raw: string): UatuToolName | null {
   // Claude Code: mcp__<server>__<tool>.
   const claude = /^mcp__uatu-([a-z0-9][a-z0-9-]*)__([a-zA-Z0-9_-]+)$/.exec(raw);
   if (claude) return { group: claude[1]!, tool: claude[2]! };

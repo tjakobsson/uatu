@@ -478,6 +478,34 @@ describe("render request routes", () => {
     expect((await call).page).toBe("a.html");
   });
 
+  test("the page holder reports a page that navigated itself; the new path is published", async () => {
+    const published: Array<[string, string | null]> = [];
+    const render = new RenderRequests({ publishPage: (id, page) => published.push([id, page]) });
+    render.prompters.record("opencode:local", "Ada Ø");
+    const table = routes(new FakeChatService(), "/s/project/", undefined, undefined, undefined, undefined, render);
+    let requestId = "";
+    render.subscribe(event => { requestId = event.requestId; });
+    const call = render.request("opencode:local", "open", {}, { newPage: true });
+    const { claimId } = render.claim(requestId, "Ada Ø") as { claimId: string };
+    render.result(requestId, "Ada Ø", { claimId, page: "a.html", data: null });
+    await call;
+    const moved = table["/s/project/api/render/pages/:conversationId/moved"] as Post;
+    const post = (user: string | null, body: unknown, origin = "http://127.0.0.1:4711") => moved.POST(request("/s/project/api/render/pages/opencode%3Alocal/moved", {
+      method: "POST", headers: { origin, "content-type": "application/json", ...(user === null ? {} : { [HUB_USER_HEADER]: encodeURIComponent(user) }) }, body: JSON.stringify(body),
+    }, { conversationId: "opencode%3Alocal" }));
+    expect((await moved.POST(new Request("http://127.0.0.1:4711/s/project/api/render/pages/opencode%3Alocal/moved", { method: "POST" }))).status).toBe(401);
+    expect((await post("Ada Ø", { claimId, page: "b.html" }, "https://foreign.example")).status).toBe(403);
+    expect((await post("bob", { claimId, page: "b.html" })).status).toBe(403);
+    expect((await post("Ada Ø", { claimId })).status).toBe(400);
+    expect((await post("Ada Ø", { claimId, page: 42 })).status).toBe(400);
+    expect((await post("Ada Ø", { claimId, page: "b.html", extra: 1 })).status).toBe(400);
+    expect((await post("Ada Ø", { claimId: "another-tab", page: "b.html" })).status).toBe(409);
+    expect(render.pageOf("opencode:local")).toBe("a.html");
+    expect((await post("Ada Ø", { claimId, page: "b.html" })).status).toBe(204);
+    expect(render.pageOf("opencode:local")).toBe("b.html");
+    expect(published).toEqual([["opencode:local", "a.html"], ["opencode:local", "b.html"]]);
+  });
+
   test("the page holder releases its render page; the indicator clears", async () => {
     const published: Array<[string, string | null]> = [];
     const render = new RenderRequests({ publishPage: (id, page) => published.push([id, page]) });

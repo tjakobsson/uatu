@@ -59,7 +59,7 @@ export type ProxyHttpOptions = {
   // stale tab whose slug is later reused for a different folder never writes
   // Back against the replacement.
   hubWorkspacePath?: string;
-  // The authenticated Hub user. Stamped on render claims, results and page releases
+  // The authenticated Hub user. Stamped on render claims, results, page releases and moves
   // (the contract's `render-action`), where the session answers only the
   // render request's own user.
   hubUser?: string;

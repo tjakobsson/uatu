@@ -26,9 +26,9 @@ export function isHubHeader(name: string): boolean {
 // public address (the HTML view's CSP source) reads it from here.
 export const HUB_PUBLIC_HOST_HEADER = "x-uatu-hub-public-host";
 
-// The authenticated Hub user behind a render claim, result or page release
-// (`/api/render/<requestId>/claim|result`,
-// `/api/render/pages/<conversationId>/release`, add-html-view-and-agent-render
+// The authenticated Hub user behind a render claim, result, page release or
+// page move (`/api/render/<requestId>/claim|result`,
+// `/api/render/pages/<conversationId>/release|moved`, add-html-view-and-agent-render
 // D7). The Hub sets it from its own login on those requests only; the
 // session answers one only when it names the user the render request or
 // page belongs to. URI-encoded, because a Hub user name may hold any

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { formatQuote, formatQuoteSet, parseQuote, QUOTE_SET_BYTES, QUOTE_TEXT_LIMIT, quotedPrompt, quotedText, shortenQuoteText, splitQuotedPrompt } from "./quote";
+import { formatQuote, formatQuoteSet, parseQuote, QUOTE_SET_BYTES, QUOTE_TEXT_LIMIT, QUOTE_BOUNDARY, quotedPrompt, quotedText, shortenQuoteText, splitQuotedPrompt } from "./quote";
 
 describe("formatQuote", () => {
   test("names the path, line range and element path", () => {
@@ -143,6 +143,18 @@ describe("parseQuote", () => {
     }
   });
 
+  test("an element path with line breaks or backslashes keeps the header on one line and reads back whole", () => {
+    for (const elementPath of ["p#odd\nid", "div#a\r\nb > p", "p#back\\slash", "p#literal\\n"]) {
+      const single = formatQuote({ path: "a.html", lines: { start: 2, end: 2 }, elementPath, text: "Body" });
+      expect(single.split("\n")[0]).toMatch(/^In `a\.html` line 2 \(`.*`\):$/);
+      expect(parseQuote(single)).toMatchObject({ path: "a.html", elementPath });
+      const set = formatQuoteSet({ path: "a.html", parts: [{ elementPath, lines: { start: 2, end: 2 }, text: "A" }, { elementPath: "p", text: "B" }] });
+      expect(set.split("\n\n")[1]!.split("\n")[0]).toMatch(/^Element `.*`, line 2:$/);
+      expect(parseQuote(set)).toMatchObject({ path: "a.html", elements: 2 });
+      expect(splitQuotedPrompt(quotedPrompt("Look", [single, set]))).toEqual({ text: "Look", quotes: [single, set] });
+    }
+  });
+
   test("reads a combined quote's element count, also with elements left out", () => {
     const parts = [{ lines: { start: 7, end: 7 }, elementPath: "h2", text: "A" }, { lines: null, elementPath: "div.card", text: "" }, { text: "C" }];
     expect(parseQuote(formatQuoteSet({ path: "p.html", parts }))).toEqual({ path: "p.html", lines: null, elementPath: null, elements: 3, note: null });
@@ -167,11 +179,11 @@ describe("quotedPrompt and splitQuotedPrompt", () => {
   const reviewed = `${formatQuote({ path: "notes.md", lines: { start: 5, end: 5 }, elementPath: "p", text: "Second" })}\n\nMake this shorter.\n\nAnd friendlier.`;
 
   test("the quotes follow the user's words, in the order added", () => {
-    expect(quotedPrompt("Please fix these:\n", [single, set])).toBe(`Please fix these:\n\n${single}\n\n${set}`);
+    expect(quotedPrompt("Please fix these:\n", [single, set])).toBe(`Please fix these:\n\n${QUOTE_BOUNDARY}\n${single}\n\n${QUOTE_BOUNDARY}\n${set}`);
   });
 
   test("without typed text the prompt is only the quotes", () => {
-    expect(quotedPrompt("  \n", [single])).toBe(single);
+    expect(quotedPrompt("  \n", [single])).toBe(`${QUOTE_BOUNDARY}\n${single}`);
   });
 
   test("without quotes the text is sent exactly as typed", () => {
@@ -194,6 +206,32 @@ describe("quotedPrompt and splitQuotedPrompt", () => {
       const commented = `${set}\n\n${note}`;
       expect(parseQuote(commented)).toMatchObject({ elements: 2, note });
       expect(splitQuotedPrompt(quotedPrompt("Fix", [commented, single]))).toEqual({ text: "Fix", quotes: [commented, single] });
+    }
+  });
+
+  test("round trip: a pasted quote in the typed text or in a note stays where it was written", () => {
+    const pasted = "In `other.md` line 2 (`p`):\n> pasted";
+    const note = `${single}\n\nCompare with:\n\n${pasted}\n\nThanks`;
+    for (const [text, quotes] of [
+      [`See this:\n\n${pasted}`, [single]],
+      [`See this:\n\n${pasted}`, []],
+      [pasted, []],
+      ["Fix", [note, set]],
+      ["", [note]],
+    ] as const) {
+      expect(splitQuotedPrompt(quotedPrompt(text, quotes))).toEqual({ text, quotes: [...quotes] });
+    }
+    expect(parseQuote(note)).toMatchObject({ path: "docs/page.html", note: `Compare with:\n\n${pasted}\n\nThanks` });
+  });
+
+  test("round trip: the quote boundary written as text is kept as text", () => {
+    const boundary = QUOTE_BOUNDARY;
+    for (const [text, quotes] of [
+      [`${boundary}\nnot a quote`, []],
+      [`a\n\\${boundary}\nb`, [single]],
+      ["Fix", [`${single}\n\n${boundary}\n\\\\${boundary}`]],
+    ] as const) {
+      expect(splitQuotedPrompt(quotedPrompt(text, quotes))).toEqual({ text, quotes: [...quotes] });
     }
   });
 

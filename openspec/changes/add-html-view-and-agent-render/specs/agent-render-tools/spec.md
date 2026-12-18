@@ -162,6 +162,14 @@ While the selected conversation has a render page, its composer SHALL show which
 - **WHEN** the preview shows another file, or the render page navigates to another file
 - **THEN** the preview header shows no viewing badge
 
+#### Scenario: The indicator follows a page that navigates itself
+- **WHEN** the render page's own script navigates it to another workspace file after a render call returned
+- **THEN** the composer's line and the preview badge name the new file without another render call
+
+#### Scenario: The indicator ends when the page leaves the workspace
+- **WHEN** the render page's own script navigates it outside the workspace after a render call returned
+- **THEN** the composer's line and the preview badge disappear without another render call
+
 #### Scenario: Watch from the preview badge
 - **WHEN** the user presses Watch beside the preview's badge in the tab holding the render page
 - **THEN** the same Watch panel opens as from the composer, and other tabs show the badge without Watch
@@ -200,7 +208,7 @@ An image returned by a Uatu tool SHALL show as a thumbnail in that tool call's t
 - **THEN** the tool row shows "Screenshot not retained" and no encoded image text
 
 ### Requirement: Uatu tools have readable names in the timeline
-A Uatu tool call's timeline step and the media viewer's caption for its images SHALL name the tool as its group and action, such as "Render: open" or "Render: screenshot", whichever agent made the call. The name SHALL follow from the registry's group and tool names, so a new group or tool is named without further changes. The agent's raw tool name SHALL stay available on the step for debugging. Tools of other MCP servers SHALL render as before.
+A Uatu tool call's timeline step and the media viewer's caption for its images SHALL name the tool as its group and action ("Render: open"), whichever agent made the call, by one rule from the group and tool names, for only the groups and tools Uatu offers. The raw tool name SHALL stay available on the step. Other tools, including those of a server named `uatu-<group>` that Uatu does not offer, SHALL render as before.
 
 #### Scenario: Claude Code and OpenCode 2.x calls read the same
 - **WHEN** a Claude Code agent calls `mcp__uatu-render__render_screenshot`, or an OpenCode 2.x agent calls `uatu-render_render_screenshot`
@@ -209,3 +217,7 @@ A Uatu tool call's timeline step and the media viewer's caption for its images S
 #### Scenario: Another server's tool keeps its name
 - **WHEN** an agent calls `mcp__playwright__browser_take_screenshot`
 - **THEN** the step and the viewer caption show `mcp__playwright__browser_take_screenshot` as before
+
+#### Scenario: A server named like Uatu's that Uatu does not offer keeps its name
+- **WHEN** an agent calls `mcp__uatu-audit__audit_scan` from an MCP server the user configured
+- **THEN** the step shows `mcp__uatu-audit__audit_scan` as before, not a Uatu tool name

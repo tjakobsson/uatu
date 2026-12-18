@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { Composer, steersWhileBusy, type ComposerConversation, type ComposerPresentation, type ComposerTransport } from "./composer";
 import { ChatTransportError } from "./client";
+import { QUOTE_BOUNDARY } from "../preview/quote";
 import { ConversationProjection } from "./adapter";
 import { ConversationReplay } from "./replay";
 import { IdempotencyReceipts } from "./receipts";
@@ -821,6 +822,7 @@ test("immediate steering: a steer awaiting confirmation is kept unconfirmed, set
   expect(f.errors.at(-1)).toEqual(["agy did not take it. Draft restored.", "one"]);
 });
 
+const B = QUOTE_BOUNDARY;
 const QUOTE_A = "In `docs/page.html` line 8 (`p#lede`):\n> Plans for every team.";
 const QUOTE_B = "In `docs/page.html`, 2 elements:\n\nElement `h2`, line 7:\n> Choose\n\nElement `ul`, lines 9–12:\n> One";
 
@@ -830,7 +832,7 @@ test("quotes: the prompt is the typed text, then each quote in the order added; 
   f.composer.attachQuotes("one", [QUOTE_A]); f.composer.attachQuotes("one", [`${QUOTE_B}\n\n`]);
   expect(f.composer.pendingQuotes()).toEqual([QUOTE_A, QUOTE_B]);
   await f.composer.submit();
-  expect(f.prompts[0]![2]).toBe(`Please fix these:\n\n${QUOTE_A}\n\n${QUOTE_B}`);
+  expect(f.prompts[0]![2]).toBe(`Please fix these:\n\n${B}\n${QUOTE_A}\n\n${B}\n${QUOTE_B}`);
   expect(f.texts.get("one")).toBe(""); expect(f.composer.pendingQuotes()).toEqual([]);
 });
 
@@ -839,7 +841,7 @@ test("quotes: a message with only quotes is sent; removing one leaves the others
   f.composer.attachQuotes("one", [QUOTE_A, QUOTE_B, "In `a.md`:\n> c"]);
   f.composer.removeQuote(1);
   await f.composer.submit();
-  expect(f.prompts[0]![2]).toBe(`${QUOTE_A}\n\nIn \`a.md\`:\n> c`);
+  expect(f.prompts[0]![2]).toBe(`${B}\n${QUOTE_A}\n\n${B}\nIn \`a.md\`:\n> c`);
 });
 
 test("quotes: a refused send returns the typed text and the quotes as attachments, ahead of newer ones", async () => {
@@ -866,7 +868,7 @@ test("quotes: a prompt over the byte limit is not sent and nothing is cleared", 
 
 test("quotes: history restoring a quoted message puts its quotes back as attachments", async () => {
   const f = fixture();
-  f.transport.undo = async () => ({ outcome: "changed", state: { canUndo: false, canRedo: true, staged: true, revertedMessages: [] }, restoredDraft: { text: `Fix:\n\n${QUOTE_A}` } });
+  f.transport.undo = async () => ({ outcome: "changed", state: { canUndo: false, canRedo: true, staged: true, revertedMessages: [] }, restoredDraft: { text: `Fix:\n\n${B}\n${QUOTE_A}` } });
   f.composer.attachQuotes("one", [QUOTE_B]);
   f.composer.edit("/undo"); await f.composer.submit();
   expect(f.texts.get("one")).toBe("Fix:"); expect(f.composer.pendingQuotes()).toEqual([QUOTE_A]);
@@ -913,7 +915,7 @@ test("quotes: a path that starts with a slash is prose and is sent with its quot
   f.context.commands = () => [{ name: "reload", description: "Reload", argumentHint: "", kind: "command" }];
   f.composer.attachQuotes("one", [QUOTE_A]); f.composer.edit("/docs/page.html is wrong");
   await f.composer.submit();
-  expect(f.prompts[0]![2]).toBe(`/docs/page.html is wrong\n\n${QUOTE_A}`);
+  expect(f.prompts[0]![2]).toBe(`/docs/page.html is wrong\n\n${B}\n${QUOTE_A}`);
 });
 
 test("quotes: a slash command with a quote staged waits for the command list before deciding", async () => {
@@ -926,4 +928,29 @@ test("quotes: a slash command with a quote staged waits for the command list bef
   await f.composer.submit();
   expect(f.prompts).toHaveLength(0); expect(f.composer.pendingQuotes()).toEqual([QUOTE_A]);
   expect(f.errors.at(-1)?.[0]).toContain("/reload is a command and cannot carry quotes");
+});
+
+test("quotes: a draft edited while the command list loads is not sent, and the newer draft is kept", async () => {
+  const f = fixture(); f.steering.set("one", false);
+  let available = false;
+  const reload = deferred<boolean>();
+  f.context.commandsAvailable = () => available;
+  f.context.reloadCommands = async () => { const loaded = await reload.promise; available = true; return loaded; };
+  f.composer.attachQuotes("one", [QUOTE_A, QUOTE_B]); f.composer.edit("/docs is wrong");
+  const sent = f.composer.submit();
+  f.composer.edit("/docs is wrong, and also this"); f.composer.removeQuote(1);
+  reload.resolve(true); await sent;
+  expect(f.prompts).toHaveLength(0);
+  expect(f.texts.get("one")).toBe("/docs is wrong, and also this"); expect(f.composer.pendingQuotes()).toEqual([QUOTE_A]);
+  expect(f.notes.at(-1)).toContain("changed while");
+});
+
+test("quotes: a draft left unchanged while the command list loads is sent", async () => {
+  const f = fixture(); f.steering.set("one", false);
+  let available = false;
+  f.context.commandsAvailable = () => available;
+  f.context.reloadCommands = async () => { available = true; return true; };
+  f.composer.attachQuotes("one", [QUOTE_A]); f.composer.edit("/docs is wrong");
+  await f.composer.submit();
+  expect(f.prompts[0]![2]).toBe(`/docs is wrong\n\n${B}\n${QUOTE_A}`);
 });

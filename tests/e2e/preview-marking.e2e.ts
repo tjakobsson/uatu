@@ -153,8 +153,13 @@ ${["one", "two", "three", "four"].map(name => `<div id="${name}" style="height: 
 const SMOOTH_HTML = "marking/smooth.html";
 const SMOOTH_HTML_TEXT = TALL_HTML_TEXT.replace("<title>Tall</title>", "<title>Smooth</title><style>html { scroll-behavior: smooth; }</style>");
 
+// A code block whose one line is far wider than any pane: its string
+// token's highlight span reaches past Preview's side.
+const WIDE = "marking/wide.md";
+const WIDE_TEXT = `# Wide notes\n\nBefore the code.\n\n\`\`\`js\nconst wide = "${"wide token ".repeat(80)}";\n\`\`\`\n\nAfter the code.\n`;
+
 const FIXTURES = {
-  [SMOOTH_HTML]: SMOOTH_HTML_TEXT,
+  [SMOOTH_HTML]: SMOOTH_HTML_TEXT, [WIDE]: WIDE_TEXT,
   [MD]: MD_TEXT, [ADOC]: ADOC_TEXT, [HTML]: HTML_TEXT, [DETAILS]: DETAILS_TEXT, [BOX]: BOX_TEXT, [MID]: MID_TEXT, [LONG]: LONG_TEXT,
   [LONG_HTML]: LONG_HTML_TEXT, [TALL]: TALL_TEXT, [TALL_HTML]: TALL_HTML_TEXT,
 };
@@ -1176,9 +1181,10 @@ for (const size of SIZES) {
       await expect.poll(() => stagedQuotes(page)).toEqual([MD_SELECTION_QUOTE, set]);
       await expect(page.locator("#chat-attachment-count")).toHaveText("2 quotes");
 
-      // Sent: the agent receives the quotes after the typed text, in order.
+      // Sent: the agent receives the quotes after the typed text, in order,
+      // each after its boundary line.
       await press(page, page.locator("#chat-send"));
-      await expect.poll(() => receivedPrompts(request)).toEqual([`Please fix:\n\n${MD_SELECTION_QUOTE}\n\n${set}`]);
+      await expect.poll(() => receivedPrompts(request)).toEqual([`Please fix:\n\n<!-- uatu:quote -->\n${MD_SELECTION_QUOTE}\n\n<!-- uatu:quote -->\n${set}`]);
       await expect(quoteChips(page)).toHaveCount(0);
       await expect(draft(page)).toHaveValue("");
 
@@ -1350,6 +1356,36 @@ test.describe("preview marking on an iPhone Duo", () => {
     await expect(outline).toBeVisible();
     const back = (await outline.boundingBox())!;
     expect(Math.abs(back.y - box.y)).toBeLessThanOrEqual(1);
+  });
+
+  test("unfolded, a marked element wider than Preview's pane beside Chat is outlined only within the pane", async ({ page, request }) => {
+    await bootOn(page, request, DUO.unfoldedLandscape);
+    await openFile(page, WIDE);
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    const shell = await shellBox(page);
+    const token = page.locator("#preview pre code .hljs-string");
+    const tokenBox = (await token.boundingBox())!;
+    // Wider than the pane: it runs on under Chat.
+    expect(tokenBox.x).toBeGreaterThan(shell.x);
+    expect(tokenBox.x + tokenBox.width).toBeGreaterThan(shell.x + shell.width + 100);
+
+    await press(page, pickToggle(page));
+    await expect(pickBar(page)).toBeVisible();
+    await page.touchscreen.tap(tokenBox.x + 20, tokenBox.y + tokenBox.height / 2);
+    await expect(pickLabel(page)).toHaveText(/span\.hljs-string/);
+    const outline = page.locator("uatu-picker-overlay .mark");
+    await expect(outline).toHaveCount(1);
+    await expect(outline).toBeVisible();
+    const mark = (await outline.boundingBox())!;
+    expect(mark.x).toBeGreaterThanOrEqual(shell.x - 0.5);
+    expect(mark.x + mark.width).toBeLessThanOrEqual(shell.x + shell.width + 0.5);
+    // The element's name label, when shown, stays over Preview too.
+    const label = await page.locator("uatu-picker-overlay .label").boundingBox();
+    if (label) {
+      expect(label.x).toBeGreaterThanOrEqual(shell.x - 0.5);
+      expect(label.x + label.width).toBeLessThanOrEqual(shell.x + shell.width + 0.5);
+    }
   });
 
   test("unfolded in portrait, rendered HTML fills Preview's stacked pane, and the frame, not the pane, scrolls", async ({ page, request }) => {

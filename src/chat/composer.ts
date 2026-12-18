@@ -394,6 +394,12 @@ export class Composer {
       const loaded = await this.conversation.reloadCommands(); this.busy = false;
       if (!loaded) { const message = "Chat commands could not be loaded, so Uatu cannot tell whether this is a command, which cannot carry quotes. Send again to retry; the message and quotes were kept."; this.presentation.error(message, id); this.presentation.note(this.conversation.selected() === id ? message : null); this.changed(); return; }
       if (this.conversation.selected() !== id) { this.changed(); return; }
+      // The draft stayed editable while the list loaded: what was submitted
+      // is no longer what the draft says, so nothing is sent or cleared.
+      const now = this.drafts.readQuotes(id);
+      if (this.drafts.read(id) !== text || now.length !== quotes.length || now.some((quote, index) => quote !== quotes[index])) {
+        this.presentation.note("Your message changed while chat commands loaded. Nothing was sent; send again when it is ready."); this.changed(); return;
+      }
       this.presentation.note(null);
     }
     const command = quotes.length ? parsePromptSlashCommand(text, this.conversation.commands()) : undefined;

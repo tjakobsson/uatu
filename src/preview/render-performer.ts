@@ -32,6 +32,10 @@
 // claiming or minting in this tab: the earlier one reports that it was
 // replaced (to its claim, when it won one) and never touches the newer page.
 //
+// A held page that navigates itself to another workspace file between calls
+// reports its new path (`…/pages/<conversationId>/moved`), so the viewing
+// indicator and the preview badge follow it without waiting for a call.
+//
 // Watch (render-watch.ts) shows a held frame by restyling it in place,
 // never by moving it, so the page is not reloaded.
 
@@ -194,6 +198,12 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
       page.path = path;
       page.iframe.title = `Agent render page: ${path}`;
       changed();
+      // The session learns the new path at once, not at the next call's
+      // result, so the indicator and the preview badge follow a page that
+      // navigated itself. The claim id keeps a replaced page's report out.
+      if (pages.get(page.conversationId) === page) {
+        void postJson(appUrl(`/api/render/pages/${encodeURIComponent(page.conversationId)}/moved`), { claimId: page.claimId, page: path });
+      }
     }
     return result.data;
   };
@@ -246,6 +256,11 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
       bridge: connectFrameBridge(iframe, {
         onLeave: () => {
           page.left = true;
+          // Outside the workspace no file is shown: the indicator and the
+          // preview badge end now, not at the next call.
+          if (pages.get(page.conversationId) === page) {
+            void postJson(appUrl(`/api/render/pages/${encodeURIComponent(page.conversationId)}/moved`), { claimId: page.claimId, page: null });
+          }
           for (const wake of [...page.loadWaiters]) wake();
         },
         onReady: () => {

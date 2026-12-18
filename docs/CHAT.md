@@ -1088,7 +1088,11 @@ Quotes are kept with the draft in this browser, like its text: they survive a
 reload, are cleared when the message is sent, and come back with the text
 when a send fails, a pending message is edited, or undo restores a message.
 In the timeline your message shows your words with the same chips under them,
-also when it is read back from the agent's history.
+also when it is read back from the agent's history. In the message the agent
+receives, each quote starts after a `<!-- uatu:quote -->` line (an HTML comment
+that rendered Markdown hides), so a quote you paste into your own words or a
+review note stays part of that text. A line of yours that is exactly that
+comment is sent with a backslash in front and shown as you typed it.
 
 The quote names the file, the source lines when Uatu knows them, the element
 path for a picked element, and the text. In rendered HTML the file is the page
@@ -1115,7 +1119,9 @@ Element `p#lede`, line 58:
 > Plans for every team.
 ```
 
-A quote without known lines names only the file. Text longer than 1,200
+A line break or backslash in the file name or element path is written as
+`\n`, `\r` or `\\`, so each header stays on one line. A quote without known
+lines names only the file. Text longer than 1,200
 characters keeps its start and end around `…`. A quote of several elements
 takes at most 32 KiB (half a chat message's limit), so their texts are
 shortened further when they would not fit together. The preview stays in front; a
@@ -1151,11 +1157,13 @@ reads as:
 
 <!-- review-example: reviewQuotes output as sent, checked by src/preview/review-model.test.ts -->
 ```text
+<!-- uatu:quote -->
 In `docs/guide.md` line 3 (`h2`):
 > Install
 
 Rename to "Getting started".
 
+<!-- uatu:quote -->
 In `docs/guide.md` lines 12–14 (`p`):
 > Run the installer and follow the prompts.
 

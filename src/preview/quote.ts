@@ -57,14 +57,14 @@ function codeSpan(value: string): string {
   return `${fence}${padded}${fence}`;
 }
 
-// A file name in a quote's header, which is read back line by line: a
-// backslash is doubled and a line break written as `\n` or `\r`, so the
-// header stays on one line. readPath undoes it.
-function pathSpan(path: string): string {
+// A file name or element path in a quote's header or element line, which is
+// read back line by line: a backslash is doubled and a line break written as
+// `\n` or `\r`, so the line stays one line. readSpan undoes it.
+function lineSpan(path: string): string {
   return codeSpan(path.replace(/[\\\n\r]/g, char => (char === "\\" ? "\\\\" : char === "\n" ? "\\n" : "\\r")));
 }
 
-function readPath(value: string): string {
+function readSpan(value: string): string {
   return value.replace(/\\([\\nr])/g, (_match, char: string) => (char === "n" ? "\n" : char === "r" ? "\r" : "\\"));
 }
 
@@ -102,9 +102,9 @@ function partText(part: QuotePart, limit: number): string {
 // The quote as plain text, ending without a trailing newline.
 export function formatQuote(source: QuoteSource): string {
   const location = [
-    `In ${pathSpan(source.path)}`,
+    `In ${lineSpan(source.path)}`,
     source.lines ? ` ${linesLabel(source.lines)}` : "",
-    source.elementPath ? ` (${codeSpan(source.elementPath)})` : "",
+    source.elementPath ? ` (${lineSpan(source.elementPath)})` : "",
     ":",
   ].join("");
   return [location, ...quoteLines(partText(source, QUOTE_TEXT_LIMIT))].join("\n");
@@ -115,12 +115,12 @@ const byteLength = (text: string) => new TextEncoder().encode(text).length;
 function formatParts(set: QuoteSet, kept: number, limit: number): string {
   const total = set.parts.length;
   const entries = set.parts.slice(0, kept).map(part => {
-    const label = [part.elementPath ? `Element ${codeSpan(part.elementPath)}` : "Element", part.lines ? linesLabel(part.lines) : ""].filter(Boolean).join(", ");
+    const label = [part.elementPath ? `Element ${lineSpan(part.elementPath)}` : "Element", part.lines ? linesLabel(part.lines) : ""].filter(Boolean).join(", ");
     return [`${label}:`, ...quoteLines(partText(part, limit))].join("\n");
   });
   const left = total - kept;
   if (left > 0) entries.push(`(${left} more ${left === 1 ? "element" : "elements"} not quoted: the quote reached its size limit.)`);
-  return [`In ${pathSpan(set.path)}, ${total} elements:`, ...entries].join("\n\n");
+  return [`In ${lineSpan(set.path)}, ${total} elements:`, ...entries].join("\n\n");
 }
 
 // One quote for one or more elements of one file, in the order given
@@ -147,7 +147,8 @@ export function formatQuoteSet(set: QuoteSet, byteLimit = QUOTE_SET_BYTES): stri
 // quote's text beside the draft, and on send the text follows the user's own
 // words (quotedPrompt). The agent only ever sees the flat prompt, and a
 // replayed message has nothing else, so the timeline reads the quotes back
-// out of the text by their format (splitQuotedPrompt). A review comment's
+// out of the text: each starts after a boundary line (splitQuotedPrompt),
+// and its header says where it was taken (parseQuote). A review comment's
 // note, written after its quote, belongs to that quote.
 
 // What a quote's first block says about where it was taken.
@@ -203,7 +204,7 @@ function readHeader(line: string): Header | null {
   if (!path) return null;
   let rest = line.slice(path.end);
   const set = /^, (\d+) elements:$/.exec(rest);
-  if (set) return { path: readPath(path.value), lines: null, elementPath: null, elements: Number(set[1]) };
+  if (set) return { path: readSpan(path.value), lines: null, elementPath: null, elements: Number(set[1]) };
   let lines: QuoteLines | null = null;
   if (rest.startsWith(" line")) {
     const read = readLines(rest.slice(1));
@@ -215,10 +216,10 @@ function readHeader(line: string): Header | null {
   if (rest.startsWith(" (")) {
     const span = readCodeSpan(rest, 2);
     if (!span || rest[span.end] !== ")") return null;
-    elementPath = span.value;
+    elementPath = readSpan(span.value);
     rest = rest.slice(span.end + 1);
   }
-  return rest === ":" ? { path: readPath(path.value), lines, elementPath, elements: null } : null;
+  return rest === ":" ? { path: readSpan(path.value), lines, elementPath, elements: null } : null;
 }
 
 // A combined quote's element line (`Element `p`, line 3:`).
@@ -270,8 +271,6 @@ function readBlock(lines: readonly string[], start: number): { header: Header; e
   return kept > 0 && kept + left === header.elements ? { header, end: cursor } : null;
 }
 
-const startsBlock = (lines: readonly string[], index: number) => (index === 0 || lines[index - 1] === "") && readBlock(lines, index) !== null;
-
 // Where a quote's text says it was taken, or null when `text` does not start
 // with a quote.
 export function parseQuote(text: string): QuoteHead | null {
@@ -282,31 +281,36 @@ export function parseQuote(text: string): QuoteHead | null {
   return { ...block.header, note: note || null };
 }
 
+// The line each quote of a sent prompt starts after. It is an HTML comment,
+// which a Markdown reader does not show, so the agent reads the user's words
+// and the quotes as written, while the prompt still says exactly where each
+// quote begins: a quote pasted into the typed text or into a review note is
+// never read back as a quote of its own.
+export const QUOTE_BOUNDARY = "<!-- uatu:quote -->";
+
+// Typed text or a quote that contains the boundary line keeps it as text:
+// the line gains a backslash when sent and loses it when read back.
+const BOUNDARY_TEXT = /^(\\*)<!-- uatu:quote -->$/gm;
+const keepBoundaryText = (text: string) => text.replace(BOUNDARY_TEXT, "\\$1<!-- uatu:quote -->");
+const readBoundaryText = (text: string) => text.replace(BOUNDARY_TEXT, (_line, slashes: string) => `${slashes.slice(1)}<!-- uatu:quote -->`);
+
 // The prompt a message with quotes sends: the user's own words, then each
-// quote in the order added, separated by blank lines. Without quotes the
-// text is sent exactly as typed.
+// quote in the order added, each after a boundary line and separated by
+// blank lines. Without quotes the text is sent as typed.
 export function quotedPrompt(text: string, quotes: readonly string[]): string {
-  if (quotes.length === 0) return text;
+  if (quotes.length === 0) return keepBoundaryText(text);
   const typed = text.replace(/\s+$/, "");
-  return [...(typed.trim() ? [typed] : []), ...quotes].join("\n\n");
+  return [...(typed.trim() ? [keepBoundaryText(typed)] : []), ...quotes.map(quote => `${QUOTE_BOUNDARY}\n${keepBoundaryText(quote)}`)].join("\n\n");
 }
 
 // quotedPrompt read back: the user's words and the quotes after them. A
-// message without a quote is all text. A quote starts a paragraph; whatever
-// follows it up to the next quote (a review note) stays with it.
+// message without a boundary line is all text. Whatever follows a quote up to
+// the next boundary (a review note) stays with it.
 export function splitQuotedPrompt(prompt: string): { text: string; quotes: string[] } {
-  if (!prompt.startsWith("In `") && !prompt.includes("\nIn `")) return { text: prompt, quotes: [] };
   const lines = prompt.split("\n");
-  let first = 0;
-  while (first < lines.length && !startsBlock(lines, first)) first++;
-  if (first === lines.length) return { text: prompt, quotes: [] };
-  const quotes: string[] = [];
-  let start = first;
-  while (start < lines.length) {
-    let next = readBlock(lines, start)!.end;
-    while (next < lines.length && !startsBlock(lines, next)) next++;
-    quotes.push(lines.slice(start, next).join("\n").replace(/\s+$/, ""));
-    start = next;
-  }
-  return { text: lines.slice(0, first).join("\n").replace(/\s+$/, ""), quotes };
+  const boundaries = lines.flatMap((line, index) => (line === QUOTE_BOUNDARY ? [index] : []));
+  if (boundaries.length === 0) return { text: readBoundaryText(prompt), quotes: [] };
+  const read = (from: number, to: number) => readBoundaryText(lines.slice(from, to).join("\n").replace(/\s+$/, ""));
+  const quotes = boundaries.map((boundary, index) => read(boundary + 1, boundaries[index + 1] ?? lines.length));
+  return { text: read(0, boundaries[0]!), quotes };
 }

@@ -189,6 +189,27 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900, touch: fals
       }
     });
 
+    test(`${viewport.name}: a render page that navigates itself moves the badge and the composer's line without another tool call`, async ({ page, request }) => {
+      test.slow();
+      // A page whose own script follows a link a moment after it loads,
+      // after render_open has returned.
+      await request.post("/__e2e/reset", { data: { extras: { ...RENDER_FIXTURES, "site/moves.html": `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Moves</title></head>
+<body><h1>Moving on</h1><script>setTimeout(() => { location.href = "other.html"; }, 2500);</script></body></html>
+` } } });
+      await openRenderTab(page, request);
+      const conversationId = await newConversation(page);
+      const opened = await renderTool(request, "render_open", { path: "site/moves.html" }, conversationId);
+      expect(resultText(opened)).toContain("site/moves.html");
+      await openFile(page, "site/other.html");
+      // No further tool call: the holder publishes the page's new path.
+      await expect(badge(page)).toBeVisible({ timeout: 15_000 });
+      const listed = async () => (await page.evaluate(async () => (await fetch("/api/render/pages")).json()) as { pages: Array<{ conversationId: string; path: string }> }).pages;
+      await expect.poll(async () => (await listed()).find(entry => entry.conversationId === conversationId)?.path).toBe("site/other.html");
+      await showChat(page);
+      await expect(renderChip(page)).toContainText("Agent is viewing site/other.html");
+    });
+
     test(`${viewport.name}: another tab shows the badge without Watch, and it clears when the page is lost`, async ({ page, request }) => {
       await openRenderTab(page, request);
       const conversationId = await newConversation(page);

@@ -347,8 +347,9 @@ page has an opaque origin wherever it is opened. Uatu never adds
   quote attachment per comment, its quote followed by its note, in document
   order.
 - **Sending.** On send the composer sends one plain-text prompt: the typed
-  text, then each quote in the order added, separated by blank lines
-  (`quotedPrompt` in `preview/quote.ts`). Every agent therefore receives plain
+  text, then each quote in the order added, separated by blank lines, each
+  quote after a `<!-- uatu:quote -->` boundary line (`quotedPrompt` in
+  `preview/quote.ts`). Every agent therefore receives plain
   text as before and no agent needs quote support. A message of only quotes
   is sendable. The composer refuses a prompt over `CHAT_PROMPT_BYTES` (64 KiB)
   before clearing anything, naming its size and the limit; there was no
@@ -362,18 +363,24 @@ page has an opaque origin wherever it is opened. Uatu never adds
 - **Reading quotes back.** The wire, the agents' histories and Uatu's
   projection keep only the prompt text; Uatu keeps no per-message structure
   for it (images ride as references on `user_message`, quotes do not). So the
-  quotes are recognised by their exact format with one parser beside the
-  formatter (`splitQuotedPrompt`): a quote starts a paragraph with its
-  location line followed by `>` lines (or a combined quote's element list),
-  and text after it up to the next quote (a review note) belongs to it.
+  quotes are recognised with one parser beside the formatter
+  (`splitQuotedPrompt`): each quote starts after a boundary line, and text
+  after it up to the next boundary (a review note) belongs to it. The
+  boundary is an HTML comment, so rendered Markdown hides it and the agent
+  still reads plain text; recognising quotes by their format alone made a
+  quote pasted into the typed text or a note read back as a false chip and
+  cut the note short. A line of typed text or a note that is exactly the
+  boundary (with any backslashes before it) gains one backslash on send and
+  loses it on reading back, so every text reads back as written. The quote's
+  header still says where it was taken (`parseQuote`); a backslash or line
+  break in a file name or element path is escaped so the header and element
+  lines stay one line each.
   Round trips are unit-tested. The timeline's user, pending and queued rows
   render the typed text with the quotes as chips, also for messages replayed
   from an agent's transcript; messages without quotes render as before. Every
   path that returns a sent prompt to the draft (refused send or steer,
   pending Edit, history restoration) splits it the same way, so the quotes
-  come back as attachments. A message the user typed in the exact quote
-  format is read as quotes too; that is accepted, since nothing is lost: the
-  chip opens the text.
+  come back as attachments.
 - **No conversation open.** "Add to chat" calls the existing creation path
   (`chooseAgentForCreation` with `lastAgentId` preselected), then attaches the
   quote to the new conversation's draft. A dismissed menu does nothing. The
@@ -511,7 +518,11 @@ per group, and leave the planned `uatu-chat` name unchanged.
   holding an `<img>`. A tab that is hidden or closes drops its page and
   releases it (`POST /api/render/pages/:conversationId/release`, best
   effort), which clears the viewing indicator; the next call reports the page
-  lost. A hidden tab claims nothing.
+  lost. A hidden tab claims nothing. When the held page navigates itself to
+  another workspace file between calls, the holder reports the new path
+  (`POST /api/render/pages/:conversationId/moved`, its claim id), and the
+  session publishes it, so the indicator and the preview badge follow the
+  page at once.
 - **Result.** The bridge performs the operation and the tab posts the result
   to `…/render/:requestId/result`. Images go up as PNG bytes, capped in size.
 - **Later requests** for that conversation carry the claimed tab's claim id,
@@ -556,12 +567,16 @@ per group, and leave the planned `uatu-chat` name unchanged.
   placeholder.
 - **Tool names.** The timeline step and the media viewer's caption name a
   Uatu tool for people: "Render: open", "Render: screenshot". The name comes
-  from the registry's naming rule, not a list: the group name capitalized,
-  then the tool name without its `<group>_` prefix. One pure function
+  from the registry's naming rule: the group name capitalized, then the tool
+  name without its `<group>_` prefix. One pure function
   (`chat/uatu-tools/display-name.ts`) reads both agents' wrappings, Claude
   Code's `mcp__uatu-<group>__<tool>` and OpenCode 2.x's
-  `uatu-<group>_<tool>`, so a new group or tool is named with nothing to
-  add. Antigravity and OpenCode 1.x never see the tools. The raw name stays
+  `uatu-<group>_<tool>`. It renames only the groups and tools Uatu offers,
+  listed beside it (`UATU_OFFERED_TOOLS`, browser-safe, kept equal to the
+  registered render group by a unit test): a user's own MCP server that
+  happens to be named `uatu-<something>` is not Uatu's and keeps its name.
+  A new group or tool is named by the same rule once listed. Antigravity and
+  OpenCode 1.x never see the tools. The raw name stays
   on the step's label (`title`, `data-tool-name`) for debugging; any other
   tool, another MCP server's included, renders as before. A title field on
   each registry entry was set aside: the registry lives in the session, and

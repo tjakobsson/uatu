@@ -288,6 +288,37 @@ describe("render requests", () => {
     expect((await rejection(pending)).code).toBe("too-large");
   });
 
+  test("the page holder reports a page that navigated itself: the new path is published; anyone else's report changes nothing", async () => {
+    const { requests, pages } = fixture();
+    const changes: string[] = [];
+    requests.onPageChange(change => changes.push(change.conversationId));
+    const open = requests.request("opencode:a", "open", {}, { newPage: true });
+    requests.claim("req-1", "alice");
+    requests.result("req-1", "alice", { claimId: "claim-1", page: "a.html", data: null });
+    await open;
+    expect(requests.moved("opencode:a", "alice", "claim-other", "b.html")).toMatchObject({ ok: false, status: 409 });
+    expect(requests.moved("opencode:a", "bob", "claim-1", "b.html")).toMatchObject({ ok: false, status: 403 });
+    expect(requests.moved("opencode:b", "alice", "claim-1", "b.html")).toMatchObject({ ok: false, status: 404 });
+    expect(requests.moved("opencode:a", "alice", "claim-1", "")).toMatchObject({ ok: false, status: 400 });
+    expect(requests.moved("opencode:a", "alice", "claim-1", "x".repeat(4097))).toMatchObject({ ok: false, status: 400 });
+    expect(requests.pageOf("opencode:a")).toBe("a.html");
+    expect(requests.moved("opencode:a", "alice", "claim-1", "b.html")).toEqual({ ok: true });
+    expect(requests.pageOf("opencode:a")).toBe("b.html");
+    expect(requests.pagesOf("alice")).toEqual([{ conversationId: "opencode:a", path: "b.html" }]);
+    // The same path again publishes nothing.
+    expect(requests.moved("opencode:a", "alice", "claim-1", "b.html")).toEqual({ ok: true });
+    expect(pages).toEqual([["opencode:a", "a.html"], ["opencode:a", "b.html"]]);
+    expect(changes).toEqual(["opencode:a", "opencode:a"]);
+    // A page that left the workspace shows no workspace file.
+    expect(requests.moved("opencode:a", "alice", "claim-1", null)).toEqual({ ok: true });
+    expect(requests.pageOf("opencode:a")).toBeNull();
+    expect(requests.pagesOf("alice")).toEqual([]);
+    expect(pages.at(-1)).toEqual(["opencode:a", null]);
+    // The page is still held, so its next call says it left, not that none exists.
+    expect(requests.moved("opencode:a", "alice", "claim-1", "c.html")).toEqual({ ok: true });
+    expect(requests.pageOf("opencode:a")).toBe("c.html");
+  });
+
   test("the page holder releases its render page: the indicator clears; anyone else's release changes nothing", async () => {
     const { requests, pages } = fixture();
     const open = requests.request("opencode:a", "open", {}, { newPage: true });

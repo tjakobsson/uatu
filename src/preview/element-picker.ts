@@ -42,16 +42,26 @@ let session: Session | null = null;
 // rendered pane, else the page's scroller, which in an installed app in touch
 // mode is the body). Its visible part starts below the sticky preview header
 // and ends where Preview does: above the touch tab bar, or at its pane's
-// bottom in a split.
+// bottom in a split. Its sides are the scroller's (inside its scrollbar) and
+// Preview's pane beside Chat.
 function previewViewport(): PickerViewport {
   return {
     edges() {
-      const rect = scrollportRect(previewScrollRoot());
+      const root = previewScrollRoot();
+      const rect = scrollportRect(root);
+      const insets = previewOverlayInsets();
       let top = Math.max(rect.top, 0);
       const header = document.querySelector<HTMLElement>(".preview-header")?.getBoundingClientRect();
-      const bottom = Math.min(rect.bottom, window.innerHeight - previewOverlayInsets().bottom);
+      const bottom = Math.min(rect.bottom, window.innerHeight - insets.bottom);
       if (header && header.height > 0 && header.bottom > top && header.bottom < bottom) top = header.bottom;
-      return { top, bottom };
+      let left = insets.left;
+      let right = Math.min(window.innerWidth - insets.right, document.documentElement.clientWidth);
+      if (root !== (document.scrollingElement ?? document.documentElement)) {
+        const inner = root.getBoundingClientRect().left + root.clientLeft;
+        left = Math.max(left, inner);
+        right = Math.min(right, inner + root.clientWidth);
+      }
+      return { top, bottom, left, right };
     },
     offset: () => previewScrollRoot().scrollTop,
     scrollBy: dy => previewScrollRoot().scrollBy({ top: dy, behavior: "instant" }),

@@ -806,6 +806,24 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
         return outcome.ok ? new Response(null, { status: 204, headers: { "cache-control": "no-store" } }) : chatError(outcome.status, outcome.error);
       },
     },
+    // The render page's holder reports that its page navigated itself to
+    // another workspace file between calls: `{claimId, page}` → 204, and the
+    // new path is published (`page: null` when it left the workspace). Same stamping and refusals as a release, and 400
+    // an invalid path.
+    [p("/api/render/pages/:conversationId/moved")]: {
+      POST: async (request: RouteRequest) => {
+        const rejected = mutationGate(request);
+        if (rejected) return rejected;
+        const conversationId = routeIdentity(request, "conversationId");
+        if (conversationId instanceof Response) return conversationId;
+        const body = await parseJsonObject(request, ["claimId", "page"]);
+        if (body instanceof Response) return body;
+        if (typeof body.claimId !== "string" || !validIdentity(body.claimId)) return chatError(400, "invalid claimId");
+        if (typeof body.page !== "string" && body.page !== null) return chatError(400, "page must be a string or null");
+        const outcome = renderRequests.moved(conversationId, renderUser(request), body.claimId, body.page);
+        return outcome.ok ? new Response(null, { status: 204, headers: { "cache-control": "no-store" } }) : chatError(outcome.status, outcome.error);
+      },
+    },
     // Internal hub-to-child protocol (hub-brokered-live-stream D5): the
     // workspace's activity summary for the hub's cross-workspace badge —
     // whether any conversation is working and whether any interaction awaits

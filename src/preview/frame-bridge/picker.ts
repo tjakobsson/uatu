@@ -48,9 +48,11 @@ import {
 } from "./press-rules";
 
 // The viewport the picking area scrolls in.
+export type PickerEdges = { top: number; bottom: number; left: number; right: number };
+
 export type PickerViewport = {
-  // Its visible part's top and bottom, in client coordinates.
-  edges(): { top: number; bottom: number };
+  // Its visible part's edges, in client coordinates.
+  edges(): PickerEdges;
   // How far it is scrolled down.
   offset(): number;
   // Scrolls at once (`behavior: "instant"`), whatever the page's
@@ -140,7 +142,7 @@ type Gesture = {
 
 function windowViewport(win: Window): PickerViewport {
   return {
-    edges: () => ({ top: 0, bottom: win.innerHeight }),
+    edges: () => ({ top: 0, bottom: win.innerHeight, left: 0, right: win.innerWidth }),
     offset: () => win.scrollY,
     scrollBy: dy => win.scrollBy({ top: dy, behavior: "instant" }),
   };
@@ -151,18 +153,21 @@ function placeBox(element: HTMLElement, rect: { left: number; top: number; width
   element.hidden = false;
 }
 
-// An element's outline, cut to the viewport's visible part: the overlay is
-// fixed over the whole window, and an element scrolled past the picking
-// area's edge (under the Chat pane of a split, say) is not outlined there.
-// Hidden while none of it shows; the element stays marked.
-function placeClipped(element: HTMLElement, rect: DOMRect, edges: { top: number; bottom: number }): void {
+// An element's outline, cut to the viewport's visible part on both axes: the
+// overlay is fixed over the whole window, and an element scrolled past the
+// picking area's edge (under the Chat pane of a split, say) or wider than it
+// (a long line in a code block beside Chat) is not outlined there. Hidden
+// while none of it shows; the element stays marked.
+function placeClipped(element: HTMLElement, rect: DOMRect, edges: PickerEdges): void {
   const top = Math.max(rect.top, edges.top);
   const bottom = Math.min(rect.bottom, edges.bottom);
-  if (bottom <= top) {
+  const left = Math.max(rect.left, edges.left);
+  const right = Math.min(rect.right, edges.right);
+  if (bottom <= top || right <= left) {
     element.hidden = true;
     return;
   }
-  placeBox(element, { left: rect.left, top, width: rect.width, height: bottom - top });
+  placeBox(element, { left, top, width: right - left, height: bottom - top });
 }
 
 export function startPicker(options: PickerOptions): Picker {
@@ -243,12 +248,13 @@ export function startPicker(options: PickerOptions): Picker {
       return;
     }
     const rect = hovered.getBoundingClientRect();
-    const { top, bottom } = viewport.edges();
-    placeClipped(box, rect, { top, bottom });
+    const edges = viewport.edges();
+    const { top, bottom } = edges;
+    placeClipped(box, rect, edges);
     // The label names what it sits on: none while the element is scrolled
     // out of the visible area, above it when there is room, else below it,
-    // else just inside its top, and always within the window's width.
-    if (rect.bottom <= top || rect.top >= bottom) {
+    // else just inside its top, and always within the visible area's width.
+    if (rect.bottom <= top || rect.top >= bottom || rect.right <= edges.left || rect.left >= edges.right) {
       label.hidden = true;
       return;
     }
@@ -257,7 +263,7 @@ export function startPicker(options: PickerOptions): Picker {
     const labelTop = rect.top - height - 2 >= top ? rect.top - height - 2
       : rect.bottom + 2 + height <= bottom ? rect.bottom + 2
       : Math.max(top, rect.top);
-    const left = Math.max(0, Math.min(rect.left, win.innerWidth - label.offsetWidth));
+    const left = Math.max(edges.left, Math.min(rect.left, edges.right - label.offsetWidth));
     Object.assign(label.style, { left: `${left}px`, top: `${labelTop}px` });
   };
 

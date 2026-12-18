@@ -34,6 +34,8 @@
  *   `render-page`. A new holder's page has no path until it reports one,
  *   unless the same user held it before (then that path stands); another
  *   user's takeover publishes the clear at once.
+ * - The holder reports a page that navigated itself between calls
+ *   (`moved`, its claim id, user and the new path), which is published.
  * - The holder may end the page itself (`release`, its claim id and user),
  *   when its tab is hidden or closed, so the page and its indicator end
  *   then rather than at the next call's claim timeout. The next call for
@@ -392,6 +394,29 @@ export class RenderRequests {
     this.notePage(conversationId, claimId, null);
     this.released.add(conversationId);
     while (this.released.size > PROMPTERS_MAX) this.released.delete(this.released.values().next().value!);
+    return { ok: true };
+  }
+
+  /**
+   * The holder's page navigated itself (its own script or a link the user
+   * could not follow) to another workspace file between calls: the new path
+   * is published, so the indicator and the preview badge follow the page.
+   * A page that left the workspace reports `null`: no workspace file is shown.
+   */
+  moved(conversationId: string, user: string | null, claimId: string, path: string | null): RenderActionOutcome<Record<never, never>> {
+    if (path !== null && (path === "" || Buffer.byteLength(path) > RENDER_PATH_MAX_BYTES)) return { ok: false, status: 400, error: "page is not a valid path" };
+    const page = this.pages.get(conversationId);
+    if (!page) return { ok: false, status: 404, error: "the conversation has no render page" };
+    if (!this.sameUser(page.user, user)) return { ok: false, status: 403, error: "render page belongs to another user" };
+    if (page.claimId !== claimId) return { ok: false, status: 409, error: "render page is held by another tab" };
+    if (path !== null) this.notePage(conversationId, claimId, path);
+    else if (page.path !== null) {
+      // The page is still held (its next call reports that it left), but it
+      // shows no workspace file: only the indicator clears.
+      this.pages.set(conversationId, { ...page, path: null });
+      try { this.options.publishPage?.(conversationId, null); } catch { /* the indicator never fails a render call */ }
+      this.pageChanged(conversationId, page.user);
+    }
     return { ok: true };
   }
 

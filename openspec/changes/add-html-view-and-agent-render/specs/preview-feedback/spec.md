@@ -38,10 +38,15 @@ Every quote SHALL contain the workspace-relative path, the line range when known
 - **THEN** reading it back yields the same words and the same quotes, in order
 - **AND** a text without a quote reads back as all words
 
+#### Scenario: A pasted quote stays in the text it was pasted into
+- **WHEN** the user's words or a review comment's note contain text in the quote format
+- **THEN** reading the sent message back yields those words and that note unchanged, and no extra quote
+- **AND** each quote in the sent message starts after a boundary line that rendered Markdown does not show
+
 #### Scenario: A file name with a line break keeps the quote's header on one line
-- **WHEN** a quoted file's name contains a line break or a backslash
-- **THEN** the quote's header names it on one line, a backslash doubled and a line break written as `\n` or `\r`
-- **AND** reading the quote back yields the original name
+- **WHEN** a quoted file's name or element path contains a line break or a backslash
+- **THEN** the quote's header and element lines name it on one line, a backslash doubled and a line break written as `\n` or `\r`
+- **AND** reading the quote back yields the original name and element path
 
 ### Requirement: Marked quotes are attachments of the draft
 Every marked quote (a text selection, a set of picked elements, or a review comment) SHALL be attached to the selected conversation's draft as a quote attachment, shown as a chip in the composer's attachments strip beside staged images. Attaching a quote SHALL NOT change the draft's text.

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { parseUatuToolName, uatuToolDisplayName } from "./display-name";
+import { parseUatuToolName, UATU_OFFERED_TOOLS, uatuToolDisplayName } from "./display-name";
 import { createRenderToolGroup } from "./render-tools";
 import { uatuServerName } from "./registry";
 
@@ -21,11 +21,17 @@ describe("Uatu tool display names", () => {
     expect(names).toEqual(["open", "screenshot", "snapshot", "click", "fill", "press", "scroll"].map(verb => [`Render: ${verb}`, `Render: ${verb}`]));
   });
 
-  test("a new group or tool gets a name by the same rule", () => {
-    expect(uatuToolDisplayName("mcp__uatu-chat__chat_send_message")).toBe("Chat: send message");
-    expect(uatuToolDisplayName("uatu-code-review_code-review_list")).toBe("Code review: list");
-    // A tool not prefixed with its group keeps its whole name.
-    expect(uatuToolDisplayName("uatu-render_ping")).toBe("Render: ping");
+  test("the offered list is exactly the render group's tools", () => {
+    const group = createRenderToolGroup({ requests: { request: async () => ({ data: null, page: null }) }, resolvePath: async () => ({ ok: false, error: "unused" }) });
+    expect(Object.keys(UATU_OFFERED_TOOLS)).toEqual([group.name]);
+    expect([...UATU_OFFERED_TOOLS[group.name]!].sort()).toEqual(group.tools.map(tool => tool.name).sort());
+  });
+
+  test("a server named uatu-<group> that Uatu does not offer, or a tool its group does not have, keeps its own name", () => {
+    for (const name of ["mcp__uatu-audit__audit_scan", "uatu-audit_audit_scan", "mcp__uatu-chat__chat_send_message", "uatu-code-review_code-review_list", "uatu-render_ping", "mcp__uatu-render__render_delete"]) {
+      expect(parseUatuToolName(name)).toBeNull();
+      expect(uatuToolDisplayName(name)).toBeNull();
+    }
   });
 
   test("any other tool, another MCP server's included, is not Uatu's", () => {
