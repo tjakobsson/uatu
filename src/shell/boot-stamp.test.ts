@@ -14,6 +14,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { presentationStorage } from "./presentation-storage";
+import { tabBarPlacement } from "./screen-edges";
 import { resolveUiMode, UI_MODE_KEY } from "./ui-mode";
 import { ACTIVE_TAB_KEY, readActiveTabPreference, type TouchTab } from "./state";
 import { CHAT_PANEL_KEY, readChatPanelPreference } from "../chat/surface";
@@ -25,7 +26,8 @@ const html = await Bun.file(`${import.meta.dir}/../index.html`).text();
 // obvious /<script>([\s\S]*?)<\/script>/ silently misses <SCRIPT> and any
 // attribute that appears later — and it would still have to know which of
 // the shell's scripts is which. HTMLRewriter settles both: the boot stamp is
-// the one script with no src, where app.ts's is <script type="module" src>.
+// the scripts with no src (one in the head, one at the top of the body that
+// needs the stylesheet), where app.ts's is <script type="module" src>.
 const bootStampSource = await (async () => {
   const chunks: string[] = [];
   let capturing = false;
@@ -68,6 +70,8 @@ type StampOptions = {
   coarse?: boolean;
   noMatchMedia?: boolean;
   throwOnRead?: boolean;
+  /** The side insets the stylesheet's probe resolves to, in points. Absent: the page cannot measure yet. */
+  insets?: { left: number; right: number };
 };
 
 /** Runs the real inline script and returns everything it stamped: attributes
@@ -76,6 +80,7 @@ type StampOptions = {
 function runBootStamp(options: StampOptions = {}): Record<string, string> {
   const { basePath = null, store = new Map<string, string>(), coarse = false } = options;
   const attributes: Record<string, string> = {};
+  const probes: { className: string }[] = [];
   const documentStub = {
     documentElement: {
       setAttribute: (name: string, value: string) => {
@@ -86,7 +91,14 @@ function runBootStamp(options: StampOptions = {}): Record<string, string> {
           attributes[name] = value;
         },
       },
+      appendChild: (child: { className: string }) => {
+        probes.push(child);
+      },
+      removeChild: (child: { className: string }) => {
+        probes.splice(probes.indexOf(child), 1);
+      },
     },
+    ...(options.insets ? { createElement: () => ({ className: "" }) } : {}),
     querySelector: (selector: string) =>
       selector === 'meta[name="uatu-base-path"]' && basePath !== null
         ? { getAttribute: () => basePath }
@@ -100,8 +112,14 @@ function runBootStamp(options: StampOptions = {}): Record<string, string> {
       },
     },
     matchMedia: options.noMatchMedia ? undefined : () => ({ matches: coarse }),
+    // Only the stylesheet's probe class resolves the insets.
+    getComputedStyle: (element: { className: string }) => {
+      const resolved = element.className === "desktop-safe-area-probe" && probes.includes(element);
+      return { paddingLeft: `${resolved ? options.insets?.left ?? 0 : 0}px`, paddingRight: `${resolved ? options.insets?.right ?? 0 : 0}px` };
+    },
   };
   new Function("document", "window", bootStampSource)(documentStub, windowStub);
+  if (probes.length > 0) throw new Error("the boot stamp left its probe in the document");
   return attributes;
 }
 
@@ -229,5 +247,19 @@ describe("boot stamp — base-path scoping", () => {
     seed(store, UI_MODE_KEY, "touch", "/s/abc/");
     // No meta tag => base path "/", a different storage scope entirely.
     expect(runBootStamp({ store, basePath: null, coarse: false })["data-ui-mode"]).toBe("desktop");
+  });
+});
+
+describe("boot stamp — data-tab-bar", () => {
+  test("every pair of side insets matches tabBarPlacement", () => {
+    for (const left of [0, 21, 59, 71, 72, 84, 90]) {
+      for (const right of [0, 21, 59, 71, 72, 84, 90]) {
+        expect(runBootStamp({ insets: { left, right } })["data-tab-bar"], `left ${left}, right ${right}`).toBe(tabBarPlacement({ left, right }));
+      }
+    }
+  });
+
+  test("a page that cannot measure yet gets the bottom bar", () => {
+    expect(runBootStamp()["data-tab-bar"]).toBe("bottom");
   });
 });

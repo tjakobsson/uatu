@@ -4,6 +4,7 @@
 // placeCompactToolbar), and the scroll watch that places it again while it
 // shows. The inline controller (inline.ts) decides when; this decides where.
 
+import { pageScroller } from "../shared/page-scroller";
 import { onVisualViewportChange } from "../shared/visual-viewport";
 import { clamp, type ClientBox } from "./transform";
 
@@ -193,7 +194,7 @@ function probe(placement: Placement, x: number, y: number): { clear: boolean; co
     if (isChrome(node) && isDrawn(node)) return { clear: false, cover: node };
   }
   const scroller = verticalScroller(host);
-  return { clear: !(scroller && scroller !== document.scrollingElement && !scroller.contains(hit)), cover: null };
+  return { clear: !(scroller && scroller !== pageScroller(document) && !scroller.contains(hit)), cover: null };
 }
 
 // The top of the part of `frame` (laid out at `rect`) the page shows, in
@@ -329,9 +330,9 @@ function clipToOverflow(box: Box, node: Element, style: CSSStyleDeclaration | un
   };
 }
 
-// The nearest ancestor that scrolls vertically, else the page's scroller.
-// The body's overflow is the viewport's (it propagates), so the walk ends
-// below it.
+// The nearest ancestor that scrolls vertically, else the page's scroller:
+// the window's, or the body where its overflow is its own (`pageScroller`).
+// The walk ends below the body either way.
 export function verticalScroller(element: Element): Element | null {
   const view = element.ownerDocument.defaultView;
   const body = element.ownerDocument.body;
@@ -339,7 +340,7 @@ export function verticalScroller(element: Element): Element | null {
     const overflow = view?.getComputedStyle?.(node).getPropertyValue("overflow-y") ?? "";
     if ((overflow === "auto" || overflow === "scroll") && node.scrollHeight > node.clientHeight) return node;
   }
-  return element.ownerDocument.scrollingElement ?? element.ownerDocument.documentElement;
+  return pageScroller(element.ownerDocument);
 }
 
 // A compact toolbar's size laid out in rows `wrap` wide (null: one row).
