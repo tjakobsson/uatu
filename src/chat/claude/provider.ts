@@ -8,8 +8,14 @@ import { HistoryChangedError } from "../history-position";
 import { PendingInteractions, type InteractionRegistration, type PendingInteraction, type Synchronous } from "../pending-interactions";
 import { PushQueue } from "../push-queue";
 
-import type {
-  ChatProvider,
+import {
+  BackgroundTaskUnavailableError,
+  InvalidQuestionAnswerError,
+  ReleaseUnavailableError,
+  ReversibleHistoryTargetError,
+  ScheduledWakeupUnavailableError,
+  UnsupportedVariantSelectionError,
+  type ChatProvider,
   NormalizedProviderEvent,
   NormalizedProviderUpdate,
   PendingBackgroundTask,
@@ -21,11 +27,8 @@ import type {
   ProviderPermissionReply,
   ProviderSession,
 } from "../provider";
-import type { ContextWindowItem, ContextWindowMetadata, ConversationItem, MessageDelivery, ScheduledWakeupItem } from "../types";
 import { claudeWindowAnswer, type ClaudeWindowAnswer, type WindowDiagnostic } from "./context-window";
-import { ScheduledWakeupUnavailableError } from "../provider";
-import { LOGIN_FAILED_NOTICE_CODE, TASK_OUTPUT_TAIL_MAX_BYTES, type AgentUsageReport, type BackgroundTaskOutput, type ChatAgent, type ChatLoginState, type ChatCommand, type ChatMode, type ChatModel, type ConversationConfiguration, type ModelSelection, type PermissionRequest, type PlanExtraUsage, type PlanModelWindow, type PlanUtilization, type PlanUtilizationWindow, type QuestionRequest, type ReversibleHistoryResult, type ReversibleHistoryState, type SessionModelTotals, type SessionTotals, type StructuredQuestion, type UsageReadMode, type UsageReadResult } from "../types";
-import { BackgroundTaskUnavailableError, InvalidQuestionAnswerError, ReleaseUnavailableError, ReversibleHistoryTargetError, UnsupportedVariantSelectionError } from "../provider";
+import { LOGIN_FAILED_NOTICE_CODE, TASK_OUTPUT_TAIL_MAX_BYTES, type ContextWindowItem, type ContextWindowMetadata, type ConversationItem, type MessageDelivery, type ScheduledWakeupItem, type AgentUsageReport, type BackgroundTaskOutput, type ChatAgent, type ChatLoginState, type ChatCommand, type ChatMode, type ChatModel, type ConversationConfiguration, type ModelSelection, type PermissionRequest, type PlanExtraUsage, type PlanModelWindow, type PlanUtilization, type PlanUtilizationWindow, type QuestionRequest, type ReversibleHistoryResult, type ReversibleHistoryState, type SessionModelTotals, type SessionTotals, type StructuredQuestion, type UsageReadMode, type UsageReadResult } from "../types";
 import { nextCronFire } from "./cron";
 import { CLAUDE_MODELS, MORE_MODELS_GROUP, claudeContextWindow, findClaudeModel, moreModelDetail, stripWindowMarker, versionedModelName, withMoreModels } from "./models";
 import { claudeToolInteraction, createClaudeEventMemory, describeSessionScopedUpdates, markTasksBackgrounded, normalizeClaudeMessage, normalizeContextUsage, claudeModelSelection, sessionScopedSuggestions, settleForegroundRuns, startsAgentRun, taskFacts, type BackgroundTaskFacts, type ClaudeEventMemory } from "./normalization";
@@ -812,7 +815,7 @@ export class ClaudeProvider implements ChatProvider {
   // its fires are blocked at the UserPromptSubmit hook (D12).
   private readonly cancelledWakeups = new Map<string, Map<string, string>>();
   /** Paused listings already reported unreadable (`session:code`), so a page read that keeps failing logs once. */
-  private readonly unreadPausedListings = new Set<string>();
+  private readonly unreadPausedListings = new Map<string, Set<string>>();
   // Where each task's output file is, by session and task (`taskOutputKey`),
   // kept past the task's settling and the session's retirement (bounded):
   // the reader's last refresh after a settle must still find it. Never a
@@ -1868,6 +1871,7 @@ export class ClaudeProvider implements ChatProvider {
     if (this.windowRetryTimer) clearTimeout(this.windowRetryTimer);
     for (const timer of this.titleRefreshTimers.values()) clearTimeout(timer);
     this.titleRefreshTimers.clear();
+    this.unreadPausedListings.clear();
     // Shutdown runs in one order, so no wait can hold up what releases it:
     // (a) the provider is marked disposed (above); (b) every pending request
     // ends; (c) admitted work in flight gets a bounded grace to finish;
@@ -3313,11 +3317,13 @@ export class ClaudeProvider implements ChatProvider {
     let alive: TranscriptCron[];
     try {
       alive = (await this.readTranscript(sessionId)).crons(this.now()).alive;
-      for (const key of this.unreadPausedListings) if (key.startsWith(`${sessionId}:`)) this.unreadPausedListings.delete(key);
+      this.unreadPausedListings.delete(sessionId);
     } catch (error) {
-      const key = `${sessionId}:${(error as NodeJS.ErrnoException | undefined)?.code ?? (error instanceof Error ? error.name : "unknown")}`;
-      if (!this.unreadPausedListings.has(key)) {
-        this.unreadPausedListings.add(key);
+      const reasons = this.unreadPausedListings.get(sessionId) ?? new Set<string>();
+      this.unreadPausedListings.set(sessionId, reasons);
+      const reason = transcriptErrorReason(error);
+      if (!reasons.has(reason)) {
+        reasons.add(reason);
         warnUnreadTranscript("listing a conversation's paused wakeups", error);
       }
       return [];
@@ -4964,11 +4970,14 @@ function parseSubagentId(id: string): { parentSessionId: string; agentId: string
  * simply does not exist (which the caller treats as an empty transcript). The
  * error's code (else its name) only, never its message or transcript content.
  */
+/** The error's code, else its name: never its message, which can carry transcript content. */
+function transcriptErrorReason(error: unknown): string {
+  return (error as NodeJS.ErrnoException | undefined)?.code ?? (error instanceof Error ? error.name : "unknown");
+}
+
 function warnUnreadTranscript(purpose: string, error: unknown): void {
-  const code = (error as NodeJS.ErrnoException | undefined)?.code;
-  if (code === "ENOENT") return;
-  // Never the message: it can carry transcript content.
-  const reason = code ?? (error instanceof Error ? error.name : "unknown");
+  if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return;
+  const reason = transcriptErrorReason(error);
   console.warn(`uatu: could not read a Claude transcript while ${purpose} (${reason}); continuing as if it were empty`);
 }
 

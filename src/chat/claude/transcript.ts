@@ -117,12 +117,13 @@ export const NEWLINE = 0x0a;
  * scans. A last line without its newline is visited, as a whole-file split
  * would. For a one-off question about a file the transcript index does not
  * hold; the index is the reader for a conversation's own transcript.
+ * Resolves with the bytes read.
  */
 export async function scanTranscript(
   file: string,
   visit: (line: TranscriptLine) => boolean | void,
   chunkBytes = TRANSCRIPT_CHUNK_BYTES,
-): Promise<{ bytesRead: number; stopped: boolean }> {
+): Promise<{ bytesRead: number }> {
   // Not the index's chunk loop: a scan visits an unterminated last line, while the index carries it over and tracks offsets; only the chunk size is shared.
   const handle = await fs.open(file, "r");
   let bytesRead = 0;
@@ -145,14 +146,14 @@ export async function scanTranscript(
         parts = [];
         start = newline + 1;
         const line = parseTranscriptLine(text);
-        if (line && visit(line) === false) return { bytesRead, stopped: true };
+        if (line && visit(line) === false) return { bytesRead };
       }
       // Copied: the chunk buffer is reused by the next read.
       if (start < fresh.length) parts.push(Buffer.from(fresh.subarray(start)));
     }
     const last = parts.length ? parseTranscriptLine(Buffer.concat(parts).toString("utf8")) : null;
-    if (last && visit(last) === false) return { bytesRead, stopped: true };
-    return { bytesRead, stopped: false };
+    if (last && visit(last) === false) return { bytesRead };
+    return { bytesRead };
   } finally {
     countChatWork("claude-scan-bytes", bytesRead);
     await handle.close().catch(() => undefined);

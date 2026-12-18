@@ -92,7 +92,7 @@ describe("streaming one transcript", () => {
           else skipped[line.skipped] = (skipped[line.skipped] ?? 0) + 1;
         }, chunkBytes);
         expect({ entries, skipped }).toEqual(expected);
-        expect(result).toEqual({ bytesRead: statSync(file).size, stopped: false });
+        expect(result).toEqual({ bytesRead: statSync(file).size });
       }
     });
     expect(wholeReads).toEqual([]);
@@ -120,7 +120,6 @@ describe("streaming one transcript", () => {
       return seen.length < 2;
     }, 256);
     expect(seen).toEqual(["u0", "u1"]);
-    expect(result.stopped).toBe(true);
     expect(result.bytesRead).toBeLessThan(statSync(file).size / 10);
   });
 
