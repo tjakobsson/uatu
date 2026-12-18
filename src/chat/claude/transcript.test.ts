@@ -154,9 +154,9 @@ describe("reading one transcript", () => {
 
   test("a task notification delivered mid-turn as a queued_command attachment settles the same task row as the user record", async () => {
     const { workspace, configDir, projectDir } = fixture();
-    const notification = "<task-notification>\n<task-id>bp1</task-id>\n<tool-use-id>toolu_bg</tool-use-id>\n<status>completed</status>\n<summary>Background command \"CI\" completed (exit code 0)</summary>\n</task-notification>";
+    const notification = taskNotificationEnvelope({ toolUseId: "toolu_bg", summary: 'Background command "CI" completed (exit code 0)' });
     const launch = line({ type: "assistant", uuid: "a1", parentUuid: "u1", isSidechain: false, timestamp: "2026-09-09T04:47:01.000Z", message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_bg", name: "Bash", input: { command: "gh run watch", description: "CI", run_in_background: true } }] } });
-    const attachment = (type: string, prompt: string) => queuedCommandRecord({ parentUuid: "a1", prompt, commandMode: "task-notification" }).replace('"type":"queued_command"', `"type":"${type}"`);
+    const attachment = (type: string, prompt: string) => queuedCommandRecord({ parentUuid: "a1", prompt, commandMode: "task-notification", attachmentType: type });
     const read = async (name: string, ...rest: string[]) => {
       const file = path.join(projectDir, `${name}.jsonl`);
       writeFileSync(file, [userLine("u1", "go", "2026-09-09T04:47:00.000Z", { origin: { kind: "human" }, cwd: workspace }), launch, ...rest].join(""));

@@ -18,6 +18,8 @@ export function taskNotificationEnvelope(options: { taskId?: string; toolUseId?:
  */
 export function queuedCommandRecord(options: {
   uuid?: string;
+  /** The attachment type; defaults to `queued_command`. */
+  attachmentType?: string;
   parentUuid?: string;
   timestamp?: string;
   prompt: unknown;
@@ -25,7 +27,7 @@ export function queuedCommandRecord(options: {
   origin?: { kind: string };
   outer?: Record<string, unknown>;
 }): string {
-  const { uuid = "n1", parentUuid = "u1", timestamp = "2026-09-09T04:47:02.000Z", prompt, commandMode, origin, outer = {} } = options;
+  const { uuid = "n1", attachmentType = "queued_command", parentUuid = "u1", timestamp = "2026-09-09T04:47:02.000Z", prompt, commandMode, origin, outer = {} } = options;
   return `${JSON.stringify({
     type: "attachment",
     uuid,
@@ -33,6 +35,6 @@ export function queuedCommandRecord(options: {
     isSidechain: false,
     timestamp,
     ...outer,
-    attachment: { type: "queued_command", prompt, ...(commandMode ? { commandMode } : {}), ...(origin ? { origin } : {}) },
+    attachment: { type: attachmentType, prompt, ...(commandMode ? { commandMode } : {}), ...(origin ? { origin } : {}) },
   })}\n`;
 }

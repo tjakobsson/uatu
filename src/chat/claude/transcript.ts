@@ -55,6 +55,8 @@ function hashSuffix(input: string): string {
 export const TASK_NOTIFICATION_ORIGIN = "task-notification";
 /** The `commandMode` Claude Code gives a queued task notification. */
 const QUEUED_NOTIFICATION_MODE = "task-notification";
+/** The statuses a settled task's notification carries. */
+const TERMINAL_TASK_STATUSES: ReadonlySet<string> = new Set(["completed", "failed", "killed", "stopped"]);
 
 export type TranscriptEntry = {
   // `system` is admitted for the compaction boundary,
@@ -205,8 +207,7 @@ function validateEntry(value: unknown): TranscriptEntry | null {
  * idle session gets. It is the same notification, so it is admitted as that
  * user record; every other attachment stays out of the timeline.
  */
-function queuedNotificationAsUser(source: Record<string, unknown>): { record: Record<string, unknown>; fromQueuedCommand: boolean } {
-  const record = source;
+function queuedNotificationAsUser(record: Record<string, unknown>): { record: Record<string, unknown>; fromQueuedCommand: boolean } {
   const unchanged = { record, fromQueuedCommand: false };
   if (record.type !== "attachment") return unchanged;
   const attachment = record.attachment;
@@ -233,9 +234,6 @@ function queuedNotificationAsUser(source: Record<string, unknown>): { record: Re
     fromQueuedCommand: true,
   };
 }
-
-/** The statuses a settled task's notification carries. */
-const TERMINAL_TASK_STATUSES: ReadonlySet<string> = new Set(["completed", "failed", "killed", "stopped"]);
 
 /** A queued command's prompt: a string, or an array of content blocks whose text joins. */
 function queuedPromptText(prompt: unknown): string | null {
