@@ -1746,7 +1746,15 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
   });
 
   test("the indicator's accessible name starts with what it shows, also under a rejection", async ({ page, request }) => {
-    const resetsAt = Date.now() + 3_600_000;
+    // Pin the clock to local 12:30 so the one-hour reset stays on the same day.
+    // Fix Date only; Playwright leaves timers running normally.
+    const now = await page.evaluate(() => {
+      const date = new Date();
+      date.setHours(12, 30, 0, 0);
+      return date.getTime();
+    });
+    await page.clock.setFixedTime(now);
+    const resetsAt = now + 3_600_000;
     const id = await bootComposer(page, request, { planOverride: { fiveHour: { utilization: 9, resetsAt }, sevenDay: { utilization: 25, resetsAt }, modelScoped: [{ label: "Fable", utilization: 83, resetsAt }] } });
     await blurComposer(page);
     const summary = page.locator("#chat-plan-usage-summary");
