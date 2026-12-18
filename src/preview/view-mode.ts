@@ -250,7 +250,20 @@ function syncViewMenu(wrapShown: boolean): void {
   }
   viewMenuButton.setAttribute("aria-label", `View: ${VIEW_LABELS[chooser.active]}`);
   viewMenuButton.replaceChildren(viewIcon(chooser.active));
-  if (viewMenu) fillViewMenu(viewMenu);
+  if (viewMenu) refillViewMenu(viewMenu);
+}
+
+// Refills an open menu (a reload of the shown file syncs it) and puts the
+// focus back on the item it was on: the refill replaces the items, and the
+// menu's keys only work while one of them has the focus.
+function refillViewMenu(menu: HTMLDivElement): void {
+  const focused = document.activeElement instanceof HTMLElement && menu.contains(document.activeElement)
+    ? document.activeElement.textContent
+    : null;
+  fillViewMenu(menu);
+  if (focused === null) return;
+  const items = [...menu.querySelectorAll<HTMLButtonElement>(".view-menu__item")];
+  (items.find(item => item.textContent === focused) ?? items[0])?.focus();
 }
 
 // Reflect the current view-mode preference and the active document's actual

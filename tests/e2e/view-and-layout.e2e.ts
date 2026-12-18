@@ -1110,6 +1110,27 @@ test.describe("narrow View menu", () => {
     await expect(page.locator("#view-rendered")).toHaveAttribute("aria-checked", "true");
   });
 
+  test("a reload of the shown file while the menu is open keeps the focus on its item", async ({ page }) => {
+    const button = page.locator("#view-menu-button");
+    const menu = page.locator(".view-menu");
+    await button.tap();
+    await expect(menu.getByRole("menuitemradio", { name: "Rendered" })).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(menu.getByRole("menuitemradio", { name: "Source" })).toBeFocused();
+    // An agent edits the shown file: the preview reloads and the open menu
+    // is refilled.
+    const shown = (await page.locator("#preview-path").textContent())!.trim();
+    const before = await fs.readFile(workspacePath(shown), "utf8");
+    await fs.writeFile(workspacePath(shown), `${before}\nEdited while the View menu is open.\n`, "utf8");
+    await expect(page.locator("#preview")).toContainText("Edited while the View menu is open.");
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole("menuitemradio", { name: "Source" })).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(menu.getByRole("menuitemradio", { name: "Diff" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+  });
+
   test("a text file's menu offers only Source and Diff", async ({ page }) => {
     await fs.writeFile(workspacePath("settings.json"), "{\"key\": \"value\"}\n", "utf8");
     await page.locator("#touch-tab-files").tap();
