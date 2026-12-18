@@ -4,13 +4,15 @@
 // and its rules in frame-bridge/mark-set.ts). The confirm bar shows the count
 // and adds the whole set as one quote ("Add N to chat"), or in review mode one
 // comment; Clear empties the set, and Cancel, Escape or the toggle end picking
-// without adding anything. The page's own click handlers do not run while
+// without adding anything. The bar shows only while Preview is in front (a
+// touch split keeps it beside the other tab). The page's own click handlers do not run while
 // picking.
 //
 // Markdown and AsciiDoc are picked in this page's DOM, with the rendered
 // pane as the root; rendered HTML through the frame bridge's picker, which
 // keeps the set inside the frame and reports it.
 
+import { onFrontSurfaceChange, previewIsFrontSurface } from "../shell/front-surface";
 import { previewScrollRoot, scrollportRect } from "../shell/preview-scroll-root";
 import { previewOverlayInsets } from "../shell/split";
 import { uiMode } from "../shell/ui-mode";
@@ -91,6 +93,8 @@ function placeConfirm(): void {
 
 // Follows the review sheet opening, closing and resizing while picking.
 let sheetObserver: ResizeObserver | null = null;
+// Follows Preview coming in front or leaving it while picking.
+let unwatchFront: (() => void) | null = null;
 
 function syncConfirm(): void {
   if (!session) {
@@ -107,7 +111,9 @@ function syncConfirm(): void {
   confirmAdd.disabled = count === 0;
   confirmClear.hidden = count === 0;
   placeConfirm();
-  confirmBar.hidden = false;
+  // The bar lives outside Preview: while another surface is in front (the
+  // Chat tab on a phone) it hides, and picking resumes with Preview.
+  confirmBar.hidden = !previewIsFrontSurface();
 }
 
 export function stopPicking(): void {
@@ -116,6 +122,8 @@ export function stopPicking(): void {
   session = null;
   sheetObserver?.disconnect();
   sheetObserver = null;
+  unwatchFront?.();
+  unwatchFront = null;
   ending.picker?.stop();
   if (ending.target.kind === "frame") ending.target.bridge.setPicker(false);
   document.removeEventListener("keydown", onKey, true);
@@ -175,6 +183,7 @@ function startPicking(): void {
     sheetObserver = new ResizeObserver(() => syncConfirm());
     sheetObserver.observe(sheet);
   }
+  unwatchFront = onFrontSurfaceChange(() => syncConfirm());
   // Escape where the focus is in this page (in this page's DOM picker, the
   // picker's own listener has already handled it).
   document.addEventListener("keydown", onKey, true);

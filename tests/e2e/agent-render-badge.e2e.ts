@@ -210,6 +210,42 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900, touch: fals
       await expect(renderChip(page)).toContainText("Agent is viewing site/other.html");
     });
 
+    test(`${viewport.name}: a preview page that follows a link outside the workspace no longer names the file it linked from`, async ({ page, request }) => {
+      test.slow();
+      const externalOrigin = "https://preview-external.example";
+      await request.post("/__e2e/reset", { data: { extras: { ...RENDER_FIXTURES, "site/onward.html": `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Onward</title></head>
+<body><h1>Onward</h1><p><a id="out" href="${externalOrigin}/landing.html">Out of the workspace</a></p></body></html>
+`, "site/start.html": `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Start</title></head>
+<body><h1>Start</h1><p><a id="onward" href="onward.html">Onward</a></p></body></html>
+` } } });
+      await page.route(`${externalOrigin}/**`, route => route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>Outside</title><h1 id=\"outside\">Outside</h1>" }));
+      await openRenderTab(page, request);
+      const conversationId = await newConversation(page);
+      expect((await renderTool(request, "render_open", { path: "site/onward.html" }, conversationId)).isError).toBeUndefined();
+      await openFile(page, "site/start.html");
+      const frame = page.frameLocator("#preview > iframe.uatu-html-frame");
+      const tap = async (locator: ReturnType<Page["locator"]>) => { if (viewport.touch) await locator.tap(); else await locator.click(); };
+      await tap(frame.locator("#onward"));
+      await expect(page.locator("#html-linked-notice")).toContainText("site/onward.html");
+      await expect(badge(page)).toBeVisible();
+
+      // The page leaves the workspace: nothing claims it still shows
+      // site/onward.html, and Back still returns to the opened file.
+      await tap(frame.locator("#out"));
+      await expect(frame.locator("#outside")).toBeVisible();
+      const notice = page.locator("#html-linked-notice");
+      await expect(notice).toBeVisible();
+      await expect(notice).not.toContainText("site/onward.html");
+      await expect(notice).toContainText("outside the workspace");
+      await expect(badge(page)).toBeHidden();
+      await tap(page.locator("#html-linked-back"));
+      await expect(frame.locator("h1")).toHaveText("Start");
+      await expect(notice).toBeHidden();
+      await expect(badge(page)).toBeHidden();
+    });
+
     test(`${viewport.name}: another tab shows the badge without Watch, and it clears when the page is lost`, async ({ page, request }) => {
       await openRenderTab(page, request);
       const conversationId = await newConversation(page);

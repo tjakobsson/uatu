@@ -237,6 +237,10 @@ describe("quotedPrompt and splitQuotedPrompt", () => {
       [`${boundary}\nnot a quote`, []],
       [`a\n\\${boundary}\nb`, [single]],
       ["Fix", [`${single}\n\n${boundary}\n\\\\${boundary}`]],
+      [`\\${boundary}\nnot a quote`, []],
+      [`${boundary}\n${single}`, []],
+      [`\\${boundary}\n${single}`, []],
+      [`Intro\n\\\\${boundary}\n${single}\n\n${boundary}`, []],
     ] as const) {
       expect(splitQuotedPrompt(quotedPrompt(text, quotes))).toEqual({ text, quotes: [...quotes] });
     }
@@ -254,6 +258,13 @@ describe("quotedPrompt and splitQuotedPrompt", () => {
     expect(splitQuotedPrompt(`Look\n${boundary}\nprose\n\n${boundary}\n${single}`)).toEqual({ text: `Look\n${boundary}\nprose`, quotes: [single] });
     // One after a quote stays in that quote's text (its note).
     expect(splitQuotedPrompt(`${boundary}\n${single}\n\n${boundary}\nprose`)).toEqual({ text: "", quotes: [`${single}\n\n${boundary}\nprose`] });
+  });
+
+  test("a message typed straight to the agent with an escaped-looking boundary line and no quote reads back unchanged", () => {
+    const boundary = QUOTE_BOUNDARY;
+    for (const prompt of [`\\${boundary}`, `Intro\n\\${boundary}\nmore`, `\\\\${boundary}\nprose\n${boundary}`]) {
+      expect(splitQuotedPrompt(prompt)).toEqual({ text: prompt, quotes: [] });
+    }
   });
 
   test("a message without a quote is all text", () => {

@@ -754,8 +754,8 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
         return outcome.ok ? Response.json({ claimId: outcome.claimId }, { headers: { "cache-control": "no-store" } }) : chatError(outcome.status, outcome.error);
       },
     },
-    // The claiming tab's outcome, JSON: `{claimId, page, data, image?}` or
-    // `{claimId, page, error}`; `image` is `{mimeType: "image/png", data:
+    // The claiming tab's outcome, JSON: `{claimId, page, seq?, data, image?}`
+    // or `{claimId, page, seq?, error}`; `image` is `{mimeType: "image/png", data:
     // <base64>}`. The `claimId` query parameter repeats the claim id outside
     // the body, so a body refused unread still names its claim. 204 on
     // acceptance; 400 when the two claim ids disagree; 413 over the size
@@ -769,7 +769,7 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
         if (requestId instanceof Response) return requestId;
         const user = renderUser(request);
         const queryClaimId = new URL(request.url).searchParams.get("claimId");
-        const body = await parseJsonObject(request, ["claimId", "page", "data", "image", "error"], undefined, RENDER_RESULT_BODY_MAX_BYTES);
+        const body = await parseJsonObject(request, ["claimId", "page", "seq", "data", "image", "error"], undefined, RENDER_RESULT_BODY_MAX_BYTES);
         if (body instanceof Response) {
           if (body.status === 413) renderRequests.oversized(requestId, user, queryClaimId);
           return body;

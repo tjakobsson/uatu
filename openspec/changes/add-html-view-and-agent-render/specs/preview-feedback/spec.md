@@ -44,7 +44,7 @@ Every quote SHALL contain the workspace-relative path, the line range when known
 - **AND** each quote in the sent message starts after a boundary line that rendered Markdown does not show
 
 #### Scenario: A boundary line typed to the agent directly stays text
-- **WHEN** a message typed in the agent's own interface contains the boundary line followed by prose rather than a quote
+- **WHEN** a message typed in the agent's own interface contains the boundary line, with or without backslashes before it, followed by prose rather than a quote
 - **THEN** reading it back yields that text unchanged, and no quote
 
 #### Scenario: A note that reads like the omission line stays the note
@@ -198,13 +198,18 @@ After a quote is added, the confirmation SHALL offer to open the chat (or show t
 - **THEN** the confirmation says the quote was added without offering "Open chat"
 
 ### Requirement: The agent menu responds at once while the chat loads
-When an add needs the agent menu before the chat has loaded its agents, the menu SHALL open at once with a loading row, SHALL be dismissed only by its Cancel or Escape while loading, and SHALL fill in place when the agents are known.
+When an add needs the agent menu before the chat has loaded its agents, the menu SHALL open at once with a loading row, SHALL be dismissed only by its Cancel or Escape while loading, and SHALL fill in place when the agents are known. The menu SHALL open below its anchor where it fits, else above it, else as low as fits on screen (above the touch tab bar), and SHALL be placed again when it fills.
 
 #### Scenario: The first add while the chat loads
 - **WHEN** no conversation is selected, the chat has not loaded its agents yet and the user chooses "Add to chat"
 - **THEN** the agent menu opens at once with a loading row and a Cancel control
 - **AND** a press elsewhere keeps it open
 - **AND** once the agents are known the menu lists them with the last-used agent preselected
+
+#### Scenario: The agent menu near the bottom of Preview
+- **WHEN** the user chooses "Add to chat" for a selection at the bottom of Preview while the chat loads
+- **THEN** the loading row and its Cancel show on screen, above the action where there is no room below
+- **AND** the filled menu's agents show on screen too
 
 ### Requirement: Elements can be picked like an inspector
 The preview SHALL offer an element picker that works the same with mouse, pen and touch. While it is on, a mouse or pen pointer SHALL highlight the element under it with its element path, a click or tap SHALL mark one element, and the page's own handlers SHALL NOT run. A confirm bar SHALL show at every size, with an action that adds the marked elements as one quote, Clear, and Cancel. Adding SHALL end picking; Cancel, the toggle and Escape SHALL end it without side effects.
@@ -226,6 +231,14 @@ The preview SHALL offer an element picker that works the same with mouse, pen an
 - **WHEN** the user marks elements in a rendered HTML page
 - **THEN** the marks live in the frame's picker, and the frame reports all of them to the host after each change
 - **AND** the host adds them only when the user chooses the confirm bar's action
+
+### Requirement: The confirm bar shows only with Preview
+The picker's confirm bar SHALL show only while Preview is in front: another touch tab hides it (a split that keeps Preview beside that tab does not), and Preview coming back shows it again with the marks kept.
+
+#### Scenario: The confirm bar stays with Preview
+- **WHEN** the user turns on the picker on a phone, marks an element and switches to the Chat tab
+- **THEN** the confirm bar is hidden and does not cover the composer
+- **AND** switching back to Preview shows it again with the element still marked
 
 ### Requirement: Picker controls fit every screen
 The picker's confirm bar SHALL show its status (a hint, the element path or the count) in full at every width, and SHALL stay above review mode's touch sheet while it is open. An element path label SHALL stay on the element it names, inside the picking area, and hide while that element is scrolled out of view. In touch mode the preview's action icons and the bar's buttons SHALL be at least 44 by 44 CSS pixels.

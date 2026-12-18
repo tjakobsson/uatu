@@ -20,7 +20,7 @@ import { parseMarkdownAnchorKey } from "./markdown-anchor-key";
 import { ChatViewportController } from "./viewport";
 import { revealCaret, revealsAfterRefit } from "./caret";
 import { notificationAwaiting, notificationConversation } from "./notification-navigation";
-import { setActiveTab } from "../shell/tab-bar";
+import { setActiveTab, tabBarBottomInset } from "../shell/tab-bar";
 import { expandChatPanel, isChatPanelOpen } from "./surface";
 import { createChatDraftSink, registerChatDraftSink, type ChatDraftWait } from "./draft-insert";
 import { attachmentCountLabel, openQuoteDialog, QUOTE_CHIP_SELECTOR, quoteChipLabel, quoteChipMarkup, readQuoteChip } from "./quote-chip";
@@ -3760,6 +3760,8 @@ export function initChat(api = new ChatApiClient()): void {
     // Who waits on the menu's outcome (replaced when it fills).
     onEnd: (value: string | null) => void;
     loading: boolean;
+    // Places the menu at its anchor for its current size.
+    place(): void;
   };
   let openAgentMenu: AgentMenu | null = null;
 
@@ -3793,12 +3795,22 @@ export function initChat(api = new ChatApiClient()): void {
       close: () => finish(null, false),
       onEnd: () => {},
       loading: false,
+      // Below the anchor where it fits, else above it where that fits, else
+      // as low as fits above the touch tab bar: near the bottom of Preview
+      // the menu (and its loading row's Cancel) stays on screen.
+      place: () => {
+        const height = element.getBoundingClientRect().height;
+        const bottom = window.innerHeight - tabBarBottomInset() - 8;
+        const below = anchor.bottom + 4;
+        const above = anchor.top - 4 - height;
+        const top = below + height <= bottom ? below : above >= 8 ? above : Math.max(8, bottom - height);
+        element.style.top = `${Math.round(top)}px`;
+      },
     };
     // Fixed positioning against the button: the header row is not a
     // positioning context, and the menu must not disturb its layout.
     const anchor = anchorRect ?? newButton.getBoundingClientRect();
     element.style.position = "fixed";
-    element.style.top = `${Math.round(anchor.bottom + 4)}px`;
     if (anchorRect) {
       // Outside the chat, which may be collapsed or behind another tab,
       // and above the preview's marking layers (the review panel).
@@ -3809,6 +3821,7 @@ export function initChat(api = new ChatApiClient()): void {
       element.style.right = `${Math.round(Math.max(8, window.innerWidth - anchor.right))}px`;
       newButton.insertAdjacentElement("afterend", element);
     }
+    menu.place();
     document.addEventListener("pointerdown", onOutside, true);
     document.addEventListener("keydown", onKey, true);
     openAgentMenu = menu;
@@ -3836,6 +3849,7 @@ export function initChat(api = new ChatApiClient()): void {
     cancel.addEventListener("click", () => menu.end(null));
     row.append(spinner, label, cancel);
     menu.element.append(row);
+    menu.place();
     const cancelled = new Promise<void>(resolve => { menu.onEnd = () => resolve(); });
     return { menu, cancelled, close: () => menu.close() };
   };
@@ -3883,6 +3897,8 @@ export function initChat(api = new ChatApiClient()): void {
       });
       menu.element.append(item);
     }
+    // Filled, it is taller than its loading row: placed again for its size.
+    menu.place();
     menu.element.querySelector<HTMLButtonElement>(".chat-agent-menu__item.is-default")?.focus();
   });
 

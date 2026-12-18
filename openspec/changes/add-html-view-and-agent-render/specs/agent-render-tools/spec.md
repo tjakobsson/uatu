@@ -175,6 +175,10 @@ While the selected conversation has a render page, its composer SHALL show which
 - **WHEN** the render page navigates itself from one workspace file to a second and then a third, and the tab's report of the second reaches the session after its report of the third
 - **THEN** the composer's line and the preview badge name the third file
 
+#### Scenario: A late result does not bring back an older file
+- **WHEN** a render call finishes on one file, the page then navigates itself to a second file, and the tab's report of the move reaches the session before the call's result
+- **THEN** the composer's line and the preview badge keep naming the second file
+
 #### Scenario: Watch from the preview badge
 - **WHEN** the user presses Watch beside the preview's badge in the tab holding the render page
 - **THEN** the same Watch panel opens as from the composer, and other tabs show the badge without Watch

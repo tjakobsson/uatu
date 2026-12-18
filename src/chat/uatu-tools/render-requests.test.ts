@@ -338,6 +338,41 @@ describe("render requests", () => {
     expect(requests.pageOf("opencode:a")).toBe("e.html");
   });
 
+  test("a result made before a move it arrives after never puts the older path back; one made after it applies", async () => {
+    const { requests, pages } = fixture();
+    const open = requests.request("opencode:a", "open", {}, { newPage: true });
+    requests.claim("req-1", "alice");
+    requests.result("req-1", "alice", { claimId: "claim-1", page: "a.html", data: null, seq: 0 });
+    await open;
+    // A screenshot of a.html, finished before the page moved to b.html,
+    // whose result arrives after the move's report.
+    const shot = requests.request("opencode:a", "screenshot", {});
+    requests.claim("req-2", "alice", "claim-1");
+    expect(requests.moved("opencode:a", "alice", "claim-1", "b.html", 1)).toEqual({ ok: true });
+    expect(requests.result("req-2", "alice", { claimId: "claim-1", page: "a.html", data: null, seq: 0 })).toEqual({ ok: true });
+    expect((await shot).page).toBe("a.html");
+    expect(requests.pageOf("opencode:a")).toBe("b.html");
+    expect(pages).toEqual([["opencode:a", "a.html"], ["opencode:a", "b.html"]]);
+    // A click that follows a link to c.html: its result, made after that
+    // move, may arrive before the move's report and applies.
+    const click = requests.request("opencode:a", "click", {});
+    requests.claim("req-3", "alice", "claim-1");
+    expect(requests.result("req-3", "alice", { claimId: "claim-1", page: "c.html", data: null, seq: 2 })).toEqual({ ok: true });
+    await click;
+    expect(requests.pageOf("opencode:a")).toBe("c.html");
+    // The moves it stands for are stale when their reports come in late.
+    expect(requests.moved("opencode:a", "alice", "claim-1", "c.html", 2)).toMatchObject({ ok: false, status: 409 });
+    expect(requests.pageOf("opencode:a")).toBe("c.html");
+    expect(pages).toEqual([["opencode:a", "a.html"], ["opencode:a", "b.html"], ["opencode:a", "c.html"]]);
+    // A malformed sequence is refused.
+    const bad = requests.request("opencode:a", "info", {});
+    requests.claim("req-4", "alice", "claim-1");
+    expect(requests.result("req-4", "alice", { claimId: "claim-1", page: "c.html", data: null, seq: -1 })).toMatchObject({ ok: false, status: 400 });
+    expect(requests.result("req-4", "alice", { claimId: "claim-1", page: "c.html", data: null, seq: 1.5 })).toMatchObject({ ok: false, status: 400 });
+    requests.result("req-4", "alice", { claimId: "claim-1", page: "c.html", data: null, seq: 2 });
+    await bad;
+  });
+
   test("a page that left the workspace stays without a path: its later results and moves publish none", async () => {
     const { requests, pages } = fixture();
     const open = requests.request("opencode:a", "open", {}, { newPage: true });

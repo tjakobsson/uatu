@@ -20,7 +20,7 @@ import { captureScreenshot } from "./evidence";
 import { workspacePath } from "./config";
 import { expect, standardBeforeEach, test } from "./fixtures";
 import { DUO, onDisplay, pageScrollTop, type Display } from "./foldable-helpers";
-import { expectTouchTarget } from "./touch-target-helpers";
+import { centreMiss, expectTouchTarget } from "./touch-target-helpers";
 import { openTreeFile } from "./tree-helpers";
 
 const MD = "marking/notes.md";
@@ -561,6 +561,60 @@ for (const size of SIZES) {
       }
     });
 
+    test("near the bottom of Preview, the agent menu opens where it fits, while loading and once filled", async ({ page, request }) => {
+      await control(request, { action: "agents", count: 2 });
+      let release!: () => void;
+      const released = new Promise<void>(resolve => { release = resolve; });
+      await page.route(url => url.pathname.endsWith("/api/chat/status"), async route => {
+        await released;
+        await route.continue();
+      });
+      try {
+        await page.reload();
+        await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+        await openFile(page, LONG);
+        const paragraph = page.locator("#preview p").nth(29);
+        // The selection sits at the bottom of what Preview shows (above the
+        // touch tab bar).
+        const selectAtBottom = async () => {
+          await paragraph.evaluate(element => {
+            const tabBar = document.querySelector("#touch-tab-bar");
+            const bar = tabBar && getComputedStyle(tabBar).display !== "none" ? tabBar.getBoundingClientRect().top : innerHeight;
+            element.scrollIntoView({ block: "end" });
+            const gap = bar - 8 - element.getBoundingClientRect().bottom;
+            const scroller = document.querySelector(".preview-shell");
+            if (scroller && scroller.scrollHeight > scroller.clientHeight) scroller.scrollBy(0, -gap);
+            else document.scrollingElement?.scrollBy(0, -gap);
+          });
+          await selectText(page, "#preview p:nth-of-type(30)");
+          await expect(addButton(page)).toBeVisible();
+        };
+        const menu = page.locator("#chat-agent-menu");
+        const loading = menu.locator(".chat-agent-menu__loading");
+        const cancel = loading.getByRole("button", { name: "Cancel" });
+
+        await selectAtBottom();
+        await press(page, addButton(page));
+        await expect(loading).toBeVisible({ timeout: 1_000 });
+        expect(await centreMiss(cancel)).toBeNull();
+        await press(page, cancel);
+        await expect(menu).toHaveCount(0);
+
+        await selectAtBottom();
+        await press(page, addButton(page));
+        await expect(loading).toBeVisible({ timeout: 1_000 });
+        release();
+        const items = menu.getByRole("menuitem");
+        await expect(items).toHaveCount(2);
+        for (const item of await items.all()) expect(await centreMiss(item)).toBeNull();
+        await page.keyboard.press("Escape");
+        await expect(menu).toHaveCount(0);
+      } finally {
+        release();
+        await page.unrouteAll({ behavior: "ignoreErrors" });
+      }
+    });
+
     test("with no conversation, Add to chat opens the agent menu; dismissing adds nothing, choosing creates the conversation with the quote", async ({ page, request }, testInfo) => {
       await control(request, { action: "agents", count: 2 });
       await page.reload();
@@ -782,6 +836,24 @@ for (const size of SIZES) {
       ].join("\n\n")]);
       await expect(quoteChips(page)).toHaveAttribute("aria-label", "Quote from notes.md, 2 elements");
       await expect(draft(page)).toHaveValue("Check these:");
+    });
+
+    test("the confirm bar shows only while Preview is in front: another touch tab hides it, and Preview brings it back with the marks kept", async ({ page, request }) => {
+      test.skip(size.name !== "touch", "only touch mode puts another surface in Preview's place");
+      await selectSeededConversation(page, request, "");
+      await openFile(page, MD);
+      await press(page, pickToggle(page));
+      await press(page, page.locator("#preview h1"));
+      await expect(pickLabel(page)).toHaveText(/h1/);
+      await page.locator("#touch-tab-chat").click();
+      await expect(page.locator("html")).toHaveAttribute("data-active-tab", "chat");
+      await expect(pickBar(page)).toBeHidden();
+      await expect(page.locator("#chat-input")).toBeVisible();
+      expect(await centreMiss(page.locator("#chat-input"))).toBeNull();
+      await page.locator("#touch-tab-preview").click();
+      await expect(pickBar(page)).toBeVisible();
+      await expect(pickLabel(page)).toHaveText(/h1/);
+      await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "true");
     });
 
     test("Clear empties the set and Cancel ends picking without adding anything", async ({ page, request }) => {

@@ -35,7 +35,9 @@
 // A held page that navigates itself to another workspace file between calls
 // reports its new path (`…/pages/<conversationId>/moved`), so the viewing
 // indicator and the preview badge follow it without waiting for a call. Each
-// report is numbered within the claim, so the session applies them in order;
+// report is numbered within the claim, so the session applies them in order,
+// and every result carries the number reached when it was made, so a result
+// that arrives after a later move never puts the older path back;
 // a page that left reports `null`, and the session publishes no path for it
 // again, whatever its later results say, until the next render_open.
 //
@@ -89,8 +91,8 @@ type RenderPage = {
 type OpenAttempt = { cancelled: string | null };
 
 type Outcome =
-  | { data: Record<string, unknown>; image?: string; page: string | null }
-  | { error: string; page: string | null };
+  | { data: Record<string, unknown>; image?: string; page: string | null; seq?: number }
+  | { error: string; page: string | null; seq?: number };
 
 export type RenderPerformer = {
   // Whether this tab holds the conversation's render page.
@@ -297,6 +299,7 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
           switches: switchesOf(page),
         },
         page: page.path,
+        seq: page.moves,
       };
     } catch (error) {
       // Only this open's page: a newer open's page stays.
@@ -307,29 +310,32 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
 
   const operate = async (page: RenderPage, op: Exclude<RenderOp, "info">, args: Record<string, unknown>): Promise<Outcome> => {
     const parsed = parseRenderArgs(op, args);
-    if (!parsed) return { error: `Invalid arguments for ${op}.`, page: page.path };
-    if (page.left) return { error: RENDER_PAGE_LEFT, page: page.path };
+    if (!parsed) return { error: `Invalid arguments for ${op}.`, page: page.path, seq: page.moves };
+    if (page.left) return { error: RENDER_PAGE_LEFT, page: page.path, seq: page.moves };
     const loadsBefore = page.loads;
     const result: RenderFrameResult = await page.bridge.render(op, parsed as never);
     if (pages.get(page.conversationId) !== page) return { error: "The render page was closed.", page: null };
-    if (!result.ok) return { error: result.error, page: page.path };
+    if (!result.ok) return { error: result.error, page: page.path, seq: page.moves };
     const navigation = result.data.navigation as { kind?: unknown } | undefined;
     if (navigation?.kind === "page") {
       try {
         await nextLoad(page, loadsBefore);
         const data = await info(page);
-        return { data: { ...withoutTokenUrls(result.data), title: data.title, path: page.path, page: data.page }, page: page.path };
+        return { data: { ...withoutTokenUrls(result.data), title: data.title, path: page.path, page: data.page }, page: page.path, seq: page.moves };
       } catch (error) {
-        return { error: `The link was followed but the new page did not load: ${error instanceof Error ? error.message : String(error)}`, page: page.path };
+        return { error: `The link was followed but the new page did not load: ${error instanceof Error ? error.message : String(error)}`, page: page.path, seq: page.moves };
       }
     }
-    return { data: { ...withoutTokenUrls(result.data), path: page.path }, ...(result.image ? { image: result.image } : {}), page: page.path };
+    return { data: { ...withoutTokenUrls(result.data), path: page.path }, ...(result.image ? { image: result.image } : {}), page: page.path, seq: page.moves };
   };
 
   const report = async (notice: RenderRequestNotice, claimId: string, outcome: Outcome) => {
+    // `seq`: the moves reported when the outcome was made, so the session
+    // never lets this result's path replace a move it reported later.
+    const seq = outcome.seq ?? 0;
     const body = "error" in outcome
-      ? { claimId, page: outcome.page, error: outcome.error }
-      : { claimId, page: outcome.page, data: outcome.data, ...(outcome.image ? { image: { mimeType: "image/png", data: outcome.image.slice(outcome.image.indexOf(",") + 1) } } : {}) };
+      ? { claimId, page: outcome.page, seq, error: outcome.error }
+      : { claimId, page: outcome.page, seq, data: outcome.data, ...(outcome.image ? { image: { mimeType: "image/png", data: outcome.image.slice(outcome.image.indexOf(",") + 1) } } : {}) };
     // The claim id rides outside the body too: a body the session refuses
     // unread (over its size bound) still names the claim it answers.
     await postJson(appUrl(`/api/render/${encodeURIComponent(notice.requestId)}/result?claimId=${encodeURIComponent(claimId)}`), body);

@@ -17,7 +17,7 @@ import { previewOverlayInsets } from "../shell/split";
 import { setActiveTab } from "../shell/tab-bar";
 import { uiMode } from "../shell/ui-mode";
 import type { BridgeElement, BridgeRect, FrameBridgeConnection } from "./frame-bridge/host";
-import { currentHtmlFrameBridge, currentHtmlFrameElement, currentHtmlFramePage } from "./html-frame";
+import { currentHtmlFrameBridge, currentHtmlFrameElement, currentHtmlFramePage, htmlFrameOutsideWorkspace } from "./html-frame";
 import { formatQuoteSet, type QuoteSet } from "./quote";
 
 export type MarkableKind = "markdown" | "asciidoc" | "html";
@@ -86,6 +86,8 @@ export function frameRectToPage(iframe: HTMLIFrameElement, rect: BridgeRect): DO
 // selected file.
 export function shownPath(): string {
   if (markingTarget()?.kind === "frame") {
+    // A page outside the workspace is no workspace file.
+    if (htmlFrameOutsideWorkspace()) return "";
     const page = currentHtmlFramePage();
     if (page) return page.path;
   }

@@ -420,7 +420,8 @@ describe("render request routes", () => {
     expect(won.status).toBe(200);
     const { claimId } = await won.json() as { claimId: string };
     expect((await post(claim, "claim", "Ada Ø", {})).status).toBe(409);
-    expect((await post(result, "result", "Ada Ø", { claimId, page: "a.html", data: { title: "A" }, image: { mimeType: "image/png", data: PNG } })).status).toBe(204);
+    expect((await post(result, "result", "Ada Ø", { claimId, page: "a.html", seq: -1, data: null })).status).toBe(400);
+    expect((await post(result, "result", "Ada Ø", { claimId, page: "a.html", seq: 0, data: { title: "A" }, image: { mimeType: "image/png", data: PNG } })).status).toBe(204);
     expect(await call).toEqual({ data: { title: "A" }, image: { mimeType: "image/png", data: PNG }, page: "a.html" });
     expect(published).toEqual([["opencode:local", "a.html"]]);
     // A reply after the request settled is ignored.

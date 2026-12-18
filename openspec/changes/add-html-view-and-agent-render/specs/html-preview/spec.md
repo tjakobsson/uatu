@@ -157,6 +157,15 @@ When a link followed inside a rendered HTML page shows a workspace page other th
 - **WHEN** the notice names a long path at 390px wide in touch mode
 - **THEN** the path wraps inside the header and Back is a 44px target
 
+### Requirement: A page outside the workspace names no workspace file
+When a link followed inside a rendered HTML page leaves the workspace, the notice SHALL read "Showing a page outside the workspace · Back", naming no workspace file, and "Open in new tab" SHALL hide. The agent-viewing badge and review mode SHALL NOT treat the page it left as shown. Back SHALL open the opened file again.
+
+#### Scenario: A link out of the workspace names no workspace file
+- **WHEN** the user follows a link inside the page to `site/details.html` and then a link from there to a page outside the workspace
+- **THEN** the notice reads "Showing a page outside the workspace · Back" and no longer names `site/details.html`
+- **AND** the agent-viewing badge does not show, and review mode lists no comments as the shown file's
+- **AND** Back opens the opened file again
+
 ### Requirement: Marking and the viewing badge follow the page shown
 Quotes, review comments and the agent-viewing badge SHALL use the page shown in the frame, which a followed link may have changed from the opened file.
 
@@ -177,3 +186,7 @@ Find SHALL NOT search inside the rendered HTML frame in this release. Invoking F
 - **WHEN** keyboard focus is inside the rendered HTML frame and the user presses Ctrl/⌘+F (or ⇧⌘F)
 - **THEN** the key does not stay in the page: the frame bridge reports it to Uatu, bound to the page load and validated like every bridge message
 - **AND** Uatu handles it exactly as if it had been pressed in Uatu's own page, so the find bar opens with the preview as the active surface
+
+#### Scenario: A page cannot open find on its own
+- **WHEN** the page's own script posts the bridge's find message while keyboard focus is outside the frame (the composer, the terminal or Uatu's chrome), or while Uatu's window does not have focus
+- **THEN** Uatu ignores it: the find bar and project search do not open and focus stays where it was

@@ -433,6 +433,10 @@ for (const size of SIZES) {
         // The page that runs scripts is gone: the frame says why instead.
         await expect(frame(page).locator("body")).toContainText("could not be reloaded");
         await expect(frame(page).locator("#heading")).toHaveCount(0);
+        // The stopped page is Uatu's own, not a page outside the workspace:
+        // past the bridge's 1 s wait for a page without it, no notice says so.
+        await page.waitForTimeout(1_500);
+        await expect(page.locator("#html-linked-notice")).toBeHidden();
       } finally {
         await page.unrouteAll({ behavior: "ignoreErrors" });
       }
@@ -765,6 +769,31 @@ for (const size of SIZES) {
       await page.locator("#find-query").fill("Static");
       await expect(page.locator("#find-status")).toHaveText("Find is unavailable in rendered HTML");
       await expect(page.locator("#find-show-source")).toBeVisible();
+    });
+
+    test("a find message the page's own script forges while focus is outside the frame opens nothing", async ({ page }) => {
+      await recordFrameMessages(page);
+      await openFile(page, PAGE);
+      await expect(frame(page).locator("#heading")).toHaveText("Script ran");
+      await expect.poll(async () => (await frameMessages(page, "ready")).length).toBeGreaterThan(0);
+      const ready = (await frameMessages(page, "ready")).at(-1)!;
+
+      // Focus is in Uatu's own chrome, not the page.
+      await press(page, page.locator("#preview-title"));
+      // The page knows its load id (its scripts share the bridge's realm)
+      // and posts the find key, then a blocked-resource report that shows a
+      // notice, so the find message is known to have been handled.
+      await frame(page).locator("html").evaluate((_root, envelope) => {
+        // Ctrl on Linux and Windows, ⌘ on macOS; with ⇧, project search.
+        for (const [ctrl, meta] of [[true, false], [false, true]]) {
+          for (const shift of [false, true]) parent.postMessage({ ...envelope, kind: "find", ctrl, meta, shift }, "*");
+        }
+        parent.postMessage({ ...envelope, kind: "csp-violation", violation: { directive: "img-src", blockedUrl: "https://forged.example/x.png" } }, "*");
+      }, { channel: ready.channel, v: ready.v, load: ready.load });
+      await expect(page.locator("#html-blocked-notice")).toBeVisible();
+      await expect(page.locator("#find-query")).toBeHidden();
+      await expect(page.locator("#search-query")).not.toBeFocused();
+      if (await isTouch(page)) await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
     });
 
     test("the external-resources notice stays on one line beside the chat, with its full accessible names", async ({ page }) => {

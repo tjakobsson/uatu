@@ -39,6 +39,9 @@
  *   number, 1, 2, 3… per claim), which is published. Moves apply in the
  *   holder's order: a report numbered at or below the last applied one is
  *   stale and refused (409), so a late report never replaces a newer page.
+ *   A result carries the number of moves its holder had reported when it
+ *   made it (`seq`): one made before the last applied move settles its
+ *   request but never puts the older path back.
  *   A page that left the workspace (`moved` with a null path) shows no
  *   workspace file until the next render_open: the paths its later results
  *   and moves report are not published.
@@ -354,7 +357,10 @@ export class RenderRequests {
 
   /**
    * The performing tab's outcome, as the parsed JSON body:
-   * `{claimId, page, data, image?}` on success or `{claimId, page, error}`.
+   * `{claimId, page, seq?, data, image?}` on success or
+   * `{claimId, page, seq?, error}`. `seq` is the number of moves the holder
+   * had reported when it made the result: a result made before the last
+   * applied move leaves the page's path alone.
    */
   result(requestId: string, user: string | null, body: unknown): RenderActionOutcome<Record<never, never>> {
     const entry = this.entries.get(requestId);
@@ -368,7 +374,16 @@ export class RenderRequests {
       this.fail(entry, new RenderRequestError("too-large", parsed.error));
       return { ok: false, status: 413, error: parsed.error };
     }
-    this.notePage(entry.event.conversationId, entry.claimedBy, parsed.page);
+    // A result made before a move the session already applied describes an
+    // older page: it settles its request but never puts that path back. One
+    // made after moves not yet reported stands for them: their late reports
+    // are stale. A null page (the page is gone) is never older.
+    const page = this.pages.get(entry.event.conversationId);
+    const held = page?.claimId === entry.claimedBy;
+    if (!held || parsed.page === null || parsed.seq >= page!.moves) {
+      if (held && parsed.page !== null) page!.moves = parsed.seq;
+      this.notePage(entry.event.conversationId, entry.claimedBy, parsed.page);
+    }
     if (parsed.kind === "error") {
       this.fail(entry, new RenderRequestError("page-error", parsed.error));
     } else {
@@ -493,8 +508,8 @@ export class RenderRequests {
 }
 
 type ParsedResult =
-  | { kind: "ok"; claimId: string; page: string | null; data: unknown; image?: RenderImage }
-  | { kind: "error"; claimId: string; page: string | null; error: string }
+  | { kind: "ok"; claimId: string; page: string | null; seq: number; data: unknown; image?: RenderImage }
+  | { kind: "error"; claimId: string; page: string | null; seq: number; error: string }
   | { kind: "too-large"; claimId: string; error: string };
 
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
@@ -502,17 +517,20 @@ const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 function parseResultBody(body: unknown): ParsedResult | string {
   if (!body || typeof body !== "object" || Array.isArray(body)) return "result body must be an object";
   const record = body as Record<string, unknown>;
-  const unknown = Object.keys(record).find(key => !["claimId", "page", "data", "image", "error"].includes(key));
+  const unknown = Object.keys(record).find(key => !["claimId", "page", "seq", "data", "image", "error"].includes(key));
   if (unknown) return `unknown result field: ${unknown}`;
   if (typeof record.claimId !== "string" || record.claimId === "") return "claimId must be a string";
   const claimId = record.claimId;
   if (record.page !== null && typeof record.page !== "string") return "page must be a string or null";
   const page = record.page as string | null;
   if (page !== null && (page === "" || Buffer.byteLength(page) > RENDER_PATH_MAX_BYTES)) return "page is not a valid path";
+  // The moves the holder had reported when it made the result (absent: 0).
+  const seq = record.seq ?? 0;
+  if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0) return "seq must be a non-negative integer";
   if (record.error !== undefined) {
     if (typeof record.error !== "string" || record.error === "") return "error must be a non-empty string";
     if (record.data !== undefined || record.image !== undefined) return "an error result carries no data or image";
-    return { kind: "error", claimId, page, error: record.error.slice(0, RENDER_ERROR_MAX_CHARS) };
+    return { kind: "error", claimId, page, seq, error: record.error.slice(0, RENDER_ERROR_MAX_CHARS) };
   }
   let dataBytes: number;
   try { dataBytes = Buffer.byteLength(JSON.stringify(record.data ?? null)); } catch { return "data must be JSON"; }
@@ -528,5 +546,5 @@ function parseResultBody(body: unknown): ParsedResult | string {
     if (!value.data.startsWith("iVBORw0KGgo")) return "image data is not a PNG";
     image = { mimeType: "image/png", data: value.data };
   }
-  return { kind: "ok", claimId, page, data: record.data ?? null, ...(image ? { image } : {}) };
+  return { kind: "ok", claimId, page, seq, data: record.data ?? null, ...(image ? { image } : {}) };
 }

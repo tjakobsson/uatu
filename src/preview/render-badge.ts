@@ -12,13 +12,14 @@
 import { onRenderPageViewChange, renderPageView, watchRenderPage } from "../chat/render-indicator";
 import { appState } from "../shell/state";
 import { findDocumentById } from "../shell/storage";
-import { currentHtmlFramePage, onHtmlFramePageChange } from "./html-frame";
+import { currentHtmlFramePage, htmlFrameOutsideWorkspace, onHtmlFramePageChange } from "./html-frame";
 
 // The workspace path of the document the preview shows, or null: for
 // rendered HTML, the page in the frame, which a followed link may have
 // changed from the selected file.
 function previewedPath(): string | null {
   if (appState.previewMode.kind !== "document" || !appState.selectedId) return null;
+  if (htmlFrameOutsideWorkspace()) return null;
   return currentHtmlFramePage()?.path ?? findDocumentById(appState.selectedId)?.relativePath ?? null;
 }
 

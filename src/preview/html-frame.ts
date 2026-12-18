@@ -25,7 +25,9 @@
 // shown file itself reloads through mount.ts.
 //
 // While a followed link shows another page, the header says which ("Showing
-// <path> · Back"; Back opens the opened file again in the same modes), and
+// <path> · Back", or "Showing a page outside the workspace · Back" once a
+// link left the workspace; Back opens the opened file again in the same
+// modes), and
 // "Open in new tab" opens the page shown. A page reached by a link starts at
 // its top: only a load this module started restores the kept scroll.
 //
@@ -68,6 +70,9 @@ type HtmlFrame = {
   // its bridge reported with its resources: a link followed inside the page
   // may have left the opened file. Null until the page reports one.
   pagePath: string | null;
+  // A followed link took the frame outside the workspace (its bridge
+  // retired): no workspace file is shown until a page with the bridge loads.
+  outside: boolean;
   // Whether the load in progress is one this module started (a reload or a
   // switch), whose kept scroll is restored; a followed link's is not.
   ownLoad: boolean;
@@ -93,6 +98,7 @@ const blockedAllow = requireElement<HTMLButtonElement>("#html-blocked-allow");
 const linkedNotice = requireElement<HTMLElement>("#html-linked-notice");
 const linkedPath = requireElement<HTMLElement>("#html-linked-path");
 const linkedBack = requireElement<HTMLButtonElement>("#html-linked-back");
+const linkedOutside = requireElement<HTMLElement>("#html-linked-outside");
 
 let current: HtmlFrame | null = null;
 const consumedFrameUrls = new WeakSet<HtmlFramePayload>();
@@ -116,6 +122,12 @@ export function currentHtmlFramePage(): { path: string; documentId: string | nul
   const frame = current;
   if (!frame?.iframe.isConnected || frame.pagePath === null) return null;
   return { path: frame.pagePath, documentId: linkedDocumentId(frame) };
+}
+
+// Whether a link followed inside the rendered-HTML page on screen took it
+// outside the workspace: it shows no workspace file.
+export function htmlFrameOutsideWorkspace(): boolean {
+  return current?.iframe.isConnected === true && current.outside;
 }
 
 // Whether the frame shows a page other than the opened file.
@@ -255,6 +267,7 @@ onDocumentsChanged(() => {
 function navigate(frame: HtmlFrame, frameUrl: string): void {
   frame.navigations += 1;
   frame.pagePath = null;
+  frame.outside = false;
   frame.ownLoad = true;
   frame.blockedHosts.clear();
   // With srcdoc present the frame ignores src; set src first so removing
@@ -273,6 +286,7 @@ const STOPPED_PAGE = `<!doctype html><meta charset="utf-8"><body style="font:14p
 function stopPage(frame: HtmlFrame): void {
   frame.navigations += 1;
   frame.pagePath = null;
+  frame.outside = false;
   frame.blockedHosts.clear();
   frame.iframe.srcdoc = STOPPED_PAGE;
   syncControls();
@@ -288,7 +302,7 @@ function endFrame(): void {
 // were last told.
 let notifiedPage = "";
 function notifyPageChange(): void {
-  const page = current ? `${current.documentId}\0${current.pagePath ?? ""}` : "";
+  const page = current ? `${current.documentId}\0${current.outside ? "\0outside" : current.pagePath ?? ""}` : "";
   if (page === notifiedPage) return;
   notifiedPage = page;
   for (const listener of pageListeners) listener();
@@ -324,11 +338,13 @@ export function presentHtmlFrame(payload: HtmlFramePayload, frameUrl: string): {
     resources: new Map(),
     ownRevision: ownRevisionOf(payload.id),
     pagePath: null,
+    outside: false,
     ownLoad: false,
     navigations: 0,
     bridge: connectFrameBridge(iframe, {
       onReady: () => {
         if (current !== frame) return;
+        frame.outside = false;
         frame.ownRevision = ownRevisionOf(frame.documentId);
         // A page a followed link opened starts at its top.
         if (!frame.ownLoad) frame.scrollY = 0;
@@ -350,8 +366,11 @@ export function presentHtmlFrame(payload: HtmlFramePayload, frameUrl: string): {
       onPickCancel: () => {
         if (current === frame) notifyFrameListeners("onPickCancel");
       },
+      // The page's own scripts can forge this message, so it counts only
+      // while the frame really has the keyboard: a page cannot pull focus
+      // from the composer or terminal into the find bar.
       onFind: keys => {
-        if (current === frame) forwardFindKey(keys);
+        if (current === frame && document.hasFocus() && document.activeElement === frame.iframe) forwardFindKey(keys);
       },
       // Each report lists everything the current load fetched so far, so it
       // replaces the list (a page reached by a link has its own).
@@ -366,6 +385,17 @@ export function presentHtmlFrame(payload: HtmlFramePayload, frameUrl: string): {
         const watched = page !== null && page !== opened?.relativePath ? [...paths, page] : paths;
         frame.resources = new Map(watched.map(path => [path, frame.resources.get(path) ?? revisionOf(rootId, path)]));
         if (pageChanged) syncControls();
+      },
+      // A link followed inside the page left the workspace: the page it
+      // linked from is no longer shown, and Back opens the opened file. (The
+      // stopped page, this module's own srcdoc, has no bridge either.)
+      onLeave: () => {
+        if (current !== frame || frame.iframe.hasAttribute("srcdoc")) return;
+        frame.outside = true;
+        frame.pagePath = null;
+        frame.resources = new Map();
+        frame.blockedHosts.clear();
+        syncControls();
       },
       onCspViolation: violation => {
         if (current !== frame) return;
@@ -393,7 +423,9 @@ if (ObserverClass) {
 
 function syncControls(): void {
   const frame = current;
-  for (const button of [externalToggle, scriptsToggle, openTabButton]) button.hidden = !frame;
+  for (const button of [externalToggle, scriptsToggle]) button.hidden = !frame;
+  // A page outside the workspace has no page URL to open.
+  openTabButton.hidden = !frame || frame.outside;
   externalToggle.setAttribute("aria-pressed", String(frame?.prefs.external ?? false));
   scriptsToggle.setAttribute("aria-pressed", String(frame?.prefs.scriptsOff ?? false));
   externalToggle.title = frame?.prefs.external ? "External resources allowed (click to block)" : "Allow external resources";
@@ -408,8 +440,11 @@ function syncControls(): void {
   blockedNotice.hidden = blocked.length === 0;
   blockedNotice.title = blocked.length ? `Blocked: ${blocked.join(", ")}` : "";
   const linked = frame && showsLinkedPage(frame) ? frame.pagePath : null;
-  linkedNotice.hidden = linked === null;
+  const outside = frame?.outside ?? false;
+  linkedNotice.hidden = linked === null && !outside;
   linkedPath.textContent = linked ?? "";
+  // Written only while shown, so the notice's text is the one it shows.
+  linkedOutside.textContent = outside ? "a page outside the workspace" : "";
   notifyPageChange();
 }
 

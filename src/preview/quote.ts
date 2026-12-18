@@ -296,11 +296,22 @@ const BOUNDARY_TEXT = /^(\\*)<!-- uatu:quote -->$/gm;
 const keepBoundaryText = (text: string) => text.replace(BOUNDARY_TEXT, "\\$1<!-- uatu:quote -->");
 const readBoundaryText = (text: string) => text.replace(BOUNDARY_TEXT, (_line, slashes: string) => `${slashes.slice(1)}<!-- uatu:quote -->`);
 
+// Whether a boundary line, escaped or not, is followed by a quote. Escaping
+// changes neither, so a message without quotes is escaped exactly when this
+// holds (unescaped, it would read back as a quote), and read back unescaped
+// exactly then: a message typed straight to the agent with a backslashed
+// boundary line and no quote after it reads back as typed.
+function boundaryBeforeQuote(text: string): boolean {
+  const lines = text.split("\n");
+  return lines.some((line, index) => /^\\*<!-- uatu:quote -->$/.test(line) && readBlock(lines, index + 1) !== null);
+}
+
 // The prompt a message with quotes sends: the user's own words, then each
 // quote in the order added, each after a boundary line and separated by
-// blank lines. Without quotes the text is sent as typed.
+// blank lines. Without quotes the text is sent as typed, unless a boundary
+// line in it is followed by a quote.
 export function quotedPrompt(text: string, quotes: readonly string[]): string {
-  if (quotes.length === 0) return keepBoundaryText(text);
+  if (quotes.length === 0) return boundaryBeforeQuote(text) ? keepBoundaryText(text) : text;
   const typed = text.replace(/\s+$/, "");
   return [...(typed.trim() ? [keepBoundaryText(typed)] : []), ...quotes.map(quote => `${QUOTE_BOUNDARY}\n${keepBoundaryText(quote)}`)].join("\n\n");
 }
@@ -312,7 +323,7 @@ export function quotedPrompt(text: string, quotes: readonly string[]): string {
 export function splitQuotedPrompt(prompt: string): { text: string; quotes: string[] } {
   const lines = prompt.split("\n");
   const boundaries = lines.flatMap((line, index) => (line === QUOTE_BOUNDARY && readBlock(lines, index + 1) ? [index] : []));
-  if (boundaries.length === 0) return { text: readBoundaryText(prompt), quotes: [] };
+  if (boundaries.length === 0) return { text: boundaryBeforeQuote(prompt) ? readBoundaryText(prompt) : prompt, quotes: [] };
   const read = (from: number, to: number) => readBoundaryText(lines.slice(from, to).join("\n").replace(/\s+$/, ""));
   const quotes = boundaries.map((boundary, index) => read(boundary + 1, boundaries[index + 1] ?? lines.length));
   return { text: read(0, boundaries[0]!), quotes };

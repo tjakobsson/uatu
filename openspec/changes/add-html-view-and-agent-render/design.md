@@ -373,7 +373,11 @@ page has an opaque origin wherever it is opened. Uatu never adds
   quote pasted into the typed text or a note read back as a false chip and
   cut the note short. A line of typed text or a note that is exactly the
   boundary (with any backslashes before it) gains one backslash on send and
-  loses it on reading back, so every text reads back as written. The quote's
+  loses it on reading back, so every text reads back as written. A message
+  without quotes is escaped, and read back unescaped, only when such a line
+  is followed by a quote (escaping changes neither), so a message typed in
+  the agent's own interface with a backslashed boundary line reads back as
+  typed. The quote's
   header still says where it was taken (`parseQuote`); a backslash or line
   break in a file name or element path is escaped so the header and element
   lines stay one line each.
@@ -526,7 +530,10 @@ per group, and leave the planned `uatu-chat` name unchanged.
   sequence number per claim), and the session publishes it, so the
   indicator and the preview badge follow the page at once. Reports are
   separate requests that can arrive out of order, so the session applies
-  only a report numbered above the last one it applied. A page that leaves
+  only a report numbered above the last one it applied. A result carries
+  the number its page had reached when it was made: one made before the
+  last applied move settles its call without putting the older path back.
+  A page that leaves
   the workspace reports `null`; the session keeps the page held (its next
   call says it left) but publishes no path for it again, whatever a later
   result reports, until the next `render_open`.
