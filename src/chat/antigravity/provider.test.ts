@@ -828,6 +828,31 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       expect(snapshot.items.find(item => item.id === "notice:steer-refused:r-steer")).toBeUndefined();
     }, 20_000);
 
+    test("a conversation agy's listing drops gives up its process and history, so a steer it had sent adds nothing and a returning id loads afresh", async () => {
+      const { fake, provider, waitFor, upserts, statuses } = await setup();
+      const session = await provider.createSession("a");
+      expect((await provider.listSessions()).map(listed => listed.id)).toEqual([session.id]);
+      await provider.prompt(session.id, { id: "p", text: "steer: run it", delivery: "queue" });
+      await waitFor(() => upserts(session.id).some(item => item.id === "tool:call_steer_1"), "the running command");
+      // A steer agy has not taken in yet.
+      await fake.setFlag("hold-take-in", true);
+      const sent = await provider.prompt(session.id, { id: "s", text: "Steer", delivery: "steer" }) as { confirmation: Promise<SteerConfirmation> };
+      // agy no longer lists the conversation (a listing that left it out).
+      const stored = await fake.sessions();
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), "[]");
+      expect(await provider.listSessions()).toEqual([]);
+      const loads = (await fake.log()).filter(entry => entry.method === "session/load").length;
+      // Had its process lived on, agy would take the steer in now.
+      await fake.setFlag("hold-take-in", false);
+      expect(await sent.confirmation).toEqual({ outcome: "unknown" });
+      expect(statuses(session.id)).toHaveLength(1);
+      // The id comes back: its history is agy's, loaded again.
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify(stored));
+      const users = (await provider.listMessages(session.id, { limit: 100 })).items.filter(item => item.type === "user_message").map(item => item.type === "user_message" ? item.text : "");
+      expect(users).toEqual(["steer: run it"]);
+      expect((await fake.log()).filter(entry => entry.method === "session/load")).toHaveLength(loads + 1);
+    }, 20_000);
+
     test("a steer taken in after more of the reply streamed sits, in the browser's projection, where history has it", async () => {
       // Every reading of the clock is later than the one before.
       let clock = 1_000;

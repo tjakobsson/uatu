@@ -26,6 +26,7 @@ import { ANTIGRAVITY_PROVIDER_ID, configurationFromOptions, createAcpMemory, nex
 const IDLE_RELEASE_MS = 5 * 60_000;
 const DEFAULT_TITLE = "New conversation";
 const LOGIN_REQUIRED_MESSAGE = "Antigravity is not logged in. Run agy where UatuCode runs and sign in.";
+const NO_LONGER_LISTED_MESSAGE = "Antigravity no longer lists this conversation.";
 const NO_TRANSCRIPT_MESSAGE = `${LOGIN_REQUIRED_MESSAGE} agy keeps no transcript of this conversation to read meanwhile.`;
 // How long agy may take to answer `initialize`, a listing, `session/new` or
 // `session/load` before its process is ended, so a hung agy can neither pile
@@ -280,10 +281,11 @@ export class AntigravityProvider implements ChatProvider {
     // The whole listing is the inventory: what it no longer holds is gone,
     // except sessions created here that agy does not list yet. agy sends no
     // event for a deletion, so the listing reports it, once, as the
-    // session's last known record.
+    // session's last known record, after retiring what was kept for it.
     for (const [id, gone] of [...this.sessions]) {
       if (ids.has(id) || this.created.has(id)) continue;
       this.sessions.delete(id);
+      this.retire(id);
       this.publish({ conversationId: id, updates: [], outcome: "handled", eventType: "session/list", sessionLifecycle: { kind: "deleted", id, directory: gone.directory, title: gone.title } });
     }
     return [...[...this.created].flatMap(id => this.sessions.get(id) ?? []), ...listed];
@@ -962,6 +964,22 @@ export class AntigravityProvider implements ChatProvider {
     conversation.process = undefined;
     conversation.applied = null;
     void this.closeProcess(process);
+  }
+
+  /**
+   * agy no longer lists the conversation: nothing kept for it here stays, as
+   * on an unexpected exit. Its permissions are abandoned, its turn ends with
+   * every undecided steer unknown (so the closing process can place no row),
+   * its process is released and its history dropped, so a returning id
+   * loads afresh from agy.
+   */
+  private retire(sessionId: string): void {
+    const conversation = this.conversations.get(sessionId);
+    if (!conversation) return;
+    this.interactions.abandon(sessionId, NO_LONGER_LISTED_MESSAGE);
+    if (conversation.turn) this.endTurn(conversation, conversation.turn, "failed", NO_LONGER_LISTED_MESSAGE);
+    this.releaseProcess(conversation);
+    this.forgetHistory(conversation);
   }
 
   private refreshAdvertisedLevels(configOptions: unknown): void {
