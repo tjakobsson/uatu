@@ -151,6 +151,7 @@ function harness(provider: FakeProvider, options: HarnessOptions = {}) {
     ownsOrdering: conversationId => lanes.has(conversationId) || stoppingTurns.has(conversationId),
     requireSession,
     projection,
+    existingProjection: conversationId => store.get(conversationId),
     turnActive,
     configuration,
     knownConfiguration: conversationId => configurations.get(conversationId),

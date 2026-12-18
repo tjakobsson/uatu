@@ -6359,6 +6359,9 @@ describe("Dock wiring (src/chat/adapter/dock.ts)", () => {
     const pump = adapter.startEventPump(); void pump.catch(() => undefined);
     try {
       await status("running");
+      // A client attached before the refusal, which reconnects later.
+      const before = await adapter.subscribe("session");
+      before.events.cancel();
       provider.prompt = async () => ({ messageId: "provisional", createdAt: 5, confirmation: Promise.resolve<SteerConfirmation>({ outcome: "refused", reason: "agy did not take it" }) });
       await steer("r-away", "refused while away");
       await waitUntil(() => projections.open("session").get("notice:steer-refused:r-away") !== undefined);
@@ -6370,10 +6373,24 @@ describe("Dock wiring (src/chat/adapter/dock.ts)", () => {
         provider.emit({ conversationId: "session", updates: [], outcome: "handled", eventType: "session.deleted", sessionLifecycle: { kind: "deleted", id: "session", directory: process.cwd(), title: "", sparse: true } });
         await settle.eventsApplied(provider);
       }
-      // The id comes back (returned to the workspace, or reused): its
-      // snapshot starts from the agent's history, not the removed one's notices.
+      // The id comes back (returned to the workspace, or reused): every view
+      // of it, the subscription's snapshot, a reconnect's replay and a
+      // history read, starts without the removed one's notices.
+      const refused = "notice:steer-refused:r-away";
+      const attached = await adapter.subscribe("session");
+      attached.events.cancel();
+      expect(attached.snapshot.items.find(item => item.id === refused)).toBeUndefined();
+      const reconnect = await adapter.subscribe("session", { cursor: before.snapshot.cursor });
+      reconnect.events.cancel();
+      const replayed: ChatEvent[] = []; for await (const event of reconnect.events) replayed.push(event);
+      const shown = new Set(reconnect.snapshot.items.map(item => item.id));
+      for (const event of replayed) {
+        if (event.type === "item.upsert") shown.add(event.item.id);
+        else if (event.type === "item.remove") shown.delete(event.itemId);
+      }
+      expect(shown.has(refused)).toBe(false);
       const snapshot = await adapter.history("session");
-      expect(snapshot.items.find(item => item.id === "notice:steer-refused:r-away")).toBeUndefined();
+      expect(snapshot.items.find(item => item.id === refused)).toBeUndefined();
     } finally { await adapter.dispose(); }
   });
 

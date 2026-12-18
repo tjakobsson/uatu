@@ -224,6 +224,7 @@ export class ChatAdapter {
       ownsOrdering: conversationId => this.promptAdmissions.has(conversationId) || this.stoppingTurns.has(conversationId),
       requireSession: conversationId => this.requireSession(conversationId),
       projection: conversationId => this.projection(conversationId),
+      existingProjection: conversationId => this.projections.get(conversationId),
       turnActive: (conversationId, projection) => this.turnActive(conversationId, projection),
       configuration: conversationId => this.configuration(conversationId),
       knownConfiguration: conversationId => this.configurations.get(conversationId),

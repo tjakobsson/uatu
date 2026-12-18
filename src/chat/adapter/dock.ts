@@ -19,7 +19,9 @@
 // conversation's admission fences and unsettled immediate steers, so an
 // answer the agent gives afterwards settles nothing, and clears its
 // settlement marker and refusal notices, which nothing else would settle;
-// its held and pending messages stay, as they always have. Projection eviction is not reported
+// the notices already in its projection are removed there, so subscribers
+// and replay drop them too. Its held and pending messages stay, as they
+// always have. Projection eviction is not reported
 // here, so settlement markers survive it within the retention bound (D16).
 // A history read takes part through `stageHistory` (design D9).
 
@@ -31,7 +33,7 @@ import { boundedSet } from "../../shared/bounded-map";
 import { hasVerifiedBlockingWork } from "../blocking-work";
 import { OperationOutcomeUnknownError, type ChatProvider, type InboxDelta, type NormalizedProviderUpdate, type ProviderAttachment, type ProviderSession, type SteerConfirmation } from "../provider";
 import { parsePromptSlashCommand } from "../slash-commands";
-import { isLiveConversationStatus, steerRefusedNotice } from "../types";
+import { isLiveConversationStatus, steerRefusedNotice, steerRefusedRequestId } from "../types";
 import type { AutomaticBackgroundFeedback, AutomaticBackgroundOutcome, BackgroundTaskItem, ChatActionContext, ConversationConfiguration, ConversationItem, ConversationStatus, ConversationSummary, MessageAttachment, MessageDelivery, ModelSelection, NoticeItem, QueueChangeKind, QueuedMessage } from "../types";
 import { unverifyWorkerTask } from "../worker-state";
 
@@ -208,6 +210,8 @@ export type DockContext = {
   ownsOrdering(conversationId: string): boolean;
   requireSession(conversationId: string): Promise<ProviderSession>;
   projection(conversationId: string): ConversationProjection;
+  /** The conversation's projection when one exists; never opens one. */
+  existingProjection(conversationId: string): ConversationProjection | undefined;
   turnActive(conversationId: string, projection: ConversationProjection): boolean;
   configuration(conversationId: string): Promise<ConversationConfiguration>;
   /** The cached configuration, when one is warm. */
@@ -520,7 +524,9 @@ export class Dock {
   /**
    * The conversation left the workspace or was deleted: nothing will settle
    * what was kept for it. Admission fences and unsettled immediate steers
-   * retire, and its settlement marker and refusal notices go.
+   * retire, and its settlement marker and refusal notices go: the notices
+   * published into its projection are removed there too, so its
+   * subscribers and replay drop them as a history read does.
    */
   forget(conversationId: string): void {
     for (const [key, admission] of this.admittingSteers) if (admission.conversationId === conversationId) {
@@ -531,6 +537,8 @@ export class Dock {
     this.unsettledImmediateSteers.delete(conversationId);
     this.settledTurns.delete(conversationId);
     this.steerRefusals.delete(conversationId);
+    const projection = this.ctx.existingProjection(conversationId);
+    for (const notice of projection?.filter(item => steerRefusedRequestId(item) !== undefined) ?? []) projection!.apply({ kind: "remove", itemId: notice.id });
   }
 
   /** What the Dock retains across conversations, for its bounds. */
