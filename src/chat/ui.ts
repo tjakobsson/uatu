@@ -2658,8 +2658,6 @@ export function initChat(api = new ChatApiClient()): void {
     planUsageSummary.dataset.pillName = pill?.name ?? "";
     planUsageSummary.dataset.pillValue = pill?.value ?? "";
     planUsage.dataset.band = pill?.band ?? "normal";
-    // A standing keeps the indicator visible with the keyboard open.
-    planUsage.toggleAttribute("data-standing", Boolean(standing));
     placeUsageIndicator();
     // The standing is repainted on its own, not only when the report moves:
     // a rate limit can begin and end without the login reporting a window.
@@ -3686,8 +3684,8 @@ export function initChat(api = new ChatApiClient()): void {
     configurationPicker?.open();
   });
   configurationTrigger.addEventListener("mousedown", event => keepTouchComposerFocus(event));
-  // Touch's usage pill can be tapped with the keyboard open (a standing keeps
-  // it in the compact composer): a glance at usage must not end the edit.
+  // Touch's usage pill can be tapped while editing with a hardware keyboard
+  // (the software keyboard hides it): a glance at usage must not end the edit.
   planUsageSummary?.addEventListener("mousedown", event => keepTouchComposerFocus(event));
   renderConfiguration();
   // With one agent there is no choice to offer; with more, creation asks.
