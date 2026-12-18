@@ -111,7 +111,7 @@ export async function scanRange(read: ReadAt, range: ScanRange, onBatch: (batch:
     let batchStart = first + 1;
     let lineStart = first + 1;
     const post = async (): Promise<void> => {
-      await onBatch({ entries, offset: chunkStart + lineStart, edges: edges(head, fresh.subarray(batchStart, lineStart)), bytesRead });
+      await onBatch({ entries, offset: chunkStart + lineStart, edges: sampleEdges(head, fresh.subarray(batchStart, lineStart)), bytesRead });
       head = EMPTY;
       entries = [];
       batchStart = lineStart;
@@ -136,7 +136,7 @@ export async function scanRange(read: ReadAt, range: ScanRange, onBatch: (batch:
   if (carry && wholeObject(last)) {
     const entries: TranscriptEntry[] = [];
     collect(entries, last);
-    await onBatch({ entries, offset: position, edges: edges(carry), bytesRead });
+    await onBatch({ entries, offset: position, edges: sampleEdges(carry), bytesRead });
     return { pending: new Uint8Array(0), bytesRead };
   }
   return { pending: carry ?? new Uint8Array(0), bytesRead };
@@ -149,7 +149,7 @@ function collect(entries: TranscriptEntry[], line: string): void {
 
 /** The first and last EDGE_BYTES of the consumed bytes `head` then `rest`,
  * or all of them when there are 2 × EDGE_BYTES or fewer. */
-function edges(head: Buffer, rest: Buffer = Buffer.alloc(0)): Uint8Array {
+function sampleEdges(head: Buffer, rest: Buffer = Buffer.alloc(0)): Uint8Array {
   const total = head.length + rest.length;
   if (total <= 2 * EDGE_BYTES) return new Uint8Array(Buffer.concat([head, rest]));
   const sample = new Uint8Array(2 * EDGE_BYTES);
@@ -202,9 +202,9 @@ type RunningScan = {
   resolve: (end: ScanEnd) => void;
   reject: (error: unknown) => void;
   /** Where the last batch handed to `onBatch` ended. */
-  offset?: number;
+  lastOffset?: number;
   /** The bytes the worker had read when it posted that batch. */
-  read?: number;
+  lastBytesRead?: number;
   /** Set once a batch handler threw: what it threw, which may be anything,
    * even undefined. */
   failure?: { error: unknown };
@@ -299,8 +299,8 @@ export class TranscriptScanner {
         if ("batch" in reply) {
           // Batches already posted after one failed are dropped.
           if (scan.failure) return;
-          scan.offset = reply.batch.offset;
-          scan.read = reply.batch.bytesRead;
+          scan.lastOffset = reply.batch.offset;
+          scan.lastBytesRead = reply.batch.bytesRead;
           try {
             scan.onBatch(reply.batch);
           } catch (error) {
@@ -334,11 +334,11 @@ export class TranscriptScanner {
         scan.reject(scan.failure.error);
         continue;
       }
-      const { range, offset } = scan;
+      const { range, lastOffset: offset } = scan;
       const rest: ScanRange = offset === undefined ? range : { ...range, position: offset, carry: new Uint8Array(0) };
       // The bytes the worker reported reading, including those past the line
       // boundary that the main thread reads again.
-      const before = scan.read ?? 0;
+      const before = scan.lastBytesRead ?? 0;
       scanRange(readDescriptor(scan.fd), rest, scan.onBatch).then(
         end => scan.resolve({ ...end, bytesRead: before + end.bytesRead }),
         scan.reject,
