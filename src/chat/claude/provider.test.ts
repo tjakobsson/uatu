@@ -242,6 +242,14 @@ test("looking up one Claude session reads only its own transcript, and only what
       expect(await provider.getSession(foreignId)).toBeNull();
       expect(await provider.getSession("dddddddd-1111-4222-8333-444444444444")).toBeNull();
       expect(await provider.getSession("bbbbbbbb-1111-4222-8333-000000000002")).toEqual(await listed("bbbbbbbb-1111-4222-8333-000000000002"));
+      // Confinement is checked per event: a transcript replaced by one that
+      // records a foreign directory stops being offered, and so does a deleted one.
+      const replacement = path.join(projectDir, "replacement.tmp");
+      writeFileSync(replacement, prompt("r1", "2026-08-30T11:00:00.000Z", "moved away", "/somewhere/else") + reply("r2", "2026-08-30T11:00:05.000Z", "y".repeat(600_000)));
+      renameSync(replacement, active);
+      expect(await provider.getSession(activeId)).toBeNull();
+      rmSync(active);
+      expect(await provider.getSession(activeId)).toBeNull();
     } finally { await provider.dispose(); }
   });
 });

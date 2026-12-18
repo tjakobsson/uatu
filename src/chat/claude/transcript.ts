@@ -626,10 +626,9 @@ async function readSummaryFacts(file: string): Promise<SummaryFacts | null> {
   if (cached && sameFile(cached, info)) {
     if (unchanged(cached, info)) return cached.facts;
     if (info.size > cached.size && cached.settledAt !== undefined && info.size > cached.settledAt) {
-      cached.facts = cached.facts && { ...cached.facts, updatedAt: Math.round(info.mtimeMs) };
-      cached.size = info.size;
-      cached.mtimeMs = info.mtimeMs;
-      return cached.facts;
+      const facts = cached.facts && { ...cached.facts, updatedAt: Math.round(info.mtimeMs) };
+      cacheSet(summaryCache, file, { ...cached, size: info.size, mtimeMs: info.mtimeMs, facts });
+      return facts;
     }
     if (info.size > cached.size && cached.resume) return scanSummaryHead(file, info, cached.resume);
   }

@@ -272,10 +272,8 @@ export const TRANSCRIPT_RETENTION_COUNT = 256;
  * transcript in front — the latest foreground read, a session's or an opened
  * subagent's — is kept as well, so background reads of other transcripts
  * never cost it a rebuild from byte 0. Only a foreground read moves that
- * exemption, and a dropped index loses it. The provider reads in the
- * foreground only for a `listMessages` history page not marked `background`;
- * its other reads (a subagent's session lookup, reversible state, undo and
- * redo, crons) are all background reads.
+ * exemption, and a dropped index loses it. Which reads are foreground is
+ * the provider's rule, owned by its `readTranscript`.
  */
 export class TranscriptIndexes {
   readonly work: TranscriptWork = { reads: 0, rebuilds: 0, bytesRead: 0, entriesNormalized: 0 };
@@ -305,7 +303,10 @@ export class TranscriptIndexes {
       if (this.indexes.get(key) === index) this.drop(key);
       throw error;
     } finally {
-      this.trim(new Set([key, ...[related, this.front].filter(kept => kept !== undefined)]));
+      const retained = new Set([key]);
+      if (related !== undefined) retained.add(related);
+      if (this.front !== undefined) retained.add(this.front);
+      this.trim(retained);
     }
   }
 

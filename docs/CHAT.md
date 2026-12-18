@@ -159,8 +159,9 @@ uatu reads a Claude Code transcript once and then only what was appended
 since, so reopening or paging a long conversation does not reread it, and
 a conversation opens while the agent is still writing to it. The workspace
 keeps those readings in memory, bounded at 128 MiB of transcript and 256
-transcripts, dropping the least recently read first. The transcript you are
-viewing is never dropped, even when it alone is larger than that bound.
+transcripts, dropping the least recently read first. The conversation you
+opened or refreshed last is never dropped, even when it alone is larger than
+that bound.
 
 **Load older** continues where the loaded history stops, also while the
 agent is working. It asks you to reload only when the earlier history
