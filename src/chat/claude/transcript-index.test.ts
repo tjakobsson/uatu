@@ -3,6 +3,7 @@ import { appendFileSync, mkdtempSync, renameSync, rmSync, truncateSync, utimesSy
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { claudeHistoryWorkload } from "../../../tests/fixtures/chat-performance";
+import { queuedCommandRecord, taskNotificationEnvelope } from "../../../tests/fixtures/claude-queued-notification";
 import { normalizeTranscriptEntries } from "./normalization";
 import { readSessionTranscript, transcriptCrons } from "./transcript";
 import { TranscriptIndex, TranscriptIndexes, type TranscriptSource } from "./transcript-index";
@@ -304,11 +305,13 @@ test("the reversible turn count and hidden suffix come without copying every tur
 });
 
 test("a mid-turn task notification never becomes the last reversible turn", async () => {
-  const envelope = "<task-notification>\n<task-id>bp1</task-id>\n<status>completed</status>\n<summary>done</summary>\n</task-notification>";
-  const attachment = JSON.stringify({ type: "attachment", uuid: "n1", parentUuid: "p1", isSidechain: false, timestamp: "2026-09-01T12:00:01Z", attachment: { type: "queued_command", prompt: envelope, commandMode: "task-notification" } }) + "\n";
+  const attachment = queuedCommandRecord({ parentUuid: "p1", timestamp: "2026-09-01T12:00:01Z", prompt: taskNotificationEnvelope(), commandMode: "task-notification", origin: { kind: "task-notification" } });
   const file = transcriptFile(row("p1", "go") + attachment);
   const reading = await new TranscriptIndex().read(source(file));
   expect(reading.turns().map(turn => turn.uuid)).toEqual(["p1"]);
   // The notification itself reached the indexed history, not just got dropped.
   expect(reading.entries.count).toBe(2);
+  // The Hub's worker evidence reads the settled row through this path.
+  expect(reading.timeline().filter(item => item.type === "background_task"))
+    .toEqual([expect.objectContaining({ taskId: "bp1", status: "completed" })]);
 });

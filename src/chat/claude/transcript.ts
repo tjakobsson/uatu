@@ -209,18 +209,28 @@ function queuedNotificationAsUser(record: Record<string, unknown>): Record<strin
   if (record.type !== "attachment") return record;
   const attachment = record.attachment;
   if (!attachment || typeof attachment !== "object" || Array.isArray(attachment)) return record;
-  const { type, prompt: rawPrompt, commandMode } = attachment as { type?: unknown; prompt?: unknown; commandMode?: unknown };
+  const { type, prompt: rawPrompt, commandMode, origin } = attachment as { type?: unknown; prompt?: unknown; commandMode?: unknown; origin?: unknown };
   if (type !== "queued_command") return record;
   const prompt = queuedPromptText(rawPrompt);
-  if (prompt === null || parseTaskNotification(prompt) === null) return record;
+  const notification = prompt === null ? null : parseTaskNotification(prompt);
+  if (prompt === null || notification === null) return record;
+  // Only a settled task is a completion. A notice without a terminal status
+  // (the CLI builds one when it resumes an agent) must not become a
+  // dismissible row.
+  if (!notification.status || !TERMINAL_TASK_STATUSES.has(notification.status)) return record;
   // A person's queued typed prompt stays theirs, whatever it pastes: the
   // attachment's own mode or an explicit origin says so. Only where the
   // store states neither does the envelope's shape decide.
   if (commandMode !== undefined && commandMode !== QUEUED_NOTIFICATION_MODE) return record;
-  const authored = originKind(record.origin);
-  if (authored !== undefined && authored !== TASK_NOTIFICATION_ORIGIN) return record;
+  // The store puts authorship on the attachment; an outer origin counts too.
+  for (const authored of [originKind(origin), originKind(record.origin)]) {
+    if (authored !== undefined && authored !== TASK_NOTIFICATION_ORIGIN) return record;
+  }
   return { ...record, type: "user", origin: { kind: TASK_NOTIFICATION_ORIGIN }, fromQueuedCommand: true, message: { role: "user", content: prompt } };
 }
+
+/** The statuses a settled task's notification carries. */
+const TERMINAL_TASK_STATUSES: ReadonlySet<string> = new Set(["completed", "failed", "killed", "stopped"]);
 
 /** A queued command's prompt: a string, or an array of content blocks whose text joins. */
 function queuedPromptText(prompt: unknown): string | null {
@@ -252,7 +262,6 @@ export function readsAsTaskNotification(origin: string | undefined, text: string
   if (origin === TASK_NOTIFICATION_ORIGIN) return true;
   return origin === undefined && parseTaskNotification(text) !== null;
 }
-
 
 /** The `turnOrigin` newer CLIs store on a fired wakeup's prompt. */
 export const WAKEUP_TURN_ORIGIN = "scheduled";
@@ -710,7 +719,8 @@ export function foldCommandMarkup(text: string): string {
  * What Claude Code tells the model when a background task settles. The
  * SDK stream carries this as a `task_notification` system message, but the
  * transcript stores only the prompt it became: a user record whose text is
- * a `<task-notification>` envelope of `<task-id>`, `<tool-use-id>`,
+ * a `<task-notification>` envelope (or, when it arrived mid-turn, the same
+ * envelope as a `queued_command` attachment's prompt) of `<task-id>`, `<tool-use-id>`,
  * `<status>`, `<summary>` (and, for a monitor, an `<event>` body plus free
  * text). Nothing else about the task survives in the store, so a reopened
  * conversation reads the task's outcome from here.
