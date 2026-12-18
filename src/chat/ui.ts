@@ -213,6 +213,9 @@ export function initChat(api = new ChatApiClient()): void {
   // programmatic write to the composer ends the query it was tracking, so
   // the next `/` typed counts as a new one.
   let slashQueryActive = false;
+  // Escape dismissed the menu for this query: a catalog read landing later
+  // must not reopen it under the user's next Enter. The next edit clears it.
+  let commandMenuDismissed = false;
   // Rows the stream removed, per conversation, carried across snapshot
   // rebuilds (a resync, a switch away and back) so a late acceptance never
   // recreates a row the stream already retired.
@@ -4949,6 +4952,7 @@ export function initChat(api = new ChatApiClient()): void {
     const id = activeConversationId();
     if (id) composer.edit(input.value);
     syncControls();
+    commandMenuDismissed = false;
     renderCommandMenu();
   });
   input.addEventListener("keydown", event => {
@@ -4963,7 +4967,7 @@ export function initChat(api = new ChatApiClient()): void {
       chooseCommand(commandIndex);
       return;
     }
-    if (commandMatch && event.key === "Escape") { event.preventDefault(); closeCommandMenu(); return; }
+    if (commandMatch && event.key === "Escape") { event.preventDefault(); commandMenuDismissed = true; closeCommandMenu(); return; }
     // ⌥Enter explicitly queues, only while
     // the choice exists; otherwise it is an ordinary Enter.
     if (event.key === "Enter" && event.altKey && !event.shiftKey && !event.isComposing && deliveryChoiceOffered()) {
@@ -5724,7 +5728,7 @@ export function initChat(api = new ChatApiClient()): void {
         banked.commandInventoryAvailable = true;
         if (contextAgentId === agentId) {
           commands = list;
-          if (slashQueryActive) renderCommandMenu();
+          if (slashQueryActive && !commandMenuDismissed) renderCommandMenu();
         }
       }).catch(() => { complete = false; }));
     }
