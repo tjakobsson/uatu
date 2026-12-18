@@ -66,8 +66,31 @@ ${Array.from({ length: 60 }, (_, index) => `<p id="p${index + 1}">Paragraph ${in
 </body></html>
 `;
 
+// An app-shell page: the document does not scroll, its <main> does, between
+// a header and a footer.
+const SHELL_HTML = "drag/shell.html";
+const SHELL_HTML_TEXT = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Shell</title>
+<style>
+html, body { height: 100%; margin: 0; overflow: hidden; }
+body { display: flex; flex-direction: column; }
+header, footer { flex: none; height: 48px; background: #ddd; }
+main { flex: 1; overflow: auto; padding: 0 12px; }
+</style></head>
+<body>
+<header id="top">App header</header>
+<main id="main">
+${Array.from({ length: 60 }, (_, index) => `<p id="s${index + 1}">Shell paragraph ${index + 1}.</p>`).join("\n")}
+</main>
+<footer id="bottom">App footer</footer>
+</body></html>
+`;
+// A code block far wider than the touch size.
+const WIDE_MD = "drag/wide.md";
+const WIDE_MD_TEXT = `# Wide notes\n\nBefore the code.\n\n\`\`\`text\n${Array.from({ length: 6 }, (_, line) => `line ${line + 1} ${"wide-".repeat(60)}end`).join("\n")}\n\`\`\`\n\nAfter the code.\n`;
+
 const FIXTURES = {
-  [MD]: MD_TEXT, [HTML]: HTML_TEXT, [LONG_MD]: LONG_MD_TEXT, [LONG_HTML]: LONG_HTML_TEXT, "drag/pic.svg": SVG,
+  [MD]: MD_TEXT, [HTML]: HTML_TEXT, [LONG_MD]: LONG_MD_TEXT, [LONG_HTML]: LONG_HTML_TEXT, [SHELL_HTML]: SHELL_HTML_TEXT, [WIDE_MD]: WIDE_MD_TEXT, "drag/pic.svg": SVG,
   "drag/other.md": "# Other\n", "drag/other.html": "<!doctype html><p id=\"other\">Other page</p>",
 };
 
@@ -256,6 +279,78 @@ async function cdpTouchBox(page: Page, scope: Scope, from: Point, to: Point, opt
   }
 }
 
+// One finger with real touch input (Chromium's CDP) dragged from `from` to
+// `to` in 10 moves: at once (a scroll), or after the picker's long-press
+// mark shows (`longPress`, a box), then `atEnd` while it is held there, then
+// a lift.
+async function cdpTouchDrag(page: Page, from: Point, to: Point, options: { longPress?: Scope; atEnd?: () => Promise<void> } = {}): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  const steps = 10;
+  try {
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [from] });
+    if (options.longPress) await expect(options.longPress.locator("uatu-picker-overlay .press")).toBeVisible();
+    for (let step = 1; step <= steps; step++) {
+      const point = { x: from.x + ((to.x - from.x) * step) / steps, y: from.y + ((to.y - from.y) * step) / steps };
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [point] });
+    }
+    await options.atEnd?.();
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  } finally {
+    await cdp.detach();
+  }
+}
+
+test.describe("scrolling nested and wide content with real touch input in chromium", () => {
+  test.use({ page: async ({ launchBrowser, baseURL }, use) => {
+    const browser = await launchBrowser("chromium");
+    await use(await browser.newPage({ baseURL, ...TOUCH }));
+    await browser.close();
+  } });
+
+  test.beforeEach(async ({ page, request }) => boot(page, request));
+  test.afterEach(async ({ request }) => { await request.post("/__e2e/reset"); });
+
+  test("in an app-shell HTML page, a box held at the scrolling main's bottom edge scrolls the main and takes in what scrolls into view", async ({ page }) => {
+    await openFile(page, SHELL_HTML);
+    const scope = frame(page);
+    await expect(scope.locator("#s3")).toBeVisible();
+    await pickToggle(page).tap();
+    await expect(scope.locator("uatu-picker-overlay")).toHaveCount(1);
+    const mainTop = () => scope.locator("#main").evaluate(element => element.scrollTop);
+    const main = await box(scope, "#main");
+    // From low in the main, so the box covers few paragraphs until the main
+    // scrolls more into it.
+    const x = main.x + main.width / 2;
+    await cdpTouchDrag(page, { x: main.x + 4, y: main.y + main.height - 100 }, { x, y: main.y + main.height - 8 }, {
+      longPress: scope,
+      atEnd: () => expect.poll(mainTop, { message: "the main scrolls while the box is held at its edge" }).toBeGreaterThan(200),
+    });
+    await expect(pickLabel(page)).toHaveText(/\d+ elements/);
+    const marked = Number((await pickLabel(page).textContent())!.match(/(\d+) elements/)![1]);
+    expect(marked, "the box took in paragraphs scrolled into view").toBeGreaterThanOrEqual(6);
+    expect(await scope.locator("body").evaluate(() => window.scrollY)).toBe(0);
+  });
+
+  test("in rendered Markdown, a sideways finger drag on a wide code block pans it, not the page", async ({ page }) => {
+    await openFile(page, WIDE_MD);
+    const pre = page.locator("#preview pre").first();
+    await expect(pre).toBeVisible();
+    await pickToggle(page).tap();
+    await expect(page.locator("uatu-picker-overlay")).toHaveCount(1);
+    // The block's horizontal scroller: the <pre>, or the <code> inside it.
+    const scrollLeft = () => pre.evaluate(element => Math.max(element.scrollLeft, element.querySelector("code")?.scrollLeft ?? 0));
+    expect(await scrollLeft()).toBe(0);
+    const code = (await pre.boundingBox())!;
+    const y = code.y + code.height / 2;
+    const pageTop = () => page.evaluate(() => [document.scrollingElement?.scrollTop ?? 0, document.body.scrollTop, document.querySelector(".preview-shell")?.scrollTop ?? 0]);
+    const before = await pageTop();
+    await cdpTouchDrag(page, { x: code.x + code.width - 30, y }, { x: code.x + 30, y: y + 6 });
+    expect(await scrollLeft()).toBeGreaterThan(150);
+    expect(await pageTop()).toEqual(before);
+    await expect(pickLabel(page)).toHaveText(/drag a box/);
+  });
+});
+
 test.describe("drawing a box with real touch input in chromium", () => {
   test.use({ page: async ({ launchBrowser, baseURL }, use) => {
     const browser = await launchBrowser("chromium");
@@ -418,3 +513,66 @@ test.describe("drawing a box with synthetic touch input in webkit", () => {
     });
   }
 });
+
+// The picker's own scroll of a nested scroller, driven by synthetic touch
+// pointer and touch events in both engines: Chromium's CDP touch over the
+// HTML frame (an out-of-process frame) can be panned by Chromium itself
+// despite `touch-action: none`, so it would not show what the picker does.
+for (const engine of ["chromium", "webkit"] as const) {
+  test.describe(`scrolling an app-shell page with synthetic touch input in ${engine}`, () => {
+    test.use({ page: async ({ launchBrowser, baseURL }, use) => {
+      const browser = await launchBrowser(engine);
+      await use(await browser.newPage({ baseURL, ...TOUCH }));
+      await browser.close();
+    } });
+
+    test.beforeEach(async ({ page, request }) => boot(page, request));
+    test.afterEach(async ({ request }) => { await request.post("/__e2e/reset"); });
+
+    test("in an app-shell HTML page whose document does not scroll, a finger drag scrolls its scrolling main and flings on, and the marks follow", async ({ page }) => {
+      await openFile(page, SHELL_HTML);
+      const scope = frame(page);
+      await expect(scope.locator("#s12")).toBeVisible();
+      await pickToggle(page).tap();
+      await expect(scope.locator("uatu-picker-overlay")).toHaveCount(1);
+      await scope.locator("#s12").tap();
+      await expect(pickLabel(page)).toHaveText("p#s12");
+      const mainTop = () => scope.locator("#main").evaluate(element => element.scrollTop);
+      const windowTop = () => scope.locator("body").evaluate(() => window.scrollY);
+
+      // Up from low in the main, in the frame document's own coordinates.
+      const area = (await frameElement(page).boundingBox())!;
+      const main = await box(scope, "#main");
+      const x = main.x + main.width / 2 - area.x;
+      const bottom = main.y + main.height - area.y;
+      // A main thread stalled past the fling's 100 ms window before the lift
+      // (a loaded test host) leaves no velocity, as it would for a finger, so
+      // the flick is tried again.
+      await expect(async () => {
+        const before = await mainTop();
+        expect(await syntheticTouchBox(scope, { x, y: bottom - 40 }, { x, y: bottom - 240 }, { hold: 0 })).toEqual(Array(8).fill(true));
+        const atLift = await mainTop();
+        expect(atLift - before).toBeGreaterThan(150);
+        await expect.poll(mainTop, { message: "the scroll flings on after the lift", timeout: 2_000 }).toBeGreaterThan(atLift);
+      }).toPass({ timeout: 20_000 });
+      expect(await windowTop()).toBe(0);
+      await expect(pickLabel(page)).toHaveText("p#s12");
+
+      // The marked paragraph's outline moved with the scrolled main.
+      let previous = -1;
+      await expect.poll(async () => {
+        const now = await mainTop();
+        const settled = now === previous;
+        previous = now;
+        return settled;
+      }, { message: "the fling comes to rest" }).toBe(true);
+      const paragraph = await box(scope, "#s12");
+      const outline = scope.locator("uatu-picker-overlay .mark");
+      if (paragraph.y + paragraph.height <= main.y) await expect(outline).toBeHidden();
+      else {
+        const mark = (await outline.boundingBox())!;
+        expect(Math.abs(mark.y + mark.height - (paragraph.y + paragraph.height))).toBeLessThan(2);
+      }
+    });
+  });
+}

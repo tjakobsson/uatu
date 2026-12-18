@@ -65,8 +65,7 @@ function previewViewport(): PickerViewport {
       }
       return { top, bottom, left, right };
     },
-    offset: () => previewScrollRoot().scrollTop,
-    scrollBy: dy => previewScrollRoot().scrollBy({ top: dy, behavior: "instant" }),
+    scroller: () => previewScrollRoot(),
   };
 }
 

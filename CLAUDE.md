@@ -191,8 +191,11 @@ src/
 │                   and element picker it shares with the in-page preview,
 │                   with mark-set (the picker's pure box and set rules: the
 │                   blocks a box covers by half or more, tap to toggle, at most
-│                   10) and press-rules (tap, scroll or long-press box,
-│                   the finger scroll's fling, and edge auto-scroll speed);
+│                   10), press-rules (tap, scroll or long-press box,
+│                   the finger scroll's fling, and edge auto-scroll speed)
+│                   and scroll-chain (which scrolling area a finger drag,
+│                   fling or box edge moves: the nearest that can, out to
+│                   the viewport);
 │                   its snapshot (bounded outline with per-load refs),
 │                   actions (click/fill/press/scroll, contained to the token
 │                   path), screenshot (html-to-image, bounded) and render-ops

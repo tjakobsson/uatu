@@ -23,9 +23,14 @@
 // while picking (which also turns pinch zoom off there) and every touchmove
 // aimed inside it is prevented, by a non-passive listener in place before
 // any touch starts (iOS ignores one added during the touch). A drag before
-// the long press scrolls the viewport by the finger's move and, after the
-// lift, flings on with the finger's velocity, decaying every animation
-// frame, until it slows down, meets the end or another press stops it. If
+// the long press scrolls by the finger's move and, after the lift, flings on
+// with the finger's velocity, decaying every animation frame, until it slows
+// down, meets the end or another press stops it. Like the browser's own pan,
+// it moves the nearest scroller around the pressed element that can still
+// move that way, on each axis (an app-shell page's scrolling <main>, a wide
+// table or code block), chaining outward to the viewport (scroll-chain.ts
+// holds the rules); a mostly vertical or horizontal drag keeps to that axis.
+// If
 // the browser takes a touch in box mode anyway and cancels its pointer, the
 // box follows the touch's own events until the finger lifts.
 //
@@ -37,15 +42,17 @@
 // it leaves the frame or the element it pressed (implicit capture, in
 // Chromium and WebKit alike).
 //
-// A box drag held near the scrolling viewport's top or bottom edge scrolls
-// it, and the box keeps its start in the document, so it grows as the
+// A box drag held near an edge of the scroller under it (the nearest one
+// that can still move that way, else the viewport) scrolls it, and the box
+// keeps its start in the content it was pressed on, so it grows as the
 // content scrolls.
 
 import { addMarks, boxFromPoints, elementsInBox, toggleMark, type MarkPoint, type MarkRect } from "./mark-set";
 import {
-  cancelOutcome, edgeScrollStep, FLING_VELOCITY_WINDOW_MS, flingStep, flingVelocity, LONG_PRESS_MS, nextPressState, pressOutcome,
+  cancelOutcome, FLING_VELOCITY_WINDOW_MS, flingStep, flingVelocity, LONG_PRESS_MS, nextPressState, pressOutcome,
   type MoveSample, type PressState,
 } from "./press-rules";
+import { edgeScrollChoice, overflowScrolls, scrollCandidates, scrollRails, type ScrollAxis, type ScrollState } from "./scroll-chain";
 
 // The viewport the picking area scrolls in.
 export type PickerEdges = { top: number; bottom: number; left: number; right: number };
@@ -53,12 +60,9 @@ export type PickerEdges = { top: number; bottom: number; left: number; right: nu
 export type PickerViewport = {
   // Its visible part's edges, in client coordinates.
   edges(): PickerEdges;
-  // How far it is scrolled down.
-  offset(): number;
-  // Scrolls at once (`behavior: "instant"`), whatever the page's
-  // `scroll-behavior`: the picker reads the offset right after each step,
-  // and a smooth scroll would not have moved yet.
-  scrollBy(dy: number): void;
+  // The element that scrolls it (the document's scrolling element for the
+  // window): the last of every scroll chain, scrolled whatever its overflow.
+  scroller(): Element;
 };
 
 export type PickerOptions = {
@@ -123,9 +127,10 @@ function takesTouch(win: Window): boolean {
 type Gesture = {
   pointerId: number;
   pointerType: string;
-  // Where the press started, in client coordinates at `startOffset`.
+  // Where the press started, in client coordinates when it started; it
+  // keeps its place in the content `anchor` was pressed on.
   start: MarkPoint;
-  startOffset: number;
+  anchor: Anchor;
   // The pointer's latest position.
   last: MarkPoint;
   target: Element | null;
@@ -138,13 +143,21 @@ type Gesture = {
   stoppedFling: boolean;
   // The pointer's recent positions, for the fling after a scroll.
   samples: MoveSample[];
+  // A finger scroll's axes (decided by its first move) and its scrollers,
+  // innermost first, read when it starts.
+  rails: Record<ScrollAxis, boolean>;
+  chain: Element[] | null;
 };
+
+// The pressed element's place and own scroll when the press started.
+type Anchor = { element: Element; left: number; top: number; scrollLeft: number; scrollTop: number };
+
+const AXES = ["x", "y"] as const;
 
 function windowViewport(win: Window): PickerViewport {
   return {
     edges: () => ({ top: 0, bottom: win.innerHeight, left: 0, right: win.innerWidth }),
-    offset: () => win.scrollY,
-    scrollBy: dy => win.scrollBy({ top: dy, behavior: "instant" }),
+    scroller: () => win.document.scrollingElement ?? win.document.documentElement,
   };
 }
 
@@ -215,11 +228,12 @@ export function startPicker(options: PickerOptions): Picker {
   // A fling: its pending animation frame, velocity (CSS pixels per
   // millisecond, the finger's direction) and last step's time.
   let flingFrame = 0;
-  let flingVelocityNow = 0;
+  let flingVelocityNow = { x: 0, y: 0 };
   let flingAt = 0;
-  // The part of a finger scroll not yet scrolled: the viewport scrolls in
-  // whole pixels, so a fraction would otherwise be lost every frame.
-  let scrollCarry = 0;
+  let flingChain: Element[] = [];
+  // The part of a finger scroll not yet scrolled: scrolling moves whole
+  // pixels, so a fraction would otherwise be lost every frame.
+  const scrollCarry = { x: 0, y: 0 };
 
   const isElement = (target: EventTarget | null): target is Element => Boolean(target) && (target as Node).nodeType === 1;
 
@@ -281,9 +295,25 @@ export function startPicker(options: PickerOptions): Picker {
     marked.forEach((element, index) => placeClipped(marks.children[index] as HTMLElement, element.getBoundingClientRect(), edges));
   };
 
-  // The press's start where it is now: it keeps its place in the document
-  // as the viewport scrolls.
-  const startNow = (pressed: Gesture): MarkPoint => ({ x: pressed.start.x, y: pressed.start.y - (viewport.offset() - pressed.startOffset) });
+  // The press's start where it is now: it keeps its place in the content
+  // it was pressed on, whichever scroller moves it. The pressed element's
+  // move carries every scroller around it; its own scroll (a press on a
+  // scroller's padding) carries its content, except the document's
+  // scrolling element, whose scroll is the viewport's and already moved it.
+  const anchorAt = (element: Element): Anchor => {
+    const rect = element.getBoundingClientRect();
+    return { element, left: rect.left, top: rect.top, scrollLeft: element.scrollLeft, scrollTop: element.scrollTop };
+  };
+  const startNow = (pressed: Gesture): MarkPoint => {
+    const { anchor } = pressed;
+    if (!anchor.element.isConnected) return pressed.start;
+    const rect = anchor.element.getBoundingClientRect();
+    const own = anchor.element !== doc.scrollingElement;
+    return {
+      x: pressed.start.x + rect.left - anchor.left - (own ? anchor.element.scrollLeft - anchor.scrollLeft : 0),
+      y: pressed.start.y + rect.top - anchor.top - (own ? anchor.element.scrollTop - anchor.scrollTop : 0),
+    };
+  };
 
   const showDrag = () => {
     if (gesture?.state !== "box") return;
@@ -353,17 +383,77 @@ export function startPicker(options: PickerOptions): Picker {
     setMarked(result.marked, result.limited);
   };
 
-  // Scrolls the viewport while a box drag is held near its edge, one step a
-  // frame, until the drag ends, leaves the edge zone or the viewport stops.
+  // The body's overflow is the viewport's (not its own) while the root's is
+  // visible.
+  const bodyOverflowIsViewports = () => {
+    const style = win.getComputedStyle(doc.documentElement);
+    return style.overflowX === "visible" && style.overflowY === "visible";
+  };
+
+  // The scrollers around `from` that the user could scroll, innermost first,
+  // then the viewport's.
+  const scrollChain = (from: Element | null): Element[] => {
+    const end = viewport.scroller();
+    const chain: Element[] = [];
+    for (let element = from; element && element !== end; element = element.parentElement) {
+      if (element === doc.documentElement || element === doc.scrollingElement) break;
+      if (element === doc.body && bodyOverflowIsViewports()) continue;
+      const style = win.getComputedStyle(element);
+      if (overflowScrolls(style.overflowX) || overflowScrolls(style.overflowY)) chain.push(element);
+    }
+    chain.push(end);
+    return chain;
+  };
+
+  const scrollState = (element: Element): ScrollState => {
+    const style = element === viewport.scroller() ? null : win.getComputedStyle(element);
+    return {
+      x: { scrolls: !style || overflowScrolls(style.overflowX), position: element.scrollLeft, max: element.scrollWidth - element.clientWidth },
+      y: { scrolls: !style || overflowScrolls(style.overflowY), position: element.scrollTop, max: element.scrollHeight - element.clientHeight },
+    };
+  };
+
+  // Scrolls `target` by `delta` on `axis` at once (`behavior: "instant"`,
+  // whatever the page's `scroll-behavior`: the picker reads the position
+  // right after, and a smooth scroll would not have moved yet). Whether it
+  // moved.
+  const scrollTarget = (target: Element, axis: ScrollAxis, delta: number): boolean => {
+    const position = () => (axis === "y" ? target.scrollTop : target.scrollLeft);
+    const before = position();
+    target.scrollBy(axis === "y" ? { top: delta, behavior: "instant" } : { left: delta, behavior: "instant" });
+    return position() !== before;
+  };
+
+  // A scroller's visible part: inside its borders and scrollbars, within the
+  // viewport's.
+  const visibleEdges = (element: Element, bounds: PickerEdges): PickerEdges => {
+    if (element === viewport.scroller()) return bounds;
+    const rect = element.getBoundingClientRect();
+    const left = rect.left + element.clientLeft;
+    const top = rect.top + element.clientTop;
+    return {
+      left: Math.max(left, bounds.left), right: Math.min(left + element.clientWidth, bounds.right),
+      top: Math.max(top, bounds.top), bottom: Math.min(top + element.clientHeight, bounds.bottom),
+    };
+  };
+
+  // Scrolls while a box drag is held near an edge of the scroller under it,
+  // one step a frame, until the drag ends, leaves the edge zone or nothing
+  // there can move that way.
   const edgeScroll = () => {
     edgeScrollFrame = 0;
     if (gesture?.state !== "box") return;
-    const { top, bottom } = viewport.edges();
-    const step = edgeScrollStep(gesture.last.y, top, bottom);
-    if (step === 0) return;
-    const before = viewport.offset();
-    viewport.scrollBy(step);
-    if (viewport.offset() === before) return;
+    const bounds = viewport.edges();
+    const point = gesture.last;
+    const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(value, high - 1));
+    const under = doc.elementFromPoint(clamp(point.x, bounds.left, bounds.right), clamp(point.y, bounds.top, bounds.bottom));
+    const choice = edgeScrollChoice(scrollChain(under ?? gesture.anchor.element), point, scrollState, element => visibleEdges(element, bounds));
+    let moved = false;
+    for (const axis of AXES) {
+      const chosen = choice[axis];
+      if (chosen && scrollTarget(chosen.target, axis, chosen.step)) moved = true;
+    }
+    if (!moved) return;
     showDrag();
     edgeScrollFrame = win.requestAnimationFrame(edgeScroll);
   };
@@ -373,16 +463,23 @@ export function startPicker(options: PickerOptions): Picker {
     edgeScrollFrame = 0;
   };
 
-  // Scrolls the viewport as a finger moving `fingerDy` down drags the content
-  // with it. Whether it moved (false at its end).
-  const scrollWithFinger = (fingerDy: number): boolean => {
-    scrollCarry -= fingerDy;
-    const whole = Math.trunc(scrollCarry);
-    if (whole === 0) return true;
-    scrollCarry -= whole;
-    const before = viewport.offset();
-    viewport.scrollBy(whole);
-    return viewport.offset() !== before;
+  // Scrolls as a finger moving by `finger` drags the content with it: on
+  // each axis, the innermost of `chain` that can still move that way.
+  // Whether it is still going (false once no moving axis can move further).
+  const scrollWithFinger = (finger: MarkPoint, chain: Element[]): boolean => {
+    let going = false;
+    for (const axis of AXES) {
+      if (finger[axis] === 0) continue;
+      scrollCarry[axis] -= finger[axis];
+      const whole = Math.trunc(scrollCarry[axis]);
+      if (whole === 0) {
+        going = true;
+        continue;
+      }
+      scrollCarry[axis] -= whole;
+      if (scrollCandidates(chain, axis, whole, scrollState).some(target => scrollTarget(target, axis, whole))) going = true;
+    }
+    return going;
   };
 
   // Whether a fling was running; it stops.
@@ -394,16 +491,19 @@ export function startPicker(options: PickerOptions): Picker {
   };
 
   const flingFrameStep = (now: number) => {
-    const step = flingStep(flingVelocityNow, now - flingAt);
+    const x = flingStep(flingVelocityNow.x, now - flingAt);
+    const y = flingStep(flingVelocityNow.y, now - flingAt);
     flingAt = now;
-    flingVelocityNow = step.velocity;
-    flingFrame = scrollWithFinger(step.distance) && step.velocity !== 0 ? win.requestAnimationFrame(flingFrameStep) : 0;
+    flingVelocityNow = { x: x.velocity, y: y.velocity };
+    const going = scrollWithFinger({ x: x.distance, y: y.distance }, flingChain);
+    flingFrame = going && (x.velocity !== 0 || y.velocity !== 0) ? win.requestAnimationFrame(flingFrameStep) : 0;
   };
 
-  const startFling = (velocity: number) => {
+  const startFling = (velocity: MarkPoint, chain: Element[]) => {
     stopFling();
-    if (velocity === 0) return;
+    if (velocity.x === 0 && velocity.y === 0) return;
     flingVelocityNow = velocity;
+    flingChain = chain;
     flingAt = win.performance.now();
     flingFrame = win.requestAnimationFrame(flingFrameStep);
   };
@@ -454,7 +554,7 @@ export function startPicker(options: PickerOptions): Picker {
     const previous = pressed.last;
     pressed.last = point;
     const now = win.performance.now();
-    pressed.samples.push({ t: now, y: point.y });
+    pressed.samples.push({ t: now, x: point.x, y: point.y });
     while (pressed.samples.length > 2 && now - pressed.samples[0]!.t > FLING_VELOCITY_WINDOW_MS) pressed.samples.shift();
     pressed.state = nextPressState(before, { kind: "move", from: startNow(pressed), to: point }, dragScrolls(pressed.pointerType));
     if (pressed.state !== before) {
@@ -462,8 +562,17 @@ export function startPicker(options: PickerOptions): Picker {
       pressMark.hidden = true;
       placeHover();
     }
-    // The content follows the finger, from the press point on.
-    if (pressed.state === "scroll") scrollWithFinger(point.y - (before === "scroll" ? previous.y : pressed.start.y));
+    // The content follows the finger, from the press point on, on the axes
+    // its first move chose.
+    if (pressed.state === "scroll") {
+      const from = before === "scroll" ? previous : pressed.start;
+      if (before !== "scroll") {
+        pressed.rails = scrollRails(point.x - from.x, point.y - from.y);
+        pressed.chain = scrollChain(pressed.anchor.element);
+      }
+      const { rails } = pressed;
+      scrollWithFinger({ x: rails.x ? point.x - from.x : 0, y: rails.y ? point.y - from.y : 0 }, pressed.chain ?? []);
+    }
     if (pressed.state === "box") {
       showDrag();
       // A browser that took the touch scrolls it itself.
@@ -483,12 +592,14 @@ export function startPicker(options: PickerOptions): Picker {
       return;
     }
     endGesture();
-    scrollCarry = 0;
+    scrollCarry.x = 0;
+    scrollCarry.y = 0;
     const start = { x: event.clientX, y: event.clientY };
     const pressed: Gesture = {
-      pointerId: event.pointerId, pointerType: event.pointerType, start, startOffset: viewport.offset(), last: start,
+      pointerId: event.pointerId, pointerType: event.pointerType, start,
+      anchor: anchorAt(isElement(event.target) ? event.target : viewport.scroller()), last: start,
       target: markable(event.target), state: "pending", longPressTimer: undefined, followingTouch: false, stoppedFling,
-      samples: [{ t: win.performance.now(), y: start.y }],
+      samples: [{ t: win.performance.now(), x: start.x, y: start.y }], rails: { x: false, y: true }, chain: null,
     };
     if (dragScrolls(event.pointerType)) pressed.longPressTimer = win.setTimeout(() => onLongPress(pressed), LONG_PRESS_MS);
     gesture = pressed;
@@ -513,7 +624,14 @@ export function startPicker(options: PickerOptions): Picker {
     if (gesture && event.pointerId === gesture.pointerId && !gesture.followingTouch) {
       const ended = gesture;
       finishGesture(pressOutcome(ended.state, ended.stoppedFling), { x: event.clientX, y: event.clientY }, event.timeStamp);
-      if (ended.state === "scroll") startFling(flingVelocity(ended.samples, win.performance.now()));
+      if (ended.state === "scroll") {
+        const now = win.performance.now();
+        const velocity = {
+          x: ended.rails.x ? flingVelocity(ended.samples, now, "x") : 0,
+          y: ended.rails.y ? flingVelocity(ended.samples, now, "y") : 0,
+        };
+        startFling(velocity, ended.chain ?? []);
+      }
     }
     if (inArea(event.target)) event.stopImmediatePropagation();
   };

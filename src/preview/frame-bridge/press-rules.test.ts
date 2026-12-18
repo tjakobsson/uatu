@@ -114,6 +114,12 @@ describe("flingVelocity", () => {
     expect(flingVelocity(flick(1000, 20, 11), 1110)).toBeCloseTo(180 / 100);
   });
 
+  test("measures either axis", () => {
+    const sideways = Array.from({ length: 11 }, (_, index) => ({ t: 1000 + index * 10, x: 300 - index * 20, y: 500 }));
+    expect(flingVelocity(sideways, 1110, "x")).toBeCloseTo(-180 / 100);
+    expect(flingVelocity(sideways, 1110, "y")).toBe(0);
+  });
+
   test("ignores moves older than the window", () => {
     const old = [{ t: 0, y: 0 }, { t: 10, y: 900 }];
     const recent = [{ t: 1000, y: 900 }, { t: 1050, y: 850 }];

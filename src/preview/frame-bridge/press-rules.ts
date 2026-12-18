@@ -81,22 +81,24 @@ export function cancelOutcome(state: PressState, touch: boolean): "follow-touch"
   return state === "box" ? "box" : "none";
 }
 
-// One of a finger's positions: `y` in CSS pixels at time `t` in milliseconds.
-export type MoveSample = { t: number; y: number };
+// One of a finger's positions: `x` and `y` in CSS pixels at time `t` in
+// milliseconds (`x` 0 when absent).
+export type MoveSample = { t: number; x?: number; y: number };
 
-// The velocity, in CSS pixels per millisecond (positive when the finger moves
-// down), that a finger lifted at `now` leaves to its fling: its move over the
+// The velocity along `axis`, in CSS pixels per millisecond (positive when the
+// finger moves down, or right), that a finger lifted at `now` leaves to its
+// fling: its move over the
 // last FLING_VELOCITY_WINDOW_MS, measured to the lift, so a finger that rested
 // before lifting flings slower or not at all. 0 below FLING_MIN_VELOCITY, and
 // at most FLING_MAX_VELOCITY either way.
-export function flingVelocity(samples: readonly MoveSample[], now: number): number {
+export function flingVelocity(samples: readonly MoveSample[], now: number, axis: "x" | "y" = "y"): number {
   const recent = samples.filter(sample => now - sample.t <= FLING_VELOCITY_WINDOW_MS && sample.t <= now);
   if (recent.length < 2) return 0;
   const first = recent[0]!;
   const last = recent[recent.length - 1]!;
   const elapsed = now - first.t;
   if (elapsed <= 0) return 0;
-  const velocity = (last.y - first.y) / elapsed;
+  const velocity = ((last[axis] ?? 0) - (first[axis] ?? 0)) / elapsed;
   if (Math.abs(velocity) < FLING_MIN_VELOCITY) return 0;
   return Math.max(-FLING_MAX_VELOCITY, Math.min(FLING_MAX_VELOCITY, velocity));
 }

@@ -306,7 +306,7 @@ A box SHALL be drawn wherever its press starts in the picking area, also on a li
 - **THEN** the box ends at the release point and marks the blocks it covers
 
 ### Requirement: A finger scrolls while picking
-While the picker is on, a one-finger or pen drag over the preview SHALL scroll it and mark nothing, and the marked set SHALL stay as it scrolls. The content SHALL follow the finger within the scroll bounds and, after the lift, fling on with the finger's velocity, slowing until it stops or another press stops it; a tap that stops a fling SHALL only stop it. A tap SHALL still mark an element, and the mouse wheel SHALL still scroll.
+While the picker is on, a one-finger or pen drag over the preview SHALL scroll it and mark nothing, and the marked set SHALL stay as it scrolls. The content SHALL follow the finger within the scroll bounds, vertically and horizontally, and, after the lift, fling on with the finger's velocity, slowing until it stops or another press stops it; a tap that stops a fling SHALL only stop it. A tap SHALL still mark an element, and the mouse wheel SHALL still scroll.
 
 #### Scenario: A one-finger drag scrolls while picking
 - **WHEN** the picker is on and the user drags one finger over the preview without holding first
@@ -316,9 +316,21 @@ While the picker is on, a one-finger or pen drag over the preview SHALL scroll i
 - **WHEN** the picker is on and the user flicks one finger over the preview and lifts it
 - **THEN** the preview keeps scrolling after the lift, slowing down until it stops
 
+
 #### Scenario: A tap still marks
 - **WHEN** the picker is on and the user taps an element
 - **THEN** the element is marked
+
+### Requirement: The picker scrolls the nearest scrolling area that can move
+The picker's own scrolling (a finger's drag and its fling) SHALL scroll, on each axis, the nearest scrolling element around the pressed point that can still move in the drag's direction, then the ones around it, then the preview itself, as the browser's own scrolling would.
+
+#### Scenario: A drag scrolls a scrolling area inside the page
+- **WHEN** the picker is on over a rendered page whose document does not scroll but whose main area does, and the user drags one finger over that area
+- **THEN** the main area scrolls with the finger and flings on, and the outlines of marked elements move with it
+
+#### Scenario: A sideways drag pans wide content
+- **WHEN** the picker is on and the user drags one finger sideways over a code block or table wider than the preview
+- **THEN** that block scrolls sideways and the preview does not scroll
 
 ### Requirement: Uatu scrolls the picking area itself
 While the picker is on with touch input, Uatu SHALL do the picking area's scrolling itself, so the browser never pans it and cannot take a touch before the long press decides what it is: the area SHALL be `touch-action: none` and its touchmoves SHALL be prevented, and pinch zoom SHALL be off there. Turning the picker off, or picking ending because the page reloaded or another file opened, SHALL restore the area's own touch behavior.
@@ -373,11 +385,15 @@ While the picker is on, the picking area SHALL NOT select text, show the long-pr
 - **THEN** text in the preview can be selected again
 
 ### Requirement: A box dragged to the viewport's edge scrolls it
-While a box is drawn with mouse, pen or touch, a pointer within 40 CSS pixels of the top or bottom edge of the visible scrolling area SHALL scroll it, faster the closer it is to the edge, until the drag ends or the pointer leaves that zone. In this page that area is the preview below its sticky header and above the touch tab bar; in the HTML frame, the frame's page. The box SHALL keep its start in the document, so it grows as the content scrolls.
+While a box is drawn with mouse, pen or touch, a pointer within 40 CSS pixels of an edge of the visible scrolling area SHALL scroll it, faster nearer the edge, until the drag ends or the pointer leaves that zone. That area SHALL be the nearest scrolling element under the pointer that can move toward the edge, else the preview (below its sticky header and above the touch tab bar; in the HTML frame, the frame's page). The box SHALL keep its start in the content.
 
 #### Scenario: A box held at the bottom edge takes in content below
 - **WHEN** the user drags a box from near the top of a long document to the bottom edge of the preview and holds it there
 - **THEN** the preview scrolls down, and on release the box marks the elements from its start to the pointer, including ones that were below the first screen
+
+#### Scenario: A box held at a scrolling area's edge scrolls that area
+- **WHEN** a rendered page's document does not scroll but its main area does, and the user holds a box at the bottom edge of that area
+- **THEN** the main area scrolls down, and on release the box takes in the elements scrolled into it
 
 ### Requirement: Marking actions follow review mode
 While review mode is on, the marking actions and the picker toggle SHALL name the comment, also when review mode is turned on or off while picking. On desktop the review panel SHALL open inside the window, however narrow. In touch mode the review sheet SHALL stay inside Preview (the screen above the tab bar, or Preview's pane in a split), below Preview's header and with room above it for the picker's confirm bar.

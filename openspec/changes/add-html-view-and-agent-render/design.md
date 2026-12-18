@@ -279,16 +279,28 @@ page has an opaque origin wherever it is opened. Uatu never adds
   accepted loss), and a non-passive window `touchmove` listener, in place
   from picker start since iOS ignores one added during the touch, prevents
   every `touchmove` aimed inside the area. A drag that moves 8 px before the
-  long press scrolls the same viewport edge scrolling uses by the finger's
-  move (whole pixels, the fraction carried over) and, on release, flings
+  long press scrolls by the finger's move (whole pixels, the fraction carried
+  over) and, on release, flings
   on: velocity from the finger's moves in the last 100 ms, measured to the
   lift and capped at 6 px/ms, decaying by 0.998 per millisecond (iOS's
   normal deceleration, half speed in about 350 ms) each animation frame
-  until it falls below 0.02 px/ms or the viewport stops moving. Any press
+  until it falls below 0.02 px/ms or nothing can move further. Any press
   stops a fling, and a tap that stopped one only stops it. A second finger
-  ends the press and is otherwise ignored; there is no rubber-banding. The
-  scroll is vertical only: horizontal overflow and scrollers nested in the
-  content do not scroll by touch while picking. A pen-only device without
+  ends the press and is otherwise ignored; there is no rubber-banding. Since
+  the browser pans nothing while picking, the picker's scroll does what the
+  browser's would: on each axis, vertical and horizontal, it moves the
+  nearest scroller around the pressed element that can still move in the
+  drag's direction (overflow `auto`, `scroll` or `overlay`; the body only
+  when its overflow is its own), chaining outward per move and per fling
+  frame, and falls back to the picking area's viewport, scrolled whatever
+  its overflow. So an app-shell page whose document never scrolls (its
+  `<main>` does), a wide table and a code block's `<code>` all scroll by
+  touch while picking. The first move past 8 px picks the axes: one when it
+  is at least twice as long along it as across, both otherwise, so a
+  vertical drag does not jiggle a wide table sideways; the fling keeps
+  them. Vertical-only scrolling was the first version, and left such pages
+  unscrollable while picking. The chain rules are pure
+  (`frame-bridge/scroll-chain.ts`); `picker.ts` reads the DOM. A pen-only device without
   a touch screen keeps `touch-action: manipulation`, so its browser may
   still take a pen drag (cancelling the press). Everything is keyed to an
   attribute and a style element that stopping the picker removes; a
@@ -311,10 +323,14 @@ page has an opaque origin wherever it is opened. Uatu never adds
   on touch input, `manipulation` otherwise (a style element keyed to an
   attribute on the area, in this page and inside the frame), so a long
   press opens no loupe, callout or drag and a double tap does not zoom; a selection already in the area is
-  cleared at picker start, so no selection handles take the touch. A box drag within 40 px of the scrolling viewport's top or bottom
-  edge scrolls it each animation frame, up to 20 px a frame at the edge,
-  and the box keeps its start in document space so it grows as the content
-  scrolls. In this page the viewport is the rendered pane's nearest
+  cleared at picker start, so no selection handles take the touch. A box drag within 40 px of an edge of a scroller's visible part
+  scrolls it each animation frame, up to 20 px a frame at the edge: on each
+  axis the nearest scroller under the pointer that can still move toward
+  that edge, else the viewport. The box keeps its start in the content it
+  was pressed on (the pressed element's move, plus its own scroll when it is
+  the scroller), so it grows as whichever scroller moves; outlines are
+  placed again on every scroll in the document (a capturing window
+  listener). In this page the viewport is the rendered pane's nearest
   scrolling ancestor (the preview shell on desktop) or the page (touch mode,
   the stacked layout), its visible part below the sticky preview header and
   above the touch tab bar; in the frame it is the frame's own page. The 24

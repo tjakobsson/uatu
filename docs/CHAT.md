@@ -1052,8 +1052,9 @@ preview instead of describing where they are.
   marked. So a box started in the middle of a paragraph and dragged down
   marks that paragraph and each block it covers by half or more, and a
   heading it only brushes stays unmarked.
-  Dragging a box to the top or bottom of the preview scrolls it,
-  faster the closer you get, and the box grows with the content. A box can
+  Dragging a box to an edge of the preview, or of a scrolling box inside the
+  page, scrolls it, faster the closer you get, and the box grows with the
+  content. A box can
   start on a link, an image or a button and end outside the HTML frame. If
   the browser takes a held finger anyway (to drag a link), the box follows
   the finger and is marked when you lift it. Marks
@@ -1065,9 +1066,12 @@ preview instead of describing where they are.
   marks stay as you scroll. On a touch screen Uatu does that scrolling
   itself, so the browser cannot mistake a long press for a scroll: a flick
   keeps scrolling after you lift your finger, and a tap stops it without
-  marking. While picking, the preview scrolls only up and down (wide
-  content and scrolling boxes inside a page stay put) and pinch zoom is off;
-  turning the picker off brings both back. A long press opens no text
+  marking. Like the browser's own scrolling, a drag moves the innermost
+  scrolling part under your finger that can still move that way (a page's
+  scrolling main area, a wide table or code block, sideways too), then the
+  ones around it; a drag mostly up and down, or mostly sideways, keeps to
+  that direction. Pinch zoom is off while picking; turning the picker off
+  brings it back. A long press opens no text
   selection, callout menu or link or image drag, and a selection already in
   the preview is cleared. The page's own click handlers do not run while
   you pick.
