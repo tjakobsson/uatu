@@ -174,7 +174,11 @@ test("a worker that stops mid-scan leaves the rest of the scan to the main threa
     expect(batches.flatMap(batch => batch.entries)).toEqual(reference.batches.flatMap(batch => batch.entries));
     expect(batches.at(-1)!.offset).toBe(reference.batches.at(-1)!.offset);
     expect([...end.pending]).toEqual(reference.pending);
-    expect(end.bytesRead).toBe(reference.bytesRead);
+    // The bytes actually read: those the worker had read past its last
+    // delivered line boundary are read again, so they count twice, and fewer
+    // than one chunk of them are.
+    expect(end.bytesRead).toBeGreaterThan(reference.bytesRead);
+    expect(end.bytesRead).toBeLessThan(reference.bytesRead + 1024);
     expect(await scanner.mode()).toBe("main");
     expect(plain(await scan(scanner, file))).toEqual(plain(await scan(main, file)));
   }

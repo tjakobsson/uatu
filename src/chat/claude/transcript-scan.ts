@@ -23,6 +23,9 @@ export type ScanBatch = {
   /** The consumed bytes' first and last 64 bytes, or all of them when there
    * are 128 or fewer: enough for the index's head and tail samples. */
   edges: Uint8Array;
+  /** Bytes the scan had read when it posted this batch, including any past
+   * `offset` that a scan resumed from there reads again. */
+  bytesRead: number;
 };
 
 /** What remains after the last batch. */
@@ -98,14 +101,14 @@ export async function scanRange(read: ReadAt, range: ScanRange, onBatch: (batch:
     }
     // A copy, so the reading's pending line does not hold the whole chunk.
     parts = lineStart < fresh.length ? [Buffer.from(fresh.subarray(lineStart))] : [];
-    await onBatch({ entries, offset: chunkStart + lineStart, edges: edges(head, fresh.subarray(first + 1, lineStart)) });
+    await onBatch({ entries, offset: chunkStart + lineStart, edges: edges(head, fresh.subarray(first + 1, lineStart)), bytesRead });
   }
   const carry = parts.length ? Buffer.concat(parts) : null;
   const last = carry ? carry.toString("utf8") : "";
   if (carry && wholeObject(last)) {
     const entries: TranscriptEntry[] = [];
     collect(entries, last);
-    await onBatch({ entries, offset: position, edges: edges(carry) });
+    await onBatch({ entries, offset: position, edges: edges(carry), bytesRead });
     return { pending: new Uint8Array(0), bytesRead };
   }
   return { pending: carry ?? new Uint8Array(0), bytesRead };
@@ -172,6 +175,8 @@ type RunningScan = {
   reject: (error: unknown) => void;
   /** Where the last batch handed to `onBatch` ended. */
   offset?: number;
+  /** The bytes the worker had read when it posted that batch. */
+  read?: number;
   /** Set once a batch handler threw: what it threw, which may be anything,
    * even undefined. */
   failure?: { error: unknown };
@@ -267,6 +272,7 @@ export class TranscriptScanner {
           // Batches already posted after one failed are dropped.
           if (scan.failure) return;
           scan.offset = reply.batch.offset;
+          scan.read = reply.batch.bytesRead;
           try {
             scan.onBatch(reply.batch);
           } catch (error) {
@@ -302,8 +308,9 @@ export class TranscriptScanner {
       }
       const { range, offset } = scan;
       const rest: ScanRange = offset === undefined ? range : { ...range, position: offset, carry: new Uint8Array(0) };
-      // The bytes the worker read up to that point: past the range's start.
-      const before = offset === undefined ? 0 : offset - range.position;
+      // The bytes the worker reported reading, including those past the line
+      // boundary that the main thread reads again.
+      const before = scan.read ?? 0;
       scanRange(readDescriptor(scan.fd), rest, scan.onBatch).then(
         end => scan.resolve({ ...end, bytesRead: before + end.bytesRead }),
         scan.reject,
