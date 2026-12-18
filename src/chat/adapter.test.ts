@@ -6235,10 +6235,10 @@ describe("OpenCode conversation inventory and history", () => {
       provider.sessions[0] = renamed;
       return renamed;
     };
-    const reads: Array<{ background?: boolean }> = [];
+    const reads: Array<{ intent?: string }> = [];
     const read = provider.listMessages.bind(provider);
     provider.listMessages = async (id, options) => {
-      reads.push(options as { background?: boolean });
+      reads.push(options as { intent?: string });
       return read(id, options);
     };
     const adapter = new ChatAdapter({ provider, workspacePath: process.cwd() });
@@ -6248,7 +6248,7 @@ describe("OpenCode conversation inventory and history", () => {
     expect((await adapter.listConversations())[0]?.title).toBe("Investigate authenticated model discovery");
     // Listing is not reading the conversation in front.
     expect(reads.length).toBeGreaterThan(0);
-    expect(reads.every(options => options.background === true)).toBe(true);
+    expect(reads.every(options => options.intent === "background")).toBe(true);
     await expectInventorySignal(inventory);
     inventory.cancel();
   });
@@ -7934,10 +7934,10 @@ describe("prompt, abort, permission, and question mutations", () => {
       provider.sessions[0] = renamed;
       return renamed;
     };
-    const probes: Array<{ background?: boolean }> = [];
+    const probes: Array<{ intent?: string }> = [];
     const read = provider.listMessages.bind(provider);
     provider.listMessages = async (id, options) => {
-      if (options.limit === 1 && !(options as { timeline?: boolean }).timeline) probes.push(options as { background?: boolean });
+      if (options.limit === 1 && !(options as { timeline?: boolean }).timeline) probes.push(options as { intent?: string });
       return read(id, options);
     };
     const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", id: () => "message" });
@@ -7951,7 +7951,7 @@ describe("prompt, abort, permission, and question mutations", () => {
     expect(provider.sessions[0]!.title).toBe("Implement model selection cleanly across the workspace");
     // The first-prompt probe can run for a queued delivery nobody is viewing.
     expect(probes.length).toBeGreaterThan(0);
-    expect(probes.every(options => options.background === true)).toBe(true);
+    expect(probes.every(options => options.intent === "background")).toBe(true);
     await expectInventorySignal(inventory);
 
     await expect(adapter.prompt("session", "other", "retry", { providerId: "anthropic", modelId: "missing" }))
@@ -12991,10 +12991,10 @@ describe("pending permission recovery", () => {
         status: "completed", input: { description: "Review renderer" }, metadata: { sessionId: "child" },
       } }] }] as never[] }
       : { items: [{ id: "msg_child", type: "assistant", time: { created: 2 }, tokens: { input: 500 } }] as never[] };
-    const childReads: Array<{ background?: boolean }> = [];
+    const childReads: Array<{ intent?: string }> = [];
     const read = provider.listMessages.bind(provider);
     provider.listMessages = async (id, options) => {
-      if (id === "child") childReads.push(options as { background?: boolean });
+      if (id === "child") childReads.push(options as { intent?: string });
       return read(id, options);
     };
     const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
@@ -13002,7 +13002,7 @@ describe("pending permission recovery", () => {
     expect((await adapter.history("parent")).items.find(item => item.type === "tool")).toEqual(expect.objectContaining({ usage: { input: 500 } }));
     // Tallying a child for the parent in front is not reading the child in front.
     expect(childReads.length).toBeGreaterThan(0);
-    expect(childReads.every(options => options.background === true)).toBe(true);
+    expect(childReads.every(options => options.intent === "background")).toBe(true);
     await adapter.dispose();
   });
 

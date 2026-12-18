@@ -303,7 +303,7 @@ test("only a foreground history read moves which Claude transcript stays cached 
     await provider.getReversibleHistoryState(otherId);
     expect(await frontRebuilt()).toBe(false);
     // A background history read leaves it too; a foreground one moves it.
-    await provider.listMessages(otherId, { limit: 10, background: true });
+    await provider.listMessages(otherId, { limit: 10, intent: "background" });
     expect(await frontRebuilt()).toBe(false);
     await provider.listMessages(otherId, { limit: 10 });
     expect(await frontRebuilt()).toBe(true);

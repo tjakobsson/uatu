@@ -7,7 +7,7 @@ import { boundedSet } from "../shared/bounded-map";
 import { ProviderUpdateCoalescer } from "./coalescer";
 import { chatNow, chatTimeout, clearChatTimeout, type ChatTaskScheduler } from "./task-scheduler";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
-import type { InboxDelta, NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle, StoredMessageAccounting, ProviderHistoryPage, ConversationHistoryFacts, WorkerSourceGuard, WorkerResultFallback, WorkerRecoverySource, WorkerAssociationWatch } from "./provider";
+import type { InboxDelta, NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle, StoredMessageAccounting, ProviderHistoryPage, TranscriptReadIntent, ConversationHistoryFacts, WorkerSourceGuard, WorkerResultFallback, WorkerRecoverySource, WorkerAssociationWatch } from "./provider";
 import { describeToolDetail } from "./tool-detail";
 import { mergeAssistantMessage, sameUsage, TOKEN_USAGE_COMPONENTS, totalTokens } from "./usage";
 import { InterruptNotAppliedError, OperationOutcomeUnknownError, ReversibleHistoryTargetError, UnsupportedVariantSelectionError, type ChatProvider, type SteerConfirmation, type ProviderAttachment, type ProviderPermissionReply, type ProviderSession } from "./provider";
@@ -1042,10 +1042,10 @@ export class ChatAdapter {
       if (metadata.parentId) continue;
       if (this.provider.renameSession && isDefaultConversationTitle(session.title)) {
         try {
-          let page = await this.provider.listMessages(session.id, { limit: 100, timeline: true, background: true });
+          let page = await this.provider.listMessages(session.id, { limit: 100, timeline: true, intent: "background" });
           let items = [...(page.timeline ?? page.items)];
           while (!page.timeline && page.nextCursor) {
-            page = await this.provider.listMessages(session.id, { cursor: page.nextCursor, limit: 100, background: true });
+            page = await this.provider.listMessages(session.id, { cursor: page.nextCursor, limit: 100, intent: "background" });
             if (page.timeline) items = [...page.timeline];
             else items.push(...page.items);
           }
@@ -3672,7 +3672,7 @@ export class ChatAdapter {
     let renameToFirstPrompt = false;
     if (this.provider.renameSession && isDefaultConversationTitle(session.title)) {
       // Background: queued delivery dispatches for conversations nobody views.
-      const page = await this.provider.listMessages(conversationId, { limit: 1, background: true });
+      const page = await this.provider.listMessages(conversationId, { limit: 1, intent: "background" });
       renameToFirstPrompt = page.items.length === 0;
     }
     let conversation: ConversationSummary | undefined;
@@ -4218,7 +4218,7 @@ export class ChatAdapter {
     return { ...result, restoredDraft };
   }
 
-  private async reconcileReversibleHistory(conversationId: string, isCurrent?: () => boolean, read: { background?: boolean } = {}): Promise<ReversibleHistoryState> {
+  private async reconcileReversibleHistory(conversationId: string, isCurrent?: () => boolean, intent: TranscriptReadIntent = "front"): Promise<ReversibleHistoryState> {
     if (this.provider.waitForEventStream) {
       if (!this.pumpPromise) void this.startEventPump().catch(() => undefined);
       const projection = this.projection(conversationId);
@@ -4234,7 +4234,7 @@ export class ChatAdapter {
     }
     const provider = this.requireReversibleHistoryProvider();
     const [items, state] = await Promise.all([
-      this.authoritativeVisibleHistory(conversationId, isCurrent, read),
+      this.authoritativeVisibleHistory(conversationId, isCurrent, intent),
       provider.getReversibleHistoryState(conversationId),
     ]);
     if (this.disposed || (isCurrent && !isCurrent())) throw new Error("reversible history reconciliation was cancelled");
@@ -4354,7 +4354,7 @@ export class ChatAdapter {
         await this.requireSession(conversationId);
         if (!isCurrent()) return;
         // A delayed retry, not a read for the conversation in front.
-        await this.reconcileReversibleHistory(conversationId, isCurrent, { background: true });
+        await this.reconcileReversibleHistory(conversationId, isCurrent, "background");
       });
       pending.running = false;
       pending.failures = 0;
@@ -4397,12 +4397,12 @@ export class ChatAdapter {
     this.revertReconciliations.delete(conversationId);
   }
 
-  private async authoritativeVisibleHistory(conversationId: string, isCurrent?: () => boolean, read: { background?: boolean } = {}): Promise<ConversationItem[]> {
+  private async authoritativeVisibleHistory(conversationId: string, isCurrent?: () => boolean, intent: TranscriptReadIntent = "front"): Promise<ConversationItem[]> {
     const items: ConversationItem[] = [];
     let cursor: string | undefined;
     do {
       if (isCurrent && !isCurrent()) throw new Error("reversible history reconciliation was cancelled");
-      const page = await this.provider.listMessages(conversationId, { cursor, limit: RECONSTRUCTION_READ_LIMIT, background: read.background });
+      const page = await this.provider.listMessages(conversationId, { cursor, limit: RECONSTRUCTION_READ_LIMIT, intent });
       items.push(...page.items);
       cursor = page.nextCursor;
     } while (cursor !== undefined);
@@ -4958,7 +4958,7 @@ export class ChatAdapter {
       let origins: ProviderHistoryPage["workerOriginCoverage"];
       do {
         signal?.throwIfAborted();
-        const page = await this.provider.listMessages(childId, { cursor, limit: RECONSTRUCTION_READ_LIMIT, background: true, ...(signal ? { signal } : {}), ...(complete ? {} : { timeline: true }) });
+        const page = await this.provider.listMessages(childId, { cursor, limit: RECONSTRUCTION_READ_LIMIT, intent: "background", ...(signal ? { signal } : {}), ...(complete ? {} : { timeline: true }) });
         signal?.throwIfAborted();
         if (page.isWorkerSourceCurrent) {
           if (!page.isWorkerSourceCurrent()) throw new HistoryReadChangedError();
@@ -5406,7 +5406,7 @@ export class ChatAdapter {
       if (!current() || session?.parentId !== edge.upper) return;
     }
     for (const id of new Set(path.flatMap(edge => [edge.upper, edge.lower]))) {
-      const page = await this.provider.listMessages(id, { limit: RECONSTRUCTION_READ_LIMIT, signal, timeline: true, background: true });
+      const page = await this.provider.listMessages(id, { limit: RECONSTRUCTION_READ_LIMIT, signal, timeline: true, intent: "background" });
       if (!current() || !page.timeline || !page.workerSource || page.isWorkerSourceCurrent && !page.isWorkerSourceCurrent()) return;
       sources.observe(page.workerSource);
       pages.set(id, readChildTranscript(page.timeline, new Set([id])));

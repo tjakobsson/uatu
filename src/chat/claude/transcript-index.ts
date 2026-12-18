@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { TimelinePositions } from "../history-position";
+import type { TranscriptReadIntent } from "../provider";
 import { countChatWork, measureChatWork } from "../performance";
 import type { ConversationItem } from "../types";
 import { TranscriptNormalizer, type TranscriptAccounting } from "./normalization";
@@ -269,35 +270,31 @@ export const TRANSCRIPT_RETENTION_COUNT = 256;
  * behalf of its parent, so reading it names the parent as related, which is
  * kept too — a parent over the budget then retains just the subagent being
  * read beside it, while its other subagent readings come and go. The
- * transcript in front — the latest foreground read, a session's or an opened
+ * transcript in front — the latest front read, a session's or an opened
  * subagent's — is kept as well, with the parent that read named, so
  * background reads of other transcripts never cost either a rebuild from
- * byte 0. A read is background unless it passes `background: false`; only a
- * foreground read moves that exemption, and a dropped index loses it. Which reads are foreground is
- * the provider's rule, owned by its `readTranscript`.
+ * byte 0. Only a `front` read moves that exemption, and a dropped index
+ * loses it. Which reads are front is the provider's rule, owned by its
+ * `readTranscript`.
  */
 export class TranscriptIndexes {
   readonly work: TranscriptWork = { reads: 0, rebuilds: 0, bytesRead: 0, entriesNormalized: 0 };
   private readonly indexes = new Map<string, TranscriptIndex>();
-  /** The transcript in front: the key of the latest foreground read. */
-  private front: string | undefined;
-  /** The parent the front read named, kept beside it while it is in front. */
-  private frontRelated: string | undefined;
+  /** The transcript in front (the latest front read's key) and the parent
+   * that read named, kept beside it while it is in front. */
+  private front: { key: string; related: string | undefined } | undefined;
   private disposed = false;
 
   constructor(private readonly byteLimit = TRANSCRIPT_RETENTION_BYTES, private readonly countLimit = TRANSCRIPT_RETENTION_COUNT) {}
 
   get size(): number { return this.indexes.size; }
 
-  async read(key: string, source: TranscriptSource, related?: string, options: { background?: boolean } = {}): Promise<TranscriptView> {
+  async read(key: string, source: TranscriptSource, related: string | undefined, intent: TranscriptReadIntent): Promise<TranscriptView> {
     if (this.disposed) throw new Error("Transcript indexes are disposed");
     const index = this.indexes.get(key) ?? new TranscriptIndex(this.work);
     this.indexes.delete(key);
     this.indexes.set(key, index);
-    if (options.background === false) {
-      this.front = key;
-      this.frontRelated = related;
-    }
+    if (intent === "front") this.front = { key, related };
     const companion = related === undefined ? undefined : this.indexes.get(related);
     if (companion) {
       this.indexes.delete(related!);
@@ -311,8 +308,10 @@ export class TranscriptIndexes {
     } finally {
       const retained = new Set([key]);
       if (related !== undefined) retained.add(related);
-      if (this.front !== undefined) retained.add(this.front);
-      if (this.frontRelated !== undefined) retained.add(this.frontRelated);
+      if (this.front !== undefined) {
+        retained.add(this.front.key);
+        if (this.front.related !== undefined) retained.add(this.front.related);
+      }
       this.trim(retained);
     }
   }
@@ -323,16 +322,12 @@ export class TranscriptIndexes {
     this.disposed = true;
     this.indexes.clear();
     this.front = undefined;
-    this.frontRelated = undefined;
   }
 
   private drop(key: string): void {
     this.indexes.delete(key);
-    if (this.front === key) {
-      this.front = undefined;
-      this.frontRelated = undefined;
-    }
-    if (this.frontRelated === key) this.frontRelated = undefined;
+    if (this.front?.key === key) this.front = undefined;
+    else if (this.front?.related === key) this.front = { key: this.front.key, related: undefined };
   }
 
   /** Drops least recently used indexes beyond the bounds, never the one just

@@ -23,7 +23,7 @@ import type {
 } from "../provider";
 import type { ContextWindowItem, ContextWindowMetadata, ConversationItem, MessageDelivery, ScheduledWakeupItem } from "../types";
 import { claudeWindowAnswer, type ClaudeWindowAnswer, type WindowDiagnostic } from "./context-window";
-import { ScheduledWakeupUnavailableError } from "../provider";
+import { ScheduledWakeupUnavailableError, type TranscriptReadIntent } from "../provider";
 import { LOGIN_FAILED_NOTICE_CODE, TASK_OUTPUT_TAIL_MAX_BYTES, type AgentUsageReport, type BackgroundTaskOutput, type ChatAgent, type ChatLoginState, type ChatCommand, type ChatMode, type ChatModel, type ConversationConfiguration, type ModelSelection, type PermissionRequest, type PlanExtraUsage, type PlanModelWindow, type PlanUtilization, type PlanUtilizationWindow, type QuestionRequest, type ReversibleHistoryResult, type ReversibleHistoryState, type SessionModelTotals, type SessionTotals, type StructuredQuestion, type UsageReadMode, type UsageReadResult } from "../types";
 import { BackgroundTaskUnavailableError, InvalidQuestionAnswerError, ReleaseUnavailableError, ReversibleHistoryTargetError, UnsupportedVariantSelectionError } from "../provider";
 import { nextCronFire } from "./cron";
@@ -1387,7 +1387,7 @@ export class ClaudeProvider implements ChatProvider {
       // The same transcript index a history page of the run reads.
       let entries: TranscriptView["entries"];
       try {
-        entries = (await this.readTranscript(id)).entries;
+        entries = (await this.readTranscript(id, "background")).entries;
       } catch {
         return null;
       }
@@ -1419,7 +1419,7 @@ export class ClaudeProvider implements ChatProvider {
     return this.configurations.get(sessionId) ?? {};
   }
 
-  async listMessages(sessionId: string, options: { cursor?: string; limit: number; timeline?: boolean; background?: boolean }): Promise<ProviderHistoryPage> {
+  async listMessages(sessionId: string, options: { cursor?: string; limit: number; timeline?: boolean; intent?: TranscriptReadIntent }): Promise<ProviderHistoryPage> {
     await this.restoreDurableState();
     // A catalog can enrich later reads. Native history remains readable while
     // the optional probe is pending; unresolved model readouts stay unknown.
@@ -1430,7 +1430,7 @@ export class ClaudeProvider implements ChatProvider {
     }
     let reading: TranscriptView;
     try {
-      reading = await this.readTranscript(sessionId, { background: options.background === true });
+      reading = await this.readTranscript(sessionId, options.intent ?? "front");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       // A live run whose transcript is not on disk yet is empty, not
@@ -1465,12 +1465,12 @@ export class ClaudeProvider implements ChatProvider {
   /**
    * The transcript index's current reading of a conversation's transcript:
    * a subagent run's own file, or the session's mainline up to any staged
-   * revert boundary. Throws ENOENT when the file does not exist. Reads are
-   * background by default; only a foreground history page (listMessages
-   * without `background`) passes `background: false`, making it the transcript
-   * in front, exempt from eviction. This is the one place that rule lives.
+   * revert boundary. Throws ENOENT when the file does not exist. Only a
+   * `front` history page (listMessages without a background intent) makes it
+   * the transcript in front, exempt from eviction. This is the one place that
+   * rule lives.
    */
-  private readTranscript(sessionId: string, { background = true }: { background?: boolean } = {}): Promise<TranscriptView> {
+  private readTranscript(sessionId: string, intent: TranscriptReadIntent): Promise<TranscriptView> {
     const child = parseSubagentId(sessionId);
     if (child) {
       return this.transcripts.read(sessionId, {
@@ -1478,7 +1478,7 @@ export class ClaudeProvider implements ChatProvider {
         sidechains: true,
         attribution: JSON.stringify([...this.modelAliases]),
         resolveModel: id => this.modelAliases.get(id) ?? id,
-      }, child.parentSessionId, { background });
+      }, child.parentSessionId, intent);
     }
     const chosen = this.live.get(sessionId)?.windowSelection ?? this.configurations.get(sessionId)?.model?.modelId;
     return this.transcripts.read(sessionId, {
@@ -1490,7 +1490,7 @@ export class ClaudeProvider implements ChatProvider {
         this.liveModels?.map(model => [model.selection.modelId, model.resolvesTo?.modelId ?? null, model.default === true]) ?? null]),
       resolveModel: id => this.attributeModel(id, sessionId),
       boundary: this.staged.get(sessionId)?.boundaryIndex,
-    }, undefined, { background });
+    }, undefined, intent);
   }
 
   async *events(signal: AbortSignal): AsyncIterable<NormalizedProviderEvent> {
@@ -2338,7 +2338,7 @@ export class ClaudeProvider implements ChatProvider {
     // without copying every turn.
     let turns: { count: number; from: (start: number) => ReversibleClaudeTurn[] } = { count: 0, from: () => [] };
     try {
-      const reading = await this.readTranscript(sessionId);
+      const reading = await this.readTranscript(sessionId, "background");
       turns = { count: reading.turnCount, from: reading.turnsFrom };
     } catch {
       // No transcript: nothing to revert.
@@ -2404,7 +2404,7 @@ export class ClaudeProvider implements ChatProvider {
     if (parseSubagentId(sessionId)) return { turns: [], state: reversibleState([], undefined) };
     let turns: ReversibleClaudeTurn[] = [];
     try {
-      turns = (await this.readTranscript(sessionId)).turns();
+      turns = (await this.readTranscript(sessionId, "background")).turns();
     } catch {
       // No transcript: nothing to revert.
     }
@@ -3318,7 +3318,7 @@ export class ClaudeProvider implements ChatProvider {
     if (this.live.has(sessionId)) return [];
     let alive: TranscriptCron[];
     try {
-      alive = (await this.readTranscript(sessionId)).crons(this.now()).alive;
+      alive = (await this.readTranscript(sessionId, "background")).crons(this.now()).alive;
     } catch {
       return [];
     }
