@@ -146,8 +146,9 @@ export class HistoryReader {
   }
 
   /**
-   * A native event arrived for `id`: covered reads on this stream reread. While
-   * the reconciled boundary is staged, only replacement reads are marked.
+   * A native event arrived for `id`: covered reads on this stream reread.
+   * While the reconciled boundary is staged, every covered read on the stream
+   * is marked; while it is not, only replacement reads are.
    */
   eventArrived(id: string): void {
     if (!this.ctx.provider.waitForEventStream) return;
