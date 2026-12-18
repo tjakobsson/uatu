@@ -4402,7 +4402,7 @@ export class ChatAdapter {
     let cursor: string | undefined;
     do {
       if (isCurrent && !isCurrent()) throw new Error("reversible history reconciliation was cancelled");
-      const page = await this.provider.listMessages(conversationId, { cursor, limit: RECONSTRUCTION_READ_LIMIT, ...(read.background ? { background: true } : {}) });
+      const page = await this.provider.listMessages(conversationId, { cursor, limit: RECONSTRUCTION_READ_LIMIT, background: read.background });
       items.push(...page.items);
       cursor = page.nextCursor;
     } while (cursor !== undefined);
@@ -4958,7 +4958,7 @@ export class ChatAdapter {
       let origins: ProviderHistoryPage["workerOriginCoverage"];
       do {
         signal?.throwIfAborted();
-        const page = await this.provider.listMessages(childId, { cursor, limit: RECONSTRUCTION_READ_LIMIT, ...(signal ? { signal } : {}), ...(complete ? {} : { timeline: true }) });
+        const page = await this.provider.listMessages(childId, { cursor, limit: RECONSTRUCTION_READ_LIMIT, background: true, ...(signal ? { signal } : {}), ...(complete ? {} : { timeline: true }) });
         signal?.throwIfAborted();
         if (page.isWorkerSourceCurrent) {
           if (!page.isWorkerSourceCurrent()) throw new HistoryReadChangedError();

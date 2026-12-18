@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { claudeHistoryWorkload } from "../../../tests/fixtures/chat-performance";
+import { claudeHistoryWorkload, withChatWork } from "../../../tests/fixtures/chat-performance";
 import { notificationPipeline } from "../../../tests/notification-pipeline";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { promises as fsPromises } from "node:fs";
@@ -19,6 +19,7 @@ import { ClaudeProvider, presentationHookCommand, SDK_CLOSE_BUDGET_MS, SHUTDOWN_
 import type { QuestionRequest } from "../types";
 import { BackgroundTaskUnavailableError, ReleaseUnavailableError, ScheduledWakeupUnavailableError } from "../provider";
 import { claudeProjectDir } from "./transcript";
+import { TranscriptIndexes } from "./transcript-index";
 import { contextReadout } from "../context-readout";
 import { CHAT_PRESENTATION_GUIDANCE } from "../presentation-guidance";
 
@@ -171,36 +172,36 @@ test("Claude history is read incrementally, survives appends and reconciles nati
   const file = path.join(claudeProjectDir(workspace, configDir), "reuse-session.jsonl");
   const row = (id: string, text: string) => JSON.stringify({ type: "user", uuid: id, parentUuid: null, isSidechain: false, timestamp: "2026-09-01T12:00:00Z", message: { role: "user", content: text } }) + "\n";
   writeFileSync(file, row("one", "first") + row("two", "second"));
-  const previous = globalThis.__uatuChatPerformance;
-  const work = globalThis.__uatuChatPerformance = { counts: {}, durations: {} } as NonNullable<typeof globalThis.__uatuChatPerformance>;
-  try {
-    const first = await provider.listMessages("reuse-session", { limit: 1 });
-    const older = await provider.listMessages("reuse-session", { limit: 1, cursor: first.nextCursor });
-    expect(older.items).toMatchObject([{ text: "first" }]);
-    // The older page processed nothing again.
-    expect(work.counts["claude-transcript-entries"]).toBe(2);
-    expect(work.counts["claude-transcript-bytes"]).toBe(Buffer.byteLength(row("one", "first") + row("two", "second")));
-    const appended = row("three", "third");
-    appendFileSync(file, appended.slice(0, 30));
-    expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toHaveLength(2);
-    appendFileSync(file, appended.slice(30));
-    expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toHaveLength(3);
-    expect(work.counts["claude-transcript-entries"]).toBe(3);
-    // An append keeps the older-page cursor: it continues where the page stopped.
-    expect((await provider.listMessages("reuse-session", { limit: 1, cursor: first.nextCursor })).items).toMatchObject([{ text: "first" }]);
-    writeFileSync(file, row("one", "edited"));
-    expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toMatchObject([{ text: "edited" }]);
-    writeFileSync(file + ".replacement", row("replacement", "replaced"));
-    renameSync(file + ".replacement", file);
-    expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toMatchObject([{ text: "replaced" }]);
-    // The history before the cursor was rewritten: the cursor refuses.
-    await expect(provider.listMessages("reuse-session", { limit: 1, cursor: first.nextCursor })).rejects.toThrow("history changed");
-    writeFileSync(file, "");
-    expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toEqual([]);
-    rmSync(file);
-    await expect(provider.listMessages("reuse-session", { limit: 10 })).rejects.toThrow("unknown Claude conversation");
-    expect(queries).toHaveLength(0);
-  } finally { globalThis.__uatuChatPerformance = previous; await provider.dispose(); }
+  await withChatWork(async work => {
+    try {
+      const first = await provider.listMessages("reuse-session", { limit: 1 });
+      const older = await provider.listMessages("reuse-session", { limit: 1, cursor: first.nextCursor });
+      expect(older.items).toMatchObject([{ text: "first" }]);
+      // The older page processed nothing again.
+      expect(work.counts["claude-transcript-entries"]).toBe(2);
+      expect(work.counts["claude-transcript-bytes"]).toBe(Buffer.byteLength(row("one", "first") + row("two", "second")));
+      const appended = row("three", "third");
+      appendFileSync(file, appended.slice(0, 30));
+      expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toHaveLength(2);
+      appendFileSync(file, appended.slice(30));
+      expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toHaveLength(3);
+      expect(work.counts["claude-transcript-entries"]).toBe(3);
+      // An append keeps the older-page cursor: it continues where the page stopped.
+      expect((await provider.listMessages("reuse-session", { limit: 1, cursor: first.nextCursor })).items).toMatchObject([{ text: "first" }]);
+      writeFileSync(file, row("one", "edited"));
+      expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toMatchObject([{ text: "edited" }]);
+      writeFileSync(file + ".replacement", row("replacement", "replaced"));
+      renameSync(file + ".replacement", file);
+      expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toMatchObject([{ text: "replaced" }]);
+      // The history before the cursor was rewritten: the cursor refuses.
+      await expect(provider.listMessages("reuse-session", { limit: 1, cursor: first.nextCursor })).rejects.toThrow("history changed");
+      writeFileSync(file, "");
+      expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toEqual([]);
+      rmSync(file);
+      await expect(provider.listMessages("reuse-session", { limit: 10 })).rejects.toThrow("unknown Claude conversation");
+      expect(queries).toHaveLength(0);
+    } finally { await provider.dispose(); }
+  });
 });
 
 test("looking up one Claude session reads only its own transcript, and only what was appended", async () => {
@@ -219,30 +220,30 @@ test("looking up one Claude session reads only its own transcript, and only what
   }
   const foreignId = "cccccccc-1111-4222-8333-444444444444";
   writeFileSync(path.join(projectDir, `${foreignId}.jsonl`), prompt("f1", "2026-08-30T09:00:00.000Z", "elsewhere", "/somewhere/else"));
-  const previous = globalThis.__uatuChatPerformance;
-  const work = globalThis.__uatuChatPerformance = { counts: {}, durations: {} } as NonNullable<typeof globalThis.__uatuChatPerformance>;
-  try {
-    const listed = async (id: string) => (await provider.listSessions()).find(session => session.id === id) ?? null;
-    expect(await provider.getSession(activeId)).toEqual(await listed(activeId));
-    expect(await provider.getSession(activeId)).toMatchObject({ title: "the active question", createdAt: Date.parse("2026-08-30T10:00:00.000Z") });
-    // Each appended event costs the appended bytes of one file, whatever the
-    // project directory holds.
-    for (let event = 0; event < 3; event++) {
-      const appended = reply(`a${event + 2}`, `2026-08-30T10:01:0${event}.000Z`, `streamed ${event}`)
-        + (event === 1 ? record({ type: "ai-title", aiTitle: "Streaming session", sessionId: activeId }) : "");
-      appendFileSync(active, appended);
-      const opens = work.counts["claude-scan-opens"] ?? 0, bytes = work.counts["claude-scan-bytes"] ?? 0;
-      const session = await provider.getSession(activeId);
-      expect((work.counts["claude-scan-opens"] ?? 0) - opens).toBeLessThanOrEqual(1);
-      expect((work.counts["claude-scan-bytes"] ?? 0) - bytes).toBe(appended.length);
-      expect(session).toEqual(await listed(activeId));
-      expect(session).toMatchObject({ title: event >= 1 ? "Streaming session" : "the active question", updatedAt: Math.round(statSync(active).mtimeMs) });
-    }
-    // Confinement and absence answer as the listing does.
-    expect(await provider.getSession(foreignId)).toBeNull();
-    expect(await provider.getSession("dddddddd-1111-4222-8333-444444444444")).toBeNull();
-    expect(await provider.getSession("bbbbbbbb-1111-4222-8333-000000000002")).toEqual(await listed("bbbbbbbb-1111-4222-8333-000000000002"));
-  } finally { globalThis.__uatuChatPerformance = previous; await provider.dispose(); }
+  await withChatWork(async work => {
+    try {
+      const listed = async (id: string) => (await provider.listSessions()).find(session => session.id === id) ?? null;
+      expect(await provider.getSession(activeId)).toEqual(await listed(activeId));
+      expect(await provider.getSession(activeId)).toMatchObject({ title: "the active question", createdAt: Date.parse("2026-08-30T10:00:00.000Z") });
+      // Each appended event costs the appended bytes of one file, whatever the
+      // project directory holds.
+      for (let event = 0; event < 3; event++) {
+        const appended = reply(`a${event + 2}`, `2026-08-30T10:01:0${event}.000Z`, `streamed ${event}`)
+          + (event === 1 ? record({ type: "ai-title", aiTitle: "Streaming session", sessionId: activeId }) : "");
+        appendFileSync(active, appended);
+        const opens = work.counts["claude-scan-opens"] ?? 0, bytes = work.counts["claude-scan-bytes"] ?? 0;
+        const session = await provider.getSession(activeId);
+        expect((work.counts["claude-scan-opens"] ?? 0) - opens).toBeLessThanOrEqual(1);
+        expect((work.counts["claude-scan-bytes"] ?? 0) - bytes).toBe(appended.length);
+        expect(session).toEqual(await listed(activeId));
+        expect(session).toMatchObject({ title: event >= 1 ? "Streaming session" : "the active question", updatedAt: Math.round(statSync(active).mtimeMs) });
+      }
+      // Confinement and absence answer as the listing does.
+      expect(await provider.getSession(foreignId)).toBeNull();
+      expect(await provider.getSession("dddddddd-1111-4222-8333-444444444444")).toBeNull();
+      expect(await provider.getSession("bbbbbbbb-1111-4222-8333-000000000002")).toEqual(await listed("bbbbbbbb-1111-4222-8333-000000000002"));
+    } finally { await provider.dispose(); }
+  });
 });
 
 test("a finished subagent's session and history share one transcript read", async () => {
@@ -253,18 +254,52 @@ test("a finished subagent's session and history share one transcript read", asyn
   const dir = path.join(claudeProjectDir(workspace, configDir), parentId, "subagents");
   mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, `agent-${agentId}.jsonl`), line("c1", "2026-08-30T10:01:00.000Z", true) + line("c2", "2026-08-30T10:02:00.000Z", true));
-  const previous = globalThis.__uatuChatPerformance;
-  const work = globalThis.__uatuChatPerformance = { counts: {}, durations: {} } as NonNullable<typeof globalThis.__uatuChatPerformance>;
+  await withChatWork(async work => {
+    try {
+      const id = `sub:${parentId}:${agentId}`;
+      for (let read = 0; read < 3; read++) {
+        expect(await provider.getSession(id)).toMatchObject({ parentId, createdAt: Date.parse("2026-08-30T10:01:00.000Z"), updatedAt: Date.parse("2026-08-30T10:02:00.000Z") });
+        expect((await provider.listMessages(id, { limit: 10 })).items).toHaveLength(2);
+      }
+      // One read of the child file (and none of the parent's): the rest are
+      // answered by the transcript index without reading again.
+      expect(work.counts["claude-read"]).toBe(1);
+    } finally { await provider.dispose(); }
+  });
+});
+
+test("only a foreground history read moves which Claude transcript stays cached over budget", async () => {
+  const { provider, configDir, workspace } = fixture();
+  const projectDir = claudeProjectDir(workspace, configDir);
+  const frontId = "11111111-aaaa-4bbb-8ccc-dddddddddddd", otherId = "22222222-aaaa-4bbb-8ccc-dddddddddddd", agentId = "a0123456789abcdef";
+  const line = (uuid: string, text: string, sidechain = false) => JSON.stringify({ type: "user", uuid, parentUuid: null, isSidechain: sidechain, timestamp: "2026-08-30T10:00:00.000Z", cwd: workspace, message: { role: "user", content: text } }) + "\n";
+  writeFileSync(path.join(projectDir, `${frontId}.jsonl`), line("f1", "f".repeat(3_000)));
+  writeFileSync(path.join(projectDir, `${otherId}.jsonl`), line("o1", "o".repeat(3_000)));
+  mkdirSync(path.join(projectDir, otherId, "subagents"), { recursive: true });
+  writeFileSync(path.join(projectDir, otherId, "subagents", `agent-${agentId}.jsonl`), line("s1", "s".repeat(3_000), true));
+  // Every transcript here is over the budget alone.
+  const transcripts = new TranscriptIndexes(1_500, 10);
+  (provider as unknown as { transcripts: TranscriptIndexes }).transcripts = transcripts;
+  // Whether reading the front conversation's history again rebuilt it.
+  const frontRebuilt = async () => {
+    const before = transcripts.work.rebuilds;
+    await provider.listMessages(frontId, { limit: 10 });
+    return transcripts.work.rebuilds > before;
+  };
   try {
-    const id = `sub:${parentId}:${agentId}`;
-    for (let read = 0; read < 3; read++) {
-      expect(await provider.getSession(id)).toMatchObject({ parentId, createdAt: Date.parse("2026-08-30T10:01:00.000Z"), updatedAt: Date.parse("2026-08-30T10:02:00.000Z") });
-      expect((await provider.listMessages(id, { limit: 10 })).items).toHaveLength(2);
-    }
-    // One read of the child file (and none of the parent's): the rest are
-    // answered by the transcript index without reading again.
-    expect(work.counts["claude-read"]).toBe(1);
-  } finally { globalThis.__uatuChatPerformance = previous; await provider.dispose(); }
+    await provider.listMessages(frontId, { limit: 10 });
+    // Worker reconstruction looks up a subagent of another conversation.
+    expect(await provider.getSession(`sub:${otherId}:${agentId}`)).toMatchObject({ parentId: otherId });
+    expect(await frontRebuilt()).toBe(false);
+    // Revert reconciliation reads another conversation's reversible state.
+    await provider.getReversibleHistoryState(otherId);
+    expect(await frontRebuilt()).toBe(false);
+    // A background history read leaves it too; a foreground one moves it.
+    await provider.listMessages(otherId, { limit: 10, background: true });
+    expect(await frontRebuilt()).toBe(false);
+    await provider.listMessages(otherId, { limit: 10 });
+    expect(await frontRebuilt()).toBe(true);
+  } finally { await provider.dispose(); }
 });
 
 test("Claude history reads succeed while the transcript is being appended to", async () => {

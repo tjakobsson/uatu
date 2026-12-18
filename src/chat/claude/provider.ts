@@ -1430,7 +1430,7 @@ export class ClaudeProvider implements ChatProvider {
     }
     let reading: TranscriptView;
     try {
-      reading = await this.readTranscript(sessionId, options.background);
+      reading = await this.readTranscript(sessionId, { foreground: !options.background });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       // A live run whose transcript is not on disk yet is empty, not
@@ -1465,11 +1465,14 @@ export class ClaudeProvider implements ChatProvider {
   /**
    * The transcript index's current reading of a conversation's transcript:
    * a subagent run's own file, or the session's mainline up to any staged
-   * revert boundary. Throws ENOENT when the file does not exist. A
-   * foreground read makes it the transcript in front, exempt from eviction;
-   * a background read leaves that exemption where it is.
+   * revert boundary. Throws ENOENT when the file does not exist. Only a
+   * foreground history page (listMessages without `background`) passes
+   * `foreground`, making it the transcript in front, exempt from eviction;
+   * every other read (getSession's subagent lookup, reversible state,
+   * undo/redo, crons) leaves that exemption where it is.
    */
-  private readTranscript(sessionId: string, background = false): Promise<TranscriptView> {
+  private readTranscript(sessionId: string, { foreground = false }: { foreground?: boolean } = {}): Promise<TranscriptView> {
+    const background = !foreground;
     const child = parseSubagentId(sessionId);
     if (child) {
       return this.transcripts.read(sessionId, {

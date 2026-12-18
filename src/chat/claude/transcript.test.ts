@@ -8,6 +8,7 @@ import { normalizeTranscriptEntries } from "./normalization";
 import spikeWakeups from "../../../tests/fixtures/claude-sdk/spike-wakeups.json";
 import spikeRevival from "../../../tests/fixtures/claude-sdk/spike-cron-revival.json";
 import { nextCronFire } from "./cron";
+import { withChatWork } from "../../../tests/fixtures/chat-performance";
 
 function line(value: unknown): string {
   return `${JSON.stringify(value)}\n`;
@@ -445,21 +446,19 @@ describe("enumerating a workspace's sessions", () => {
     // Just over the 32 MiB parsed limit, with no typed prompt anywhere.
     const filler = assistantLine("a", "x".repeat(1024 * 1024), "2026-08-22T10:00:01.000Z", { cwd: workspace });
     writeFileSync(file, `${image}\n${filler.repeat(34)}`);
-    const previous = globalThis.__uatuChatPerformance;
-    const work = globalThis.__uatuChatPerformance = { counts: {}, durations: {} } as NonNullable<typeof globalThis.__uatuChatPerformance>;
-    try {
+    await withChatWork(async work => {
       expect((await readTranscriptSession(workspace, "imageonly", configDir))?.firstPrompt).toBeNull();
-      const headBytes = () => work.counts["claude-scan-bytes"] ?? 0;
-      expect(headBytes()).toBeGreaterThan(32 * 1024 * 1024);
-      const before = headBytes();
+      const scanBytes = () => work.counts["claude-scan-bytes"] ?? 0;
+      expect(scanBytes()).toBeGreaterThan(32 * 1024 * 1024);
+      const before = scanBytes();
       appendFileSync(file, userLine("u2", "later", "2026-08-22T11:00:00.000Z", { cwd: workspace }));
       utimesSync(file, new Date(), new Date(Date.now() + 5_000));
       const grown = await readTranscriptSession(workspace, "imageonly", configDir);
       expect(grown?.firstPrompt).toBeNull();
       expect(grown?.updatedAt).toBe(Math.round(statSync(file).mtimeMs));
       // Titles scan appended bytes only; the head scan reads nothing.
-      expect(headBytes() - before).toBeLessThan(1024);
-    } finally { globalThis.__uatuChatPerformance = previous; }
+      expect(scanBytes() - before).toBeLessThan(1024);
+    });
   });
 
   test("a head without a typed prompt resumes its scan on growth and answers as a fresh scan would", async () => {
@@ -484,15 +483,13 @@ describe("enumerating a workspace's sessions", () => {
       const summary = await readTranscriptSession(workspace, id, configDir);
       return summary && { ...summary, id: "untyped" };
     };
-    const previous = globalThis.__uatuChatPerformance;
-    const work = globalThis.__uatuChatPerformance = { counts: {}, durations: {} } as NonNullable<typeof globalThis.__uatuChatPerformance>;
-    const scanned = () => work.counts["claude-scan-bytes"] ?? 0;
-    const read = async () => {
-      const before = scanned();
-      const summary = await readTranscriptSession(workspace, "untyped", configDir);
-      return { summary, bytes: scanned() - before };
-    };
-    try {
+    await withChatWork(async work => {
+      const scanned = () => work.counts["claude-scan-bytes"] ?? 0;
+      const read = async () => {
+        const before = scanned();
+        const summary = await readTranscriptSession(workspace, "untyped", configDir);
+        return { summary, bytes: scanned() - before };
+      };
       expect((await read()).summary).toEqual(await fresh());
       // Each append scans about what it added, in the head scan and the title
       // scan alike, never the file from byte 0: across the head window too.
@@ -517,25 +514,23 @@ describe("enumerating a workspace's sessions", () => {
       const settled = await read();
       expect(settled.summary).toEqual(await fresh());
       expect(settled.summary?.updatedAt).toBe(Math.round(statSync(file).mtimeMs));
-    } finally { globalThis.__uatuChatPerformance = previous; }
+    });
   });
 
   test("a project with more transcripts than the caches hold keeps the active one's scan position", async () => {
     const { workspace, configDir, projectDir } = fixture();
     const active = path.join(projectDir, "active.jsonl");
     writeFileSync(active, userLine("u1", "first question", "2026-08-22T10:00:00.000Z", { cwd: workspace }) + assistantLine("a1", "x".repeat(300_000), "2026-08-22T10:00:01.000Z"));
-    const previous = globalThis.__uatuChatPerformance;
-    const work = globalThis.__uatuChatPerformance = { counts: {}, durations: {} } as NonNullable<typeof globalThis.__uatuChatPerformance>;
-    const scanned = () => work.counts["claude-scan-bytes"] ?? 0;
-    // Bytes read for the active transcript alone.
-    let activeBytes = 0;
-    const readActive = async () => {
-      const before = scanned();
-      const summary = await readTranscriptSession(workspace, "active", configDir);
-      activeBytes += scanned() - before;
-      return summary;
-    };
-    try {
+    await withChatWork(async work => {
+      const scanned = () => work.counts["claude-scan-bytes"] ?? 0;
+      // Bytes read for the active transcript alone.
+      let activeBytes = 0;
+      const readActive = async () => {
+        const before = scanned();
+        const summary = await readTranscriptSession(workspace, "active", configDir);
+        activeBytes += scanned() - before;
+        return summary;
+      };
       expect(await readActive()).not.toBeNull();
       activeBytes = 0;
       // More transcripts than either cache holds, the active one used throughout.
@@ -551,7 +546,7 @@ describe("enumerating a workspace's sessions", () => {
       expect((await readActive())?.firstPrompt).toBe("first question");
       // The title scan reads the appended bytes; the head scan reads none.
       expect(activeBytes).toBe(Buffer.byteLength(appended));
-    } finally { globalThis.__uatuChatPerformance = previous; }
+    });
   }, 30_000);
 
   test("a corrupt file degrades to a skip, never a failed enumeration", async () => {
@@ -659,10 +654,8 @@ describe("transcript titles (D12)", () => {
       JSON.stringify({ type: "user", uuid: "u1", message: { role: "user", content: "x".repeat(300_000) } }),
       JSON.stringify({ type: "ai-title", aiTitle: "First", sessionId: "grown" }),
     ].join("\n") + "\n");
-    const previous = globalThis.__uatuChatPerformance;
-    const work = globalThis.__uatuChatPerformance = { counts: {}, durations: {} } as NonNullable<typeof globalThis.__uatuChatPerformance>;
-    const scanned = () => work.counts["claude-scan-bytes"] ?? 0;
-    try {
+    await withChatWork(async work => {
+      const scanned = () => work.counts["claude-scan-bytes"] ?? 0;
       expect(await readTranscriptTitles(file)).toEqual({ generatedTitle: "First" });
       expect(scanned()).toBe(statSync(file).size);
       // A title record whose first half lands now and second half later: the
@@ -691,6 +684,6 @@ describe("transcript titles (D12)", () => {
       writeFileSync(file, `${JSON.stringify({ type: "ai-title", aiTitle: "Overwrote", sessionId: "grown" })}\n`);
       utimesSync(file, new Date(), new Date(Date.now() + 5_000));
       expect(await readTranscriptTitles(file)).toEqual({ generatedTitle: "Overwrote" });
-    } finally { globalThis.__uatuChatPerformance = previous; }
+    });
   });
 });

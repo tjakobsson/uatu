@@ -642,15 +642,12 @@ const identityComplete = (head: HeadFacts): boolean =>
 /** Folds the mainline entries among `text`'s lines into `head`. */
 function foldSummaryLines(head: HeadFacts, text: string): void {
   for (const line of text.split("\n")) {
-    if (!line.trim()) continue;
-    let entry;
-    try {
-      entry = validateEntry(JSON.parse(line));
-    } catch {
-      // Unparseable lines contribute nothing to a summary.
-      continue;
-    }
-    if (!entry || entry.isSidechain) continue;
+    // Admitted as every transcript reader admits a line; blank, unparseable
+    // and unrecognized lines contribute nothing to a summary.
+    const parsed = parseTranscriptLine(line);
+    if (!parsed || !("entry" in parsed)) continue;
+    const { entry } = parsed;
+    if (entry.isSidechain) continue;
     if (head.entries === 0) head.createdAt = entry.timestamp;
     head.entries += 1;
     head.lastAt = entry.timestamp;
