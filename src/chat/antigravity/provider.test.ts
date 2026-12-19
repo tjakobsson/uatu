@@ -501,6 +501,31 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       expect((await fake.log()).filter(entry => entry.method === "session/load")).toHaveLength(loads + 1);
     }, 20_000);
 
+    test("a load whose session an applied listing drops while the load's own listing runs installs nothing", async () => {
+      const { fake, provider, events } = await setup();
+      const elsewhere = await sessionElsewhere(fake);
+      expect((await provider.listSessions()).map(session => session.id)).toEqual([elsewhere]);
+      // The load's own listing has read agy's sessions, the id among them, and is held.
+      await fake.setFlag("hold-next-list", true);
+      const reading = provider.listMessages(elsewhere, { limit: 10 });
+      for (let i = 0; i < 1_600 && !(await fake.hasFlag("list-held")); i++) await Bun.sleep(5);
+      expect(await fake.hasFlag("list-held")).toBe(true);
+      // Meanwhile an applied listing finds the session gone and retires it.
+      const stored = await fake.sessions();
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), "[]");
+      expect(await provider.listSessions()).toEqual([]);
+      expect(events.filter(event => event.sessionLifecycle?.kind === "deleted").map(event => event.conversationId)).toEqual([elsewhere]);
+      await fake.setFlag("list-held", false);
+      await expect(reading).rejects.toBeInstanceOf(ConversationNotFoundError);
+      for (let i = 0; i < 1_600 && await fake.running() > 0; i++) await Bun.sleep(5);
+      expect(await fake.running()).toBe(0);
+      // The id comes back: it is loaded again, not served from the dropped load.
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify(stored));
+      const loads = (await fake.log()).filter(entry => entry.method === "session/load").length;
+      await provider.listMessages(elsewhere, { limit: 10 });
+      expect((await fake.log()).filter(entry => entry.method === "session/load")).toHaveLength(loads + 1);
+    }, 20_000);
+
     test("a load that fails after part of its replay leaves no partial history behind", async () => {
       const { fake, provider, run } = await setup();
       const session = await provider.createSession("a");

@@ -466,8 +466,9 @@ export class AntigravityProvider implements ChatProvider {
 
   private async startTurn(conversation: Conversation, input: { text: string; attachments?: ProviderAttachment[]; model?: ModelSelection; mode?: string; variant?: string }): Promise<{ messageId: string; createdAt: number }> {
     const sessionId = conversation.sessionId;
-    const process = await this.ensureProcess(conversation);
+    // Counted before the load, so a retirement while it runs is not missed.
     const retirements = conversation.retirements;
+    const process = await this.ensureProcess(conversation);
     await this.applyConfiguration(conversation, process, input);
     const blocks = await this.promptBlocks(input);
     // Holds keep idle release away, not retirement: a conversation agy
@@ -878,20 +879,21 @@ export class AntigravityProvider implements ChatProvider {
       // Positive evidence only: agy must list the id (an unavailable
       // listing fails the load rather than vouching for it). The listing is
       // the load's own, so it waits for no other.
-      if (!await this.listsNow(conversation.sessionId)) throw new ConversationNotFoundError();
-      // A load the conversation's retirement overtakes after that check
-      // installs nothing: its process is closed and its replay dropped, so a
-      // returning id loads afresh (task 8.13), and the caller learns the
-      // session is gone.
+      // A load the conversation's retirement overtakes installs nothing: its
+      // process is closed and its replay dropped, so a returning id loads
+      // afresh (task 8.13), and the caller learns the session is gone. The
+      // count is taken before the listing, which an applied listing's
+      // retirement can overtake too (task 8.20).
       const retirements = conversation.retirements;
-      const retired = async (process: AcpProcess) => {
-        if (conversation.retirements === retirements) return;
+      const overtaken = () => conversation.retirements !== retirements;
+      const refuse = async (process: AcpProcess): Promise<never> => {
         conversation.applied = null;
         await this.closeProcess(process);
         throw new ConversationNotFoundError();
       };
+      if (!await this.listsNow(conversation.sessionId) || overtaken()) throw new ConversationNotFoundError();
       const process = await this.startProcess();
-      await retired(process);
+      if (overtaken()) await refuse(process);
       conversation.loading = true;
       if (!conversation.seeded || conversation.fromTranscript) conversation.replay = { memory: createAcpMemory(conversation.sessionId, this.workspacePath), items: [] };
       try {
@@ -911,7 +913,9 @@ export class AntigravityProvider implements ChatProvider {
       }
       const replay = conversation.replay;
       conversation.replay = undefined;
-      await retired(process);
+      // Each check runs synchronously with what follows it, so no
+      // retirement lands between the last one and the installation.
+      if (overtaken()) await refuse(process);
       if (replay) {
         conversation.fromTranscript = undefined;
         conversation.version = randomUUID();
@@ -920,8 +924,10 @@ export class AntigravityProvider implements ChatProvider {
         conversation.accounting.splice(0);
         Object.assign(conversation.memory, replay.memory);
         await this.enrichFromTranscript(conversation);
-        if (conversation.retirements !== retirements) this.forgetHistory(conversation);
-        await retired(process);
+        if (overtaken()) {
+          this.forgetHistory(conversation);
+          await refuse(process);
+        }
         conversation.seeded = true;
       }
       conversation.process = process;
