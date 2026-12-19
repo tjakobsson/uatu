@@ -61,7 +61,17 @@ Phase 1 (the benchmark also has a "resume crons, attribution changed" step: the 
 
 Process: peak RSS 2,887 MiB; after GC heap 1,089 MiB, RSS 1,340 MiB.
 
-Phase 1 is measured up to 1 GiB. A transcript over 2 GiB (the size that used to fail) has not been run yet; the benchmark can do it with `--gb 3` given about 7 GiB of free memory.
+Past 2 GiB (the size whose whole-file reads used to throw), `bun run bench:claude-transcript -- --gb 3 --dir /var/tmp/...` (3.01 GiB written, synthetic seed, shared development machine; every step completed):
+
+| Step | Time | Bytes read | Longest stall |
+| --- | --- | --- | --- |
+| Recovery scan (whole file, worst case) | 3,872 ms | 3,079 MiB | 21 ms |
+| Cold read (index, newest page) | 12,761 ms | 3,079 MiB | 119 ms |
+| Older page | 0 ms | 0 | 0 ms |
+| Resume crons (warm index) | 0 ms | 0 | 0 ms |
+| Resume crons, attribution changed (rebuild) | 11,795 ms | 3,079 MiB | 85 ms |
+
+Process: peak RSS 6,919 MiB; after GC heap 3,263 MiB, RSS 3,954 MiB. Readable, but far over the 512 MiB ceiling that phases 2–3 deliver.
 
 Small run (`bun run bench:claude-transcript -- --gb 0.02`; 0.03 GiB actually
 written, 26.6 MiB read per full pass, shared development machine):
