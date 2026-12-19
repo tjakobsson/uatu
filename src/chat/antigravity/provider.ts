@@ -108,10 +108,6 @@ type Conversation = {
   idle?: () => void;
   readonly cancels: Set<() => void>;
   permissions: number;
-  // Counts retirements (agy stopped listing it), so a load, prompt or turn
-  // usage read started before one can tell it no longer belongs to the
-  // conversation.
-  retirements: number;
 };
 
 type PermissionDetail = { options: RequestPermissionRequest["options"] };
@@ -162,7 +158,12 @@ export class AntigravityProvider implements ChatProvider {
   private readonly homeDirectory: string;
   private readonly setupDeadlineMs: number;
   private readonly events_ = new PushQueue<NormalizedProviderEvent>();
-  private readonly interactions = new PendingInteractions<PermissionDetail>((conversationId, event) => this.publish({ ...event, conversationId }));
+  private readonly interactions = new PendingInteractions<PermissionDetail>((conversationId, event) => {
+    if (this.conversations.has(conversationId)) this.publish({ ...event, conversationId });
+  });
+  // The conversation kept for each id. Retirement detaches one (retire), so
+  // work that outlives it touches only the detached object and publishes
+  // nothing, and a returning id starts afresh.
   private readonly conversations = new Map<string, Conversation>();
   private readonly sessions = new Map<string, ProviderSession>();
   // Sessions created here that agy has not listed yet.
@@ -406,6 +407,8 @@ export class AntigravityProvider implements ChatProvider {
         if (!await this.seedFromTranscript(conversation)) throw new AgentLoginRequiredError(NO_TRANSCRIPT_MESSAGE);
       } finally { conversation.holds -= 1; this.scheduleIdle(conversation); }
     }
+    // A retirement during the read detached what it filled (task 8.25).
+    if (!this.current(conversation)) throw new ConversationNotFoundError();
     const { items, accounting } = history;
     const positions = TimelinePositions.of(items.map(item => item.id));
     const end = positions.resolve(options.cursor);
@@ -467,15 +470,21 @@ export class AntigravityProvider implements ChatProvider {
 
   private async startTurn(conversation: Conversation, input: { text: string; attachments?: ProviderAttachment[]; model?: ModelSelection; mode?: string; variant?: string }): Promise<{ messageId: string; createdAt: number }> {
     const sessionId = conversation.sessionId;
-    // Counted before the load, so a retirement while it runs is not missed.
-    const retirements = conversation.retirements;
-    const process = await this.ensureProcess(conversation);
-    await this.applyConfiguration(conversation, process, input);
-    const blocks = await this.promptBlocks(input);
     // Holds keep idle release away, not retirement: a conversation agy
     // stopped listing meanwhile has lost its process, and a prompt sent to
-    // it would be acknowledged and never answered.
-    if (conversation.retirements !== retirements) throw new ConversationNotFoundError();
+    // it would be acknowledged and never answered. Whatever a step failed
+    // with once its process closed, the conversation is gone (task 8.26).
+    let process: AcpProcess;
+    let blocks: ContentBlock[];
+    try {
+      process = await this.ensureProcess(conversation);
+      await this.applyConfiguration(conversation, process, input);
+      blocks = await this.promptBlocks(input);
+    } catch (error) {
+      if (!this.current(conversation)) throw new ConversationNotFoundError();
+      throw error;
+    }
+    if (!this.current(conversation)) throw new ConversationNotFoundError();
     if (conversation.process !== process || !process.alive) throw new Error("Antigravity's process ended before the prompt was sent");
     if (conversation.turn) throw new Error("Antigravity is still answering this conversation");
     const now = this.now();
@@ -719,11 +728,10 @@ export class AntigravityProvider implements ChatProvider {
    * them leaves ACP's part alone.
    */
   private async usageFromTranscript(conversation: Conversation, turn: Turn, carrierId: string, model: ModelSelection | undefined, inputs: Array<{ position: number; text: string }>): Promise<void> {
-    // A retirement while the transcript is read ends the lifetime the turn
-    // ran in: its usage then lands nowhere, not in a history loaded afresh.
-    const retirements = conversation.retirements;
+    // A retirement ends the lifetime the turn ran in: its usage then lands
+    // nowhere, not in a history loaded afresh.
     const read = await readSessionTranscript(this.homeDirectory, conversation.sessionId);
-    if (this.disposed || conversation.retirements !== retirements) return;
+    if (this.disposed || !this.current(conversation)) return;
     const recordedTurns = "steps" in read ? transcriptTurns(read.steps) : [];
     const reported = Object.keys(turn.usage).length > 0;
     const tokens: TokenUsage = { ...turn.usage };
@@ -883,13 +891,11 @@ export class AntigravityProvider implements ChatProvider {
       // Positive evidence only: agy must list the id (an unavailable
       // listing fails the load rather than vouching for it). The listing is
       // the load's own, so it waits for no other.
-      // A load the conversation's retirement overtakes installs nothing: its
-      // process is closed and its replay dropped, so a returning id loads
-      // afresh (task 8.13), and the caller learns the session is gone. The
-      // count is taken before the listing, which an applied listing's
-      // retirement can overtake too (task 8.20).
-      const retirements = conversation.retirements;
-      const overtaken = () => conversation.retirements !== retirements;
+      // A load the conversation's retirement overtakes, during its own
+      // listing too, installs nothing: its process is closed, and the
+      // caller learns the session is gone (tasks 8.16, 8.20). What it read
+      // went into the detached conversation, so a returning id loads afresh.
+      const overtaken = () => !this.current(conversation);
       const refuse = async (process: AcpProcess): Promise<never> => {
         conversation.applied = null;
         await this.closeProcess(process);
@@ -928,10 +934,7 @@ export class AntigravityProvider implements ChatProvider {
         conversation.accounting.splice(0);
         Object.assign(conversation.memory, replay.memory);
         await this.enrichFromTranscript(conversation);
-        if (overtaken()) {
-          this.forgetHistory(conversation);
-          await refuse(process);
-        }
+        if (overtaken()) await refuse(process);
         conversation.seeded = true;
       }
       conversation.process = process;
@@ -1030,22 +1033,22 @@ export class AntigravityProvider implements ChatProvider {
   }
 
   /**
-   * agy no longer lists the conversation: nothing kept for it here stays, as
-   * on an unexpected exit. Its permissions are abandoned, its turn ends with
-   * every undecided steer unknown (so the closing process can place no row),
-   * its process is released and its history dropped, so a returning id
-   * loads afresh from agy.
+   * agy no longer lists the conversation: nothing kept for it here stays.
+   * The conversation is detached first, so a returning id gets a fresh one
+   * and nothing below or still in flight for it publishes (task 8.22): the
+   * deletion the listing reports is the only event the pump gets for it, and
+   * the coordinator fails a live projection on it (task 8.23). Its
+   * permissions are abandoned, its turn ends with every undecided steer
+   * unknown (so the closing process can place no row), and its process is
+   * released.
    */
   private retire(sessionId: string): void {
     const conversation = this.conversations.get(sessionId);
     if (!conversation) return;
+    this.conversations.delete(sessionId);
     this.interactions.abandon(sessionId, NO_LONGER_LISTED_MESSAGE);
     if (conversation.turn) this.endTurn(conversation, conversation.turn, "failed", NO_LONGER_LISTED_MESSAGE);
-    // Counted after the turn ends, so the usage read that end starts is
-    // fenced to the lifetime ending here (task 8.21).
-    conversation.retirements += 1;
     this.releaseProcess(conversation);
-    this.forgetHistory(conversation);
   }
 
   private refreshAdvertisedLevels(configOptions: unknown): void {
@@ -1194,7 +1197,7 @@ export class AntigravityProvider implements ChatProvider {
     if (!conversation) {
       conversation = {
         sessionId, memory: createAcpMemory(sessionId, this.workspacePath), items: [], accounting: [], seeded: false, version: randomUUID(),
-        loading: false, configuration: {}, applied: null, holds: 0, cancels: new Set(), permissions: 0, retirements: 0,
+        loading: false, configuration: {}, applied: null, holds: 0, cancels: new Set(), permissions: 0,
       };
       this.conversations.set(sessionId, conversation);
     }
@@ -1207,7 +1210,12 @@ export class AntigravityProvider implements ChatProvider {
 
   private emit(conversation: Conversation, event: Omit<NormalizedProviderEvent, "conversationId">): void {
     this.store(conversation, event.updates);
-    this.publish({ ...event, conversationId: conversation.sessionId });
+    if (this.current(conversation)) this.publish({ ...event, conversationId: conversation.sessionId });
+  }
+
+  /** Whether the conversation is still the one kept for its id: retirement detaches it. */
+  private current(conversation: Conversation): boolean {
+    return this.conversations.get(conversation.sessionId) === conversation;
   }
 
   private publish(event: NormalizedProviderEvent): void {

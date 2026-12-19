@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -18,6 +18,7 @@ import { SIGTERM_GRACE_MS } from "../../session-contract/spawn";
 import { STDIN_CLOSE_GRACE_MS, TERM_GRACE_MS } from "./connection";
 import { AntigravityProvider, type AntigravityProviderOptions } from "./provider";
 import { AntigravityRuntime } from "./runtime";
+import * as transcript from "./transcript";
 
 // Every test drives the real provider against the fake `agy` (fake-agy.ts),
 // a Bun ACP agent answering from redacted trial fixtures. No real agy, no
@@ -526,6 +527,55 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       expect((await fake.log()).filter(entry => entry.method === "session/load")).toHaveLength(loads + 1);
     }, 20_000);
 
+    test("a load whose session agy's listing drops before agy answers it keeps none of the settings the answer names", async () => {
+      const { fake, provider } = await setup();
+      const elsewhere = await sessionElsewhere(fake);
+      expect((await provider.listSessions()).map(session => session.id)).toEqual([elsewhere]);
+      // The load has passed its listing check and waits on agy's answer.
+      await fake.setFlag("hold-next-load", true);
+      const reading = provider.listMessages(elsewhere, { limit: 10 });
+      for (let i = 0; i < 1_600 && !(await fake.hasFlag("load-held")); i++) await Bun.sleep(5);
+      expect(await fake.hasFlag("load-held")).toBe(true);
+      // agy no longer lists the session before the load answers.
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), "[]");
+      expect(await provider.listSessions()).toEqual([]);
+      await fake.setFlag("load-held", false);
+      await expect(reading).rejects.toBeInstanceOf(ConversationNotFoundError);
+      // Nothing of the answer stays for the id, so a returning id's load
+      // starts from agy's defaults alone.
+      expect(await provider.getConversationConfiguration(elsewhere)).toEqual({});
+    }, 20_000);
+
+    test("a logged-out read whose session agy's listing drops while its transcript is read serves nothing from it", async () => {
+      const { fake, provider } = await setup();
+      const elsewhere = await sessionElsewhere(fake);
+      expect((await provider.listSessions()).map(session => session.id)).toEqual([elsewhere]);
+      await Bun.write(path.join(fake.stateDirectory, "home", ".gemini", "antigravity-cli", "brain", elsewhere, ".system_generated", "logs", "transcript.jsonl"), [
+        { step_index: 0, type: "USER_INPUT", content: "<USER_REQUEST>\nEarlier words\n</USER_REQUEST>" },
+        { step_index: 1, type: "PLANNER_RESPONSE", model: "gemini-4-neon-low", content: "An earlier answer", input_tokens: 10, output_tokens: 1 },
+      ].map(step => JSON.stringify(step)).join("\n"));
+      // Logged out, the transcript is the read's only history; its read is held.
+      await fake.setFlag("auth-missing", true);
+      await provider.listSessions();
+      const real = transcript.readSessionTranscript;
+      let release!: () => void;
+      const released = new Promise<void>(resolve => { release = resolve; });
+      let entered!: () => void;
+      const held = new Promise<void>(resolve => { entered = resolve; });
+      const spy = spyOn(transcript, "readSessionTranscript").mockImplementation(async (...args) => { entered(); await released; return real(...args); });
+      cleanups.push(async () => spy.mockRestore());
+      const reading = provider.listMessages(elsewhere, { limit: 10 });
+      void reading.catch(() => undefined);
+      await held;
+      spy.mockRestore();
+      // The login is back, and agy's listing no longer holds the session.
+      await fake.setFlag("auth-missing", false);
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), "[]");
+      expect(await provider.listSessions()).toEqual([]);
+      release();
+      await expect(reading).rejects.toBeInstanceOf(ConversationNotFoundError);
+    }, 20_000);
+
     test("a load that fails after part of its replay leaves no partial history behind", async () => {
       const { fake, provider, run } = await setup();
       const session = await provider.createSession("a");
@@ -955,7 +1005,9 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       // Had its process lived on, agy would take the steer in now.
       await fake.setFlag("hold-take-in", false);
       expect(await sent.confirmation).toEqual({ outcome: "unknown" });
-      expect(statuses(session.id)).toHaveLength(1);
+      // The retired turn's end is not published (the deletion ends it in the
+      // coordinator, task 8.23), and the closing process adds none.
+      expect(statuses(session.id)).toEqual([]);
       // The id comes back: its history is agy's, loaded again.
       await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify(stored));
       const users = (await provider.listMessages(session.id, { limit: 100 })).items.filter(item => item.type === "user_message").map(item => item.type === "user_message" ? item.text : "");
@@ -994,6 +1046,33 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       await waitUntil(() => adapter.activity().working === false && projectionStore.open(conversation.id).status === "completed", "the next turn to end");
     }, 20_000);
 
+    test("a conversation agy's listing drops with a turn and a permission pending holds up no event behind a lookup of the deleted id", async () => {
+      const fake = await installFakeAgy();
+      const provider = new AntigravityProvider({ workspacePath: fake.workspace, executable: fake.executable, env: fake.env, stdinCloseGraceMs: 500, termGraceMs: 500 });
+      const projectionStore = new LruProjectionStore();
+      const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: fake.workspace });
+      cleanups.push(async () => { await adapter.dispose(); await provider.dispose(); await fake.remove(); });
+      void adapter.startEventPump().catch(() => undefined);
+      const waitUntil = async (predicate: () => boolean, what: string) => {
+        for (let i = 0; i < 1_600 && !predicate(); i++) await Bun.sleep(5);
+        if (!predicate()) throw new Error(`timed out waiting for ${what}`);
+      };
+      const listReads = async () => (await fake.log()).filter(entry => entry.method === "session/list").length;
+      const { conversation } = await adapter.createConversation();
+      await adapter.prompt(conversation.id, "r-run", "command: run it");
+      for (let i = 0; i < 1_600 && (await provider.listPermissions()).length === 0; i++) await Bun.sleep(5);
+      expect(await provider.listPermissions()).toHaveLength(1);
+      expect((await adapter.listConversations()).map(listed => listed.id)).toEqual([conversation.id]);
+      // agy no longer lists the conversation (deleted elsewhere).
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), "[]");
+      expect(await adapter.listConversations()).toEqual([]);
+      const reads = await listReads();
+      // The pump has handled the deletion: no lookup of the deleted id ran
+      // first, so no listing of its own held the pump up.
+      await waitUntil(() => !adapter.activity().working, "the workspace to stop working");
+      expect(await listReads()).toBe(reads);
+    }, 20_000);
+
     test("a prompt whose conversation agy's listing drops while it is prepared is refused, records nothing, and leaves no turn behind", async () => {
       const { fake, provider, upserts, events, run } = await setup();
       const session = await provider.createSession("a");
@@ -1012,6 +1091,26 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       expect(upserts(session.id).filter(item => item.type === "user_message")).toEqual([]);
       expect(events.some(event => event.conversationId === session.id && event.notificationTurns?.length)).toBe(false);
       // The id comes back: no turn holds the next prompt.
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify(stored));
+      await run(session.id, "hello");
+    }, 20_000);
+
+    test("a prompt whose conversation agy's listing drops while a setting is changed is refused as not found", async () => {
+      const { fake, provider, upserts, run } = await setup();
+      const session = await provider.createSession("a");
+      expect((await provider.listSessions()).map(listed => listed.id)).toEqual([session.id]);
+      // agy holds the model change, so the prompt waits on it.
+      await fake.setFlag("hold-config", true);
+      const prompting = provider.prompt(session.id, { id: "p", text: "Say hello", delivery: "queue", model: { providerId: "antigravity", modelId: "gemini-4-argon" } });
+      void prompting.catch(() => undefined);
+      for (let i = 0; i < 1_600 && !(await fake.log()).some(entry => entry.method === "session/set_config_option"); i++) await Bun.sleep(5);
+      // agy no longer lists the conversation, whose process closes under the change.
+      const stored = await fake.sessions();
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), "[]");
+      expect(await provider.listSessions()).toEqual([]);
+      await expect(prompting).rejects.toBeInstanceOf(ConversationNotFoundError);
+      await fake.setFlag("hold-config", false);
+      expect(upserts(session.id).filter(item => item.type === "user_message")).toEqual([]);
       await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify(stored));
       await run(session.id, "hello");
     }, 20_000);
