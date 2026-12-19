@@ -453,6 +453,7 @@ The pull request view SHALL have a same-origin URL naming the pull request numbe
 #### Scenario: A thread's place survives reload and Back / Forward
 - **WHEN** the reviewer chooses `View in diff →` on a thread in Conversation, then reloads, or goes Back to Conversation and Forward again
 - **THEN** the URL names the thread (`?pr=642&tab=files&thread=<id>`), and each time Files changed opens scrolled to that thread with focus on it, clear of the pinned header
+- **AND** that holds wherever the thread is: deep in a long file whose diff waits for Load diff, or on a context line of a file far down a large pull request whose diff has not rendered yet; the thread's file renders (loaded if large), the card is centred and focused once it exists, and stays there while the diffs around it render, until the reader scrolls, taps, clicks or types
 - **AND** a Jump to file choice updates the URL's `file=` in place, so a reload lands on that file
 
 #### Scenario: Another pull request in the repository

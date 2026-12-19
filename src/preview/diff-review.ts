@@ -32,6 +32,13 @@
 // sending control says why it waits. Opening the composer keeps the line it
 // comments on in view above it, and its actions clear of the touch tab bar.
 //
+// A large pull request stays responsive: every file's header is listed at
+// once, but a diff renders only as it nears the viewport (or is revealed,
+// loaded or commented on), one per task; long diffs render plain and very
+// long ones wait for Load diff (src/preview/diff-review-model.ts). A thread
+// link renders its file first and holds the thread in place while the page
+// settles around it.
+//
 // The pull request file view (src/preview/pull-request-file.ts) mounts the
 // same view for one file (`only`) as its Diff mode: the same threads,
 // composers and pending review. Each file header here has View file, which
@@ -62,6 +69,7 @@ import { anchorLabel, filePathHtml, filterJumpPaths, firstCommentLine, inlineCom
 import { inTreeOrder } from "../shared/tree-order";
 import { presentationLocalStorage } from "../shell/presentation-storage";
 import { renderReviewDiff, type DiffAnnotationSide, type DiffReviewAnnotation, type DiffReviewHandle } from "./diff-view";
+import { BACKGROUND_ROWS, diffShape, placeholderHeight, rendersPlain, waitsForLoad } from "./diff-review-model";
 
 type AnnotationData =
   | { kind: "thread"; threadId: string; version: number }
@@ -83,6 +91,13 @@ export type FilesChangedView = {
   // Jump to file: the list of every file, the one being read marked.
   openJump: (opener: HTMLElement) => void;
 };
+
+// How many quiet frames end a reveal's hold once it has reached its target
+// (about a third of a second).
+const HOLD_QUIET_FRAMES = 20;
+
+// About a file header's height, for an off-screen file's estimated size.
+const FILE_HEADER_PX = 36;
 
 // Split needs room for two code columns; below this the diff stays Unified.
 export const SPLIT_MIN_WIDTH = 600;
@@ -214,11 +229,35 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
   };
   // The files in tree order, as the Files pane lists them (or the one file).
   const orderedFiles = () => inTreeOrder(options.only === undefined ? detail.files : detail.files.filter(file => file.path === options.only));
+  // The rendered files' diffs. A file's diff renders only once it nears the
+  // viewport (or is revealed, loaded or commented on), one file per task:
+  // rendering every diff at once froze the page for seconds on a large pull
+  // request. Until then a placeholder of about its height holds its place.
   const handles = new Map<string, DiffReviewHandle<AnnotationData>>();
+  // Each file: its section and diff host, and whether its diff is waiting
+  // (near the viewport or not), waits for Load diff (large), is queued, is
+  // rendering or is done.
+  type FileSlot = {
+    file: PullRequestFile;
+    section: HTMLElement;
+    diffHost: HTMLElement;
+    state: "waiting" | "large" | "queued" | "rendering" | "done";
+    priority: boolean;
+    done: Promise<void>;
+    resolve: () => void;
+  };
+  let slots = new Map<string, FileSlot>();
+  const queue: FileSlot[] = [];
+  let draining = false;
+  // Rows of the diffs rendered so far (BACKGROUND_ROWS bounds the background).
+  let renderedRows = 0;
+  // Bumped by every renderFiles: a render begun for an earlier one is dropped.
+  let generation = 0;
+  let observer: IntersectionObserver | null = null;
+  let observerRoot: Element | null = null;
   const target = () => ({ repository: repositoryId, number: detail.summary.number });
   let diffStyle: DiffStyle = appState.diffStyle;
   let narrow = false;
-  let rendered: Promise<void> = Promise.resolve();
   const blockedReason = () => sendBlockedReason(pullRequestStore.state.summary, detail.summary);
 
   // Drafts left by an earlier page: reopen them where they were, except
@@ -280,7 +319,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     if (nextNarrow === narrow) return;
     narrow = nextNarrow;
     renderSummary();
-    if (diffStyle === "split") rendered = renderFiles();
+    if (diffStyle === "split") renderFiles();
   });
   resizeObserver.observe(host);
   resizeObserver.observe(bar);
@@ -439,8 +478,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
         view.reveal({ path: picked });
         // The URL follows (pull-request-view.ts), so a reload lands here too.
         document.dispatchEvent(new CustomEvent("uatu:pull-request-anchor", { detail: { number: detail.summary.number, file: picked } }));
-        void rendered.then(() => requestAnimationFrame(() => requestAnimationFrame(() =>
-          filesElement.querySelector<HTMLElement>(`[data-file-path="${CSS.escape(picked)}"] [data-file-toggle]`)?.focus({ preventScroll: true }))));
+        filesElement.querySelector<HTMLElement>(`[data-file-path="${CSS.escape(picked)}"] [data-file-toggle]`)?.focus({ preventScroll: true });
       },
     });
   }
@@ -457,10 +495,13 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
   // (firstCommentLine). From the file's Comment button focus goes to the
   // line picker, so the composer can be moved; from Add line comments, into
   // the text.
-  function commentOnFile(path: string, opener: HTMLElement | null = null, focus: "text" | "line" = "line") {
-    const first = firstCommentLine(handles.get(path)?.lines() ?? []);
+  async function commentOnFile(path: string, opener: HTMLElement | null = null, focus: "text" | "line" = "line") {
     const section = filesElement.querySelector<HTMLElement>(`[data-file-path="${CSS.escape(path)}"]`);
     if (section) setFileOpen(section, true);
+    const mine = generation;
+    await ensureRendered(path);
+    if (mine !== generation) return;
+    const first = firstCommentLine(handles.get(path)?.lines() ?? []);
     if (first) startComment({ path, side: toSide(first.side), line: first.lineNumber }, focus, opener);
   }
   for (const button of host.querySelectorAll<HTMLButtonElement>("[data-diff-style]")) {
@@ -472,7 +513,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       // In a file's header the control moves with the re-rendered header;
       // focus goes with it.
       const hadFocus = layoutControl.contains(document.activeElement);
-      rendered = renderFiles();
+      renderFiles();
       if (hadFocus) button.focus({ preventScroll: true });
     });
   }
@@ -486,21 +527,34 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     syncToolbar();
   }
 
-  function annotationsFor(file: PullRequestFile): DiffReviewAnnotation<AnnotationData>[] {
+  // A file's annotations, rebuilt (with a new version, so Pierre renders
+  // them again) only when what they show changed: everything a card reads,
+  // as one key. A background re-read of the pull request then re-renders
+  // only the files it changed, not every file.
+  const annotationCache = new Map<string, { key: string; annotations: DiffReviewAnnotation<AnnotationData>[] }>();
+  function annotationsFor(file: PullRequestFile): { annotations: DiffReviewAnnotation<AnnotationData>[]; changed: boolean } {
+    const threads = detail.threads.filter(thread => thread.path === file.path && thread.line !== null && !thread.isOutdated);
+    const pending = pendingComments().filter(comment => comment.path === file.path);
+    const fileComposers = [...composers].filter(([, position]) => position.path === file.path);
+    const key = threads.length + pending.length + fileComposers.length === 0 ? "" : JSON.stringify([
+      threads.map(thread => [thread, resolving.get(thread.id) ?? null, expandedResolved.has(thread.id), openReplies.has(thread.id), justResolved.has(thread.id)]),
+      pending.map(comment => [comment, openEdits.has(comment.id)]),
+      fileComposers.map(([composer]) => composer),
+      // A composer's note counts the whole review's pending comments.
+      fileComposers.length > 0 ? pendingComments().length : 0,
+      blockedReason(), detail.summary.state, detail.viewer,
+    ]);
+    const cached = annotationCache.get(file.path);
+    if (cached && cached.key === key) return { annotations: cached.annotations, changed: false };
     version += 1;
     const annotations: DiffReviewAnnotation<AnnotationData>[] = [];
-    for (const thread of detail.threads) {
-      if (thread.path !== file.path || thread.line === null || thread.isOutdated) continue;
-      annotations.push({ side: fromSide(thread.side), lineNumber: thread.line, metadata: { kind: "thread", threadId: thread.id, version } });
+    for (const thread of threads) annotations.push({ side: fromSide(thread.side), lineNumber: thread.line!, metadata: { kind: "thread", threadId: thread.id, version } });
+    for (const comment of pending) {
+      if (!comment.threadId) annotations.push({ side: fromSide(comment.side), lineNumber: comment.line, metadata: { kind: "pending", commentId: comment.id, version } });
     }
-    for (const comment of pendingComments()) {
-      if (comment.path !== file.path || comment.threadId) continue;
-      annotations.push({ side: fromSide(comment.side), lineNumber: comment.line, metadata: { kind: "pending", commentId: comment.id, version } });
-    }
-    for (const [key, position] of composers) {
-      if (position.path === file.path) annotations.push({ side: fromSide(position.side), lineNumber: position.line, metadata: { kind: "composer", key, version } });
-    }
-    return annotations;
+    for (const [composer, position] of fileComposers) annotations.push({ side: fromSide(position.side), lineNumber: position.line, metadata: { kind: "composer", key: composer, version } });
+    annotationCache.set(file.path, { key, annotations });
+    return { annotations, changed: true };
   }
 
   function renderAnnotation(file: PullRequestFile, annotation: DiffReviewAnnotation<AnnotationData>): HTMLElement {
@@ -928,6 +982,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     if (!host.isConnected) { window.removeEventListener("resize", onResize); return; }
     cancelAnimationFrame(resizeFrame);
     resizeFrame = requestAnimationFrame(() => {
+      if (options.only === undefined) observeFiles();
       for (const [key, { wrapper }] of composerBoxes) if (wrapper.contains(document.activeElement)) keepComposerInView(key, 20);
     });
   };
@@ -1009,28 +1064,44 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
 
   function refreshAnnotations() {
     const restoreFocus = captureFocus();
-    for (const file of detail.files) {
-      const handle = handles.get(file.path);
-      handle?.setAnnotations(annotationsFor(file));
-      if (![...composers.values()].some(position => position.path === file.path)) handle?.clearSelection();
+    for (const [path, handle] of handles) {
+      const { annotations, changed } = annotationsFor(slots.get(path)!.file);
+      if (!changed) continue;
+      handle.setAnnotations(annotations);
+      if (![...composers.values()].some(position => position.path === path)) handle.clearSelection();
     }
     restoreFocus();
   }
 
-  async function renderFiles() {
+  // Builds every file's section (header and a placeholder of about its
+  // diff's height); the diffs render as they near the viewport (lazily,
+  // through the observer), a large one only on Load diff, and the file
+  // view's one file at once.
+  function renderFiles() {
+    generation += 1;
+    for (const slot of slots.values()) slot.resolve();
+    observer?.disconnect();
+    observer = null;
     handles.clear();
+    annotationCache.clear();
     composerBoxes.clear();
     replyBoxes.clear();
     editBoxes.clear();
+    slots = new Map();
+    queue.length = 0;
+    draining = false;
+    renderedRows = 0;
     filesElement.innerHTML = "";
+    filesElement.setAttribute("aria-busy", "false");
     placeLayoutControl(null);
     const marks = reviewMarksByPath(detail);
-    const style = effectiveStyle();
+    const split = effectiveStyle() === "split";
     for (const [index, file] of orderedFiles().entries()) {
       const section = document.createElement("section");
       section.className = "pr-file";
       section.dataset.filePath = file.path;
       const bodyId = `pr-file-body-${detail.summary.number}-${index}`;
+      const shape = diffShape(file, split);
       // The header is one row: the toggle (path, then its facts: New, the
       // counts, the marks), then the icon buttons. Short of room, the folder
       // gives way first (filePathHtml), then the facts, whole, New first and
@@ -1051,39 +1122,152 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
             ${detail.summary.state === "OPEN" ? `<button type="button" class="pr-file-action" data-file-comment aria-label="Comment on a line in ${escapeHtmlAttribute(file.path)}" title="Comment on a line…">${COMMENT_PLUS_ICON}<span class="pr-file-action-label" aria-hidden="true">Comment</span></button>` : ""}
           </span>
         </div>
-        <div class="pr-file-body" id="${bodyId}"><div class="uatu-diff-host pr-file-diff"></div></div>`;
+        <div class="pr-file-body" id="${bodyId}"><div class="uatu-diff-host pr-file-diff"><div class="pr-file-placeholder" style="height: ${placeholderHeight(shape)}px"></div></div></div>`;
+      // Off screen, a file is skipped by style and layout (styles.css:
+      // content-visibility), at about its height until it has shown.
+      section.style.setProperty("contain-intrinsic-block-size", `auto ${FILE_HEADER_PX + placeholderHeight(shape)}px`);
       filesElement.append(section);
       if (index === 0) placeLayoutControl(section);
       section.querySelector("[data-file-toggle]")!.addEventListener("click", () => setFileOpen(section, section.classList.contains("is-collapsed")));
-      section.querySelector("[data-file-comment]")?.addEventListener("click", event => commentOnFile(file.path, event.currentTarget as HTMLElement));
+      section.querySelector("[data-file-comment]")?.addEventListener("click", event => void commentOnFile(file.path, event.currentTarget as HTMLElement));
       section.querySelector("[data-file-view]")?.addEventListener("click", () => options.onViewFile?.(file.path));
       if (index === 0) syncBarHeight();
-      const diffHost = section.querySelector<HTMLElement>(".pr-file-diff")!;
-      const handle = await renderReviewDiff<AnnotationData>(diffHost, {
-        path: file.path,
-        oldContents: file.oldContents,
-        newContents: file.newContents,
-        patch: file.patch,
-        languageHint: languageFor(file.path),
-      }, {
-        diffStyle: style,
-        // Touch screens are too narrow for side-scrolling code beside a
-        // comment box: always wrap there.
-        wrap: appState.wrap || touchMode(),
-        review: {
-          annotations: annotationsFor(file),
-          renderAnnotation: annotation => renderAnnotation(file, annotation),
-          onStartComment: position => void startComment({ path: file.path, side: toSide(position.side), line: position.lineNumber }),
-          rowTap: touchMode,
-        },
-      });
-      if (handle) handles.set(file.path, handle);
+      let resolve!: () => void;
+      const done = new Promise<void>(settle => { resolve = settle; });
+      const slot: FileSlot = { file, section, diffHost: section.querySelector<HTMLElement>(".pr-file-diff")!, state: "waiting", priority: false, done, resolve };
+      slots.set(file.path, slot);
+      if (options.only === undefined && waitsForLoad(file)) showLoadDiff(slot, shape.rows);
     }
+    if (options.only !== undefined) {
+      for (const slot of slots.values()) want(slot, true);
+      return;
+    }
+    observeFiles();
+  }
+
+  // A large diff waits for Load diff (GitHub's "Large diffs are not rendered
+  // by default"); revealing a thread or pending comment in it loads it too.
+  function showLoadDiff(slot: FileSlot, rows: number) {
+    slot.state = "large";
+    slot.diffHost.innerHTML = `<div class="pr-file-load"><p>Large diff: ${rows.toLocaleString("en-US")} lines aren't shown until you load them.</p><button type="button" class="gh-button" data-file-load aria-label="Load diff of ${escapeHtmlAttribute(slot.file.path)}">Load diff</button></div>`;
+    slot.diffHost.querySelector("[data-file-load]")!.addEventListener("click", () => {
+      const mine = generation;
+      void ensureRendered(slot.file.path).then(() => {
+        if (mine === generation && !slot.section.contains(document.activeElement)) slot.section.querySelector<HTMLElement>("[data-file-toggle]")?.focus({ preventScroll: true });
+      });
+    });
+  }
+
+  // The observer renders a file's diff once it comes within a screen of the
+  // viewport; leaving that again before its turn takes it out of the queue.
+  // Its root is the preview's scroller, read again when it may have changed
+  // (a resize crossing the stacked layout's breakpoint).
+  function observeFiles() {
+    const root = previewScrollRoot();
+    const observed = root === document.scrollingElement ? null : root;
+    if (observer && observed === observerRoot) return;
+    observer?.disconnect();
+    observerRoot = observed;
+    observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const slot = slots.get((entry.target as HTMLElement).dataset.filePath ?? "");
+        if (!slot) continue;
+        if (entry.isIntersecting) want(slot);
+        else if (slot.state === "queued" && !slot.priority) {
+          queue.splice(queue.indexOf(slot), 1);
+          slot.state = "waiting";
+        }
+      }
+    }, { root: observed, rootMargin: "100% 0px" });
+    for (const slot of slots.values()) if (slot.state === "waiting" || slot.state === "queued") observer.observe(slot.section);
+  }
+
+  // Queues a file's diff; `priority` (revealed, loaded, commented on, the
+  // file view's one file) goes first and stays queued off screen.
+  function want(slot: FileSlot, priority = false) {
+    if (slot.state === "queued" && priority && !slot.priority) queue.splice(queue.indexOf(slot), 1);
+    else if (slot.state !== "waiting" && !(slot.state === "large" && priority)) return;
+    slot.state = "queued";
+    slot.priority = priority;
+    if (priority) queue.unshift(slot);
+    else queue.push(slot);
+    void drain();
+  }
+
+  // Renders the queued diffs one per task, so input and painting go on
+  // between them; then, in the background, the next waiting ones in list
+  // order while the rendered rows stay within BACKGROUND_ROWS.
+  // While diffs render, the list says it is busy.
+  async function drain() {
+    if (draining) return;
+    draining = true;
+    filesElement.setAttribute("aria-busy", "true");
+    const mine = generation;
+    while (mine === generation) {
+      const slot = queue.shift() ?? nextInBackground();
+      if (!slot) break;
+      await renderSlot(slot, mine);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    if (mine !== generation) return;
+    draining = false;
+    filesElement.setAttribute("aria-busy", "false");
+  }
+  function nextInBackground(): FileSlot | undefined {
+    for (const slot of slots.values()) {
+      if (slot.state !== "waiting") continue;
+      return renderedRows + diffShape(slot.file, false).rows <= BACKGROUND_ROWS ? slot : undefined;
+    }
+    return undefined;
+  }
+
+  async function renderSlot(slot: FileSlot, mine: number) {
+    slot.state = "rendering";
+    observer?.unobserve(slot.section);
+    const { file } = slot;
+    renderedRows += diffShape(file, false).rows;
+    const handle = await renderReviewDiff<AnnotationData>(slot.diffHost, {
+      path: file.path,
+      oldContents: file.oldContents,
+      newContents: file.newContents,
+      patch: file.patch,
+      languageHint: languageFor(file.path),
+    }, {
+      diffStyle: effectiveStyle(),
+      // Touch screens are too narrow for side-scrolling code beside a
+      // comment box: always wrap there.
+      wrap: appState.wrap || touchMode(),
+      plainText: rendersPlain(file),
+      review: {
+        annotations: annotationsFor(file).annotations,
+        renderAnnotation: annotation => renderAnnotation(file, annotation),
+        onStartComment: position => void startComment({ path: file.path, side: toSide(position.side), line: position.lineNumber }),
+        rowTap: touchMode,
+      },
+    });
+    if (mine !== generation) return;
+    if (handle) handles.set(file.path, handle);
+    slot.state = "done";
+    slot.resolve();
+  }
+
+  // A file's diff, rendered now if it isn't (Load diff included); resolves
+  // once it is, or once the files are rebuilt.
+  function ensureRendered(path: string): Promise<void> {
+    const slot = slots.get(path);
+    if (!slot) return Promise.resolve();
+    want(slot, true);
+    return slot.done;
   }
 
   // Scrolls the preview (vertically only: scrollIntoView would also scroll a
   // Split column sideways) so `element` sits near the middle.
   function scrollToElement(element: HTMLElement, block: "start" | "center") {
+    previewScrollRoot().scrollTop += scrollDelta(element, block);
+  }
+  // How far the preview must scroll for `element` to sit where
+  // scrollToElement puts it.
+  function scrollDelta(element: HTMLElement, block: "start" | "center"): number {
     const root = previewScrollRoot();
     const rootTop = root === document.scrollingElement ? 0 : root.getBoundingClientRect().top;
     const rect = element.getBoundingClientRect();
@@ -1091,7 +1275,72 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     // review is active), even for a card taller than half the screen.
     const pinned = pinnedHeight(!element.classList.contains("pr-file")) + 12;
     const offset = block === "center" ? Math.max(pinned, (Math.min(window.innerHeight, root.clientHeight) - rect.height) / 2) : pinned;
-    root.scrollTop += rect.top - rootTop - offset;
+    return rect.top - rootTop - offset;
+  }
+
+  // A revealed thread, pending comment or file stays where reveal put it
+  // while the page settles around it: its file's diff rendering, the diffs
+  // near it rendering in (above it too), its card attaching late, the
+  // preview restoring a scroll position of its own. Every size change of the
+  // files, and every scroll that moved it, puts it back, and the card is
+  // focused the moment it exists. The reader taking over (a wheel, touch,
+  // pointer or key) ends that; so does the next reveal, and the page
+  // settling: the target reached (the card, when one is expected), no diff
+  // left to render, and HOLD_QUIET_FRAMES frames without a change.
+  let stopHolding: (() => void) | null = null;
+  function holdRevealed(find: () => { element: HTMLElement; card: boolean } | null, onCard: (card: HTMLElement) => void, expectsCard: boolean) {
+    stopHolding?.();
+    let focused = false;
+    let reached = false;
+    let quiet = 0;
+    let frame = 0;
+    const watchSettling = () => {
+      quiet = 0;
+      cancelAnimationFrame(frame);
+      const tick = () => {
+        quiet = reached && !draining && queue.length === 0 ? quiet + 1 : 0;
+        if (quiet >= HOLD_QUIET_FRAMES) stop();
+        else frame = requestAnimationFrame(tick);
+      };
+      frame = requestAnimationFrame(tick);
+    };
+    const align = () => {
+      if (!host.isConnected) { stop(); return; }
+      // Hidden (the other tab, or touch's Preview tab not yet in front): it
+      // lines up once it shows, which resizes it.
+      if (host.getClientRects().length === 0) return;
+      const found = find();
+      if (!found) return;
+      scrollToElement(found.element, found.card ? "center" : "start");
+      if (found.card && !focused) {
+        focused = true;
+        onCard(found.element);
+      }
+      reached = found.card || !expectsCard;
+      watchSettling();
+    };
+    const resizes = new ResizeObserver(align);
+    resizes.observe(filesElement);
+    resizes.observe(host);
+    const takenOver = () => stop();
+    const userEvents = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+    for (const type of userEvents) window.addEventListener(type, takenOver, { capture: true, passive: true });
+    const scrollTarget = previewScrollEventTarget();
+    // Not the reader's (their scrolls begin with an input event): put back.
+    const onScroll = () => {
+      const found = find();
+      if (found && host.getClientRects().length > 0 && Math.abs(scrollDelta(found.element, found.card ? "center" : "start")) > 4) align();
+    };
+    scrollTarget.addEventListener("scroll", onScroll, { passive: true });
+    function stop() {
+      cancelAnimationFrame(frame);
+      resizes.disconnect();
+      for (const type of userEvents) window.removeEventListener(type, takenOver, { capture: true });
+      scrollTarget.removeEventListener("scroll", onScroll);
+      if (stopHolding === stop) stopHolding = null;
+    }
+    stopHolding = stop;
+    align();
   }
 
   // Text Finish review added to the review ("Add it to the review") is no
@@ -1116,6 +1365,16 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     }
   }
 
+  // Whether a thread or pending comment shows as a card in the diff: placed
+  // on a line and current (an outdated thread or a file-level one has none).
+  function cardExpected(threadId?: string, pendingId?: string): boolean {
+    if (threadId) {
+      const thread = detail.threads.find(candidate => candidate.id === threadId);
+      return Boolean(thread && thread.line !== null && !thread.isOutdated);
+    }
+    return Boolean(pendingId && pendingComments().some(comment => comment.id === pendingId));
+  }
+
   const view: FilesChangedView = {
     update(next) {
       detail = next;
@@ -1132,33 +1391,33 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       const threadPath = threadId ? detail.threads.find(thread => thread.id === threadId)?.path : undefined;
       const pendingPath = pendingId ? pendingComments().find(comment => comment.id === pendingId)?.path : undefined;
       const filePath = path ?? threadPath ?? pendingPath ?? "";
-      // Files append one by one as they render: look the section up again
-      // once they all have.
+      const cardSelector = threadId ? `[data-thread-id="${CSS.escape(threadId)}"]` : pendingId ? `[data-pending-id="${CSS.escape(pendingId)}"]` : null;
       const findSection = () => filesElement.querySelector<HTMLElement>(`[data-file-path="${CSS.escape(filePath)}"]`);
-      const pending = findSection();
-      if (pending) setFileOpen(pending, true);
-      void rendered.then(() => requestAnimationFrame(() => {
-        const section = findSection();
-        if (section) setFileOpen(section, true);
-        const card = threadId ? host.querySelector<HTMLElement>(`[data-thread-id="${CSS.escape(threadId)}"]`)
-          : pendingId ? host.querySelector<HTMLElement>(`[data-pending-id="${CSS.escape(pendingId)}"]`) : null;
-        const targetElement = card ?? section;
-        if (!targetElement) return;
-        scrollToElement(targetElement, card ? "center" : "start");
+      const section = findSection();
+      if (section) setFileOpen(section, true);
+      // The file's diff renders now (loaded, if it is large), wherever it
+      // is in the list; the hold keeps it, then its card, in place.
+      if (cardSelector) void ensureRendered(filePath);
+      holdRevealed(() => {
+        const card = cardSelector ? host.querySelector<HTMLElement>(cardSelector) : null;
+        if (card) return { element: card, card: true };
+        const current = findSection();
+        return current ? { element: current, card: false } : null;
+      }, card => {
         handles.get(filePath)?.resetHorizontalScroll();
-        if (card) {
-          card.focus({ preventScroll: true });
-          card.classList.add("is-flash");
-          setTimeout(() => card.classList.remove("is-flash"), 1600);
-        }
-      }));
+        card.focus({ preventScroll: true });
+        card.classList.add("is-flash");
+        setTimeout(() => card.classList.remove("is-flash"), 1600);
+      }, cardSelector !== null && cardExpected(threadId, pendingId));
     },
     openJump: opener => openJumpDialog(opener),
     addLineComments() {
-      void rendered.then(() => requestAnimationFrame(() => {
-        const first = orderedFiles()[0];
-        const section = first ? filesElement.querySelector<HTMLElement>(`[data-file-path="${CSS.escape(first.path)}"]`) : null;
-        if (!first || !section) return;
+      const first = orderedFiles()[0];
+      if (!first) return;
+      const mine = generation;
+      void ensureRendered(first.path).then(() => requestAnimationFrame(() => {
+        const section = filesElement.querySelector<HTMLElement>(`[data-file-path="${CSS.escape(first.path)}"]`);
+        if (mine !== generation || !section) return;
         setFileOpen(section, true);
         // Files changed from its top when the first file's opening lines
         // still show below the bar and summary; otherwise the first file
@@ -1179,7 +1438,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
         } else {
           scrollToElement(section, "start");
         }
-        if (detail.summary.state === "OPEN" && (handles.get(first.path)?.lines().length ?? 0) > 0) commentOnFile(first.path, null, "text");
+        if (detail.summary.state === "OPEN" && (handles.get(first.path)?.lines().length ?? 0) > 0) void commentOnFile(first.path, null, "text");
         else section.querySelector<HTMLElement>("[data-file-toggle]")?.focus({ preventScroll: true });
       }));
     },
@@ -1195,12 +1454,12 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     renderSummary();
     if (touchMode() === wasTouch) return;
     wasTouch = touchMode();
-    rendered = renderFiles();
+    renderFiles();
   });
 
   renderBar();
   renderSummary();
-  rendered = renderFiles();
+  renderFiles();
   return view;
 }
 

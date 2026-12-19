@@ -15043,6 +15043,12 @@ html[data-ui-mode="touch"] .pr-omitted .gh-external { display: inline-flex; alig
    scrolls (a scroll container would hold it in place). */
 .pr-file { margin: 0 0 1rem; border: 1px solid var(--border-medium); border-radius: 0.6rem; overflow: clip; }
 
+/* A file off screen is skipped by style, layout and paint, at its last
+   shown height (or the estimate diff-review.ts writes): a large pull
+   request's thousands of diff rows otherwise make every style change on the
+   page cost seconds. */
+.pr-files > .pr-file { content-visibility: auto; }
+
 /* The file's name stays in view while its diff scrolls: pinned under the
    preview header and an active review bar. One row: the toggle (path,
    counts, marks), then Jump to file and Comment on a line. */
@@ -15147,6 +15153,12 @@ html[data-ui-mode="touch"] .pr-omitted .gh-external { display: inline-flex; alig
 .pr-file-body[hidden] { display: none; }
 
 #preview .pr-file-diff { margin: 0; border: 0; border-radius: 0; }
+
+/* A diff not rendered yet (Files changed renders them as they near the
+   viewport) holds about its height; a large one waits for Load diff. */
+.pr-file-placeholder { background: var(--surface); }
+.pr-file-load { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.5rem 0.9rem; padding: 1.1rem 1rem; color: var(--text-subtle); text-align: center; }
+.pr-file-load p { margin: 0; }
 
 /* Jump to file: every file, in tree order. */
 .pr-jump-list { margin: 0; padding: 0; list-style: none; border: 1px solid var(--border-medium); border-radius: 0.55rem; max-height: min(26rem, 60dvh); overflow: auto; }

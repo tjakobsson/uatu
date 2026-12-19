@@ -158,8 +158,11 @@ src/
 │                   pr-file-link: "Review this file in #n"), the pull
 │                   request preview: pull-request-view (Conversation /
 │                   Files changed / the file crumb), diff-review (Files
-│                   changed with inline review; diff-review-lines its
-│                   keyboard and line mapping), pull-request-file (one file
+│                   changed with inline review, its diffs rendered lazily;
+│                   diff-review-lines its keyboard and line mapping;
+│                   diff-review-model the lazy rendering's pure rules:
+│                   placeholder heights, plain text, Load diff),
+│                   pull-request-file (one file
 │                   at the PR head in Rendered / Source / Diff, thread
 │                   marks; pure rules in pull-request-file-model),
 │                   pr-composer + pr-drafts (composer and its page-local
@@ -299,7 +302,9 @@ src/
 │                   Diff is the pull request's own diff, design D8); fake +
 │                   fake-data + fake-repositories (the in-memory demo
 │                   backend, UATU_GITHUB_FAKE=1, answering per repository
-│                   for octo-org/uatu, atlas and handbook); http (the
+│                   for octo-org/uatu, atlas and handbook) + fake-large (a
+│                   generated 250-file pull request, #650, for the e2e
+│                   reset's githubLarge); http (the
 │                   /api/github/* handlers); the browser half: client,
 │                   pull-request-store, availability, readiness, present,
 │                   connect. tests/fixtures/github-fake.ts is the

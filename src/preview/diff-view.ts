@@ -109,6 +109,31 @@ async function loadLanguage(lang: string): Promise<void> {
   });
 }
 
+// A language's first tokenization compiles its grammar's rules, which made
+// the first highlighted diff on a page its longest task. A few typical lines
+// tokenized in a task of their own take that cost apart from the diff's.
+const warmedLangs = new Set<string>();
+const WARM_SAMPLE = `import { thing } from "./module";
+// A comment, then the usual shapes.
+export const value = compute("text", 42, { scale: 1.5 });
+function name(input: string): number { return input.trim().length; }
+if (value > 1) return items.map(item => item.count * 2);
+`;
+async function warmLanguage(lang: string): Promise<void> {
+  if (warmedLangs.has(lang)) return;
+  warmedLangs.add(lang);
+  const pierre = await getPierre();
+  const highlighter = pierre.getHighlighterIfLoaded({ lang: lang as SupportedLanguages });
+  if (!highlighter) return;
+  await new Promise(resolve => setTimeout(resolve, 0));
+  try {
+    highlighter.codeToTokens(WARM_SAMPLE, { lang: lang as SupportedLanguages, themes: { light: "github-light", dark: "github-dark" } });
+  } catch {
+    // Only a warm-up: the diff's own render reports what fails.
+  }
+  await new Promise(resolve => setTimeout(resolve, 0));
+}
+
 // Total decoded size of a text payload: patch bytes plus both blobs when
 // present. Drives the plaintext-highlighting tier decision.
 function textPayloadSizeBytes(payload: Extract<DocumentDiffPayload, { kind: "text" }>): number {
@@ -355,12 +380,14 @@ const REVIEW_CSS = `
 export async function renderReviewDiff<T>(
   host: HTMLElement,
   file: { path: string; oldContents?: string; newContents?: string; patch?: string; languageHint: string | null },
-  options: { diffStyle: DiffStyle; wrap: boolean; review: DiffReviewOptions<T> },
+  // `plainText`: without syntax highlighting whatever its size (Files
+  // changed's long diffs, src/preview/diff-review-model.ts).
+  options: { diffStyle: DiffStyle; wrap: boolean; review: DiffReviewOptions<T>; plainText?: boolean },
 ): Promise<DiffReviewHandle<T> | null> {
-  clearHost(host);
   const encoder = new TextEncoder();
   const both = file.oldContents !== undefined && file.newContents !== undefined;
   if (!both && !file.patch) {
+    clearHost(host);
     const note = document.createElement("p");
     note.className = "uatu-diff-note pr-muted";
     note.textContent = "GitHub sends no diff for this file (binary or too large); see it on GitHub.";
@@ -370,7 +397,14 @@ export async function renderReviewDiff<T>(
   const bytes = both
     ? encoder.encode(file.oldContents!).length + encoder.encode(file.newContents!).length
     : encoder.encode(file.patch!).length;
-  const plainText = bytes >= DIFF_MAX_HIGHLIGHT_BYTES;
+  const plainText = options.plainText === true || bytes >= DIFF_MAX_HIGHLIGHT_BYTES;
+  // What the render awaits comes first, so whatever the host shows (Files
+  // changed's placeholder) gives way to the diff in one task, never to an
+  // empty host for a frame. A failure here is the render's to report.
+  await ensureHighlighter()
+    .then(() => (plainText || !file.languageHint ? undefined : loadLanguage(file.languageHint).then(() => warmLanguage(file.languageHint!))))
+    .catch(() => undefined);
+  clearHost(host);
   const payload: Extract<DocumentDiffPayload, { kind: "text" }> = {
     kind: "text",
     baseRef: "",

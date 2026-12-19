@@ -178,6 +178,14 @@ toolbar says how to comment (click a line number, or the keys). Its ×
 folds it for good on that device; Files changed keeps a **?** that opens
 it again.
 
+On a large pull request Files changed lists every file at once but draws a
+file's diff only as you scroll near it, so the page stays responsive with
+hundreds of files. A diff of more than 400 lines shows without syntax
+highlighting, and one of more than 1,200 lines waits behind **Load diff**, as
+on GitHub. A thread link (**View in diff**, a `thread=` URL, **Show in Diff**)
+draws its file first, loading a large one, and lands on the thread. Your
+browser's find (⌘F) only finds text in the diffs drawn so far.
+
 On a touch device a link to a file (`?pr=639&path=docs/terminal.md`) opens
 on the Preview tab, showing the file; a reload keeps the tab you were on. The
 file's `#n` in the title row opens Conversation in one

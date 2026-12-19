@@ -272,6 +272,18 @@ Files changed in the pull request view SHALL render GitHub's own diff of the pul
 - **WHEN** composers are open on the old and the new side of line 1 in Split
 - **THEN** their text areas are named `Comment on docs/pr-review.md:1 (old) as @octo-reviewer…` and `…:1 (new)…`, and the line picker names each line's side
 
+### Requirement: Files changed stays responsive on a large pull request
+Files changed SHALL list every file's header at once but render a file's diff only as it nears the viewport, or when it is revealed, loaded or commented on, one diff per task. A background re-read of the pull request SHALL re-render only the files whose threads, pending comments or composers changed.
+
+#### Scenario: Opening Files changed on 250 files
+- **WHEN** the reviewer opens Files changed on a pull request of 250 files and about 33,000 changed lines (the fake's #650) on a 1440×900 desktop
+- **THEN** all 250 file headers are listed (Jump to file and the counter reach every file), the first diff shows within about a second of the shell, no main-thread task takes more than about 200ms, and at most 20 diffs render before the reviewer scrolls: those near the viewport, then the next ones in list order while every diff rendered comes to at most 2,000 rows
+- **AND** a file not rendered yet holds about its diff's height, and a diff of more than 400 rows renders without syntax highlighting
+
+#### Scenario: A large diff waits for Load diff
+- **WHEN** a file's diff has more than 1,200 rows
+- **THEN** its body says `Large diff: n lines aren't shown until you load them.` with `Load diff`, which renders it (without syntax highlighting) and keeps focus on the file's header; a thread or pending comment revealed in it loads it
+
 ### Requirement: Inline comments are offered only where the diff is the pull request's diff
 The per-document Diff view, which compares the local checkout, SHALL offer new inline comments on a file, and place review threads on its lines, only when the checkout's HEAD is the pull request's head commit, the file has no uncommitted changes, the compare target is `base`, and the diff is measured from the merge base of GitHub's base commit and the head commit. Otherwise it SHALL say why and list the file's threads above the diff.
 

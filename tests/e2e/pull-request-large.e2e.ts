@@ -1,0 +1,146 @@
+// Files changed on a large pull request: the in-memory fake's generated #650
+// (src/github/fake-large.ts: 250 files, about 33,000 changed lines, sent as
+// GitHub's patches). Thread links land on the thread, wherever it is: deep
+// in a long new file that waits for Load diff, or on a context line of a file
+// far down the list, whose diff renders only when it is asked for. Opening
+// Files changed renders only the diffs near the viewport and a bounded few
+// more, so the page stays responsive (`@perf`).
+
+import type { Page } from "@playwright/test";
+
+import { FAKE_LARGE_PULL_REQUEST, LARGE_DEEP_THREAD, LARGE_LONG_FILE, LARGE_TAIL_FILE, LARGE_TAIL_THREAD } from "../../src/github/fake-large";
+import { saveEvidence } from "./evidence";
+import { expect, test } from "./fixtures";
+import { centreMiss, focusedElement, openPullRequest, PORTRAIT, resetGithub, resetTouchGithub, showTab } from "./pull-request-helpers";
+
+const PR = FAKE_LARGE_PULL_REQUEST;
+const files = (page: Page) => page.locator("#pr-panel-files");
+const card = (page: Page, threadId: string) => files(page).locator(`[data-thread-id="${threadId}"]`);
+
+// The thread's card is on screen, not under the pinned chrome (a hit test
+// at its centre lands on it), and has focus.
+async function expectThreadShown(page: Page, threadId: string): Promise<void> {
+  await expect(card(page, threadId)).toBeInViewport();
+  await expect.poll(async () => (await focusedElement(page)).inside(`[data-thread-id="${threadId}"]`)).toBe(true);
+  expect(await centreMiss(card(page, threadId).locator(".pr-thread-header"))).toBeNull();
+}
+
+const param = (page: Page, name: string) => new URL(page.url()).searchParams.get(name);
+
+async function viewInDiff(page: Page, threadId: string): Promise<void> {
+  await page.locator("#pr-tab-conversation").click();
+  const button = page.locator(`#pr-panel-conversation [data-view-in-diff="${threadId}"]`);
+  await button.scrollIntoViewIfNeeded();
+  await button.click();
+  await expect.poll(() => param(page, "thread")).toBe(threadId);
+}
+
+test.describe("desktop", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test.beforeEach(async ({ page, request }) => {
+    await resetGithub(page, request, true, { githubLarge: true });
+  });
+
+  test("a thread link opens Files changed at a thread deep in a long new file, loading its diff", async ({ page }) => {
+    await openPullRequest(page, `pr=${PR}&tab=files&thread=${LARGE_DEEP_THREAD.id}`);
+    await expectThreadShown(page, LARGE_DEEP_THREAD.id);
+    // The long file waits for Load diff, and the thread loaded it.
+    await expect(files(page).locator(`.pr-file[data-file-path="${LARGE_LONG_FILE}"] diffs-container`)).toHaveCount(1);
+    await expect(card(page, LARGE_DEEP_THREAD.id)).toContainText("Row 1500 deep in the long table");
+  });
+
+  test("View in diff opens a thread on a context line of a file far down the list; reload lands on it again", async ({ page }) => {
+    await openPullRequest(page, `pr=${PR}`);
+    await viewInDiff(page, LARGE_TAIL_THREAD.id);
+    await expectThreadShown(page, LARGE_TAIL_THREAD.id);
+    // Only that file and the ones near it rendered, not every file above it.
+    expect(await files(page).locator("diffs-container").count()).toBeLessThan(40);
+
+    await page.reload();
+    await expect(page.locator("#pr-tab-files")).toHaveAttribute("aria-selected", "true");
+    await expectThreadShown(page, LARGE_TAIL_THREAD.id);
+
+    // And from there, View in diff on the deep thread, further up.
+    await viewInDiff(page, LARGE_DEEP_THREAD.id);
+    await expectThreadShown(page, LARGE_DEEP_THREAD.id);
+  });
+
+  test("a large diff waits for Load diff; Jump to file reaches the last file, and Load diff renders it", async ({ page }) => {
+    await openPullRequest(page, `pr=${PR}&tab=files`);
+    const long = files(page).locator(`.pr-file[data-file-path="${LARGE_LONG_FILE}"]`);
+    await page.locator("#pr-view-jump").click();
+    await page.locator("[data-jump-filter]").fill("long-table");
+    await page.keyboard.press("Enter");
+    await expect(long.locator(".pr-file-header")).toBeInViewport();
+    await expect(long.locator("[data-file-toggle]")).toBeFocused();
+    const load = long.getByRole("button", { name: `Load diff of ${LARGE_LONG_FILE}` });
+    await expect(load).toBeVisible();
+    await expect(long.locator("diffs-container")).toHaveCount(0);
+    await load.click();
+    await expect(long.locator("diffs-container")).toHaveCount(1);
+    await expect(long.locator("[data-file-toggle]")).toBeFocused();
+
+    await page.locator("#pr-view-jump").click();
+    await page.locator("[data-jump-filter]").fill("far-down");
+    await page.keyboard.press("Enter");
+    const tail = files(page).locator(`.pr-file[data-file-path="${LARGE_TAIL_FILE}"]`);
+    await expect(tail.locator(".pr-file-header")).toBeInViewport();
+    await expect(tail.locator("[data-file-toggle]")).toBeFocused();
+    // Reached, its diff renders as it comes into view.
+    await expect(tail.locator("diffs-container")).toHaveCount(1);
+  });
+
+  test("opening Files changed renders the diffs near the viewport and a bounded few more, never every file @perf", async ({ page }, testInfo) => {
+    await page.goto("/");
+    await page.addInitScript(() => {
+      const probe = window as unknown as { __longTasks: number[]; __shellAt?: number; __firstDiffAt?: number };
+      probe.__longTasks = [];
+      new PerformanceObserver(list => { for (const entry of list.getEntries()) probe.__longTasks.push(Math.round(entry.duration)); })
+        .observe({ type: "longtask", buffered: true });
+      const watch = () => {
+        if (probe.__shellAt === undefined && document.querySelector("#pr-panel-files .pr-file")) probe.__shellAt = performance.now();
+        const diff = document.querySelector("#pr-panel-files diffs-container");
+        if (diff && diff.getBoundingClientRect().height > 0) { probe.__firstDiffAt = performance.now(); return; }
+        requestAnimationFrame(watch);
+      };
+      requestAnimationFrame(watch);
+    });
+    await page.goto(`/?pr=${PR}&tab=files`);
+    await page.waitForFunction(() => (window as unknown as { __firstDiffAt?: number }).__firstDiffAt !== undefined, null, { polling: 250 });
+    // The list says when its diffs are done rendering.
+    await expect(files(page).locator("[data-pr-files]")).toHaveAttribute("aria-busy", "false", { timeout: 30_000 });
+    const sections = await files(page).locator(".pr-file").count();
+    const rendered = await files(page).locator("diffs-container").count();
+    const measured = await page.evaluate(() => {
+      const probe = window as unknown as { __longTasks: number[]; __shellAt: number; __firstDiffAt: number };
+      return { shellAt: Math.round(probe.__shellAt), firstDiffAt: Math.round(probe.__firstDiffAt), longTasks: probe.__longTasks };
+    });
+    await saveEvidence(testInfo, "files-changed-large-load.json", JSON.stringify({ sections, rendered, ...measured, maxLongTask: Math.max(0, ...measured.longTasks) }, null, 2));
+    // The pass criterion: a deterministic count of diffs rendered before any
+    // scrolling (the ones near the viewport, then the background's bounded
+    // rows), against the 250 rendered at once before.
+    expect(sections).toBe(250);
+    expect(rendered).toBeGreaterThan(0);
+    expect(rendered).toBeLessThanOrEqual(20);
+    // A loose guard: no single task anywhere near the seconds it took.
+    expect(Math.max(0, ...measured.longTasks)).toBeLessThan(1500);
+  });
+});
+
+test.describe("phone", () => {
+  test.use(PORTRAIT);
+
+  test.beforeEach(async ({ page, request }) => {
+    await resetTouchGithub(page, request, true, { githubLarge: true });
+  });
+
+  test("a thread link and View in diff land on the thread deep in a long file and far down the list", async ({ page }) => {
+    await page.goto(`/?pr=${PR}&tab=files&thread=${LARGE_DEEP_THREAD.id}`);
+    await showTab(page, "preview");
+    await expectThreadShown(page, LARGE_DEEP_THREAD.id);
+
+    await viewInDiff(page, LARGE_TAIL_THREAD.id);
+    await expectThreadShown(page, LARGE_TAIL_THREAD.id);
+  });
+});
