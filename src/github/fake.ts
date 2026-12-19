@@ -45,6 +45,7 @@ import {
 } from "../shared/github-contract";
 import { assertShownPendingReview, GithubError } from "./error";
 import { FAKE_VIEWER, type SeedCheck, type SeedPullRequest } from "./fake-data";
+import { largePullRequestSeed } from "./fake-large";
 import { FAKE_REPOSITORIES, fakeRepositoryFor, type FakeRepositorySeed } from "./fake-repositories";
 import { baseRemoteName, detectionInput, parseRemoteUrl, readRepositoryGitFacts } from "./remote";
 import type { GithubService, NewThreadInput, PullRequestBlob, PullRequestTreeAnswer, SubmitReviewInput } from "./service";
@@ -88,10 +89,13 @@ export class FakeGithubService implements GithubService {
   private repositories = new Map<FakeRepositorySeed, RepositoryRecords>();
   // The session's repository id → its root on disk (absent: always uatu).
   private readonly repositoryRoot: ((repositoryId: string) => string | null) | undefined;
+  // Adds the generated large pull request (#650) to octo-org/uatu.
+  private readonly largePullRequest: boolean;
 
-  constructor(options: { scenario?: string; now?: () => number; repositoryRoot?: (repositoryId: string) => string | null } = {}) {
+  constructor(options: { scenario?: string; now?: () => number; repositoryRoot?: (repositoryId: string) => string | null; largePullRequest?: boolean } = {}) {
     this.now = options.now ?? Date.now;
     this.repositoryRoot = options.repositoryRoot;
+    this.largePullRequest = options.largePullRequest ?? false;
     this.scenario = isGithubFakeScenario(options.scenario) ? options.scenario : "ready";
     this.reset();
   }
@@ -102,9 +106,10 @@ export class FakeGithubService implements GithubService {
     this.lastGoodAt = this.seededAt;
     this.sequence = 0;
     // The default repository first, so its ids stay what they always were.
-    this.repositories = new Map(FAKE_REPOSITORIES.map(repository => [repository, {
+    this.repositories = new Map(FAKE_REPOSITORIES.map((repository, index) => [repository, {
       seed: repository,
-      records: new Map(repository.pullRequests().map(seed => [seed.number, this.recordFrom(repository, seed)])),
+      records: new Map([...repository.pullRequests(), ...(index === 0 && this.largePullRequest ? [largePullRequestSeed()] : [])]
+        .map(seed => [seed.number, this.recordFrom(repository, seed)])),
       fetched: new Set<number>(),
     }]));
   }
@@ -383,7 +388,7 @@ export class FakeGithubService implements GithubService {
   private recordFrom(repository: FakeRepositorySeed, seed: SeedPullRequest): PullRequestRecord {
     const createdAt = this.seededAt - seed.createdHoursAgo * HOUR_MS;
     const files: FakeFile[] = seed.files.map(file => {
-      const counts = countLineChanges(file.old, file.new);
+      const counts = file.patch ? patchLineChanges(file.patch) : countLineChanges(file.old, file.new);
       return {
         path: file.path,
         status: file.old === "" ? "added" : file.new === "" ? "removed" : "modified",
@@ -391,6 +396,7 @@ export class FakeGithubService implements GithubService {
         deletions: counts.deletions,
         oldContents: file.old,
         newContents: file.new,
+        ...(file.patch ? { patch: file.patch } : {}),
       };
     });
     const threads: ReviewThread[] = seed.threads.map(thread => {
@@ -565,7 +571,8 @@ export class FakeGithubService implements GithubService {
       timeline: record.timeline.map(item => structuredClone(item)),
       threads: record.threads.map(thread => structuredClone(thread)),
       pendingReview: record.pendingReview ? structuredClone(record.pendingReview) : null,
-      files: record.files.map(file => ({ ...file })),
+      // A file seeded with GitHub's patch is sent as GitHub sends it.
+      files: record.files.map(({ oldContents, newContents, ...file }) => (file.patch ? file : { ...file, oldContents, newContents })),
       mergeReadiness: (() => {
         const blockers = this.mergeBlockers(record);
         return {
@@ -615,6 +622,17 @@ function lineCountOf(text: string): number {
 
 function lineAt(text: string, line: number): string {
   return splitLines(text)[line - 1] ?? "";
+}
+
+// Added and deleted line counts from a patch's hunks.
+function patchLineChanges(patch: string): { additions: number; deletions: number } {
+  let additions = 0;
+  let deletions = 0;
+  for (const line of patch.split("\n")) {
+    if (line.startsWith("+") && !line.startsWith("+++")) additions += 1;
+    else if (line.startsWith("-") && !line.startsWith("---")) deletions += 1;
+  }
+  return { additions, deletions };
 }
 
 // Added and deleted line counts between two texts, from a longest common

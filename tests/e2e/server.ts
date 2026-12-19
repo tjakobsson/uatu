@@ -377,6 +377,9 @@ async function handleE2EReset(request: Request): Promise<Response> {
     // With `github: "transport"`: the session's UATU_GITHUB mode (default
     // `full`); `read` is a read-only session.
     githubMode?: "read" | "full";
+    // With the in-memory fake: also offer its generated large pull request
+    // (#650, src/github/fake-large.ts).
+    githubLarge?: boolean;
     // A second watched root beside the workspace: a separate Git repository
     // named `docs-site` (in the OS temp directory), so the session has two
     // repositories. Needs `git: true`. `"github"` also gives it `origin` at
@@ -443,7 +446,7 @@ async function handleE2EReset(request: Request): Promise<Response> {
   e2eGithubTransport = null;
   e2eGithubBare = null;
   await Promise.all(e2eGithubRemotes.splice(0).map(remote => fs.rm(remote, { recursive: true, force: true })));
-  e2eGithub = body.github && body.github !== "transport" ? new FakeGithubService({ scenario: typeof body.github === "string" ? body.github : undefined }) : environmentGithub();
+  e2eGithub = body.github && body.github !== "transport" ? new FakeGithubService({ scenario: typeof body.github === "string" ? body.github : undefined, largePullRequest: body.githubLarge === true }) : environmentGithub();
 
   if (secondRepositoryRoot) await fs.rm(path.dirname(secondRepositoryRoot), { recursive: true, force: true });
   secondRepositoryRoot = null;

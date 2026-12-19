@@ -41,8 +41,8 @@ export async function resetGithub(page: Page, request: APIRequestContext, github
 // Touch (a coarse pointer: `test.use(PORTRAIT)` or LANDSCAPE): the same
 // workspace, with the browser's stored preferences cleared so every touch
 // default (the accordion, the review hint) starts fresh.
-export async function resetTouchGithub(page: Page, request: APIRequestContext, github: boolean | string = true): Promise<void> {
-  await request.post("/__e2e/reset", { data: { git: true, github } });
+export async function resetTouchGithub(page: Page, request: APIRequestContext, github: boolean | string = true, extra: Record<string, unknown> = {}): Promise<void> {
+  await request.post("/__e2e/reset", { data: { git: true, github, ...extra } });
   await page.goto("/");
   await page.evaluate(() => {
     try { window.localStorage.clear(); window.sessionStorage.clear(); } catch { /* best-effort */ }

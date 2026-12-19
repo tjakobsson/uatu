@@ -22,7 +22,9 @@ export const FAKE_REPOSITORY_SETTINGS: {
 // The pull request the fake reports for the checked-out branch.
 export const FAKE_CURRENT_PULL_REQUEST = 642;
 
-export type SeedFile = { path: string; old: string; new: string };
+// `patch`: the file is sent as GitHub sends it, its patch without both
+// sides (src/github/fake-large.ts).
+export type SeedFile = { path: string; old: string; new: string; patch?: string };
 // Files at the pull request's head that it does not change (the same at its
 // base): what "All files" browses besides the changed ones, and what
 // relative links and images in a changed document resolve to.
