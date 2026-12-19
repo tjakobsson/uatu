@@ -448,8 +448,14 @@ export class AntigravityProvider implements ChatProvider {
   private async startTurn(conversation: Conversation, input: { text: string; attachments?: ProviderAttachment[]; model?: ModelSelection; mode?: string; variant?: string }): Promise<{ messageId: string; createdAt: number }> {
     const sessionId = conversation.sessionId;
     const process = await this.ensureProcess(conversation);
+    const retirements = conversation.retirements;
     await this.applyConfiguration(conversation, process, input);
     const blocks = await this.promptBlocks(input);
+    // Holds keep idle release away, not retirement: a conversation agy
+    // stopped listing meanwhile has lost its process, and a prompt sent to
+    // it would be acknowledged and never answered.
+    if (conversation.retirements !== retirements) throw new ConversationNotFoundError();
+    if (conversation.process !== process || !process.alive) throw new Error("Antigravity's process ended before the prompt was sent");
     if (conversation.turn) throw new Error("Antigravity is still answering this conversation");
     const now = this.now();
     const memory = conversation.memory;

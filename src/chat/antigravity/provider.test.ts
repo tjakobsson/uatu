@@ -937,6 +937,28 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       await waitUntil(() => adapter.activity().working === false && projectionStore.open(conversation.id).status === "completed", "the next turn to end");
     }, 20_000);
 
+    test("a prompt whose conversation agy's listing drops while it is prepared is refused, records nothing, and leaves no turn behind", async () => {
+      const { fake, provider, upserts, events, run } = await setup();
+      const session = await provider.createSession("a");
+      expect((await provider.listSessions()).map(listed => listed.id)).toEqual([session.id]);
+      // The attachment is a pipe, so preparing the prompt waits until it is written.
+      const image = path.join(fake.workspace, "pixel.png");
+      expect(Bun.spawnSync(["mkfifo", image]).exitCode).toBe(0);
+      const prompting = provider.prompt(session.id, { id: "p", text: "Look", delivery: "queue", attachments: [{ id: "att-1", name: "pixel.png", mimeType: "image/png", absolutePath: image }] });
+      void prompting.catch(() => undefined);
+      // agy no longer lists the conversation, which gives up its process meanwhile.
+      const stored = await fake.sessions();
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), "[]");
+      expect(await provider.listSessions()).toEqual([]);
+      await writeFile(image, new Uint8Array([137, 80, 78, 71]));
+      await expect(prompting).rejects.toBeInstanceOf(ConversationNotFoundError);
+      expect(upserts(session.id).filter(item => item.type === "user_message")).toEqual([]);
+      expect(events.some(event => event.conversationId === session.id && event.notificationTurns?.length)).toBe(false);
+      // The id comes back: no turn holds the next prompt.
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify(stored));
+      await run(session.id, "hello");
+    }, 20_000);
+
     test("a steer taken in after more of the reply streamed sits, in the browser's projection, where history has it", async () => {
       // Every reading of the clock is later than the one before.
       let clock = 1_000;
