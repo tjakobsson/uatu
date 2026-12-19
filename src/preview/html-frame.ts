@@ -349,10 +349,15 @@ export function presentHtmlFrame(payload: HtmlFramePayload, frameUrl: string): {
         if (current !== frame) return;
         frame.outside = false;
         frame.ownRevision = ownRevisionOf(frame.documentId);
-        // A page a followed link opened starts at its top.
-        if (!frame.ownLoad) frame.scrollY = 0;
-        else if (frame.scrollY > 0) frame.bridge.restoreScroll(frame.scrollY);
+        // A page a followed link opened starts at its top, with nothing of
+        // its own blocked yet (its bridge reports violations after ready).
+        if (!frame.ownLoad) {
+          frame.scrollY = 0;
+          frame.blockedHosts.clear();
+        } else if (frame.scrollY > 0) frame.bridge.restoreScroll(frame.scrollY);
         frame.ownLoad = false;
+        // The notices follow at once: no longer outside, nothing blocked.
+        syncControls();
         notifyFrameListeners("onPageLoad");
       },
       onScroll: y => {

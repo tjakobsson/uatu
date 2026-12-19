@@ -2,6 +2,8 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 import { applyChatEvent, type ChatProjection } from "./projection";
 import { RATE_LIMIT_ITEM_ID, type BackgroundTaskItem, type ConversationItem, type TokenUsage, type ToolItem } from "./types";
+import { QUOTE_CHIP_SELECTOR, readQuoteChip } from "./quote-chip";
+import { formatQuote, quotedPrompt } from "../preview/quote";
 
 const dom = parseHTML("<!doctype html><html><body><div id=\"items\"></div></body></html>");
 beforeAll(() => {
@@ -1518,6 +1520,32 @@ describe("presentation details", () => {
       expect(replacement.getAttribute("src")).toContain("/replacement");
       replacement.dispatchEvent(new dom.window.Event("error"));
       expect(host.querySelector("img")).toBeNull();
+    });
+
+    test("card patches add, update and remove quote chips, keeping typed text before them", () => {
+      const host = target();
+      const dock = new QueueDockRenderer();
+      const first = formatQuote({ path: "docs/a.md", lines: { start: 2, end: 2 }, elementPath: "p", text: "Alpha" });
+      const second = formatQuote({ path: "docs/b.md", lines: { start: 5, end: 5 }, elementPath: "h2", text: "Beta" });
+      const entry = queued({ id: "quoted", text: quotedPrompt("", [first]) });
+      dock.render(host, [entry], steering);
+      const card = host.querySelector("article")!;
+      const chips = () => [...card.querySelectorAll(QUOTE_CHIP_SELECTOR)].map(chip => readQuoteChip(chip));
+      const order = () => [...card.children].map(child => child.tagName === "P" ? "p" : child.className);
+      expect(chips()).toEqual([first]);
+      // Typed text joins a quote-only card ahead of its quotes.
+      dock.render(host, [{ ...entry, text: quotedPrompt("Look", [first]) }], steering);
+      expect(host.querySelector("article")).toBe(card);
+      expect(order()).toEqual(["chat-queued-heading", "p", "chat-message-quotes", "chat-queued-row"]);
+      dock.render(host, [{ ...entry, text: quotedPrompt("Look", [first, second]) }], steering);
+      expect(host.querySelector("article")).toBe(card);
+      expect(chips()).toEqual([first, second]);
+      dock.render(host, [{ ...entry, text: "Look" }], steering);
+      expect(chips()).toEqual([]);
+      expect(card.querySelector(".chat-message-quotes")).toBeNull();
+      dock.render(host, [{ ...entry, text: quotedPrompt("Look", [second]) }], steering);
+      expect(chips()).toEqual([second]);
+      expect(order()).toEqual(["chat-queued-heading", "p", "chat-message-quotes", "chat-queued-row"]);
     });
 
     test("replacement warning and model note retain identity without child mutations on unrelated repaints", async () => {

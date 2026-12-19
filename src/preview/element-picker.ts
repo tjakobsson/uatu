@@ -133,14 +133,16 @@ export function stopPicking(): void {
 }
 
 // Escape ends picking only when it is meant for Preview: pressed with the
-// focus on the page itself, in Preview (its header and rendered pane, but not
-// the find bar, a menu, a dialog or a text field there) or in the confirm bar.
-// Focus is where the key goes, so it decides; anywhere else (the terminal,
-// the chat composer, a dialog) the Escape is that surface's and is left alone.
+// focus on the page itself while Preview is in front, in Preview (its header
+// and rendered pane, but not the find bar, a menu, a dialog or a text field
+// there) or in the confirm bar. Focus is where the key goes, so it decides;
+// anywhere else (the terminal, the chat composer, a dialog) the Escape is that
+// surface's and is left alone. The page itself belongs to no surface: with
+// another touch tab in front, picking waits for Preview and keeps its marks.
 // Inside an HTML frame the frame's own picker takes it: focus there is Preview.
 function escapeIsPreviews(event: KeyboardEvent): boolean {
   const target = event.target;
-  if (!(target instanceof Element) || target === document.body || target === document.documentElement) return true;
+  if (!(target instanceof Element) || target === document.body || target === document.documentElement) return previewIsFrontSurface();
   if (target.closest("#preview-pick-confirm")) return true;
   if (!target.closest(".preview-shell")) return false;
   return !target.closest('#find-bar, [role="menu"], dialog, input, textarea, select, [contenteditable]:not([contenteditable="false"])');

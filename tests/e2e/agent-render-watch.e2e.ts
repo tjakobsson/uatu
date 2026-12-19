@@ -5,7 +5,7 @@
 // touch mode. The indicator clears when the page is lost.
 
 import { expect, test } from "./fixtures";
-import { newConversation, openRenderTab, RENDER_FIXTURES, renderChip, renderTool, resultText } from "./agent-render-helpers";
+import { newConversation, openRenderTab, refFor, RENDER_FIXTURES, renderChip, renderTool, resultText } from "./agent-render-helpers";
 
 for (const viewport of [{ name: "desktop", width: 1280, height: 900, touch: false }, { name: "touch", width: 390, height: 844, touch: true }]) {
   test.describe(`viewing indicator and Watch (${viewport.name})`, () => {
@@ -58,6 +58,42 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900, touch: fals
       await expect(panel).toBeHidden();
       await expect(frame).not.toHaveClass(/is-watched/);
       expect(await frame.evaluate(element => getComputedStyle(element).opacity)).toBe("0");
+    });
+
+    test(`${viewport.name}: Watch closes when the render page leaves the workspace`, async ({ page, request }) => {
+      const externalOrigin = "https://watch-external.example";
+      await request.post("/__e2e/reset", { data: { extras: { ...RENDER_FIXTURES, "site/leaves.html": `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Leaves</title></head>
+<body><h1>Leaves</h1><button id="leave" type="button">Leave</button>
+<script>document.getElementById("leave").addEventListener("click", () => { setTimeout(() => { location.href = "${externalOrigin}/landing.html"; }, 300); });</script>
+</body></html>
+` } } });
+      // The outside page records what it is sent, and once the tab has
+      // decided the page left, forges a bridge's ready.
+      await page.route(`${externalOrigin}/**`, route => route.fulfill({ status: 200, contentType: "text/html", body: `<!doctype html><title>Outside</title><h1>Outside</h1><pre id="received"></pre>
+<script>
+addEventListener("message", event => { document.getElementById("received").textContent += JSON.stringify(event.data) + "\\n"; });
+setTimeout(() => { parent.postMessage({ channel: "uatu-frame-bridge", v: 1, kind: "ready", load: "ab".repeat(16) }, "*"); document.body.dataset.forged = "1"; }, 2500);
+</script>` }));
+      await openRenderTab(page, request);
+      const conversationId = await newConversation(page);
+      expect((await renderTool(request, "render_open", { path: "site/leaves.html" }, conversationId)).isError).toBeUndefined();
+      await page.locator("#chat-render-watch").click();
+      const panel = page.getByRole("dialog", { name: /Agent is viewing site\/leaves\.html/ });
+      await expect(panel).toBeVisible();
+
+      const snapshot = resultText(await renderTool(request, "render_snapshot", {}, conversationId));
+      expect((await renderTool(request, "render_click", { ref: refFor(snapshot, /button "Leave"/) }, conversationId)).isError).toBeUndefined();
+      // Outside the workspace the panel would name a file the page no longer
+      // shows: it closes, and the frame is hidden again.
+      await expect(panel).toBeHidden();
+      await expect(page.locator("#render-frames iframe.uatu-render-frame")).not.toHaveClass(/is-watched/);
+      // Nothing more is sent into the frame, even after a forged ready.
+      const outside = page.frames().find(frame => frame.url().startsWith(externalOrigin))!;
+      await expect(outside.locator("body")).toHaveAttribute("data-forged", "1", { timeout: 10_000 });
+      await page.waitForTimeout(500);
+      const received = (await outside.locator("#received").textContent() ?? "").split("\n").filter(Boolean).map(line => JSON.parse(line) as { kind: string });
+      expect(received.filter(message => message.kind !== "probe")).toEqual([]);
     });
 
     test(`${viewport.name}: another tab shows the chip without Watch, and the chip clears when the page is lost`, async ({ page, request }) => {

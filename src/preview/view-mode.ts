@@ -142,6 +142,15 @@ let viewMenu: HTMLDivElement | null = null;
 let viewMenuAbort: AbortController | null = null;
 let wrapApplies = false;
 
+// A press outside the open menu closes it. Listened for on the window in the
+// capture phase from boot, so it comes before the element picker's own
+// window listener, which keeps presses in the picking area from everything
+// after it.
+function closeViewMenuOnOutsidePress(event: PointerEvent): void {
+  const target = event.target as Node;
+  if (viewMenu && !viewMenu.contains(target) && !viewMenuButton.contains(target)) closeViewMenu();
+}
+
 function closeViewMenu(restoreFocus = false): void {
   viewMenuAbort?.abort();
   viewMenuAbort = null;
@@ -223,10 +232,6 @@ function openViewMenu(): void {
         : (index < 0 ? 0 : (index + 1) % count);
       list[next]?.focus();
     }
-  }, { signal: abort.signal });
-  document.addEventListener("pointerdown", event => {
-    const target = event.target as Node;
-    if (!menu.contains(target) && !viewMenuButton.contains(target)) closeViewMenu();
   }, { signal: abort.signal });
   window.addEventListener("pagehide", () => closeViewMenu(), { signal: abort.signal });
   // A press inside the sandboxed HTML preview frame never reaches this
@@ -421,6 +426,7 @@ export function initViewModeControls(): void {
   viewDiffButton.addEventListener("click", () => applyViewMode("diff"));
   wrapToggleButton.addEventListener("click", () => applyWrap(!appState.wrap));
   viewMenuButton.addEventListener("click", () => (viewMenu ? closeViewMenu() : openViewMenu()));
+  window.addEventListener("pointerdown", closeViewMenuOnOutsidePress, { capture: true });
   if (typeof matchMedia === "function") {
     const closeWhenWide = () => { if (viewMenu && !narrowPreview()) closeViewMenu(); };
     matchMedia(NARROW_QUERY).addEventListener("change", closeWhenWide);

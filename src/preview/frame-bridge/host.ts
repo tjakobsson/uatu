@@ -302,6 +302,10 @@ export function connectFrameBridge(
     switch (message.kind) {
       case "unload":
         bound = null;
+        // A ready still waiting for its load belongs to a document that left
+        // before its load fired (aborted, so no load event comes for it): it
+        // must not pair with the next document's load.
+        unpairedReadies = 0;
         break;
       case "selection":
         handlers.onSelection?.(message.selection);

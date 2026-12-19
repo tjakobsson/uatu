@@ -95,11 +95,12 @@ type Outcome =
   | { error: string; page: string | null; seq?: number };
 
 export type RenderPerformer = {
-  // Whether this tab holds the conversation's render page.
+  // Whether this tab holds the conversation's render page, still in the
+  // workspace.
   holds(conversationId: string): boolean;
   // The held page's frame and viewport, for Watch.
   frameOf(conversationId: string): { iframe: HTMLIFrameElement; viewport: RenderViewport; path: string } | null;
-  // Called whenever a page is opened, replaced, navigated or dropped.
+  // Called whenever a page is opened, replaced, navigated, left or dropped.
   onChange(listener: () => void): () => void;
   // Called for every render request that reaches this tab, claimed or not.
   onRequest(listener: () => void): () => void;
@@ -271,8 +272,12 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
             void postJson(appUrl(`/api/render/pages/${encodeURIComponent(page.conversationId)}/moved`), { claimId: page.claimId, page: null, seq: ++page.moves });
           }
           for (const wake of [...page.loadWaiters]) wake();
+          // Watch closes: the page no longer shows the file it names.
+          changed();
         },
         onReady: () => {
+          // A left page is sent nothing more, whatever claims to be ready.
+          if (page.left) return;
           page.loads += 1;
           for (const wake of [...page.loadWaiters]) wake();
           // A page that navigated on its own: learn where it is now.
@@ -436,10 +441,11 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
   });
 
   return {
-    holds: conversationId => pages.has(conversationId),
+    // A left page is not offered or watched: it shows no workspace file.
+    holds: conversationId => pages.get(conversationId)?.left === false,
     frameOf: conversationId => {
       const page = pages.get(conversationId);
-      return page ? { iframe: page.iframe, viewport: page.viewport, path: page.path } : null;
+      return page && !page.left ? { iframe: page.iframe, viewport: page.viewport, path: page.path } : null;
     },
     onChange(listener) {
       listeners.add(listener);

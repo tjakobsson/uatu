@@ -1211,11 +1211,19 @@ function patchQueuedCard(node: HTMLElement, next: HTMLElement, previousHtml: str
     const images = next.querySelector<HTMLElement>(attachments);
     if (images) { heading.after(images); decorateAttachmentImages(images); }
   }
+  const footer = node.querySelector("footer")!;
+  const quotes = ":scope > .chat-message-quotes";
+  if (previous.querySelector(quotes)?.outerHTML !== next.querySelector(quotes)?.outerHTML) {
+    node.querySelector(quotes)?.remove();
+    const chips = next.querySelector(quotes);
+    if (chips) footer.before(chips);
+  }
   const text = node.querySelector(":scope > p");
   const nextText = next.querySelector(":scope > p");
   if (text?.textContent !== nextText?.textContent) {
     if (text && nextText) text.textContent = nextText.textContent;
-    else if (nextText) node.querySelector("footer")!.before(nextText);
+    // The typed words come before the quotes, as renderQueued orders them.
+    else if (nextText) (node.querySelector(quotes) ?? footer).before(nextText);
     else text?.remove();
   }
   const actions = node.querySelector<HTMLElement>(".chat-queued-actions")!;

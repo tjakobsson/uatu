@@ -559,6 +559,23 @@ for (const size of SIZES) {
       }
     });
 
+    test("a page reached by a link does not inherit the blocked-resources notice of the page it was linked from", async ({ page }) => {
+      await fs.writeFile(workspacePath("site/blocked-a.html"), `<!doctype html><meta charset="utf-8"><title>A</title><link rel="stylesheet" href="${otherOrigin}/external.css"><p id="a">Page A</p><a id="go" href="blocked-b.html">To B</a>\n`, "utf8");
+      await fs.writeFile(workspacePath("site/blocked-b.html"), `<!doctype html><meta charset="utf-8"><title>B</title><p id="b">Page B</p>\n`, "utf8");
+      await openFile(page, "site/blocked-a.html");
+      await expect(frame(page).locator("#a")).toHaveText("Page A");
+      const notice = page.locator("#html-blocked-notice");
+      await expect(notice).toBeVisible();
+
+      const go = frame(page).locator("#go");
+      if (await isTouch(page)) await go.tap();
+      else await go.click();
+      await expect(frame(page).locator("#b")).toHaveText("Page B");
+      await expect(page.locator("#html-linked-path")).toHaveText("site/blocked-b.html");
+      // B loads nothing from outside: nothing of it was blocked.
+      await expect(notice).toBeHidden();
+    });
+
     test("a stylesheet edit after following a link in the page reloads the linked page, not the opened one", async ({ page }) => {
       await fs.writeFile(workspacePath("site/linked-a.html"), `<!doctype html><meta charset="utf-8"><title>A</title><p id="a">Page A</p><a id="go" href="linked-b.html">To B</a>\n`, "utf8");
       await fs.writeFile(workspacePath("site/linked-b.css"), "#b { color: rgb(0, 128, 0); }\n", "utf8");

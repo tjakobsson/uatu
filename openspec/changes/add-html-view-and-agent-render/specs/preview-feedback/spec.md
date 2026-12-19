@@ -227,6 +227,7 @@ The preview SHALL offer an element picker that works the same with mouse, pen an
 #### Scenario: Escape in another surface while picking
 - **WHEN** the user presses Escape in the chat composer or the terminal while picking
 - **THEN** that surface receives the key and picking stays on, as it does for Escape in a dialog, a menu or the find bar
+- **AND** in touch mode, Escape with the focus on the page itself while another tab is in front leaves picking on, with its marks kept
 
 #### Scenario: Picking in touch mode
 - **WHEN** the user turns on the picker in touch mode and taps an element

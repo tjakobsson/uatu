@@ -758,6 +758,8 @@ for (const size of SIZES) {
         if (path === HTML) await expect(frame(page).locator("#plans")).toBeVisible();
         await press(page, pickToggle(page));
         await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "true");
+        await press(page, path === HTML ? frame(page).locator("#plans") : page.locator("#preview h1"));
+        await expect(pickLabel(page)).toHaveText(path === HTML ? /h2/ : /h1/);
 
         await showChat(page);
         const input = draft(page);
@@ -775,8 +777,14 @@ for (const size of SIZES) {
         // Back in Preview, with the focus there, Escape ends picking.
         await input.blur();
         if (touch) {
+          // With the focus on the page itself while Chat is in front, the
+          // Escape is not Preview's: picking and its marks stay.
+          expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+          await page.keyboard.press("Escape");
           await page.locator("#touch-tab-preview").click();
           await expect(pickBar(page)).toBeVisible();
+          await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "true");
+          await expect(pickLabel(page)).toHaveText(path === HTML ? /h2/ : /h1/);
         } else await page.locator("#chat-collapse").click();
         await pickToggle(page).focus();
         await page.keyboard.press("Escape");
@@ -950,6 +958,22 @@ for (const size of SIZES) {
       await expect(pickBar(page)).toBeVisible();
       await expect(pickLabel(page)).toHaveText(/h1/);
       await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "true");
+    });
+
+    test("a press in the Markdown preview while picking closes the open View menu", async ({ page, request }) => {
+      test.skip(size.name !== "touch", "only a narrow Preview puts the View control in a menu");
+      await selectSeededConversation(page, request, "");
+      await openFile(page, MD);
+      await press(page, pickToggle(page));
+      await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "true");
+      await press(page, page.locator("#view-menu-button"));
+      const menu = page.locator(".view-menu");
+      await expect(menu).toBeVisible();
+      // The picker keeps the press from the page's own listeners; the menu
+      // still sees it as a press outside and closes, as it does elsewhere.
+      await press(page, page.locator("#preview h1"));
+      await expect(menu).toHaveCount(0);
+      await expect(page.locator("#view-menu-button")).toHaveAttribute("aria-expanded", "false");
     });
 
     test("Clear empties the set and Cancel ends picking without adding anything", async ({ page, request }) => {

@@ -269,6 +269,20 @@ describe("connectFrameBridge", () => {
     expect(left).toBe(0);
   });
 
+  test("a document that leaves before its own load fires does not swallow the next document's load", async () => {
+    const { target, iframe, frameSays, frameLoaded } = harness();
+    let left = 0;
+    connectFrameBridge(iframe, { onLeave: () => { left += 1; } }, { window: target });
+    // The bridge says ready at DOMContentLoaded, then the page navigates away
+    // before its load event: that load is aborted and never fires.
+    frameSays({ kind: "ready" });
+    frameSays({ kind: "unload" });
+    // The next document has no bridge.
+    frameLoaded();
+    await wait(LEAVE_DECIDED_MS);
+    expect(left).toBe(1);
+  });
+
   test("a ready that arrives just after its frame load does not retire the channel", async () => {
     const { target, iframe, frameSays, frameLoaded } = harness();
     let left = 0;
