@@ -7950,6 +7950,15 @@ describe("chat outstanding-request pill", () => {
       // Dense thresholds: the rule is re-evaluated as the card scrolls, not
       // only as it enters and leaves.
       expect(latest().options.threshold).toEqual(Array.from({ length: 21 }, (_, index) => index / 20));
+      // Nothing is known of the card until its observer reports, so the pill
+      // keeps what it showed rather than guess "off screen" for a frame (#599).
+      expect(pill.hidden).toBe(true);
+      // A report taken while the timeline is still being placed is not used:
+      // the card is about to move.
+      fire(0);
+      expect(pill.hidden).toBe(true);
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      fire(0);
       expect(pill.hidden).toBe(false);
 
       // Half the card showing is enough to yield to it.
@@ -8029,7 +8038,9 @@ describe("chat outstanding-request pill", () => {
       const { initChat } = await import(`./ui.ts?requests-pill-drilldown-ui-test=${Date.now()}`);
       initChat(api);
       await waitUntil(() => pill.textContent === "1 request needs your answer", () => `pill ${pill.textContent}`);
-      // The card is on screen in the parent transcript, so the pill yields.
+      // The card is on screen in the parent transcript once the timeline is
+      // placed, so the pill yields.
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
       observers.at(-1)!.callback([seen(200)]);
       expect(pill.hidden).toBe(true);
 
@@ -9622,7 +9633,7 @@ function stubIntersectionObservers(): { observers: StubObserver[]; restore(): vo
       observers.push(this as unknown as StubObserver);
     }
     observe(element: Element): void { this.observed.push(element); }
-    unobserve(): void {}
+    unobserve(element: Element): void { this.observed.splice(this.observed.indexOf(element) >>> 0, 1); }
     disconnect(): void { this.disconnected = true; }
   }
   Reflect.set(globalThis, "IntersectionObserver", Stub);
