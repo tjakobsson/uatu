@@ -8,8 +8,14 @@ import { HistoryChangedError } from "../history-position";
 import { PendingInteractions, type InteractionRegistration, type PendingInteraction, type Synchronous } from "../pending-interactions";
 import { PushQueue } from "../push-queue";
 
-import type {
-  ChatProvider,
+import {
+  BackgroundTaskUnavailableError,
+  InvalidQuestionAnswerError,
+  ReleaseUnavailableError,
+  ReversibleHistoryTargetError,
+  ScheduledWakeupUnavailableError,
+  UnsupportedVariantSelectionError,
+  type ChatProvider,
   NormalizedProviderEvent,
   NormalizedProviderUpdate,
   PendingBackgroundTask,
@@ -21,18 +27,15 @@ import type {
   ProviderPermissionReply,
   ProviderSession,
 } from "../provider";
-import type { ContextWindowItem, ContextWindowMetadata, ConversationItem, MessageDelivery, ScheduledWakeupItem } from "../types";
 import { claudeWindowAnswer, type ClaudeWindowAnswer, type WindowDiagnostic } from "./context-window";
-import { ScheduledWakeupUnavailableError } from "../provider";
-import { LOGIN_FAILED_NOTICE_CODE, TASK_OUTPUT_TAIL_MAX_BYTES, type AgentUsageReport, type BackgroundTaskOutput, type ChatAgent, type ChatLoginState, type ChatCommand, type ChatMode, type ChatModel, type ConversationConfiguration, type ModelSelection, type PermissionRequest, type PlanExtraUsage, type PlanModelWindow, type PlanUtilization, type PlanUtilizationWindow, type QuestionRequest, type ReversibleHistoryResult, type ReversibleHistoryState, type SessionModelTotals, type SessionTotals, type StructuredQuestion, type UsageReadMode, type UsageReadResult } from "../types";
-import { BackgroundTaskUnavailableError, InvalidQuestionAnswerError, ReleaseUnavailableError, ReversibleHistoryTargetError, UnsupportedVariantSelectionError } from "../provider";
+import { LOGIN_FAILED_NOTICE_CODE, TASK_OUTPUT_TAIL_MAX_BYTES, type ContextWindowItem, type ContextWindowMetadata, type ConversationItem, type MessageDelivery, type ScheduledWakeupItem, type AgentUsageReport, type BackgroundTaskOutput, type ChatAgent, type ChatLoginState, type ChatCommand, type ChatMode, type ChatModel, type ConversationConfiguration, type ModelSelection, type PermissionRequest, type PlanExtraUsage, type PlanModelWindow, type PlanUtilization, type PlanUtilizationWindow, type QuestionRequest, type ReversibleHistoryResult, type ReversibleHistoryState, type SessionModelTotals, type SessionTotals, type StructuredQuestion, type UsageReadMode, type UsageReadResult } from "../types";
 import { nextCronFire } from "./cron";
 import { CLAUDE_MODELS, MORE_MODELS_GROUP, claudeContextWindow, findClaudeModel, moreModelDetail, stripWindowMarker, versionedModelName, withMoreModels } from "./models";
 import { claudeToolInteraction, createClaudeEventMemory, describeSessionScopedUpdates, markTasksBackgrounded, normalizeClaudeMessage, normalizeContextUsage, claudeModelSelection, sessionScopedSuggestions, settleForegroundRuns, startsAgentRun, taskFacts, type BackgroundTaskFacts, type ClaudeEventMemory } from "./normalization";
 import { ClaudeNotificationLifecycle } from "./notification-lifecycle";
 import { claudeAccountState, claudeLoginState, parseClaudeAccountInfo } from "./account";
 import { TranscriptIndexes, type TranscriptView } from "./transcript-index";
-import { listTranscriptSessions, readSessionTranscript, readTranscriptTitles, sessionTranscriptPath, subagentTranscriptPath, claudeConfigDir, transcriptCrons, reversibleTurnText, type ReversibleClaudeTurn, type TranscriptCron } from "./transcript";
+import { listTranscriptSessions, readTranscriptTitles, scanTranscript, sessionTranscriptPath, subagentTranscriptPath, claudeConfigDir, isReversibleTurn, reversibleTurnText, type ReversibleClaudeTurn, type TranscriptCron } from "./transcript";
 
 /**
  * The slice of an SDK `Query` this provider drives. Narrow on purpose: tests
@@ -811,6 +814,8 @@ export class ClaudeProvider implements ChatProvider {
   // enforced here, durably: a cancelled wakeup never holds a session and
   // its fires are blocked at the UserPromptSubmit hook (D12).
   private readonly cancelledWakeups = new Map<string, Map<string, string>>();
+  /** The reason each session's paused listing last failed with, so a page read that keeps failing the same way logs once. */
+  private readonly unreadPausedListings = new Map<string, string>();
   // Where each task's output file is, by session and task (`taskOutputKey`),
   // kept past the task's settling and the session's retirement (bounded):
   // the reader's last refresh after a settle must still find it. Never a
@@ -1866,6 +1871,7 @@ export class ClaudeProvider implements ChatProvider {
     if (this.windowRetryTimer) clearTimeout(this.windowRetryTimer);
     for (const timer of this.titleRefreshTimers.values()) clearTimeout(timer);
     this.titleRefreshTimers.clear();
+    this.unreadPausedListings.clear();
     // Shutdown runs in one order, so no wait can hold up what releases it:
     // (a) the provider is marked disposed (above); (b) every pending request
     // ends; (c) admitted work in flight gets a bounded grace to finish;
@@ -1975,7 +1981,12 @@ export class ClaudeProvider implements ChatProvider {
     const known = this.pending.has(sessionId) || await this.getSession(sessionId);
     if (!known) throw new Error(`unknown Claude conversation: ${sessionId}`);
     const nativeId = this.nativeId(sessionId);
-    const hasTranscript = await fs.access(sessionTranscriptPath(this.workspacePath, nativeId, this.configDir)).then(() => true, () => false);
+    // The spawn resumes only a transcript that is there. One that cannot be
+    // checked (not ENOENT) is reported, and the spawn is left as it was.
+    const hasTranscript = await fs.access(sessionTranscriptPath(this.workspacePath, nativeId, this.configDir)).then(() => true, (error: unknown) => {
+      warnUnreadTranscript("starting a Claude session", error);
+      return false;
+    });
     // A start that outlived the workspace's shutdown (it was waiting above)
     // must not leave a process behind: it starts no query and fails its
     // caller as a disposed provider does.
@@ -2070,7 +2081,7 @@ export class ClaudeProvider implements ChatProvider {
     // models, skills appear mid-session — so every session start re-reads
     // both (captureModels also refreshes the command inventory).
     void this.captureModels(query);
-    if (hasTranscript) session.revivedReady = this.primeRevivedCrons(session, nativeId);
+    if (hasTranscript) session.revivedReady = this.primeRevivedCrons(session);
     return session;
   }
 
@@ -2639,13 +2650,20 @@ export class ClaudeProvider implements ChatProvider {
         // hidden and unused) so the boundary and Redo remain real.
         for (const [id, staged] of this.staged) {
           if (!staged.commit) continue;
-          let accepted = false;
+          // Accepted once the fork holds a reversible turn past the
+          // boundary; the scan stops as soon as it finds one.
+          let turnsSeen = 0;
           try {
-            const { entries } = await readSessionTranscript(sessionTranscriptPath(this.workspacePath, staged.commit.fork, this.configDir));
-            accepted = reversibleTurns(entries.filter(entry => !entry.isSidechain)).length > staged.boundaryIndex;
-          } catch {
-            // No fork transcript: nothing was accepted.
+            await scanTranscript(sessionTranscriptPath(this.workspacePath, staged.commit.fork, this.configDir), line => {
+              if (isReversibleTurn(line)) turnsSeen++;
+              return turnsSeen <= staged.boundaryIndex;
+            });
+          } catch (error) {
+            // No fork transcript: nothing was accepted. Any other failure is
+            // treated the same, but said, since it decides the routing.
+            warnUnreadTranscript("recovering an interrupted revert commit", error);
           }
+          const accepted = turnsSeen > staged.boundaryIndex;
           if (accepted) {
             // The continuation happened; the lost finalization is replayed.
             this.staged.delete(id);
@@ -3265,17 +3283,23 @@ export class ClaudeProvider implements ChatProvider {
     if (updates.length > 0) this.emit(session.id, { updates, outcome: "handled", eventType: "wakeups.reconciled" });
   }
 
-  /** Reads which crons the CLI rebuilt for a resumed session (D11). */
-  private async primeRevivedCrons(session: LiveSession, nativeId: string): Promise<void> {
+  /**
+   * Reads which crons the CLI rebuilt for a resumed session (D11), from the
+   * conversation's transcript index: usually already caught up, since the
+   * conversation was just opened.
+   */
+  private async primeRevivedCrons(session: LiveSession): Promise<void> {
     try {
-      const { entries } = await readSessionTranscript(sessionTranscriptPath(this.workspacePath, nativeId, this.configDir));
-      const { alive, created } = transcriptCrons(entries, this.now());
+      const { alive, created } = (await this.readTranscript(session.id)).crons(this.now());
       for (const id of created) boundedAdd(session.cronIds, id);
       // A Stop that already ran settled nothing it did not know about.
       if (session.revivedSettled) return;
       for (const cron of alive) session.revived.set(cron.id, cron);
-    } catch {
-      // No transcript to read: nothing was rebuilt.
+    } catch (error) {
+      // No transcript to read: nothing was rebuilt. An unreadable one loses
+      // the rebuilt crons too, so it is said (not when shutdown disposed
+      // the indexes under the read).
+      if (!this.disposed) warnUnreadTranscript("restoring a resumed session's scheduled wakeups", error);
     }
   }
 
@@ -3293,7 +3317,13 @@ export class ClaudeProvider implements ChatProvider {
     let alive: TranscriptCron[];
     try {
       alive = (await this.readTranscript(sessionId)).crons(this.now()).alive;
-    } catch {
+      this.unreadPausedListings.delete(sessionId);
+    } catch (error) {
+      const reason = transcriptErrorReason(error);
+      if (this.unreadPausedListings.get(sessionId) !== reason) {
+        this.unreadPausedListings.set(sessionId, reason);
+        warnUnreadTranscript("listing a conversation's paused wakeups", error);
+      }
       return [];
     }
     const cancelled = this.cancelledWakeups.get(sessionId);
@@ -4933,14 +4963,20 @@ function parseSubagentId(id: string): { parentSessionId: string; agentId: string
   return match ? { parentSessionId: match[1]!, agentId: match[2]! } : null;
 }
 
-/** Visible user turns, in order, with their transcript positions. */
-function reversibleTurns(entries: Array<{ kind: string; uuid: string; message: Record<string, unknown> }>): ReversibleClaudeTurn[] {
-  const turns: ReversibleClaudeTurn[] = [];
-  entries.forEach((entry, index) => {
-    const text = reversibleTurnText(entry);
-    if (text !== null) turns.push({ uuid: entry.uuid, text, entryIndex: index });
-  });
-  return turns;
+/** The error's code, else its name: never its message, which can carry transcript content. */
+function transcriptErrorReason(error: unknown): string {
+  return (error as NodeJS.ErrnoException | undefined)?.code ?? (error instanceof Error ? error.name : "unknown");
+}
+
+/**
+ * Says that a transcript a decision depends on could not be read, unless it
+ * simply does not exist (which the caller treats as an empty transcript). The
+ * error's code (else its name) only, never its message or transcript content.
+ */
+function warnUnreadTranscript(purpose: string, error: unknown): void {
+  if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return;
+  const reason = transcriptErrorReason(error);
+  console.warn(`uatu: could not read a Claude transcript while ${purpose} (${reason}); continuing as if it were empty`);
 }
 
 function reversibleState(turns: ReversibleClaudeTurn[], boundaryIndex: number | undefined): ReversibleHistoryState {

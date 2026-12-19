@@ -12,6 +12,7 @@
     "dev": "bun run scripts/dev-hub.ts",
     "bench:render": "bun run scripts/bench-render.ts",
     "bench:chat": "bun run scripts/bench-chat.ts",
+    "bench:claude-transcript": "bun run scripts/bench-claude-transcript.ts",
     "test": "bun test",
     "test:ci": "bun run scripts/test-ci.ts",
     "typecheck": "tsc --noEmit",

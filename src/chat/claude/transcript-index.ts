@@ -3,7 +3,7 @@ import { TimelinePositions } from "../history-position";
 import { countChatWork, measureChatWork } from "../performance";
 import type { ConversationItem } from "../types";
 import { TranscriptNormalizer, type TranscriptAccounting } from "./normalization";
-import { parseTranscriptLine, reversibleTurnText, TranscriptCronFold, type ReversibleClaudeTurn, type TranscriptCron } from "./transcript";
+import { NEWLINE, parseTranscriptLine, reversibleTurnText, TRANSCRIPT_CHUNK_BYTES, TranscriptCronFold, type ReversibleClaudeTurn, type TranscriptCron } from "./transcript";
 
 /**
  * The transcript index: Uatu's incrementally maintained reading of one Claude
@@ -72,10 +72,8 @@ export type TranscriptView = {
   crons(now: number): { alive: TranscriptCron[]; created: Set<string> };
 };
 
-const CHUNK_BYTES = 8 * 1024 * 1024;
 const TAIL_BYTES = 64;
 const HEAD_BYTES = 64;
-const NEWLINE = 0x0a;
 
 type Reading = {
   file: string;
@@ -202,7 +200,7 @@ export class TranscriptIndex {
     let carry: Buffer | null = reading.pending.length ? reading.pending : null;
     let read = 0;
     while (position < size) {
-      const length = Math.min(CHUNK_BYTES, size - position);
+      const length = Math.min(TRANSCRIPT_CHUNK_BYTES, size - position);
       const chunk = Buffer.allocUnsafe(length);
       const { bytesRead } = await handle.read(chunk, 0, length, position);
       if (bytesRead === 0) break;
