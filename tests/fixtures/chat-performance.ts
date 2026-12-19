@@ -1,4 +1,5 @@
 import type { ConversationItem } from "../../src/chat/types";
+import type { ChatPerformanceData } from "../../src/chat/performance";
 
 export const CHAT_WORKLOAD_SIZES = [50, 500, 2_000] as const;
 const epoch = Date.parse("2026-09-01T12:00:00Z");
@@ -72,4 +73,16 @@ export function workloadBytes(count: number) {
     claudeBytes: encoder.encode(claudeHistoryWorkload(count)).byteLength,
     opencodeV2Bytes: encoder.encode(JSON.stringify(native.v2)).byteLength,
     opencodeLegacyBytes: encoder.encode(JSON.stringify(native.legacy)).byteLength };
+}
+
+/** Runs `run` with the opt-in chat performance counters recording into a
+ * fresh record, then restores whatever was recording before. */
+export async function withChatWork<T>(run: (work: ChatPerformanceData) => T | Promise<T>): Promise<T> {
+  const previous = globalThis.__uatuChatPerformance;
+  const work: ChatPerformanceData = globalThis.__uatuChatPerformance = { counts: {}, durations: {} };
+  try {
+    return await run(work);
+  } finally {
+    globalThis.__uatuChatPerformance = previous;
+  }
 }
