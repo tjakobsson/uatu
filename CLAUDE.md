@@ -244,7 +244,10 @@ src/
 │                   "← Back to <label>" on the dashboard, Add workspace and
 │                   Settings, the stopped-session page's record of its
 │                   location, and hubUserScope: the per-user storage scope
-│                   the proxy names on session pages), pages, server, main
+│                   the proxy names on session pages), pages (the Hub's
+│                   HTML pages; dashboard-page is the dashboard's browser
+│                   logic, embedded by source and tested by import, like
+│                   dashboard-groups and agent-accounts-pane), server, main
 ├── session-contract/  the private agreement between the Hub and a workspace
 │                   session, server-only and imported by both sides (never by
 │                   the browser bundle, never one side from the other): spawn
@@ -307,6 +310,16 @@ is path-filtered (`.github/workflows/desktop-ci.yml`); it builds with plain
   E2E Playwright server is at `tests/e2e/server.ts`, NOT in `src/`.
 - **Tests are colocated.** `foo.ts` and `foo.test.ts` are siblings; no
   parallel test tree under `src/`.
+- **Give new behavior its own module**, with its own stylesheet, test file,
+  and fixtures, registered in shared files with one line per entry. Before
+  growing a large module, editing a shared list or generated file, or
+  syncing or stacking a branch, follow `CONTRIBUTING.md` → "Avoiding merge
+  conflicts".
+- **API changes add a changelog fragment.** Write each unreleased public API
+  change as its own `api/changelog.d/<slug>.md` (format in the
+  `api/CHANGELOG.md` intro); release prep assembles them into
+  `api/CHANGELOG.md`. Public API revisions live in `api/contract.json`, which
+  `src/shared/version.ts` reads; mirror them in `api/openapi.yaml`.
 - **The HTTP route table is declared once** in `src/server/routes.ts`
   via `buildRoutes(deps)`. `cli.ts` (prod) and `tests/e2e/server.ts`
   (e2e) both call it with mode-specific deps. Internal Hub-facing routes

@@ -503,7 +503,10 @@ src/
 │                         SessionBackend seam + local-process backend,
 │                         HTTP/WS reverse proxy, the live broker
 │                         (live-broker.ts, live-sse.ts), hub auth (users, signed
-│                         cookie, rate limit, CSRF), dashboard pages, server
+│                         cookie, rate limit, CSRF), dashboard pages
+│                         (pages.ts; browser logic in self-contained modules
+│                         embedded by source and tested by import:
+│                         dashboard-page.ts, dashboard-groups.ts), server
 │                         assembly, process wiring, Agent accounts
 │                         (agent-account-*.ts: the machine's agent logins)
 ├── session-contract/     The private agreement between the Hub and a
@@ -673,7 +676,7 @@ a main workspace's registered worktrees up front rather than offering a
 confirmation the Hub would refuse. `src/shell/worktree-dialog.ts`
 is the one client for that family — a shadow-DOM dialog embedded both in
 the in-workspace switcher (its **+ New** and each Checkouts row's More
-actions, `shell/switcher-checkouts.ts`) and the hub dashboard (`hub/pages.ts`), which
+actions, `shell/switcher-checkouts.ts`) and the hub dashboard (`hub/pages.ts`, its rows `hub/dashboard-page.ts`), which
 decide a row's Delete worktree, Remove from Uatu and Retry refresh by its one
 rule, `worktreeRowActions` — and `shell/worktree-live.ts` refreshes an open
 register list (the fork menu's `Register worktree…`, the checkouts Git lists
@@ -2700,7 +2703,7 @@ unchanged: spaces kept (`pre-wrap`), a long name wrapped in full.
 
 ### Break the client/server API contract
 
-Two separate revision families live in `src/shared/version.ts`; bump the
+Two separate revision families surface in `src/shared/version.ts`; bump the
 one that matches what actually broke.
 
 1. **Bundled web client vs. its own server** — if a change renames/reshapes
@@ -2713,13 +2716,15 @@ one that matches what actually broke.
    "this break was known" — and forces the stale PWA bundle to reload.
 2. **The public wire contract** — if the break is visible to independent
    clients (anything documented in `api/openapi.yaml` / `api/streaming.yaml`),
-   bump `HUB_API_REVISION` and/or `WORKSPACE_API_REVISION` for the affected
-   domain instead, mirror the pair in `api/contract.json` and the OpenAPI
-   `x-uatu-revisions` block, and add a changelog entry to `api/CHANGELOG.md`
-   with migration guidance, headed `Unreleased` until the release that ships
-   it — CI's compatibility gate (`scripts/api-contract/compatibility.ts`)
-   rejects breaking contract diffs that arrive without the bump and the
-   guidance.
+   bump `hubApiRevision` and/or `workspaceApiRevision` in `api/contract.json`
+   for the affected domain instead (`HUB_API_REVISION` and
+   `WORKSPACE_API_REVISION` in `version.ts` read it), mirror the pair in the
+   OpenAPI `x-uatu-revisions` block, `info.version` and `info.summary`, and
+   add a changelog fragment `api/changelog.d/<slug>.md` with migration
+   guidance (format in the intro of `api/CHANGELOG.md`; never edit
+   `api/CHANGELOG.md` itself, release prep folds fragments in) — CI's
+   compatibility gate (`scripts/api-contract/compatibility.ts`) rejects
+   breaking contract diffs that arrive without the bump and the guidance.
    A product or bundled-web change alone is NOT a public API break; the
    families move independently.
 
