@@ -1189,6 +1189,12 @@ export class ChatAdapter {
     if (lifecycle.kind === "deleted") {
       this.reversibleHistory.cancelReconciliation(lifecycle.id);
       this.forgetActivity(lifecycle.id);
+      // A deleted conversation runs no turn, and requireSession rejects the
+      // end the agent reports for it, so its warm projection ends the turn
+      // here: an id that returns before eviction is not left running. A
+      // failure, so the Dock keeps its held messages (D4).
+      const projection = this.projections.get(lifecycle.id);
+      if (projection && isLiveConversationStatus(projection.status)) projection.statusUpdate("failed");
     }
     // A sparse update names only what changed (2.x's rename: id and title).
     // Parentage it does not mention is unchanged, not cleared: a child

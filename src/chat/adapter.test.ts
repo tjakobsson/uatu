@@ -6434,6 +6434,28 @@ describe("Dock wiring (src/chat/adapter/dock.ts)", () => {
     } finally { await adapter.dispose(); }
   });
 
+  test("a conversation deleted mid-turn ends that turn in its projection and keeps its held messages", async () => {
+    const { adapter, provider, projections, settle, status } = immediate();
+    const pump = adapter.startEventPump(); void pump.catch(() => undefined);
+    try {
+      await status("running");
+      const held = await adapter.prompt("session", "r-q", "after the turn", undefined, undefined, undefined, undefined, "queue");
+      expect(held.pending).toBe(true);
+      const sent = provider.prompts.length;
+      // Deleted while running: the agent's own end of the turn, if any,
+      // cannot reach a conversation that is gone.
+      provider.emit({ conversationId: "session", updates: [], outcome: "handled", eventType: "session.deleted", sessionLifecycle: { kind: "deleted", id: "session", directory: process.cwd(), title: "" } });
+      await settle.eventsApplied(provider);
+      expect(adapter.activity().working).toBe(false);
+      expect(projections.open("session").status).toBe("failed");
+      // The id returns: no turn runs, and the held message is still held, not sent.
+      const snapshot = await adapter.history("session");
+      expect(snapshot.conversation.status).toBe("failed");
+      expect((snapshot.queued ?? []).map(entry => entry.id)).toEqual([held.messageId]);
+      expect(provider.prompts).toHaveLength(sent);
+    } finally { await adapter.dispose(); }
+  });
+
   for (const removal of ["left the workspace", "was deleted"] as const) test(`a history read in flight when its conversation ${removal} does not bring its refusal notices back`, async () => {
     const { adapter, provider, projections, settle, steer, status } = immediate();
     const pump = adapter.startEventPump(); void pump.catch(() => undefined);

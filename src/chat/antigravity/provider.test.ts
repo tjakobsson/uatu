@@ -881,6 +881,37 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       expect((await fake.log()).filter(entry => entry.method === "session/load")).toHaveLength(loads + 1);
     }, 20_000);
 
+    test("a conversation agy's listing drops mid-turn ends that turn in its warm projection, so a returning id is idle and takes the next prompt at once", async () => {
+      const fake = await installFakeAgy();
+      const provider = new AntigravityProvider({ workspacePath: fake.workspace, executable: fake.executable, env: fake.env, stdinCloseGraceMs: 500, termGraceMs: 500 });
+      const projectionStore = new LruProjectionStore();
+      const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: fake.workspace });
+      cleanups.push(async () => { await adapter.dispose(); await provider.dispose(); await fake.remove(); });
+      void adapter.startEventPump().catch(() => undefined);
+      const waitUntil = async (predicate: () => boolean, what: string) => {
+        for (let i = 0; i < 1_600 && !predicate(); i++) await Bun.sleep(5);
+        if (!predicate()) throw new Error(`timed out waiting for ${what}`);
+      };
+      const { conversation } = await adapter.createConversation();
+      await adapter.prompt(conversation.id, "r-run", "cancel: run long");
+      await waitUntil(() => projectionStore.open(conversation.id).has("tool:call_sleep_1"), "the running command");
+      expect((await adapter.history(conversation.id)).conversation.status).toBe("running");
+      expect((await adapter.listConversations()).map(listed => listed.id)).toEqual([conversation.id]);
+      // agy has written the running command down, so it writes nothing more.
+      for (let i = 0; i < 1_600 && !(await fake.sessions()).some(stored => stored.replay.some(entry => entry.toolCallId === "call_sleep_1")); i++) await Bun.sleep(5);
+      // agy no longer lists the conversation (deleted elsewhere).
+      const stored = await fake.sessions();
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), "[]");
+      expect(await adapter.listConversations()).toEqual([]);
+      await waitUntil(() => !adapter.activity().working, "the workspace to stop working");
+      // The id comes back before its projection is evicted: no turn runs in it.
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify(stored));
+      expect((await adapter.history(conversation.id)).conversation.status).not.toBe("running");
+      const next = await adapter.prompt(conversation.id, "r-next", "hello");
+      expect(next.pending).toBe(false);
+      await waitUntil(() => adapter.activity().working === false && projectionStore.open(conversation.id).status === "completed", "the next turn to end");
+    }, 20_000);
+
     test("a steer taken in after more of the reply streamed sits, in the browser's projection, where history has it", async () => {
       // Every reading of the clock is later than the one before.
       let clock = 1_000;
