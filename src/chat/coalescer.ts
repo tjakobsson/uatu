@@ -73,7 +73,10 @@ export class ProviderUpdateCoalescer {
     for (const id of [...this.buffers.keys()]) this.flushConversation(id);
   }
 
-  /** Drops buffered updates made obsolete by an authoritative rewrite. */
+  /**
+   * Drops buffered updates made obsolete by an authoritative rewrite. A status
+   * is never obsolete: it flushes at once, and a queued flush keeps it.
+   */
   discard(conversationId: string): void {
     this.buffers.delete(conversationId);
     this.epochs.set(conversationId, (this.epochs.get(conversationId) ?? 0) + 1);
@@ -102,8 +105,11 @@ export class ProviderUpdateCoalescer {
     const tail = this.tails.get(conversationId) ?? Promise.resolve();
     const next = tail.then(() => {
       const flush = () => {
-        if ((this.epochs.get(conversationId) ?? 0) !== epoch) return;
-        return this.onFlush(conversationId, buffer);
+        // A rewrite since this flush was queued made its rows obsolete, but
+        // not its statuses: no rewrite carries the turn's status, so a dropped
+        // end would leave the turn running for good.
+        const updates = (this.epochs.get(conversationId) ?? 0) === epoch ? buffer : buffer.filter(update => update.kind === "status");
+        if (updates.length) return this.onFlush(conversationId, updates);
       };
       return this.taskScheduler ? this.taskScheduler.run(`coalescer.flush:${conversationId}`, flush) : flush();
     }).catch(() => undefined).then(() => {
