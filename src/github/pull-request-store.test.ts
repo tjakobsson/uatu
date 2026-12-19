@@ -376,6 +376,38 @@ describe("PullRequestStore repository choice", () => {
     }
   });
 
+  test("asking for a pull request while it is being read shares that read; asking after it answered reads again", async () => {
+    const { githubApi } = await import("./client");
+    const original = { summary: githubApi.summary, pullRequest: githubApi.pullRequest };
+    githubApi.summary = async () => summary("octo-org", "uatu");
+    let reads = 0;
+    githubApi.pullRequest = async target => {
+      reads += 1;
+      return { summary: { number: target.number, title: `read ${reads}` } } as unknown as PullRequestDetail;
+    };
+    try {
+      const store = new PullRequestStore();
+      // The summary's answer first, so only the detail reads are counted.
+      const summarized = new Promise<void>(resolve => {
+        const stop = store.subscribe(() => { if (store.state.summary) { stop(); resolve(); } });
+      });
+      store.syncRepositories([snapshot("/uatu", "uatu", "main")]);
+      await summarized;
+      let emitted = 0;
+      store.subscribe(() => { emitted += 1; });
+      const [first, second] = await Promise.all([store.loadDetail(7), store.loadDetail(7)]);
+      expect(reads).toBe(1);
+      expect(first).toBe(second);
+      expect(emitted).toBe(1);
+      expect((await store.loadDetail(7)).summary.title).toBe("read 2");
+      // Another number is its own read.
+      await Promise.all([store.loadDetail(7), store.loadDetail(8)]);
+      expect(reads).toBe(4);
+    } finally {
+      Object.assign(githubApi, original);
+    }
+  });
+
   test("a session with no Git repository asks once whether it serves GitHub, and off turns the pull request surfaces off", async () => {
     const { githubApi } = await import("./client");
     const original = githubApi.availability;

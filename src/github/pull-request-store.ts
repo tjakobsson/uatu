@@ -371,7 +371,20 @@ export class PullRequestStore {
 
   // `repositoryId` defaults to the active repository; a URL-addressed preview
   // passes its own, which may arrive before repository snapshots do.
-  async loadDetail(number: number, repositoryId = this.state.repositoryId): Promise<PullRequestDetail> {
+  // One read per pull request at a time: callers asking while one is on its
+  // way (the view and the pane, on arrival) share its answer, so a large pull
+  // request is read, and laid out, once.
+  private readonly detailReads = new Map<string, Promise<PullRequestDetail>>();
+  loadDetail(number: number, repositoryId = this.state.repositoryId): Promise<PullRequestDetail> {
+    const key = `${repositoryId}\n${number}`;
+    const reading = this.detailReads.get(key);
+    if (reading) return reading;
+    const read = this.readDetail(number, repositoryId).finally(() => this.detailReads.delete(key));
+    this.detailReads.set(key, read);
+    return read;
+  }
+
+  private async readDetail(number: number, repositoryId: string | null): Promise<PullRequestDetail> {
     if (!repositoryId) throw new GithubRequestError(404, "No repository is loaded yet.");
     // Asking again: the next answer replaces the last failure.
     this.detailFailures.delete(number);
