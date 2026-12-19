@@ -121,6 +121,15 @@ export function quotedMessageMarkup(text: string, tag: "div" | "p"): string {
   return `${words}<div class="chat-message-quotes" role="list" aria-label="Quotes">${quotes.map(quote => `<span class="chat-message-quote" role="listitem">${quoteChipMarkup(quote)}</span>`).join("")}</div>`;
 }
 
+// A message's short name, as its card shows it: the user's words, else how
+// many quotes it carried, else "" (an image-only message). Never the quote
+// text, which the card shows only as chips.
+export function quotedMessageName(text: string): string {
+  const { text: typed, quotes } = splitQuotedPrompt(text);
+  if (typed.trim()) return typed;
+  return quotes.length ? `${quotes.length} quote${quotes.length === 1 ? "" : "s"}` : "";
+}
+
 // The quote a chip opens, or null for any other element.
 export function readQuoteChip(element: Element): string | null {
   return element.getAttribute(TEXT);

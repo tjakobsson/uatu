@@ -6,7 +6,7 @@ import type { BackgroundTaskItem } from "./types";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
 import { ATTACHMENT_VIEW_SELECTOR, attachmentViewAttributes, attachmentViewSelectorFor, clearAttachmentView } from "./attachment-view";
 import { loginActionMarkup, type LoginAction } from "./login-action";
-import { quotedMessageMarkup } from "./quote-chip";
+import { quotedMessageMarkup, quotedMessageName } from "./quote-chip";
 import { renderTerminalText, tailStart, terminalLinesToHtml, terminalTextToHtml } from "./ansi";
 import { appState } from "../shell/state";
 import { renderChatMarkdown } from "./markdown";
@@ -1183,7 +1183,7 @@ export function queuedActions(entry: QueuedMessage, context: QueueDockContext): 
 function renderQueued(entry: QueuedMessage, context: QueueDockContext, discriminator?: number, heldAdmissionBlocked = false): string {
   const id = escapeHtmlAttribute(entry.id);
   const classes = `chat-queued-message ${entry.delivery === "steer" ? "is-steer" : "is-held"}`;
-  const message = entry.text.trim() ? entry.text : "Image attachment";
+  const message = quotedMessageName(entry.text) || "Image attachment";
   const actions: Array<[string, string]> = entry.unconfirmed
     ? context.withdrawalRetries?.has(entry.id) ? [["data-queue-remove", "Retry withdrawal"]]
       : entry.admissionUncertaintyId ? [["data-queue-discard", "Discard local record"]] : []

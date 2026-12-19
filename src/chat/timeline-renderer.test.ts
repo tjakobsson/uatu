@@ -1522,6 +1522,13 @@ describe("presentation details", () => {
       expect(host.querySelector("img")).toBeNull();
     });
 
+    test("action names give a quoted message's typed words, never its quote text", () => {
+      const host = target();
+      const quote = formatQuote({ path: "docs/a.md", lines: { start: 2, end: 2 }, elementPath: "p", text: "Alpha" });
+      new QueueDockRenderer().render(host, [queued({ id: "typed", text: quotedPrompt("Look", [quote]) }), queued({ id: "one", text: quotedPrompt("", [quote]) }), queued({ id: "two", text: quotedPrompt("", [quote, quote]) })], steering);
+      expect([...host.querySelectorAll("[data-queue-remove]")].map(node => node.getAttribute("aria-label"))).toEqual(["Remove “Look”", "Remove “1 quote”", "Remove “2 quotes”"]);
+    });
+
     test("card patches add, update and remove quote chips, keeping typed text before them", () => {
       const host = target();
       const dock = new QueueDockRenderer();
