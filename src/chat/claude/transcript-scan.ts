@@ -75,6 +75,15 @@ export const TRANSCRIPT_SCAN_WORKER_FILE = "transcript-scan-worker.ts";
 export const TRANSCRIPT_SCAN_WORKER_ENTRY = `chat/claude/${TRANSCRIPT_SCAN_WORKER_FILE}`;
 type ReadAt = (buffer: Buffer, position: number) => Promise<number>;
 
+/** A batch handler for the main-thread scan: after each batch the event loop
+ * takes a turn, as it does between the worker's batches. */
+function yieldingAfter(onBatch: (batch: ScanBatch) => void): (batch: ScanBatch) => Promise<void> {
+  return async batch => {
+    onBatch(batch);
+    await new Promise<void>(resolve => setImmediate(resolve));
+  };
+}
+
 /** Scans a range with the given reader: the one scan the worker and the
  * main-thread fallback both run. A batch handler that returns a promise holds
  * the scan until it settles. An aborted `signal` stops the scan before its
@@ -239,7 +248,7 @@ export class TranscriptScanner {
    * returned promise settles. */
   async scan(fd: number, range: ScanRange, onBatch: (batch: ScanBatch) => void): Promise<ScanEnd> {
     const worker = await this.start();
-    if (!worker) return scanRange(readDescriptor(fd), range, onBatch);
+    if (!worker) return scanRange(readDescriptor(fd), range, yieldingAfter(onBatch));
     const id = this.nextId++;
     return new Promise<ScanEnd>((resolve, reject) => {
       if (this.running.size === 0) worker.ref();
@@ -339,7 +348,7 @@ export class TranscriptScanner {
       // The bytes the worker reported reading, including those past the line
       // boundary that the main thread reads again.
       const before = scan.lastBytesRead ?? 0;
-      scanRange(readDescriptor(scan.fd), rest, scan.onBatch).then(
+      scanRange(readDescriptor(scan.fd), rest, yieldingAfter(scan.onBatch)).then(
         end => scan.resolve({ ...end, bytesRead: before + end.bytesRead }),
         scan.reject,
       );

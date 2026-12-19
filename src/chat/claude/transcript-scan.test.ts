@@ -166,6 +166,36 @@ test("the event loop turns between the worker's batches", async () => {
   expect(seen[0]).toBeLessThan(seen.at(-1)!);
 });
 
+test("the event loop turns between batches scanned on the main thread", async () => {
+  const file = fixture(Array.from({ length: 200 }, (_, n) => user(n, "x".repeat(200))).join("\n") + "\n");
+  const turnsBetween = async (scanner: TranscriptScanner, onFirst?: () => void): Promise<number[]> => {
+    let turns = 0;
+    let running = true;
+    const spin = (): void => { turns++; if (running) setImmediate(spin); };
+    setImmediate(spin);
+    const seen: number[] = [];
+    try {
+      await scan(scanner, file, { chunkBytes: 1 << 20, batchBytes: 2048 }, () => { if (seen.length === 0) onFirst?.(); seen.push(turns); });
+    } finally {
+      running = false;
+    }
+    return seen;
+  };
+  const assertTurns = (seen: number[]): void => {
+    expect(seen.length).toBeGreaterThan(20);
+    // One read holds the whole file, yet every batch is followed by a turn.
+    for (let n = 1; n < seen.length; n++) expect(seen[n]!).toBeGreaterThan(seen[n - 1]!);
+  };
+  assertTurns(await turnsBetween(main));
+  // The rest of a scan a stopped worker left behind is sliced the same way.
+  const stopping = new TranscriptScanner();
+  try {
+    assertTurns(await turnsBetween(stopping, () => void stopping.terminate()));
+  } finally {
+    stopping.terminate();
+  }
+});
+
 test("a worker that cannot start leaves the scan on the main thread", async () => {
   const missing = new TranscriptScanner(new URL("./no-such-worker.ts", import.meta.url));
   expect(await missing.mode()).toBe("main");
