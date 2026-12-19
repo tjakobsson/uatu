@@ -6025,6 +6025,28 @@ describe("workspace activity summary", () => {
     } finally { await dispose(); }
   });
 
+  test("a conversation deleted mid-turn with running background tasks stops counting as working or unresolved", async () => {
+    const { adapter, provider, projections, report, dispose, changes } = activityAdapter();
+    const local = fixtureSession("a");
+    provider.sessions = [local];
+    const task = (taskId: string, kind: "working" | "unavailable"): ConversationItem =>
+      ({ id: `task:${taskId}`, type: "background_task", taskId, description: "Worker", createdAt: 1, status: "running", activity: { kind } });
+    try {
+      await report("a", { kind: "upsert", item: task("working", "working") }, { kind: "upsert", item: task("unknown", "unavailable") }, { kind: "status", status: "running" });
+      expect(adapter.activity()).toEqual({ working: true, awaiting: false, unresolved: true });
+      const before = changes();
+      provider.sessions = [];
+      provider.eventQueue.push({ type: "session.deleted", data: { info: local } });
+      await waitUntil(() => changes() > before);
+      await Bun.sleep(20);
+      // Ending the turn in the warm projection must not re-derive the
+      // background work that the deletion forgot from its retained rows.
+      expect(projections.open("a").status).toBe("failed");
+      expect(adapter.activity()).toEqual({ working: false, awaiting: false, unresolved: false });
+      expect(changes() - before).toBe(1);
+    } finally { await dispose(); }
+  });
+
   test("a pending permission or question awaits the user until it settles or is withdrawn", async () => {
     const { adapter, projections, report, dispose, changes } = activityAdapter();
     try {

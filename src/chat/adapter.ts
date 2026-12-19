@@ -131,6 +131,10 @@ export class ChatAdapter {
   // eviction); its live status makes that old response stale. Only in-flight
   // Stops retain an observer, and the admission lane permits one per session.
   private readonly stoppingTurns = new Map<string, { resumed: boolean; status?: ConversationStatus }>();
+  // The deleted conversation whose turn its warm projection is ending: that
+  // status must not re-derive, from the projection's retained rows, the
+  // background work the deletion has just forgotten.
+  private endingDeletedTurn: string | undefined;
   private readonly onActivityChange: (() => void) | undefined;
   private lastActivity: ChatActivity = { working: false, awaiting: false, unresolved: false };
   private readonly coalesceWindowMs: number | undefined;
@@ -1194,7 +1198,10 @@ export class ChatAdapter {
       // here: an id that returns before eviction is not left running. A
       // failure, so the Dock keeps its held messages (D4).
       const projection = this.projections.get(lifecycle.id);
-      if (projection && isLiveConversationStatus(projection.status)) projection.statusUpdate("failed");
+      if (projection && isLiveConversationStatus(projection.status)) {
+        this.endingDeletedTurn = lifecycle.id;
+        try { projection.statusUpdate("failed"); } finally { this.endingDeletedTurn = undefined; }
+      }
     }
     // A sparse update names only what changed (2.x's rename: id and title).
     // Parentage it does not mention is unchanged, not cleared: a child
@@ -1260,7 +1267,7 @@ export class ChatAdapter {
       } else this.liveTurns.delete(id);
       // Background work still counts as working for the workspace summary,
       // through its own set so the composer rules above stay untouched.
-      this.background.trackActivity(id, projection, status);
+      if (this.endingDeletedTurn !== id) this.background.trackActivity(id, projection, status);
       // Settlement, held delivery and the paused state are the Dock's.
       this.dock.statusChanged(id, status, sourceTransition);
       this.activityMayHaveChanged();
