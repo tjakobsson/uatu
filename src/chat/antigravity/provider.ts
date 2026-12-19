@@ -108,8 +108,9 @@ type Conversation = {
   idle?: () => void;
   readonly cancels: Set<() => void>;
   permissions: number;
-  // Counts retirements (agy stopped listing it), so a load or prompt
-  // started before one can tell it no longer belongs to the conversation.
+  // Counts retirements (agy stopped listing it), so a load, prompt or turn
+  // usage read started before one can tell it no longer belongs to the
+  // conversation.
   retirements: number;
 };
 
@@ -718,8 +719,11 @@ export class AntigravityProvider implements ChatProvider {
    * them leaves ACP's part alone.
    */
   private async usageFromTranscript(conversation: Conversation, turn: Turn, carrierId: string, model: ModelSelection | undefined, inputs: Array<{ position: number; text: string }>): Promise<void> {
+    // A retirement while the transcript is read ends the lifetime the turn
+    // ran in: its usage then lands nowhere, not in a history loaded afresh.
+    const retirements = conversation.retirements;
     const read = await readSessionTranscript(this.homeDirectory, conversation.sessionId);
-    if (this.disposed) return;
+    if (this.disposed || conversation.retirements !== retirements) return;
     const recordedTurns = "steps" in read ? transcriptTurns(read.steps) : [];
     const reported = Object.keys(turn.usage).length > 0;
     const tokens: TokenUsage = { ...turn.usage };
@@ -1035,9 +1039,11 @@ export class AntigravityProvider implements ChatProvider {
   private retire(sessionId: string): void {
     const conversation = this.conversations.get(sessionId);
     if (!conversation) return;
-    conversation.retirements += 1;
     this.interactions.abandon(sessionId, NO_LONGER_LISTED_MESSAGE);
     if (conversation.turn) this.endTurn(conversation, conversation.turn, "failed", NO_LONGER_LISTED_MESSAGE);
+    // Counted after the turn ends, so the usage read that end starts is
+    // fenced to the lifetime ending here (task 8.21).
+    conversation.retirements += 1;
     this.releaseProcess(conversation);
     this.forgetHistory(conversation);
   }

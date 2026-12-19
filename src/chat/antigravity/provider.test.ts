@@ -1355,6 +1355,29 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       expect(carriers(upserts, session.id).map(carrier => carrier.usage)).toEqual([expect.objectContaining({ input: 8897 + 500, output: 130 + 50 })]);
     });
 
+    test("a turn retired mid-run publishes no usage its transcript gives after the retirement", async () => {
+      const { fake, provider, events, upserts, waitFor } = await setup({ prices });
+      const session = await provider.createSession("a");
+      expect((await provider.listSessions()).map(listed => listed.id)).toEqual([session.id]);
+      await fake.setFlag("no-usage", true);
+      await Bun.write(path.join(fake.stateDirectory, "home", ".gemini", "antigravity-cli", "brain", session.id, ".system_generated", "logs", "transcript.jsonl"), [
+        { step_index: 0, type: "USER_INPUT", content: "<USER_REQUEST>\ncancel: run long\n</USER_REQUEST>" },
+        { step_index: 1, type: "PLANNER_RESPONSE", model: "gemini-4-neon-low", input_tokens: 1000, output_tokens: 100, cache_read_tokens: 0 },
+      ].map(step => JSON.stringify(step)).join("\n"));
+      await provider.prompt(session.id, { id: "p", text: "cancel: run long", delivery: "queue" });
+      await waitFor(() => upserts(session.id).some(item => item.id === "tool:call_sleep_1"), "the running command");
+      // agy no longer lists the conversation: its turn ends, and the usage
+      // its end would read from the transcript belongs to the retired lifetime.
+      const stored = await fake.sessions();
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), "[]");
+      expect(await provider.listSessions()).toEqual([]);
+      // The id comes back and loads afresh, long after a transcript read finishes.
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify(stored));
+      await provider.listMessages(session.id, { limit: 10 });
+      expect(events.filter(event => event.conversationId === session.id && event.eventType === "transcript.usage")).toEqual([]);
+      expect(carriers(upserts, session.id)).toEqual([]);
+    }, 20_000);
+
     test("a turn on an unpriced model has no cost", async () => {
       const { provider, run, upserts } = await setup({ prices });
       const session = await provider.createSession("a");
