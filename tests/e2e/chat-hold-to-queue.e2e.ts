@@ -590,9 +590,11 @@ test("legacy Queue is ignored by tap and keyboard; Space hold queues without a m
   await page.keyboard.up("Space");
   await expect(page.locator('.chat-queued-message[data-delivery="queue"]')).toHaveCount(1);
   await page.locator("#chat-input").fill("Fixed keyboard steer");
+  await expect(page.locator("#chat-send")).toBeEnabled();
   await page.locator("#chat-input").press("Enter");
   await expect(page.locator('.chat-queued-message[data-delivery="steer"]')).toHaveCount(2);
   await page.locator("#chat-input").fill("Explicit keyboard queue");
+  await expect(page.locator("#chat-send")).toBeEnabled();
   await page.locator("#chat-input").press("Alt+Enter");
   await expect(page.locator('.chat-queued-message[data-delivery="queue"]')).toHaveCount(2);
 });

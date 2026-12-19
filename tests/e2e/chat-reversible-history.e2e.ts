@@ -59,6 +59,7 @@ async function selectedHistory(page: Page, operation: "revert" | "restore", mess
 async function send(page: Page, text: string) {
   const response = page.waitForResponse(candidate => new URL(candidate.url()).pathname.endsWith("/prompts"));
   await page.locator("#chat-input").fill(text);
+  await expect(page.locator("#chat-send")).toBeEnabled();
   await page.locator("#chat-input").press("Enter");
   return response;
 }
