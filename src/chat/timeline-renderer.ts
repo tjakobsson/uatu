@@ -1360,7 +1360,9 @@ export class QueueDockRenderer {
     const ordered: HTMLElement[] = [];
     const textCounts = new Map<string, number>();
     const submissionCounts = new Map<string, number>();
-    const accessibleText = (text: string) => text.trim().replace(/\s+/g, " ");
+    // The name the actions read out (quotedMessageName), so two messages
+    // whose names match get numbers even when their quotes differ.
+    const accessibleText = (text: string) => quotedMessageName(text).trim().replace(/\s+/g, " ");
     for (const entry of queued) {
       const text = accessibleText(entry.text);
       textCounts.set(text, (textCounts.get(text) ?? 0) + 1);

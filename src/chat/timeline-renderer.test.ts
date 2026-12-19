@@ -1529,6 +1529,13 @@ describe("presentation details", () => {
       expect([...host.querySelectorAll("[data-queue-remove]")].map(node => node.getAttribute("aria-label"))).toEqual(["Remove “Look”", "Remove “1 quote”", "Remove “2 quotes”"]);
     });
 
+    test("quote-only messages with the same name are told apart by number", () => {
+      const host = target();
+      const quote = (text: string) => formatQuote({ path: "docs/a.md", lines: { start: 2, end: 2 }, elementPath: "p", text });
+      new QueueDockRenderer().render(host, [queued({ id: "a", text: quotedPrompt("", [quote("Alpha")]) }), queued({ id: "b", text: quotedPrompt("", [quote("Beta")]) })], steering);
+      expect([...host.querySelectorAll("[data-queue-remove]")].map(node => node.getAttribute("aria-label"))).toEqual(["Remove “1 quote”, pending message 1", "Remove “1 quote”, pending message 2"]);
+    });
+
     test("card patches add, update and remove quote chips, keeping typed text before them", () => {
       const host = target();
       const dock = new QueueDockRenderer();
