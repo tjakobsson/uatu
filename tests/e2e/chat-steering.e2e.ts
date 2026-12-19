@@ -9,6 +9,12 @@ import { enlargedPendingFixture } from "./enlarged-pending-fixture";
 
 const test = withEngineBrowsers(base);
 
+// The geometry, overflow and hit-target cases below run in the light scheme
+// only. App-owned styles switch scheme through `light-dark()` colour tokens,
+// which cannot change layout, so a dark run repeats the light assertions. The
+// dark scheme's own contract (enabled Send contrast) has its own test here.
+const geometryThemes = ["light"] as const;
+
 // Steering on OpenCode 2.x (opencode-v2-steering), end to end over the real
 // ChatAdapter and OpenCodeV2Provider and the scripted fake OpenCode 2.0.28
 // server (tests/e2e/opencode-v2-fake.ts). A turn advances only when the test
@@ -178,7 +184,7 @@ test.describe("steering an OpenCode 2.x turn", () => {
     await expect(page.locator("#chat-compact-workers")).toContainText("Inspect safe fixture");
   });
 
-  for (const mode of ["desktop", "touch"] as const) for (const theme of ["light", "dark"] as const) test(`audited dock targets, sticky counts and overflow on ${mode} ${theme}`, async ({ page, request }, testInfo) => {
+  for (const mode of ["desktop", "touch"] as const) for (const theme of geometryThemes) test(`audited dock targets, sticky counts and overflow on ${mode} ${theme}`, async ({ page, request }, testInfo) => {
     await startTurn(page, request);
     await page.emulateMedia({ colorScheme: theme });
     await page.setViewportSize({ width: mode === "touch" ? 390 : 1600, height: 1000 });
@@ -855,7 +861,7 @@ for (const browserName of ["chromium", "webkit"] as const) test.describe(`steeri
     await expect(page.locator("#chat-items")).toContainText("Held touch work");
   });
 
-  for (const theme of ["light", "dark"] as const) test(`pending overview is dense and omits zero counts (${theme})`, async ({ page, request }, info) => {
+  for (const theme of geometryThemes) test(`pending overview is dense and omits zero counts (${theme})`, async ({ page, request }, info) => {
     await page.emulateMedia({ colorScheme: theme });
     await bootChat(page, request);
     await startTurn(page, request);
@@ -898,7 +904,7 @@ for (const browserName of ["chromium", "webkit"] as const) test.describe(`steeri
     }
   });
 
-  for (const theme of ["light", "dark"] as const) for (const width of [390, 320]) test(`enlarged pending text has separate glyph lines and reachable image/actions (${theme} ${width})`, async ({ page, request }, info) => {
+  for (const theme of geometryThemes) for (const width of [390, 320]) test(`enlarged pending text has separate glyph lines and reachable image/actions (${theme} ${width})`, async ({ page, request }, info) => {
     const evidence = `pending-${browserName}-${theme}-${width}`;
     const before = await enlargedPendingFixture(page, request, width, theme);
     const glyphs = await held(page).locator(":scope > p").evaluateAll(paragraphs => paragraphs.map(paragraph => {
@@ -1125,7 +1131,7 @@ for (const browserName of ["chromium", "webkit"] as const) test.describe(`steeri
     await expect(page.locator("#chat-items")).toContainText("Readable first line");
   });
 
-  for (const theme of ["light", "dark"] as const) for (const scene of [
+  for (const theme of geometryThemes) for (const scene of [
     { width: 390, height: 844, visual: 844 }, { width: 390, height: 844, visual: 450 },
     { width: 390, height: 844, visual: 380 }, { width: 844, height: 390, visual: 230 },
   ]) test(`hold envelope appears after arming and stays fixed above Send (${theme} ${scene.width} vv${scene.visual})`, async ({ page, request }, info) => {
