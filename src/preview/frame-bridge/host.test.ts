@@ -283,6 +283,22 @@ describe("connectFrameBridge", () => {
     expect(left).toBe(1);
   });
 
+  test("a load the host starts after the channel retired is checked again", async () => {
+    const { target, iframe, frameLoaded } = harness();
+    let left = 0;
+    const bridge = connectFrameBridge(iframe, { onLeave: () => { left += 1; } }, { window: target });
+    // A followed link left the workspace: the channel retired.
+    frameLoaded();
+    await wait(LEAVE_DECIDED_MS);
+    expect(left).toBe(1);
+    // Back: the host loads a workspace page again, which (redirecting away
+    // before its bridge starts) also loads without the bridge.
+    bridge.expectLoad();
+    frameLoaded();
+    await wait(LEAVE_DECIDED_MS);
+    expect(left).toBe(2);
+  });
+
   test("a ready that arrives just after its frame load does not retire the channel", async () => {
     const { target, iframe, frameSays, frameLoaded } = harness();
     let left = 0;

@@ -112,6 +112,9 @@ export type FrameBridgeConnection = {
   // the page moves on or leaves the workspace first, or the connection is
   // disposed.
   render<K extends RenderOp>(op: K, args: RenderArgs[K], timeoutMs?: number): Promise<RenderFrameResult>;
+  // The host is loading a page into the frame itself: a retired channel
+  // takes commands again, and a load without the bridge leaves once more.
+  expectLoad(): void;
   // Stops listening and settles pending requests with null.
   dispose(): void;
 };
@@ -365,6 +368,10 @@ export function connectFrameBridge(
         });
         send({ kind: "render", requestId, op, args } as HostCommand, requestId);
       });
+    },
+    expectLoad() {
+      retired = false;
+      unpairedReadies = 0;
     },
     dispose() {
       target.removeEventListener("message", listener);

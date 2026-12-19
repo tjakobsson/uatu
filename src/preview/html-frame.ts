@@ -273,6 +273,10 @@ function navigate(frame: HtmlFrame, frameUrl: string): void {
   frame.outside = false;
   frame.ownLoad = true;
   frame.blockedHosts.clear();
+  // A channel that retired when a link left the workspace checks this load
+  // again: one without the bridge leaves once more, rather than leaving the
+  // frame counted inside the workspace on a dead channel.
+  frame.bridge.expectLoad();
   // With srcdoc present the frame ignores src; set src first so removing
   // srcdoc loads the new page once.
   frame.iframe.src = frameUrl;
