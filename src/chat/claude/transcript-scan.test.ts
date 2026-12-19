@@ -188,9 +188,11 @@ test("the event loop turns between batches scanned on the main thread", async ()
   };
   assertTurns(await turnsBetween(main));
   // The rest of a scan a stopped worker left behind is sliced the same way.
+  // Batches the worker had already posted (at most a window's worth) can
+  // arrive back to back, so the check starts after them.
   const stopping = new TranscriptScanner();
   try {
-    assertTurns(await turnsBetween(stopping, () => void stopping.terminate()));
+    assertTurns((await turnsBetween(stopping, () => void stopping.terminate())).slice(SCAN_WINDOW));
   } finally {
     stopping.terminate();
   }
