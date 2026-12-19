@@ -70,6 +70,10 @@ async function submit(page: Page, text: string, delivery: "steer" | "queue" = "s
   const touch = await page.locator("html").getAttribute("data-ui-mode") === "touch";
   const activate = async (selector: string) => touch ? page.locator(selector).tap() : page.locator(selector).click();
   await page.locator("#chat-input").fill(text);
+  // The composer drops a submission while it still settles the previous
+  // acceptance, which can outlast the network response this helper awaited.
+  // A tap waits for Send to be enabled; the keyboard path must wait too.
+  await expect(page.locator("#chat-send")).toBeEnabled();
   const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
   if (delivery === "queue") {
     await page.locator("#chat-input").press("Alt+Enter");
