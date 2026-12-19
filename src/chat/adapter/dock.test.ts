@@ -985,13 +985,23 @@ describe("steering (opencode-v2-steering)", () => {
         await gate;
         return { items: [{ id: `message:page-${reads}`, type: "user_message", text: "other input", createdAt: 1 }], nextCursor: `next-${reads}`, accounting: [] };
       })();
-      await expect(fixture.removeQueued("session", accepted.messageId, "remove")).rejects.toBeInstanceOf(SteerWithdrawalUnconfirmedError);
+      // Fake timers own the 10 ms deadline and its 5 ms event grace, so a
+      // stalled or preempted runner cannot expire the deadline before the
+      // first page is requested.
+      jest.useFakeTimers();
+      const removal = fixture.removeQueued("session", accepted.messageId, "remove").catch(error => error);
+      await flushRecoveryIo();
+      jest.advanceTimersByTime(5);
+      await flushRecoveryIo();
       expect(reads).toBe(1);
+      jest.advanceTimersByTime(5);
+      expect(await removal).toBeInstanceOf(SteerWithdrawalUnconfirmedError);
       release(); await historyRead;
+      await flushRecoveryIo();
       expect(reads).toBe(1);
       expect(pendingSteers(fixture)[0]).toMatchObject({ unconfirmed: true, paused: true });
       expect(pendingSteers(fixture)[0]).not.toHaveProperty("admissionUncertaintyId");
-    } finally { await fixture.dispose(); }
+    } finally { jest.useRealTimers(); await fixture.dispose(); }
   });
 
   test("unconfirmed withdrawal stays inspectable and permits only an explicit withdrawal retry", async () => {
