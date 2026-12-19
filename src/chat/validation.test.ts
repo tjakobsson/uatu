@@ -257,6 +257,18 @@ describe("chat domain validation", () => {
     })).toThrow();
   });
 
+  test("model input and output limits are independently optional positive safe integers", () => {
+    const base = { selection: { providerId: "anthropic", modelId: "claude-sonnet" }, provider: "Anthropic", name: "Claude Sonnet" };
+    const limits = { inputLimit: 200_000, outputLimit: 8_192 };
+    expect(parseChatModel({ ...base, ...limits })).toMatchObject(limits);
+    for (const key of ["inputLimit", "outputLimit"]) {
+      expect(parseChatModel({ ...base, [key]: 1 })).toMatchObject({ [key]: 1 });
+      for (const invalid of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "8192", null]) {
+        expect(() => parseChatModel({ ...base, ...limits, [key]: invalid })).toThrow(`model ${key}`);
+      }
+    }
+  });
+
   test("declared-default model and mode metadata round-trips; malformed values are rejected", () => {
     const base = { selection: { providerId: "anthropic", modelId: "default" }, provider: "Anthropic", name: "Default (recommended)" };
     expect(parseChatModel({
@@ -309,6 +321,12 @@ describe("chat domain validation", () => {
     const historyStart = { id: "part:first-in-source-page", createdAt: 100 };
     // A subsequently removed page-boundary row need not survive in items.
     expect(parseConversationSnapshot({ ...snapshot, historyStart }).historyStart).toEqual(historyStart);
+    expect(parseConversationSnapshot({ ...snapshot, replayFloor: 42 }).replayFloor).toBe(42);
+    expect(parseConversationSnapshot({ ...snapshot, readThrough: 7 }).readThrough).toBe(7);
+    for (const invalid of [-1, 1.5, Infinity, "42", null]) {
+      expect(() => parseConversationSnapshot({ ...snapshot, replayFloor: invalid })).toThrow();
+      expect(() => parseConversationSnapshot({ ...snapshot, readThrough: invalid })).toThrow();
+    }
     for (const invalid of [null, {}, { id: "", createdAt: 100 }, { id: "part:x", createdAt: -1 },
       { id: "part:x", createdAt: Infinity }, { id: "part:x", createdAt: "100" },
       { ...historyStart, privateSource: "not-a-wire-field" }]) {

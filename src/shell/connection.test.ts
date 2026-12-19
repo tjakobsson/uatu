@@ -258,11 +258,13 @@ if (process.env[CHILD_PROCESS_FLAG] !== "1") {
     const savedFetch = globalThis.fetch;
     const navigations: string[] = [];
 
-    // The page is served at /s/uatu/ on a hub: the start targets that id.
+    // The page is served at /s/uatu/ on a hub (the proxy's marker says so):
+    // the start targets that id.
     const meta = document.createElement("meta");
     meta.setAttribute("name", "uatu-base-path");
     meta.setAttribute("content", "/s/uatu/");
     document.head.appendChild(meta);
+    document.head.insertAdjacentHTML("afterbegin", '<meta name="uatu-hub" content="true">');
 
     function stoppedHarness(answer: { status: number; body: unknown } | "network") {
       const h = harness();

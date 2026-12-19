@@ -22,20 +22,30 @@ const PERF = /@perf\b/;
 // (14.1m) versus 873 in leg 2 (cancelled at the 25m job limit). Moving the
 // three large new chat suites gives 636 versus 645. Counts guard against
 // drift (scripts/e2e-partition.test.ts); CI worker time remains the authority
-// for rebalancing, especially for suites that launch WebKit.
+// for rebalancing, especially for suites that launch WebKit. The workspace
+// switcher's suite is short and in leg 1; hub-return lands in leg 2.
+// The foldable suites all landed in leg 2 and added about 10 worker-minutes
+// to it: run 49745135558 spent 96 worker-minutes there on 4 workers and was
+// stopped at the 25m step limit with every failure passed on retry, while
+// leg 1 took 21m as a job. The five that cost most (7.4 worker-minutes, 131
+// tests) went to leg 1; the count guard's 1.25 left no room for the rest.
+// Later tests in those files took leg 1 past the guard, and screen-edges
+// (30 tests, 1.4 worker-minutes) went back to leg 2.
 // Unset, the project runs the whole suite. No test's project or identity changes.
 const LEG_ONE_FILES = [
   "asciidoc", "chat-agents", "chat-cost-receipt", "chat-hold-to-queue",
   "chat-inventory-presentation", "chat-mobile-layout", "chat-panel", "chat-queue",
   "chat-reversible-history", "chat-shell-output", "chat-shell-scrollback",
   "chat-steering", "chat-touch", "chat-unavailable", "code-blocks",
-  "diff-view", "git-log", "identity", "ipad-desktop-viewport", "ipad",
+  "diff-view", "fold-unfold", "foldable-layout-hub", "git-log", "identity",
+  "ipad-desktop-viewport", "ipad",
   "media-browsing", "media-layout", "media-navigation", "media-playback", "media-workflow",
   "media-zoom", "metadata-card", "mobile", "notification-layout",
   "notification-presence", "notifications", "outline-presentation", "preview-renderers",
-  "project-search", "pwa", "recent-files", "terminal-clipboard", "terminal-font",
+  "project-search", "pwa", "recent-files", "split-view",
+  "terminal-clipboard", "terminal-font",
   "terminal-session-manager", "terminal-switcher", "terminal", "theme",
-  "touch-scroll", "view-and-layout",
+  "touch-scroll", "typing-layout", "view-and-layout", "workspace-switcher",
 ].map(name => `**/${name}.e2e.ts`);
 
 function legFiles(): { testMatch?: string[]; testIgnore?: string[] } {

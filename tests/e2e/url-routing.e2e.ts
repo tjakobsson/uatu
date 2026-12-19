@@ -119,6 +119,35 @@ test("follow auto-switch updates the URL via replaceState (back stack does not g
   expect(finalDepth).toBe(initialDepth);
 });
 
+test("a fragment belongs to its document: Follow moving to another document drops it from the URL", async ({ page, request }) => {
+  // setup.md is the newest file, so re-enabling Follow stays on it.
+  await fs.writeFile(workspacePath("guides", "setup.md"), "# Setup\n\nFreshly touched.\n", "utf8");
+  const fresher = new Date(Date.now() + 30_000);
+  await fs.utimes(workspacePath("guides", "setup.md"), fresher, fresher);
+  await expect.poll(async () => {
+    const state = await request.get("/api/state").then(response => response.json());
+    const docs = state.roots.flatMap((root: { docs: { id: string; relativePath: string }[] }) => root.docs);
+    return docs.find((doc: { id: string }) => doc.id === state.defaultDocumentId)?.relativePath;
+  }).toBe("guides/setup.md");
+
+  // Arrive at a section of setup.md, then turn Follow on: same document, so
+  // the fragment stays.
+  await page.goto("/guides/setup.md#setup");
+  await expect(page.locator("#preview-path")).toHaveText("guides/setup.md");
+  await page.locator("#follow-toggle").click();
+  await expect(page.locator("#follow-toggle")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#preview-path")).toHaveText("guides/setup.md");
+  expect(new URL(page.url()).hash).toBe("#setup");
+
+  // Another document changes and Follow switches to it: setup.md's
+  // fragment does not travel with it (a reload, or the Hub's Back, would
+  // open README.md at a section that is not its own).
+  await fs.writeFile(workspacePath("README.md"), "# README\n\nFollow switches here.\n", "utf8");
+  await expect(page.locator("#preview-path")).toHaveText("README.md");
+  await expect.poll(() => new URL(page.url()).pathname).toBe("/README.md");
+  expect(new URL(page.url()).hash).toBe("");
+});
+
 test("direct-link to a doc outside the file-scoped session renders the single-file message", async ({ page, request }) => {
   // Inject one client's explicit request context without mutating the shared
   // child. Both navigations boot against the same one-file client view.

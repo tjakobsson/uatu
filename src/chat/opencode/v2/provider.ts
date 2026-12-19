@@ -8,8 +8,10 @@ import { McpServerNames, annotateMcpPermission, looksLikeMcpPermission, mcpToolF
 import { OPENCODE_PERMISSION_SCOPE_NOTE } from "../permission-scope";
 import type { ListPrices } from "./list-prices";
 import { stableProviderId } from "../message-id";
-import { HistoryReuse, historyPageCursor, historyPageEnd, historyVersion } from "../../history-reuse";
-import { BackgroundTaskUnavailableError, InterruptNotAppliedError, OperationOutcomeUnknownError, InvalidQuestionAnswerError, ReversibleHistoryTargetError, type PendingInboxEntry } from "../../provider";
+import { measureChatWork } from "../../performance";
+import { HistoryReuse, historyVersion } from "../../history-reuse";
+import { TimelinePositions, messageRowsIdentity } from "../../history-position";
+import { historyFacts, BackgroundTaskUnavailableError, InterruptNotAppliedError, OperationOutcomeUnknownError, InvalidQuestionAnswerError, ReversibleHistoryTargetError, type PendingInboxEntry } from "../../provider";
 import type {
   ChatProvider,
   NormalizedProviderEvent,
@@ -228,7 +230,7 @@ export class OpenCodeV2Provider implements ChatProvider {
       // `steering` and `send-now` ride the 2.x session inbox: a steer is an
       // inbox entry OpenCode delivers at the next step boundary and can
       // cancel before then (opencode-v2-steering D2).
-      capabilities: ["modes", "models", "commands", "questions", "permissions", "subagents", "variants", "context", "conversation-rename", "attachments", "reversible-history", "steering", "send-now", "background-tasks", "background-blocking-work", "side-generation"],
+      capabilities: ["modes", "models", "commands", "questions", "permissions", "subagents", "variants", "context", "context-total", "conversation-rename", "attachments", "reversible-history", "steering", "send-now", "background-tasks", "background-blocking-work", "side-generation"],
       permissionScopeNote: OPENCODE_PERMISSION_SCOPE_NOTE,
     };
   }
@@ -416,7 +418,7 @@ export class OpenCodeV2Provider implements ChatProvider {
    * newest user record before it (2.x names no prompt on an assistant
    * record either).
    */
-  async listMessages(sessionId: string, options: { cursor?: string; limit: number; signal?: AbortSignal }): Promise<ProviderHistoryPage> {
+  async listMessages(sessionId: string, options: { cursor?: string; limit: number; signal?: AbortSignal; timeline?: boolean }): Promise<ProviderHistoryPage> {
     const sourceRead = this.beginWorkerSourceRead(sessionId, options.signal);
     const workerSource = sourceRead.guard;
     const controlRead = this.beginControlRead(sessionId);
@@ -426,7 +428,7 @@ export class OpenCodeV2Provider implements ChatProvider {
     // One catalog for the whole read: the receipt's carriers and the worker's
     // accounting price every step alike, however long the read takes.
     const prices = this.listPrices?.snapshot();
-    const { complete, info, boundaryId, visible, normalized, allNormalized, excludedItemIds, version, end } = await this.readHistoryVisibility(sessionId, signal, controlRead, options.cursor, true, sourceRead.source, prices);
+    const { complete, info, boundaryId, visible, normalized, allNormalized, excludedItemIds, positions, end } = await this.readHistoryVisibility(sessionId, signal, controlRead, options.cursor, true, sourceRead.source, prices);
     const start = Math.max(0, end - Math.max(1, options.limit));
     const page = visible.slice(start, end);
     const reversible = reversibleContext(complete, info);
@@ -451,7 +453,7 @@ export class OpenCodeV2Provider implements ChatProvider {
         || options.cursor === undefined && (item.type === "background_task" && item.status === "running" || liveLaunches.has(item.id))).map(({ item }) => item),
       accounting,
       ...(typeof info?.cost === "number" && Number.isFinite(info.cost) && info.cost >= 0 ? { sessionCostUsd: info.cost } : {}),
-      completeItems: projected.map(({ item }) => item),
+      ...historyFacts(projected.map(({ item }) => item), options.timeline),
       isWorkerSourceCurrent: workerSource.isCurrent,
       workerSource,
       hiddenWorkerResultIds: complete.slice(visible.length).flatMap(message => message.type === "synthetic" && prepareStoredMessage(message).notification?.status ? [messageIdentity(message)] : []),
@@ -472,7 +474,7 @@ export class OpenCodeV2Provider implements ChatProvider {
       revertVisibility: { boundaryId: boundaryId ?? null, state: reversible.state, excludedItemIds },
       ...(boundaryId ? { deliveryHistoryIncomplete: true as const } : {}),
       ...(normalized.descendantsIncomplete ? { visibleDescendantsIncomplete: true as const } : {}),
-      nextCursor: historyPageCursor(start, version),
+      ...(positions.cursor(start) ? { nextCursor: positions.cursor(start) } : {}),
     };
     } finally {
       this.controls.endRead(controlRead, completeRead);
@@ -486,9 +488,21 @@ export class OpenCodeV2Provider implements ChatProvider {
     const executionLiveness = storedExecutionLiveness(complete);
     const info = await this.lookupWorkerParent(sessionId, signal);
     const { boundaryId, boundaryIndex, visible } = storedHistoryVisibility(complete, info);
-    const version = historyVersion([visible, boundaryId]);
-    const end = historyPageEnd(cursor, version, visible.length);
+    // Pages count messages, so a history position counts messages too, but
+    // fingerprints the normalized timeline rows each message yields: a cursor
+    // survives appended messages and content-only edits, not a removed or
+    // replaced earlier row (including file_change or shell command identities).
+    // The rows include the worker identities the history fold first yields at
+    // each message, which a message read alone cannot see: a rewrite that
+    // drops a launch's background state removes its task row.
     const normalized = await this.backgroundHistory(sessionId, visible, signal, controlRead, true, optionalEnrichment, complete, source, executionLiveness, prices);
+    const foldRows = visible.map(() => [] as { id: string }[]);
+    for (const [id, index] of normalized.origins) foldRows[index]!.push({ id });
+    const positions = TimelinePositions.of(visible.map((message, index) => {
+      const rows = normalizeStoredMessage(message, true), own = new Set(rows.map(row => row.id));
+      return messageRowsIdentity(messageIdentity(message), [...rows, ...foldRows[index]!.filter(row => !own.has(row.id))]);
+    }));
+    const end = positions.resolve(cursor);
     const allNormalized = boundaryIndex >= 0 ? await this.backgroundHistory(sessionId, complete, signal, controlRead, true, optionalEnrichment, complete, source, executionLiveness, prices) : normalized;
     // An optional prefix omission is not native visibility evidence. A full
     // fold may recover that metadata, but only rows first introduced by the
@@ -519,7 +533,7 @@ export class OpenCodeV2Provider implements ChatProvider {
       }
     }
     signal.throwIfAborted();
-    return { complete, info, boundaryId, visible, normalized, allNormalized, excludedItemIds, version, end };
+    return { complete, info, boundaryId, visible, normalized, allNormalized, excludedItemIds, positions, end };
   }
 
   async getHistoryRevertBoundary(sessionId: string, options: { signal: AbortSignal; expectedBoundary?: string | null }): Promise<string | null> {

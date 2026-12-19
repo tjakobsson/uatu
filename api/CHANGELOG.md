@@ -17,6 +17,19 @@ Compatibility: breaking (workspace)
 
 Regenerate strict workspace validators for revision 40: revision 39's closed `TokenUsage` and `WorkerSessionReport` reject `costEstimated`. Present a figure with `costEstimated` as an estimate (for example `≈ $0.0036`, with an accessible "list-price estimate" label), never as money spent, and treat any total that includes one as an estimate too. No stored-data migration is required. Hub revision remains 15. Bundled-web revision 6 refreshes cached web assets whose validators would reject the new field.
 
+## Hub 15 / Workspace 39 - Unreleased (OpenCode context meter)
+
+Compatibility: additive
+
+### Changes
+
+- OpenCode declares `context-total`. Its meter divides the latest call's input, cache reads and writes, output and reasoning by total model capacity. The internal model catalog reports `inputLimit` and `outputLimit` separately from `contextLimit`.
+- A `notice` with code `context-compacted` marks a completed compaction. Earlier usage no longer describes the current context.
+
+### Migration
+
+Bundled-web revision 6 refreshes cached clients whose model validators reject the new fields. Clients displaying a total meter should wait for fresh usage after a completed compaction and omit the percentage when capacity is unknown.
+
 ## Hub 15 / Workspace 39 - Unreleased (refused immediate steers)
 
 Compatibility: additive

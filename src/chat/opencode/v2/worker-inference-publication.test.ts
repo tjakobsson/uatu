@@ -122,7 +122,7 @@ test(`latest page includes projected off-page inference (${change}/${seam})`, as
     const newest = change === "older" ? await provider.listMessages(parent, { limit: 1 }) : undefined;
     const before = parentReads;
     hold = true;
-    reading = seam === "adapter" ? adapter.history(parent, { limit: 1 }) : provider.listMessages(parent, { limit: 1 });
+    reading = seam === "adapter" ? adapter.history(parent, { limit: 1 }) : provider.listMessages(parent, { limit: 1, timeline: true });
     void reading.catch(() => undefined); await entered.promise;
     if (change !== "quiet") revision++;
     await provider.listMessages(child, { limit: 100 });
@@ -132,7 +132,7 @@ test(`latest page includes projected off-page inference (${change}/${seam})`, as
     if (change === "quiet") expect(row).toBeUndefined();
     else {
       unresolved(row); expect(row).toMatchObject({ outcomeWithheld: true });
-      if ("completeItems" in result) expect(result.completeItems).toContainEqual(expect.objectContaining({ taskId: worker.taskId, status: "running", outcomeWithheld: true }));
+      if ("timeline" in result && result.timeline) expect(result.timeline).toContainEqual(expect.objectContaining({ taskId: worker.taskId, status: "running", outcomeWithheld: true }));
     }
     expect(parentReads - before).toBeLessThanOrEqual(1); // No retry on a counter mismatch.
     if (change === "older") expect(newest?.nextCursor).toBeDefined();

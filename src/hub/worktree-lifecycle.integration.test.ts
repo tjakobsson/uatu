@@ -537,7 +537,7 @@ test("removal marker is durable before the removing phase can be persisted", asy
 
 type ActionAnswer = { ok: boolean; message: string; completion?: { message: string; id?: string; deleted?: string } };
 
-// The dialog's own vocabulary over the published JSON family: the picker
+// The dialog's own vocabulary over the published JSON family: the switcher
 // used to submit these fields as a form to `/worktrees/<action>`, and now
 // src/shell/worktree-dialog.ts sends exactly this JSON. The mapping lives
 // here so every lifecycle assertion below is unchanged by the transport.
@@ -1342,7 +1342,7 @@ describe("Remove from Uatu (5.5)", () => {
   });
 });
 
-describe("real Hub state for the picker and dashboard (5.6)", () => {
+describe("real Hub state for the switcher and dashboard (5.6)", () => {
   test("the state list carries the capability, hierarchy, branches, provenance and fork entry points", async () => {
     const child = await create("feature/state", beaconId, "release");
     await git(beacon, ["checkout", "-q", "release"]);
@@ -1360,7 +1360,7 @@ describe("real Hub state for the picker and dashboard (5.6)", () => {
     expect(childRow.createWorktree).toBeUndefined();
     // The child's own assignment rows, not a copy of the parent's.
     expect(childRow.credentialAssignments).toEqual({ authentication: [], signing: [] });
-    // The picker's own parser nests it under the right parent.
+    // The switcher's own parser nests it under the right parent.
     const parsed = parseHubState(state)!;
     expect(parsed.worktreeApi).toBe("/api/hub/worktrees");
     expect(parsed.workspaces.find(workspace => workspace.id === child)).toMatchObject({ parentId: beaconId, sourceRef: "release", branch: "feature/state" });
@@ -1373,7 +1373,7 @@ describe("real Hub state for the picker and dashboard (5.6)", () => {
     await git(beacon, ["checkout", "-q", "main"]);
   });
 
-  test("the picker's dialog reads everything it renders from the JSON family, and the server-rendered flow is gone", async () => {
+  test("the switcher's dialog reads everything it renders from the JSON family, and the server-rendered flow is gone", async () => {
     // One authoritative answer feeds every view the dialog shows: the
     // inventory rows, and the local/remote refs both creation modes offer.
     const listing = await listInventory(beaconId);

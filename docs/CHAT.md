@@ -10,7 +10,8 @@ broken never blocks the others.
 
 ## Personal Hub chat preferences
 
-The workspace Hub menu links to **Settings → Personal chat preferences**.
+The workspace switcher's footer links to **Settings**, which holds
+**Personal chat preferences**.
 The compact **Keep workers running when I steer** switch
 defaults ON only for an absent account record. It belongs to your account on
 that Hub across devices and workspaces, not other users, machine agent logins,
@@ -202,6 +203,19 @@ Agent SDK session against your installed `claude`, and an idle
 conversation holds no process. Conversations resume from Claude Code's
 own session storage (`~/.claude/projects/...`), which uatu reads but
 never writes.
+
+uatu reads a Claude Code transcript once and then only what was appended
+since, so reopening or paging a long conversation does not reread it, and
+a conversation opens while the agent is still writing to it. The workspace
+keeps those readings in memory, bounded at 128 MiB of transcript and 256
+transcripts, dropping the least recently read first.
+
+**Load older** continues where the loaded history stops, also while the
+agent is working. It asks you to reload only when the earlier history
+itself changed, such as after a revert or a replaced transcript. When a
+conversation is refreshed while it streams, uatu reads the loaded history
+once and replays what streamed meanwhile, so the transcript never jumps
+back to an older state.
 
 **Antigravity** has no long-lived service either. Availability is a bounded
 `agy --version` probe. Each conversation with a turn running, a permission
@@ -1281,6 +1295,10 @@ Uatu supplies brief presentation guidance to its managed agent sessions
 through native instruction mechanisms. This does not rewrite your prompts,
 edit repository instructions or global configuration, or change tool
 permissions. Agents still choose when a visual is useful.
+Claude Code receives it from a session-scoped SessionStart command hook
+(exec form, no shell: `printf`, or PowerShell on Windows) passed as flag-tier settings, so it arrives on
+startup, resume, fork and compaction alike. Hooks from your own Claude Code
+settings still run alongside it.
 OpenCode hints are best-effort: an unmergeable inline configuration or unwritable
 guidance state logs a sanitized warning and leaves native startup/configuration
 validation to OpenCode. Startup also performs bounded cleanup of guidance owned

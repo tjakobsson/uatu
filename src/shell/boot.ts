@@ -187,7 +187,7 @@ export async function loadInitialState(onWorkspaceReady?: () => void) {
   if (appState.previewMode.kind === "document" && appState.selectedId) {
     const selected = findDocumentById(appState.selectedId);
     if (selected) {
-      replaceSelection(appState.selectedId, selected.relativePath);
+      replaceSelection(appState.selectedId, selected.relativePath, initialHash);
     }
   }
 

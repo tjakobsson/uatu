@@ -4,7 +4,8 @@ import os from "node:os";
 
 import type { ContentBlock, RequestPermissionRequest, RequestPermissionResponse } from "@agentclientprotocol/sdk";
 
-import { historyPageCursor, historyPageEnd } from "../history-reuse";
+import { TimelinePositions } from "../history-position";
+import { historyFacts } from "../provider";
 import { settlesWithin } from "../managed-process";
 import { PendingInteractions, INTERRUPTED_REASON } from "../pending-interactions";
 import { AgentLoginRequiredError, UnsupportedVariantSelectionError, type ChatProvider, type SteerConfirmation, type NormalizedProviderEvent, type PendingPermission, type ProviderAttachment, type ProviderHistoryPage, type ProviderPermissionReply, type ProviderSession, type StoredMessageAccounting } from "../provider";
@@ -307,7 +308,7 @@ export class AntigravityProvider implements ChatProvider {
 
   // ---- history ------------------------------------------------------------
 
-  async listMessages(sessionId: string, options: { cursor?: string; limit: number }): Promise<ProviderHistoryPage> {
+  async listMessages(sessionId: string, options: { cursor?: string; limit: number; timeline?: boolean }): Promise<ProviderHistoryPage> {
     const conversation = this.conversation(sessionId);
     let history: HistorySource = conversation;
     if (this.login === "missing" && conversation.turn) {
@@ -337,16 +338,18 @@ export class AntigravityProvider implements ChatProvider {
         if (!await this.seedFromTranscript(conversation)) throw new AgentLoginRequiredError(NO_TRANSCRIPT_MESSAGE);
       } finally { conversation.holds -= 1; this.scheduleIdle(conversation); }
     }
-    const { items, accounting, version } = history;
-    const end = historyPageEnd(options.cursor, version, items.length);
+    const { items, accounting } = history;
+    const positions = TimelinePositions.of(items.map(item => item.id));
+    const end = positions.resolve(options.cursor);
     const start = Math.max(0, end - Math.max(1, options.limit));
     const page = items.slice(start, end);
     const ids = new Set(page.map(item => item.id));
+    const nextCursor = positions.cursor(start);
     return {
       items: page,
       accounting: accounting.filter(entry => ids.has(`usage:${entry.messageId}`)),
-      completeItems: [...items],
-      nextCursor: historyPageCursor(start, version),
+      ...historyFacts([...items], options.timeline),
+      ...(nextCursor ? { nextCursor } : {}),
     };
   }
 

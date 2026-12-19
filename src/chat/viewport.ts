@@ -1,10 +1,40 @@
 import { tabBarBottomInset } from "../shell/tab-bar";
 import { onUiModeChange } from "../shell/ui-mode";
 import { MEDIA_LAYOUT_EVENT, mediaDockHeight } from "../media/layout";
+import { isPageZoomed, screenViewport } from "../shared/visual-viewport";
 import { EMERGENCY_READING } from "./work-budget";
 
 /** A restored page reports its final metrics a moment after the transition. */
 const RESYNC_SETTLE_MS = 250;
+
+/** The width Chat is laid out in: the window's, or its pane's beside Preview (shell/split.ts writes both stamps). */
+export function chatPaneWidth(root: HTMLElement, layoutWidth: number): number {
+  if (root.getAttribute("data-split") !== "side") return layoutWidth;
+  const right = Number.parseFloat(root.style.getPropertyValue("--split-primary-right"));
+  return Number.isFinite(right) ? Math.max(0, layoutWidth - right) : layoutWidth;
+}
+
+/**
+ * The width Chat's composer has: its pane less the side insets the surface
+ * pads by. A status column on Chat's side of the screen is inside the pane
+ * and is not room for a row of controls.
+ */
+export function chatContentWidth(paneWidth: number, surface: { paddingLeft?: string; paddingRight?: string } | null): number {
+  const side = (value: string | undefined) => Math.max(0, Number.parseFloat(value ?? "") || 0);
+  return Math.max(0, paneWidth - side(surface?.paddingLeft) - side(surface?.paddingRight));
+}
+
+/**
+ * How much of Chat's band Preview takes from the top in a stacked split
+ * (shell/split.ts writes where the lower pane starts). Chat's box is that
+ * much shorter than the band its controller measures, and so is the room a
+ * draft may grow into.
+ */
+export function chatPaneTopCut(root: HTMLElement, top: number): number {
+  if (root.getAttribute("data-split") !== "stacked") return 0;
+  const paneTop = Number.parseFloat(root.style.getPropertyValue("--split-primary-top"));
+  return Number.isFinite(paneTop) ? Math.max(0, paneTop - top) : 0;
+}
 
 export class ChatViewportController {
   private frame: number | null = null;
@@ -14,6 +44,8 @@ export class ChatViewportController {
   private chromeObserver: ResizeObserver | null = null;
   private chromeFrame: number | null = null;
   private lastVisibleHeight: number | null = null;
+  /** The two heights the input's caps were last set from: Chat's pane, not the window, under Preview in a stack. */
+  private lastInputBand: readonly [visible: number, band: number] | null = null;
   /** A refit owed to an input that was not rendered (Chat behind another tab). */
   private refitPending = false;
   private lastInputWidth: number | null = null;
@@ -23,6 +55,10 @@ export class ChatViewportController {
   private lastHeight: number | null = null;
   private lastVisualHeight: number | null = null;
   private lastCovered: number | null = null;
+  /** The keyboard state of the last pass, for the typing-room rule between passes. */
+  private keyboardVisible = false;
+  /** What hiding the header gave the transcript, while it is hidden. */
+  private typingRoomGained = 0;
   private lastInputMax: number | null = null;
 
   /** Every listener shares one frame: a pan must cost one write, not one per event. */
@@ -30,6 +66,14 @@ export class ChatViewportController {
     if (this.frame !== null) return;
     if (typeof requestAnimationFrame !== "function") { this.apply(); return; }
     this.frame = requestAnimationFrame(() => { this.frame = null; this.apply(); });
+  };
+
+  // Panning a zoomed page moves the reader's window over an unchanged
+  // screen: nothing here depends on where it is, so it costs no pass at all.
+  // Unzoomed, a pan is the keyboard moving the page, and that is measured.
+  private readonly viewportScrolled = () => {
+    if (isPageZoomed()) return;
+    this.schedule();
   };
 
   // A page can be restored with the keyboard already dismissed and no viewport
@@ -55,7 +99,7 @@ export class ChatViewportController {
   start(): void {
     this.unsubscribeMode ??= onUiModeChange(this.schedule);
     window.visualViewport?.addEventListener("resize", this.schedule);
-    window.visualViewport?.addEventListener("scroll", this.schedule);
+    window.visualViewport?.addEventListener("scroll", this.viewportScrolled);
     window.addEventListener("resize", this.schedule);
     document.addEventListener("visibilitychange", this.resync);
     document.addEventListener(MEDIA_LAYOUT_EVENT, this.schedule);
@@ -76,7 +120,8 @@ export class ChatViewportController {
         if (this.chromeFrame !== null || typeof requestAnimationFrame !== "function") return;
         this.chromeFrame = requestAnimationFrame(() => {
           this.chromeFrame = null;
-          if (this.lastHeight !== null && this.lastVisibleHeight !== null) this.syncInput(this.lastVisibleHeight, this.lastHeight);
+          if (this.lastInputBand !== null) this.syncInput(this.lastInputBand[0], this.lastInputBand[1]);
+          this.syncTypingRoom();
         });
       });
       for (const child of this.surface.children) if (this.chromeCount(child) === "box") this.chromeObserver.observe(child);
@@ -88,7 +133,7 @@ export class ChatViewportController {
     this.unsubscribeMode?.();
     this.unsubscribeMode = null;
     window.visualViewport?.removeEventListener("resize", this.schedule);
-    window.visualViewport?.removeEventListener("scroll", this.schedule);
+    window.visualViewport?.removeEventListener("scroll", this.viewportScrolled);
     window.removeEventListener("resize", this.schedule);
     document.removeEventListener("visibilitychange", this.resync);
     document.removeEventListener(MEDIA_LAYOUT_EVENT, this.schedule);
@@ -105,31 +150,38 @@ export class ChatViewportController {
   }
 
   apply(): void {
-    const viewport = window.visualViewport;
-    // Pinch zoom is browser-owned, as in the desktop viewport controller.
-    // Retain normal-scale geometry/state instead of mistaking magnification
-    // for a software keyboard or fighting its pan with a scroll correction.
-    if (viewport && Math.abs((viewport.scale ?? 1) - 1) > 0.01) return;
-    const height = viewport?.height ?? window.innerHeight;
-    const top = viewport?.offsetTop ?? 0;
-    const metrics = chatViewportMetrics(height, top, window.innerHeight, tabBarBottomInset(), mediaDockHeight());
+    // The screen with any page zoom taken out (shared/visual-viewport): a
+    // zoomed page is laid out as an unzoomed one, so magnification is never
+    // mistaken for a software keyboard and a keyboard that opens or closes
+    // while zoomed is still seen.
+    const screen = screenViewport();
+    const height = screen.height;
+    const top = screen.top;
+    const layoutHeight = screen.layoutHeight;
+    const metrics = chatViewportMetrics(height, top, layoutHeight, tabBarBottomInset(), mediaDockHeight(), screen.keyboard);
     const root = document.documentElement;
     root.toggleAttribute("data-chat-keyboard", metrics.keyboardVisible);
+    this.keyboardVisible = metrics.keyboardVisible;
     const touch = root.getAttribute("data-ui-mode") === "touch";
     root.toggleAttribute("data-chat-compact", touch && metrics.keyboardVisible && height <= 450);
     root.toggleAttribute("data-chat-short", touch && height <= 450);
-    root.toggleAttribute("data-chat-wide-short", touch && height <= 390 && window.innerWidth >= 600);
+    // Send goes beside the input where Chat is wide enough for both: its own
+    // pane in a side-by-side split, the window otherwise, less the insets
+    // its surface pads by.
+    const wideShort = touch && height <= 390
+      && chatContentWidth(chatPaneWidth(root, screen.layoutWidth), typeof getComputedStyle === "function" ? getComputedStyle(this.surface) : null) >= 600;
+    root.toggleAttribute("data-chat-wide-short", wideShort);
     // While a request is being answered the keyboard covers the chrome rather
     // than removing it: the surface keeps its LAYOUT height, so the composer
     // and the pinned tracks slide down underneath the keyboard, still there
     // and back the moment it is dismissed. No tab-bar inset is netted off —
     // the bar is already hidden while a text control has focus.
     const answering = touch && root.hasAttribute("data-chat-answering");
-    const surfaceHeight = answering ? Math.max(0, window.innerHeight - mediaDockHeight()) : metrics.height;
+    const surfaceHeight = answering ? Math.max(0, layoutHeight - mediaDockHeight()) : metrics.height;
     // What the keyboard covers, so the transcript can reserve it: the part of
     // the surface that lies below the visible band. Independent of the pan,
     // because the surface's top tracks it.
-    const covered = answering ? Math.max(0, window.innerHeight - height) : 0;
+    const covered = answering ? Math.max(0, layoutHeight - height) : 0;
     // The answering surface keeps its layout height even when the visible
     // band shrinks. Only suppress a pan if that band is unchanged too.
     const pannedOnly = touch && this.lastTop !== null && this.lastTop !== top
@@ -147,7 +199,11 @@ export class ChatViewportController {
       if (this.lastTop !== top) this.surface.style.setProperty("--chat-visual-top", `${top}px`);
       if (this.lastHeight !== surfaceHeight) this.surface.style.setProperty("--chat-visual-height", `${surfaceHeight}px`);
       if (this.lastCovered !== covered) this.surface.style.setProperty("--chat-keyboard-inset", `${covered}px`);
-      this.syncInput(metrics.height, surfaceHeight);
+      // Under Preview in a stack, the caps follow the pane: a long draft
+      // scrolls in the input and leaves the transcript its room.
+      const cut = chatPaneTopCut(root, top);
+      this.lastInputBand = [Math.max(0, metrics.height - cut), Math.max(0, surfaceHeight - cut)];
+      this.syncInput(this.lastInputBand[0], this.lastInputBand[1]);
       this.lastVisibleHeight = metrics.height;
       this.lastTop = top;
       this.lastHeight = surfaceHeight;
@@ -174,12 +230,14 @@ export class ChatViewportController {
       }
       this.lastInputMax = null;
       this.lastInputWidth = null;
+      this.lastInputBand = null;
       this.lastVisibleHeight = null;
       this.lastTop = null;
       this.lastHeight = null;
       this.lastVisualHeight = null;
       this.lastCovered = null;
     }
+    this.syncTypingRoom();
     const visible = document.visibilityState !== "hidden" && (touch
       ? root.getAttribute("data-active-tab") === "chat" : root.getAttribute("data-chat-panel") === "open" || root.hasAttribute("data-notification-chat"));
     if (!visible) {
@@ -191,6 +249,51 @@ export class ChatViewportController {
     // reader did not ask for a new position. Height changes still correct.
     if (pannedOnly && root.hasAttribute("data-chat-editing") && !this.correctionPending) return;
     this.correctionPending = false;
+    this.requestCorrection();
+  }
+
+  /**
+   * While typing, the transcript gets the room (`data-chat-typing-room`): with
+   * the keyboard open and a Chat text control focused, a transcript that the
+   * header would leave under `CHAT_TYPING_TRANSCRIPT_MIN` takes the header's
+   * place, and gives it back when the keyboard goes or the room returns.
+   *
+   * The question is always asked of the transcript as it would be with the
+   * header showing, so hiding the header cannot answer it the other way: while
+   * hidden, what the header's leaving gave the transcript is taken off first.
+   *
+   * A header that has yielded comes back when the keyboard goes, not when
+   * focus moves on inside Chat: a tap on Stop or on the transcript takes
+   * focus from the input a moment before the keyboard leaves, and bringing
+   * the header back for that moment would move the layout twice. Focus on
+   * something outside Chat, the find bar in a split's Preview pane, ends it.
+   * So does focus in Chat's own find bar, a control that needs the header.
+   */
+  private syncTypingRoom(): void {
+    const root = document.documentElement;
+    const hidden = root.hasAttribute("data-chat-typing-room");
+    const transcript = this.surface.querySelector<HTMLElement>(".chat-transcript-area");
+    const active = document.activeElement;
+    const focusInChat = !active || active === document.body || this.surface.contains(active);
+    // The rename form sits under the header and is the header's own: with the
+    // header gone it would be the surface's first row, under the top inset
+    // where only transcript text may go.
+    const renaming = this.surface.querySelector(".chat-rename-form:not([hidden])") !== null;
+    // So would the find bar be, which hangs from the header's lower edge: a
+    // keyboard's Find shortcut can open it with the software keyboard up.
+    const finding = !!active && this.surface.contains(active) && typeof active.closest === "function" && active.closest(".find-bar") !== null;
+    const typing = root.getAttribute("data-ui-mode") === "touch" && this.keyboardVisible && !renaming && !finding
+      && (root.hasAttribute("data-chat-editing") || (hidden && focusInChat)) && !root.hasAttribute("data-chat-answering");
+    const measurable = transcript && typeof transcript.getBoundingClientRect === "function";
+    const hide = typing && measurable
+      ? chatHeaderYields(transcript.getBoundingClientRect().height - (hidden ? this.typingRoomGained : 0))
+      : false;
+    if (hide === hidden) return;
+    const before = measurable ? transcript.getBoundingClientRect().height : 0;
+    root.toggleAttribute("data-chat-typing-room", hide);
+    // Read before anything else resizes: the input may claim part of it next.
+    this.typingRoomGained = hide && measurable ? Math.max(0, transcript.getBoundingClientRect().height - before) : 0;
+    // The transcript's box moved under the reader: hold them to its last message.
     this.requestCorrection();
   }
 
@@ -291,12 +394,29 @@ export class ChatViewportController {
   }
 }
 
-export function chatViewportMetrics(visualHeight: number, visualTop: number, layoutHeight: number, tabBarInset: number, playerHeight = 0): { height: number; tabInset: number; keyboardVisible: boolean } {
-  const occluded = Math.max(0, layoutHeight - visualTop - visualHeight);
-  const tabInset = Math.max(0, tabBarInset - occluded);
+/**
+ * `keyboard` is what the viewport reader says a software keyboard takes
+ * (`ScreenViewport.keyboard`). Left out, it is the layout/visual height
+ * difference, which is all a platform that overlays its keyboard needs.
+ */
+export function chatViewportMetrics(visualHeight: number, visualTop: number, layoutHeight: number, tabBarInset: number, playerHeight = 0, keyboard = Math.max(0, layoutHeight - visualHeight)): { height: number; tabInset: number; keyboardVisible: boolean } {
   // A platform that pans the page under the keyboard occludes less than the
   // keyboard takes; the layout/visual height difference sees it either way.
-  return { height: Math.max(0, visualHeight - tabInset - playerHeight), tabInset, keyboardVisible: layoutHeight - visualHeight > Math.max(80, tabBarInset) };
+  // A platform that shrinks the layout viewport with the keyboard leaves no
+  // difference at all, and the reader's drop from the resting height sees that.
+  const keyboardVisible = keyboard > Math.max(80, tabBarInset);
+  // An open keyboard covers the bar, whichever way the platform reports it.
+  const occluded = Math.max(0, layoutHeight - visualTop - visualHeight, keyboardVisible ? keyboard : 0);
+  const tabInset = Math.max(0, tabBarInset - occluded);
+  return { height: Math.max(0, visualHeight - tabInset - playerHeight), tabInset, keyboardVisible };
+}
+
+/** The transcript height below which, while typing, the conversation header gives up its room. */
+export const CHAT_TYPING_TRANSCRIPT_MIN = 240;
+
+/** Whether a transcript this tall, with the header showing, is short enough for the header to hide while typing. */
+export function chatHeaderYields(transcriptWithHeader: number): boolean {
+  return transcriptWithHeader < CHAT_TYPING_TRANSCRIPT_MIN;
 }
 
 /** The touch input cap: 40% of the visible Chat height, never below the line floor. */

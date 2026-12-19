@@ -27,6 +27,7 @@
 import path from "node:path";
 
 import type { TokenUsage } from "../../types";
+import type { UsagePricer } from "../normalization";
 import { totalTokens } from "../../usage";
 
 /** USD per million tokens, and the context size above which a tier applies. */
@@ -237,7 +238,7 @@ export class ListPrices {
 }
 
 /** What prices a step: the live list prices, or a snapshot of them for one read. */
-export type Pricer = { price(usage: TokenUsage, model: ModelRef | undefined): TokenUsage };
+export type Pricer = UsagePricer;
 
 /** Loads the catalog the way OpenCode's settings say to; undefined when they disable it. */
 export function catalogLoader(env: NodeJS.ProcessEnv = process.env, fetchImpl: (url: string, init: RequestInit) => Promise<Response> = fetch, cwd?: string): CatalogLoad | undefined {

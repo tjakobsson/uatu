@@ -20,7 +20,7 @@ import type {
   ProviderSession,
   StoredMessageAccounting,
 } from "./provider";
-import { InterruptNotAppliedError, OperationOutcomeUnknownError, ReversibleHistoryTargetError, UnsupportedVariantSelectionError, type SteerConfirmation } from "./provider";
+import { historyFacts, InterruptNotAppliedError, OperationOutcomeUnknownError, ReversibleHistoryTargetError, UnsupportedVariantSelectionError, type SteerConfirmation } from "./provider";
 import type { ChatCommand, ChatEvent, ChatModel, ConversationItem, ConversationSnapshot, MessageDelivery, ToolItem, ModelSelection, ReversibleHistoryResult, ReversibleHistoryState } from "./types";
 import { ConversationNotFoundError } from "./workspace";
 import { MetricsRegistry } from "../debug/metrics";
@@ -53,6 +53,7 @@ import { MultiAgentChatService } from "./agents";
 import { VisualReadError, VisualStore } from "./visual-store";
 import type { WorkspaceChatService } from "./service";
 import type { AssistantMessageItem } from "./types";
+import { contextReadout } from "./context-readout";
 import type { ChatTaskScheduler } from "./task-scheduler";
 import { compactWorkerEvidence, workerDismissalEvidence } from "./worker-dismissal-evidence";
 import { WORKER_DISMISSAL_ALIAS_LIMIT } from "./worker-dismissal-identity";
@@ -1279,7 +1280,7 @@ for (const failure of ["preparation", "admission"] as const) test(`real V2 mixed
     } };
     provider.listMessages = async () => {
       if (++reads > 1 && failure === "admission") { retried(); await gate; }
-      return { items: [incoming], completeItems: [incoming], accounting: [], revertVisibility: {
+      return { items: [incoming], timeline: [incoming], accounting: [], revertVisibility: {
         boundaryId: null, state: { staged: false, canUndo: false, canRedo: false, revertedMessages: [] }, excludedItemIds: [old.id],
       } };
     };
@@ -1316,7 +1317,7 @@ for (const invalidation of ["exclusion", "visibility boundary"] as const) test(`
       description: "Recovered worker", createdAt: i + 2, status: "completed", summary: "x".repeat(4096) }));
     const boundaryId = invalidation === "visibility boundary" ? "fixture-boundary" : null;
     provider.getHistoryRevertBoundary = async () => boundaryId;
-    provider.listMessages = async () => ({ items, completeItems: items, accounting: [], revertVisibility: {
+    provider.listMessages = async () => ({ items, timeline: items, accounting: [], revertVisibility: {
       boundaryId, state: { staged: boundaryId !== null, canUndo: false, canRedo: boundaryId !== null, revertedMessages: [] }, excludedItemIds: ["excluded"],
     } });
     const client = await adapter.subscribe(parent);
@@ -1353,7 +1354,7 @@ test("real V2 current exclusion invalidates an earlier staged worker removal aft
       description: "Old source", createdAt: 1, status: "completed" };
     projection.upsert(old);
     provider.reconcileBackgroundTasks = async () => [{ ...old, id: "task:canonical", taskId: "canonical" }];
-    provider.listMessages = async () => ({ items: [], completeItems: [], accounting: [], revertVisibility: {
+    provider.listMessages = async () => ({ items: [], timeline: [], accounting: [], revertVisibility: {
       boundaryId: null, state: { staged: false, canUndo: false, canRedo: false, revertedMessages: [] }, excludedItemIds: [old.id],
     } });
     let reinserted = false;
@@ -1692,10 +1693,10 @@ test("compact worker evidence reads a complete large source once without display
   const provider = new FakeProvider(); provider.sessions = [fixtureSession("parent")];
   const workers: ConversationItem[] = Array.from({ length: 290 }, (_, i) => ({ type: "background_task", id: `task:${i}`, taskId: String(i), description: "Fixture", createdAt: i + 1,
     status: i < 285 ? "completed" : "running", activity: { kind: i < 285 ? "ended" : "checking", executionId: `execution:${i}` } }));
-  const completeItems: ConversationItem[] = [
+  const timeline: ConversationItem[] = [
     ...Array.from({ length: 2100 }, (_, i) => ({ type: "tool" as const, id: `ordinary:${i}`, name: "read", status: "completed" as const, createdAt: i + 1, output: i === 0 ? "x".repeat(4 * 1024 * 1024 + 1) : "fixture" })), ...workers,
   ];
-  const reads = spyOn(provider, "listMessages").mockImplementation(async () => ({ items: completeItems.slice(-1), completeItems, accounting: [], nextCursor: "older" }));
+  const reads = spyOn(provider, "listMessages").mockImplementation(async () => ({ items: timeline.slice(-1), timeline, accounting: [], nextCursor: "older" }));
   const adapter = new ChatAdapter({ provider, workspacePath: process.cwd() });
   try {
     const evidence = await adapter.workerEvidence("parent");
@@ -1760,17 +1761,17 @@ test.each(["history", "recovery", "page-only", "ordinary", "different-execution"
       getSession: async (id: string) => id === parent ? parentSession : id === child ? childSession : null,
       listPendingInbox: async () => [],
       listMessages: async (id: string, options: Parameters<ChatProvider["listMessages"]>[1]): Promise<ProviderHistoryPage> => {
-        if (id !== parent) return { items: [], completeItems: [], accounting: [] };
+        if (id !== parent) return { items: [], ...historyFacts([], options.timeline), accounting: [] };
         pageReads++;
         const current = firstPageCurrent;
         firstPageCurrent = true;
         const workerSource = guard(options.signal!, () => current);
         if (offPage && options.cursor) return {
-          items: [olderMessage], completeItems: [olderMessage, row], accounting: [], isWorkerSourceCurrent: workerSource.isCurrent,
+          items: [olderMessage], ...historyFacts([olderMessage, row], options.timeline), accounting: [], isWorkerSourceCurrent: workerSource.isCurrent,
           ...(mode.endsWith("-uncovered") ? {} : { workerSource }),
         };
         return {
-          items: [row], completeItems: [row], accounting: [], workerSource, isWorkerSourceCurrent: workerSource.isCurrent,
+          items: [row], ...historyFacts([row], options.timeline), accounting: [], workerSource, isWorkerSourceCurrent: workerSource.isCurrent,
           workerOriginCoverage: [{ messageId: "launcher", toolUseId: call, childConversationId: child, taskType: "agent" }],
           ...(!options.cursor ? { nextCursor: "older-fixture-page" } : {}),
         };
@@ -2335,7 +2336,7 @@ test("compact evidence refuses incomplete fallback pages and source contradictio
     await expect(adapter.workerEvidence("parent")).rejects.toThrow("read budget");
     expect(reads).toBe(20);
     const item: BackgroundTaskItem = { type: "background_task", id: "task:one", taskId: "one", description: "Fixture", createdAt: 1, status: "completed", activity: { kind: "ended", executionId: "same" } };
-    read.mockImplementation(async () => ({ items: [], completeItems: [item, { ...item, id: "task:two", status: "failed" }], accounting: [] }));
+    read.mockImplementation(async () => ({ items: [], timeline: [item, { ...item, id: "task:two", status: "failed" }], accounting: [] }));
     await expect(adapter.workerEvidence("parent")).rejects.toThrow("ambiguous");
   } finally { read.mockRestore(); await adapter.dispose(); }
 });
@@ -2345,8 +2346,8 @@ for (const source of ["fallback", "complete", "recovery", "page"] as const) for 
   const active: BackgroundTaskItem = { ...ended, status: "running", activity: { kind: "working", executionId: "exact" } };
   const rows = activeFirst ? [active, ended] : [ended, active];
   const provider = new FakeProvider(); provider.sessions = [fixtureSession("parent")];
-  const read = spyOn(provider, "listMessages").mockImplementation(async (_id, options) => source === "page" ? { items: rows.slice(0, 1), completeItems: rows.slice(1), accounting: [] } : source === "recovery" ? { items: [], completeItems: [], accounting: [] } : source === "complete"
-    ? { items: rows.slice(-1), completeItems: rows, accounting: [] }
+  const read = spyOn(provider, "listMessages").mockImplementation(async (_id, options) => source === "page" ? { items: rows.slice(0, 1), timeline: rows.slice(1), accounting: [] } : source === "recovery" ? { items: [], timeline: [], accounting: [] } : source === "complete"
+    ? { items: rows.slice(-1), timeline: rows, accounting: [] }
     : options.cursor ? { items: rows.slice(0, 1), accounting: [] } : { items: rows.slice(1), accounting: [], nextCursor: "older" });
   if (source === "recovery") Object.assign(provider, { reconcileBackgroundTasks: async () => rows });
   const adapter = new ChatAdapter({ provider, workspacePath: process.cwd() });
@@ -2357,7 +2358,7 @@ for (const source of ["fallback", "complete", "recovery", "page"] as const) for 
 test("compact source coalesces compatible history duplicates without losing newer owned recovery activity", async () => {
   const task: BackgroundTaskItem = { type: "background_task", id: "task:one", taskId: "one", description: "Fixture", createdAt: 1, status: "completed", activity: { kind: "ended", executionId: "exact", observedAt: 2 } };
   const provider = new FakeProvider(); provider.sessions = [fixtureSession("parent")];
-  const read = spyOn(provider, "listMessages").mockImplementation(async () => ({ items: [task], completeItems: [task, { ...task, description: "Enriched", activity: { ...task.activity!, observedAt: 3 } }], accounting: [] }));
+  const read = spyOn(provider, "listMessages").mockImplementation(async () => ({ items: [task], timeline: [task, { ...task, description: "Enriched", activity: { ...task.activity!, observedAt: 3 } }], accounting: [] }));
   Object.assign(provider, { reconcileBackgroundTasks: async () => [{ ...task, status: "running", activity: { kind: "working", executionId: "exact" } }] });
   const adapter = new ChatAdapter({ provider, workspacePath: process.cwd() });
   try { expect((await adapter.workerEvidence("parent")).entries).toEqual([expect.objectContaining({ executionId: "exact", active: true, dismissible: false })]); }
@@ -2373,7 +2374,7 @@ for (const recovery of ["empty", "failed", "positive"] as const) for (const kind
     const parent = (await provider.createSession("Source precedence fixture")).id;
     await adapter.history(parent); // Finish independent stream/bootstrap recovery first.
     const current: BackgroundTaskItem = { ...terminal, status: "running", activity: { ...terminal.activity!, kind, ...(kind === "needs-answer" ? { request: { kind: "question" as const, id: "request" } } : {}) } };
-    provider.listMessages = async () => ({ items: [current], completeItems: [current], accounting: [] });
+    provider.listMessages = async () => ({ items: [current], timeline: [current], accounting: [] });
     provider.reconcileBackgroundTasks = async () => { if (recovery === "failed") throw new Error("synthetic unavailable recovery"); return recovery === "positive" ? [current] : []; };
     adapter.projectionForTests(parent).upsert(terminal);
     expect((await adapter.workerEvidence(parent)).entries).toEqual([expect.objectContaining({ executionId: "exact", active: kind === "working" || kind === "needs-answer", dismissible: false })]);
@@ -2390,13 +2391,13 @@ for (const weakening of ["ended", "unavailable", "different-execution", "weak-su
     const source: BackgroundTaskItem = { type: "background_task", id: "task:one", taskId: "native-one", toolUseId: "call", description: "Fixture", createdAt: 1, status: "running", activity: { kind: "working", executionId: "exact", generation: 1 } };
     const recovered: BackgroundTaskItem = weakening === "unavailable" ? { ...source, activity: { ...source.activity!, kind: "unavailable" } }
       : { ...source, status: "completed", ...(weakening === "weak-supersession" ? { id: "task:other", taskId: "native-other" } : {}), activity: { ...source.activity!, kind: "ended", executionId: weakening === "different-execution" || weakening === "weak-supersession" ? "other" : "exact" } };
-    provider.listMessages = async () => ({ items: [source], completeItems: [source], accounting: [] });
+    provider.listMessages = async () => ({ items: [source], timeline: [source], accounting: [] });
     provider.reconcileBackgroundTasks = async () => [recovered];
     adapter.projectionForTests(parent).upsert(source);
     await expect(adapter.workerEvidence(parent)).rejects.toThrow("weakened");
     expect(adapter.projectionForTests(parent).get(source.id)).toMatchObject({ status: "running", activity: { kind: "working", executionId: "exact" } });
     if (weakening === "ended") {
-      provider.listMessages = async () => ({ items: [recovered], completeItems: [recovered], accounting: [] });
+      provider.listMessages = async () => ({ items: [recovered], timeline: [recovered], accounting: [] });
       expect((await adapter.workerEvidence(parent)).entries).toEqual([expect.objectContaining({ executionId: "exact", active: false, dismissible: true })]);
     }
   } finally { await adapter.dispose(); await fake.stop(); }
@@ -2418,7 +2419,7 @@ test("compact fallback retains every page currentness guard until publication", 
 test("compact fallback never discards an older page's association contradiction", async () => {
   const task: BackgroundTaskItem = { type: "background_task", id: "task:fixture", taskId: "fixture", description: "Fixture", createdAt: 1, childConversationId: "child", status: "completed", activity: { kind: "ended", executionId: "exact" } };
   const provider = new FakeProvider(); provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
-  const read = spyOn(provider, "listMessages").mockImplementation(async () => ({ items: [task], completeItems: [task], accounting: [], workerAssociationContradictions: ["child"] }));
+  const read = spyOn(provider, "listMessages").mockImplementation(async () => ({ items: [task], timeline: [task], accounting: [], workerAssociationContradictions: ["child"] }));
   const adapter = new ChatAdapter({ provider, workspacePath: process.cwd() });
   try {
     expect((await adapter.workerEvidence("parent")).entries).toEqual([]);
@@ -3775,9 +3776,12 @@ test("a late list-price catalog prices the whole held history: an older step, an
   const list = provider.listMessages.bind(provider);
   provider.listMessages = async (id, options) => {
     const page = await list(id, options);
-    const settled = (item: import("./types").ConversationItem) => item.type === "background_task" && item.childConversationId === workerId ? { ...item, status: "completed" as const } : item;
+    const settled = <T extends import("./types").ConversationItem>(item: T): T => item.type === "background_task" && item.childConversationId === workerId ? { ...item, status: "completed" as const } : item;
     const items = page.items.map(settled).filter(item => options?.cursor !== undefined || !(item.type === "background_task" && item.childConversationId === workerId));
-    return { ...page, items, ...(page.completeItems ? { completeItems: page.completeItems.map(settled) } : {}) };
+    const facts = page.facts;
+    return { ...page, items,
+      ...(page.timeline ? { timeline: page.timeline.map(settled) } : {}),
+      ...(facts ? { facts: { ...facts, ...(facts.backgroundTasks ? { backgroundTasks: facts.backgroundTasks.map(settled) } : {}), item: (id: string) => { const item = facts.item(id); return item && settled(item); } } } : {}) };
   };
   const reconcile = provider.reconcileBackgroundTasks!.bind(provider);
   provider.reconcileBackgroundTasks = async (id, options) => (await reconcile(id, options)).filter(item => item.childConversationId !== workerId);
@@ -6229,6 +6233,40 @@ describe("native result fallback supersession", () => {
   }
 });
 
+test("a changed revert boundary judges the whole timeline's restored rows by that read's fallback relations", async () => {
+  let boundary: string | null = null;
+  const provider = Object.assign(new FakeProvider(), { waitForEventStream: async (_signal: AbortSignal) => {}, getHistoryRevertBoundary: async () => boundary });
+  provider.sessions = [fixtureSession("parent")];
+  provider.agent.capabilities.push("reversible-history");
+  const state = () => ({ staged: boundary !== null, canUndo: true, canRedo: boundary !== null, revertedMessages: [] });
+  provider.getReversibleHistoryState = async () => state();
+  provider.undo = provider.redo = provider.revert = provider.restore = async () => ({ outcome: "nothing-to-redo", state: state() });
+  const fallback: Extract<ConversationItem, { type: "notice" }> = { id: "notice:result", type: "notice", createdAt: 2, level: "info", message: "Native result" };
+  const worker: BackgroundTaskItem = { id: "task:worker", type: "background_task", taskId: "worker", taskType: "agent", description: "Worker",
+    createdAt: 1, status: "completed", summary: "Native result", resultId: "result", childConversationId: "child" };
+  const relation = { resultId: "result", childConversationId: "child", fallback, report: { status: "completed" as const, summary: "Native result" } };
+  const visibility = () => ({ boundaryId: boundary, state: state(), excludedItemIds: [] });
+  const timelineReads: number[] = [];
+  provider.listMessages = async (_id, options: Parameters<ChatProvider["listMessages"]>[1]) => {
+    if (boundary === null) return { items: [], timeline: [], accounting: [], revertVisibility: visibility() };
+    // The steady page reads facts only; the boundary it reports makes the
+    // adapter read the whole timeline, which alone carries the restored rows
+    // and the relation that says the worker represents the notice.
+    if (!options.timeline) return { items: [], accounting: [], revertVisibility: visibility() };
+    timelineReads.push(options.limit);
+    return { items: [], timeline: [worker, fallback], accounting: [], workerResultFallbacks: [relation], revertVisibility: visibility() };
+  };
+  const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), coalesceWindowMs: 0 });
+  try {
+    await adapter.history("parent");
+    boundary = "restored-boundary";
+    const restored = await adapter.history("parent");
+    expect(timelineReads).toEqual([1]);
+    expect(restored.items.some(item => item.id === worker.id)).toBe(true);
+    expect(restored.items.some(item => item.id === fallback.id)).toBe(false);
+  } finally { await adapter.dispose(); }
+});
+
 describe("native optional accounting ownership", () => {
   const launcher = (id: string, childConversationId: string): ToolItem => ({
     id, type: "tool", name: "subagent", status: "completed", createdAt: 1, input: "{}", childConversationId,
@@ -6435,7 +6473,7 @@ function normalizeRawPage(page: RawPage): ProviderHistoryPage {
   return {
     items: page.items.flatMap(message => normalizeProviderMessage(message)),
     accounting,
-    ...(page.configurationItems ? { completeItems: page.configurationItems.flatMap(message => normalizeProviderMessage(message)) } : {}),
+    ...(page.configurationItems ? { timeline: page.configurationItems.flatMap(message => normalizeProviderMessage(message)) } : {}),
     ...(page.nextCursor !== undefined ? { nextCursor: page.nextCursor } : {}),
   };
 }
@@ -6616,6 +6654,33 @@ describe("OpenCode conversation inventory and history", () => {
     expect((await adapter.listConversations())[0]?.title).toBe("Investigate authenticated model discovery");
     await expectInventorySignal(inventory);
     inventory.cancel();
+  });
+
+  for (const source of ["timeline", "facts"] as const) test(`a price from an older page cannot restore usage from before compaction (${source})`, async () => {
+    const provider = new FakeProvider();
+    provider.sessions = [fixtureSession("session")];
+    if (source === "facts") {
+      // As OpenCode reads an ordinary page: the named facts, no timeline.
+      const read = provider.listMessages.bind(provider);
+      provider.listMessages = async (id, options) => {
+        const { timeline, ...page } = await read(id, options);
+        return timeline ? { ...page, ...historyFacts(timeline, (options as { timeline?: boolean }).timeline) } : page;
+      };
+    }
+    const older = { id: "a", type: "assistant", time: { created: 1 }, tokens: { input: 300 }, cost: 0.5 };
+    const compacted = { id: "b", type: "compaction", time: { created: 2 }, status: "completed", summary: "Earlier turns" };
+    const latest = { id: "c", type: "user", time: { created: 3 }, text: "Continue" };
+    provider.pages.set("first", { items: [latest], nextCursor: "older-page", configurationItems: [older, compacted, latest] });
+    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd() });
+    const first = await adapter.history("session");
+    expect(first.items.find(item => item.id === "usage:a")).toMatchObject({ usage: { costUsd: 0.5 } });
+    expect(contextReadout(first.items, [], undefined, "total")).toBeUndefined();
+
+    const reply = { ...older, id: "d", time: { created: 4 }, tokens: { input: 40 } };
+    provider.pages.set("first", { items: [reply], nextCursor: "older-page", configurationItems: [older, compacted, latest, reply] });
+    const fresh = await new ChatAdapter({ provider, workspacePath: process.cwd() }).history("session");
+    expect(contextReadout(fresh.items, [], undefined, "total")?.used).toBe(40);
+    expect(fresh.items.some(item => item.id === "notice:b")).toBe(false);
   });
 
   test("every priced usage carrier rides the first page, so the cost fold sees the whole conversation", async () => {
@@ -6894,7 +6959,7 @@ describe("OpenCode conversation inventory and history", () => {
     const first: ConversationItem = { id: "message:page-start", type: "user_message", createdAt: 100, text: "Actual page start" };
     const last: ConversationItem = { id: "part:page-end", type: "assistant_message", createdAt: 101, markdown: "Latest answer" };
     provider.listMessages = async () => ({ items: [tool, ...(hasMessage ? [first, last] : [])], accounting: [],
-      completeItems: [carrier, tool, ...(hasMessage ? [first, last] : [])], nextCursor: "opaque-provider-boundary" });
+      timeline: [carrier, tool, ...(hasMessage ? [first, last] : [])], nextCursor: "opaque-provider-boundary" });
     const adapter = new ChatAdapter({ provider, workspacePath: process.cwd() });
     try {
       const page = await adapter.history("session");
@@ -8790,7 +8855,7 @@ describe("prompt, abort, permission, and question mutations", () => {
     // read starts, so that read itself performs the supersession.
     let reads = 0, recovering = path === "stream";
     Object.assign(provider, { reconcileBackgroundTasks: async () => { reads++; return recovering ? [structuredClone(current)] : []; } });
-    provider.listMessages = async () => ({ items: [structuredClone(current)], completeItems: [structuredClone(current)], accounting: [] });
+    provider.listMessages = async (_id, options: Parameters<ChatProvider["listMessages"]>[1]) => ({ items: [structuredClone(current)], ...historyFacts([structuredClone(current)], options.timeline), accounting: [] });
     const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
     adapter.projectionForTests("session").apply({ kind: "upsert", item: prior });
     if (cohorts) adapter.projectionForTests("session").apply({ kind: "upsert", item: second });
@@ -11067,7 +11132,7 @@ describe("pending permission recovery", () => {
   test(`${mode} overlapping question sources retain younger authority when ${completion}`, async () => {
     const provider = Object.assign(new FakeProvider(), mode === "legacy" ? {} : { waitForEventStream: async (_signal: AbortSignal) => {} });
     provider.sessions = [fixtureSession("parent")];
-    provider.listMessages = async () => ({ items: [], completeItems: [], accounting: [] });
+    provider.listMessages = async () => ({ items: [], timeline: [], accounting: [] });
     const question = (requestId: string) => ({ requestId, conversationId: "parent",
       questions: [{ prompt: requestId, header: "Choice", options: [{ label: "A", description: "" }], multiple: false, allowFreeForm: false }] });
     let pending = [question("old")];
@@ -11129,7 +11194,7 @@ describe("pending permission recovery", () => {
     const provider = Object.assign(new FakeProvider(), mode === "legacy" ? {} : { waitForEventStream: async (_signal: AbortSignal) => {} });
     provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" },
       { ...fixtureSession("grandchild"), parentId: "child" }, { ...fixtureSession("sibling"), parentId: "parent" }];
-    provider.listMessages = async () => ({ items: [], completeItems: [], accounting: [] });
+    provider.listMessages = async () => ({ items: [], timeline: [], accounting: [] });
     const question = (owner: string) => ({ requestId: `${owner}-pending`, conversationId: owner,
       questions: [{ prompt: owner, header: "Choice", options: [{ label: "A", description: "" }], multiple: false, allowFreeForm: false }] });
     let pending = [question("child"), question("grandchild")];
@@ -11223,7 +11288,7 @@ describe("pending permission recovery", () => {
   test(`${mode} three related child histories cannot strand parent question discovery (${reconciliation})`, async () => {
     const provider = Object.assign(new FakeProvider(), mode === "legacy" ? {} : { waitForEventStream: async (_signal: AbortSignal) => {} });
     provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
-    provider.listMessages = async () => ({ items: [], completeItems: [], accounting: [] });
+    provider.listMessages = async () => ({ items: [], timeline: [], accounting: [] });
     const question = (owner: string, requestId: string) => ({ requestId, conversationId: owner,
       questions: [{ prompt: requestId, header: "Choice", options: [{ label: "A", description: "" }], multiple: false, allowFreeForm: false }] });
     const parent = question("parent", "parent-pending"), oldChild = question("child", "old-child"), newChild = question("child", "new-child");
@@ -11472,7 +11537,7 @@ describe("pending permission recovery", () => {
     const provider = Object.assign(new FakeProvider(), mode === "legacy" ? {} : { waitForEventStream: async (_signal: AbortSignal) => {} });
     provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
     let historyReads = 0;
-    provider.listMessages = async () => { historyReads++; return { items: [], completeItems: [], accounting: [] }; };
+    provider.listMessages = async () => { historyReads++; return { items: [], timeline: [], accounting: [] }; };
     const question = (requestId: string) => ({ requestId, conversationId: owner,
       questions: [{ prompt: "Pick", header: "Choice", options: [{ label: "A", description: "" }], multiple: false, allowFreeForm: false }] });
     let pending: ReturnType<typeof question>[] = [];
@@ -11691,7 +11756,7 @@ describe("pending permission recovery", () => {
   for (const mode of ["legacy", "native", "replacement"] as const) test(`${mode} question cleanup retains an actually replaced native row`, async () => {
     const provider = Object.assign(new FakeProvider(), mode === "legacy" ? {} : { waitForEventStream: async (_signal: AbortSignal) => {} });
     provider.sessions = [fixtureSession("parent")];
-    provider.listMessages = async () => ({ items: [], completeItems: [], accounting: [] });
+    provider.listMessages = async () => ({ items: [], timeline: [], accounting: [] });
     let pending = [{ requestId: "same", conversationId: "parent",
       questions: [{ prompt: "Old question", header: "Choice", options: [{ label: "A", description: "" }], multiple: false, allowFreeForm: false }] }];
     provider.listQuestions = async () => pending;
@@ -14427,7 +14492,7 @@ describe("steering (opencode-v2-steering)", () => {
       const accepted = await steer("original", "already delivered");
       const row = { id: `message:${accepted.messageId}`, type: "user_message" as const, createdAt: 2, text: "already delivered" };
       if (source === "projection") adapter.projectionForTests("session").apply({ kind: "upsert", item: row });
-      provider.listMessages = async () => ({ items: source === "visible" ? [row] : [], completeItems: source === "complete" ? [row] : source === "visible" ? [row] : [], accounting: [] });
+      provider.listMessages = async () => ({ items: source === "visible" ? [row] : [], timeline: source === "complete" ? [row] : source === "visible" ? [row] : [], accounting: [] });
       const { events } = await adapter.subscribe("session");
       const changes: string[] = [];
       const consumed = (async () => { for await (const event of events) if (event.type === "conversation.queue") changes.push(event.change.kind); })();
@@ -14840,7 +14905,7 @@ describe("steering (opencode-v2-steering)", () => {
       for (let index = 0; index < 65; index++) inbox({ kind: "settled", id: `external-${index}`, outcome: "delivered" });
       await liveEventsApplied(adapter, provider);
       const { requestId: _request, ...stored } = row;
-      provider.listMessages = async () => ({ items: [stored], completeItems: [stored], accounting: [] });
+      provider.listMessages = async () => ({ items: [stored], timeline: [stored], accounting: [] });
       const snapshot = await adapter.history("session");
       expect(snapshot.items).toEqual([expect.objectContaining({ requestId: "original-request", text: "delivered input" })]);
       expect(projectionFromSnapshot(snapshot, [{ requestId: "original-request", messageId: "pending:original-request", text: "delivered input", unconfirmed: true }]).acceptedDrafts).toEqual([]);
@@ -14854,7 +14919,7 @@ describe("steering (opencode-v2-steering)", () => {
       const accepted = await steer("original-request", "deliver once");
       provider.pendingInbox = [];
       const row: ConversationItem = { id: `message:${accepted.messageId}`, type: "user_message", text: "deliver once", createdAt: 1 };
-      provider.listMessages = async () => ({ items: [row], completeItems: [row], accounting: [] });
+      provider.listMessages = async () => ({ items: [row], timeline: [row], accounting: [] });
       await expect(adapter.changeDelivery("session", accepted.messageId, "too-late", "queue")).rejects.toBeInstanceOf(SteerAlreadyDeliveredError);
       const snapshot = await adapter.history("session");
       expect(snapshot.queued).toEqual([]);
@@ -14938,7 +15003,7 @@ describe("steering (opencode-v2-steering)", () => {
       provider.prompt = async (...args) => {
         const accepted = await admit(...args);
         const row: ConversationItem = { id: `message:${accepted.messageId}`, type: "user_message", text: args[1].text, createdAt: 1 };
-        provider.listMessages = async () => ({ items: [row], completeItems: [row], accounting: [] });
+        provider.listMessages = async () => ({ items: [row], timeline: [row], accounting: [] });
         expect((await adapter.history("session")).queued).toEqual([]);
         throw new OperationOutcomeUnknownError();
       };
@@ -16323,7 +16388,7 @@ describe("steering (opencode-v2-steering)", () => {
     try {
       // Real provider filtering hides the delivered record, even from its
       // complete visible transcript. The stream's delivery event was missed.
-      expect((await provider.listMessages("session", { limit: 50 })).completeItems).toEqual([]);
+      expect((await native.listMessages("session", { timeline: true, limit: 50 })).timeline).toEqual([]);
       const withdrawal = action === "convert"
         ? adapter.changeDelivery("session", accepted.messageId, "convert", "queue")
         : adapter.removeQueued("session", accepted.messageId, action);
@@ -16371,7 +16436,7 @@ describe("steering (opencode-v2-steering)", () => {
     provider.listMessages = native.listMessages.bind(native);
     provider.cancelInbox = async () => { inbox({ kind: "settled", id: accepted.messageId, outcome: "cancelled" }); };
     try {
-      expect((await provider.listMessages("session", { limit: 50 })).completeItems).toEqual([]);
+      expect((await native.listMessages("session", { timeline: true, limit: 50 })).timeline).toEqual([]);
       await expect(adapter.removeQueued("session", accepted.messageId, "remove")).resolves.toEqual({ removed: true });
       expect(provider.prompts).toHaveLength(1);
       expect(adapter.pendingSteersForTests("session")).toEqual([]);
@@ -16386,7 +16451,7 @@ describe("steering (opencode-v2-steering)", () => {
     const older: ConversationItem = { id: `message:${accepted.messageId}`, type: "user_message", text: "already delivered", createdAt: 1 };
     const recent: ConversationItem[] = Array.from({ length: 50 }, (_, index) => ({ id: `message:recent-${index}`, type: "user_message", text: "newer", createdAt: index + 2 }));
     provider.listMessages = async (_id, { cursor }) => history === "complete"
-      ? { items: recent, completeItems: [older, ...recent], accounting: [] }
+      ? { items: recent, timeline: [older, ...recent], accounting: [] }
       : cursor ? { items: [older], accounting: [] } : { items: recent, nextCursor: "older", accounting: [] };
     const withdrawal = action === "convert"
       ? adapter.changeDelivery("session", accepted.messageId, "convert", "queue")
@@ -16558,7 +16623,7 @@ describe("steering (opencode-v2-steering)", () => {
       provider.listMessages = async () => {
         startedHistory();
         await historyGate;
-        return { items: [], completeItems: [], accounting: [] };
+        return { items: [], timeline: [], accounting: [] };
       };
       // Gate the deadline callback, not its duration: explicitly schedule the
       // delivery event before expiry, even when the test process is descheduled.
@@ -16990,7 +17055,7 @@ describe("immediate steering (add-antigravity-chat D9)", () => {
       selected: () => "session", read: () => browser, write: value => { browser = value; }, epoch: () => 0, cancelling: () => false,
       declares: capability => capability !== "steering", commands: () => [], commandsAvailable: () => true, reloadCommands: async () => true,
       agentId: () => "fake", refreshCommands: () => {}, configuration: () => ({ value: {}, stage: undefined }), consumeConfiguration: () => {},
-      imageSupport: () => ({ supported: true }), refresh: async () => true,
+      imageSupport: () => ({ supported: true }), refresh: async () => true, historyEnded: () => {},
     }, client, { read: id => texts.get(id) ?? "", write: (id, text) => { texts.set(id, text); } }, {
       changed: () => {}, error: message => { errors.push(message); }, note: () => {}, announce: () => {}, accepted: () => {}, heldByHold: () => {},
     }, { create: () => "blob:preview", release: () => {}, id: () => "request-1" });
@@ -17232,4 +17297,32 @@ describe("immediate steering (add-antigravity-chat D9)", () => {
       await expect(adapter.sendNow("session", held.messageId, "send-now")).rejects.toBeInstanceOf(SendNowUnavailableError);
     } finally { await adapter.dispose(); }
   });
+});
+
+// A legacy read answers at the cursor captured before the provider read, so
+// its rows may already hold a text delta published after that cursor. The
+// snapshot names where the read finished, so a client can tell which replayed
+// deltas its rows may already contain.
+test("a legacy history read names where it finished when a text delta lands during the provider read", async () => {
+  const provider = new FakeProvider();
+  provider.sessions = [fixtureSession("legacy")];
+  const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
+  try {
+    const projection = adapter.projectionForTests("legacy");
+    const reply = { id: "answer", type: "assistant_message" as const, createdAt: 1, markdown: "" } as AssistantMessageItem;
+    projection.apply({ kind: "text", itemId: "answer", identity: "answer", mode: "cumulative", text: "A", item: reply });
+    const before = decodeReplayCursor(projection.replay.latestCursor())!.sequence;
+    provider.listMessages = async () => {
+      expect(projection.apply({ kind: "text", itemId: "answer", identity: "answer", mode: "cumulative", text: "AB" })).toMatchObject({ type: "item.text_delta", delta: "B" });
+      return { items: [{ ...reply, markdown: "AB" }], accounting: [] };
+    };
+    const read = await adapter.history("legacy");
+    expect(decodeReplayCursor(read.cursor)!.sequence).toBe(before);
+    expect(read.readThrough).toBe(before + 1);
+    // A read no event overlapped is exact and says nothing more.
+    provider.listMessages = async () => ({ items: [{ ...reply, markdown: "AB" }], accounting: [] });
+    const quiet = await adapter.history("legacy");
+    expect(decodeReplayCursor(quiet.cursor)!.sequence).toBe(before + 1);
+    expect(quiet.readThrough).toBeUndefined();
+  } finally { await adapter.dispose(); }
 });
