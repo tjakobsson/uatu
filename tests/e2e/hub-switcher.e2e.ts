@@ -13,7 +13,7 @@
 
 import { QUIET_BEFORE_NOTICE_MS } from "../../src/shell/attention-notice";
 import { openChatPanel } from "./chat-helpers";
-import { evidencePath, recordEvidence } from "./evidence";
+import { evidencePath, evidenceRequested, recordEvidence } from "./evidence";
 import { childChatControl, expect, openWorkspaceSwitcher, openSessionTab, test, type HubE2EInfo, type HubE2EWorkspace } from "./hub-fixtures";
 import type { BrowserContext, Page, TestInfo } from "@playwright/test";
 
@@ -67,6 +67,7 @@ async function backgroundWork(staged: Staged): Promise<void> {
 // A clip-aware capture: the chip and its menu are small, and the review
 // wants them close up. Same evidence path as captureScreenshot otherwise.
 async function shot(page: Page, testInfo: TestInfo, name: string, clip?: { x: number; y: number; width: number; height: number }): Promise<void> {
+  if (!evidenceRequested()) return;
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(200);
   const target = evidencePath(testInfo, `${name}.png`);
