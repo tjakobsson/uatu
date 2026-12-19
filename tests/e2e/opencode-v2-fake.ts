@@ -81,7 +81,7 @@ export type OpenCodeV2Fake = {
   settleWorker(childId: string, state: "completed" | "error" | "cancelled", text: string): void;
   /** Persist an explicit native outcome without creating a parent notification. */
   settleWorkerWithoutReport(childId: string, outcome: SessionMessageIdle["outcome"], text: string): void;
-  workerReport(childId: string, model: string, effort: string | undefined, cost: number | undefined): void;
+  workerReport(childId: string, model: string, effort: string | undefined, cost: number | undefined, providerId?: string): void;
   disconnect(): void;
   pauseEvents(paused: boolean): void;
   externalRevert(sessionId: string, messageId: string | null): void;
@@ -352,11 +352,11 @@ export function startOpenCodeV2Fake(options: { directory: string; password?: str
   }
 
   // Synthetic execution metadata, never a paid model call or a parent's selection.
-  function workerReport(childId: string, model: string, effort: string | undefined, cost: number | undefined) {
+  function workerReport(childId: string, model: string, effort: string | undefined, cost: number | undefined, providerId = "fixture") {
     const child = sessions.get(childId);
     if (!child) throw new Error("Unknown fixture child");
     const assistantMessageID = mint("msg");
-    const selected = { id: model, providerID: "fixture", ...(effort === undefined ? {} : { variant: effort }) };
+    const selected = { id: model, providerID: providerId, ...(effort === undefined ? {} : { variant: effort }) };
     const started = emit("session.step.started", { sessionID: childId, assistantMessageID, agent: "explore", model: selected, started: now() });
     const tokens = { input: 1200, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
     const completed = emit("session.step.ended", { sessionID: childId, assistantMessageID, finish: "tool-calls", tokens, ...(cost === undefined ? {} : { cost }) });

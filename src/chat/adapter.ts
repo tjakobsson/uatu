@@ -9,7 +9,7 @@ import { chatNow, chatTimeout, clearChatTimeout, type ChatTaskScheduler } from "
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
 import type { InboxDelta, NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle, StoredMessageAccounting, ProviderHistoryPage, ConversationHistoryFacts, WorkerSourceGuard, WorkerResultFallback, WorkerRecoverySource, WorkerAssociationWatch } from "./provider";
 import { describeToolDetail } from "./tool-detail";
-import { mergeAssistantMessage, sameUsage, TOKEN_USAGE_COMPONENTS, totalTokens } from "./usage";
+import { mergeAssistantMessage, mergedUsage, sameUsage, TOKEN_USAGE_COMPONENTS, totalTokens } from "./usage";
 import { InterruptNotAppliedError, OperationOutcomeUnknownError, ReversibleHistoryTargetError, UnsupportedVariantSelectionError, type ChatProvider, type SteerConfirmation, type ProviderAttachment, type ProviderPermissionReply, type ProviderSession } from "./provider";
 import { IdempotencyReceipts } from "./receipts";
 import { ConversationReplay, decodeReplayCursor, type ReplaySubscription } from "./replay";
@@ -21,7 +21,7 @@ import { OPENCODE_TEXT_START_FALLBACK, type OpenCodeTextStart } from "./opencode
 import { CHAT_REPEAT_CONTINUES, CHAT_STATUS_REPEAT, CHAT_TURN, CHAT_TURN_CONTINUES, isTerminalStatus, withRetainedReplyFacts, type ChatStatusLiveness, type ChatTurnIdentity, type ChatTurnToken } from "./turn-liveness";
 import type { ChatActionContext, NoticeItem, AutomaticBackgroundOutcome, AutomaticBackgroundFeedback, WorkerActivity } from "./types";
 import { hasVerifiedBlockingWork } from "./blocking-work";
-import { workerSessionReport, type WorkerMessageModel } from "./worker-session";
+import { estimatedSteps, workerSessionReport, type WorkerMessageModel } from "./worker-session";
 import { unverifyWorkerTask, workerExecutionClockRuns, workerState } from "./worker-state";
 import type {
   BackgroundTaskOutput,
@@ -805,6 +805,8 @@ export class ChatAdapter {
   private readonly questionReads = new Set<QuestionSetRead>();
   private questionReadClock = 0;
   private readonly questionRefreshes = new Set<string>();
+  // Conversations waiting for the reread a list-price catalog triggers.
+  private readonly priceRefreshes = new Set<string>();
   private readonly questionCreatedAt = new Map<string, number>();
   private readonly permissionCreatedAt = new Map<string, number>();
   // What each pending question/permission was announced as, by item id: the
@@ -998,6 +1000,10 @@ export class ChatAdapter {
   // mark, and only the mark lets history() skip the read.
   private readonly completeAttributions = new Map<string, number>();
   private readonly childSessionCosts = new Map<string, { costUsd: number | null; highest: number; sequence: number }>();
+  // A child's list-priced step figures by message (worker-session.ts
+  // `estimatedSteps`), kept like the native total: a revert that rebuilds
+  // `childUsage` does not take them off the worker's session cost.
+  private readonly childListPriced = new Map<string, Map<string, number>>();
   private eventCoalescer: ProviderUpdateCoalescer | null = null;
   private pumpController: AbortController | null = null;
   private pumpPromise: Promise<void> | null = null;
@@ -1155,6 +1161,50 @@ export class ChatAdapter {
       void promise.finally(() => { if (this.nativeHistoryReads.get(id) === owner) this.nativeHistoryReads.delete(id); }).catch(() => undefined);
     }
     return promise;
+  }
+
+  /**
+   * A list-price catalog became usable: read every open conversation again
+   * through the ordinary history path, which prices from it. A read already
+   * in flight priced from the old catalog, so it reads again too. Each
+   * child's accounting is read again, so worker rows match the receipt; a
+   * child read in flight is retired, so its old prices are never banked as
+   * complete. A conversation already waiting for this refresh is not queued
+   * twice.
+   */
+  private refreshForPrices(): void {
+    for (const owner of this.nativeAccountingReads.values()) owner.controller.abort();
+    this.completeAttributions.clear();
+    for (const id of this.projections.keys()) this.rereadForPrices(id);
+  }
+
+  /** One reread of an open conversation for its prices; a read in flight reads again. */
+  private rereadForPrices(id: string): void {
+    this.markNativeHistoryDirty(id);
+    if (this.priceRefreshes.has(id)) return;
+    this.priceRefreshes.add(id);
+    void this.runTask(`prices.history:${id}`, () => this.history(id).catch(() => undefined).finally(() => { this.priceRefreshes.delete(id); }));
+  }
+
+  /**
+   * A live step whose cost could not be priced: read the conversation again,
+   * and every open ancestor with its descendants' accounting, so the receipt
+   * and the worker rows price it from history. Accounting reads in flight
+   * began before the step ended, so they are retired, as for a catalog.
+   */
+  private rereadUnpriced(id: string): void {
+    void this.runTask(`prices.unknown:${id}`, async () => {
+      const chain = [id];
+      for (let lower = id; ;) {
+        const upper = await this.parentOf(lower).catch(() => null);
+        if (!upper || chain.includes(upper)) break;
+        this.nativeAccountingReads.get(attributionKey(upper, lower))?.controller.abort();
+        this.completeAttributions.delete(attributionKey(upper, lower));
+        chain.push(upper);
+        lower = upper;
+      }
+      for (const target of chain) if (this.projections.has(target)) this.rereadForPrices(target);
+    });
   }
 
   private markNativeHistoryDirty(id: string, replacementsOnly = false): boolean {
@@ -1520,11 +1570,13 @@ export class ChatAdapter {
             // Preserve only this surviving occurrence's session metadata; any
             // current cached component or returned accounting page wins. Never
             // copy result usage, summary, activity, visibility or Stop proof.
-            const report = item.workerSession ?? workerSessionReport(this.childSessionCosts.get(key)?.costUsd, this.childModels.get(key));
+            const report = item.workerSession ?? this.workerSessionOf(key);
             const priorModel = report.model === undefined && !this.childModels.has(key) && prior.workerSession.model !== undefined;
+            const priorCost = report.costUsd == null && !this.childSessionCosts.has(key);
             items[index] = { ...item, workerSession: { ...report,
               ...(priorModel ? { model: prior.workerSession.model, effort: prior.workerSession.effort } : {}),
-              costUsd: report.costUsd == null && !this.childSessionCosts.has(key) ? prior.workerSession.costUsd : report.costUsd,
+              costUsd: priorCost ? prior.workerSession.costUsd : report.costUsd,
+              ...(priorCost && prior.workerSession.costEstimated ? { costEstimated: true as const } : {}),
             } };
           }
           continue;
@@ -4848,7 +4900,7 @@ export class ChatAdapter {
     this.attributionReadEpoch(key, true);
     this.nativeAccountingReads.get(key)?.controller.abort();
     this.childUsage.delete(key); this.childModels.delete(key); this.childPrompts.delete(key); this.childTranscripts.delete(key);
-    this.childSessionCosts.delete(key); this.completeAttributions.delete(key);
+    this.childSessionCosts.delete(key); this.childListPriced.delete(key); this.completeAttributions.delete(key);
   }
 
   private watchCachedAssociations(read: CachedAssociationRead, pending?: { key: string; transcript: ChildTranscript }): void {
@@ -5151,6 +5203,8 @@ export class ChatAdapter {
       owned.allocationOwner = this.attributionEpochs.get(key);
     }
     this.bankAttribution(this.childUsage, key, owned);
+    const listed = estimatedSteps(this.childListPriced.get(key), usage);
+    if (listed.size > 0 || this.childListPriced.has(key)) this.bankAttribution(this.childListPriced, key, listed);
   }
 
   private attributionReadEpoch(key: string, renew = false): number {
@@ -5247,6 +5301,7 @@ export class ChatAdapter {
     sessionCostUsd: number | undefined,
     removedMessageId: string | undefined,
     coalescer: ProviderUpdateCoalescer,
+    priceUnknown = false,
   ): Promise<void> {
     if (reported === undefined && assistantModel === undefined && sessionCostUsd === undefined && removedMessageId === undefined) return;
     let parentId: string | null;
@@ -5271,7 +5326,8 @@ export class ChatAdapter {
       // are cumulative for the message. Banking them per part would count one
       // message's spend once for every part it emitted.
       const byMessage = this.childUsage.get(key) ?? new Map<string, TokenUsage>();
-      byMessage.set(reported.messageId, reported.usage);
+      // A cost left unknown live never replaces the figure already counted.
+      byMessage.set(reported.messageId, reported.usage.costUsd === undefined && priceUnknown ? mergedUsage(byMessage.get(reported.messageId), reported.usage) : reported.usage);
       this.bankChildUsage(key, byMessage);
       this.stampArrival(key, reported.messageId);
       this.removedChildAttribution.get(key)?.delete(reported.messageId);
@@ -5546,6 +5602,15 @@ export class ChatAdapter {
     if (changed) this.bankChildTranscript(key, { prompts, launchers });
     this.decorateLauncherRows(parentId, conversationId, coalescer);
     await this.refreshAncestors(parentId, coalescer);
+  }
+
+  /** The worker-session report that the child's banked accounting supports now. */
+  private workerSessionOf(key: string): ReturnType<typeof workerSessionReport> {
+    return workerSessionReport(this.childSessionCosts.get(key)?.costUsd, this.childModels.get(key), this.childListPriced.get(key), (this.childUsage.get(key)?.size ?? 0) > 0);
+  }
+
+  private hasWorkerAccounting(key: string): boolean {
+    return this.childSessionCosts.get(key)?.costUsd != null || Boolean(this.childUsage.get(key)?.size) || Boolean(this.childModels.get(key)?.size);
   }
 
   private stampArrival(key: string, id: string): number {
@@ -5884,9 +5949,9 @@ export class ChatAdapter {
       && (rewriteOwner.allocationOccurrences === undefined || rewriteOwner.allocationOccurrences === occurrenceSignature(tasks))
       && rows.every(row => sameLauncherBinding(launcherBinding(row), this.accountedTask(parentId, conversationId, row)?.binding));
     const attributions = unresolved || blocked && !currentRewrite ? [] : this.rowAttributions(parentId, conversationId, tasks, sources);
-    const workerSession = workerSessionReport(this.childSessionCosts.get(key)?.costUsd, this.childModels.get(key));
+    const workerSession = this.workerSessionOf(key);
     const backgroundUpdates: NormalizedProviderUpdate[][] = parent.filter(item => item.type === "background_task" && item.childConversationId === conversationId).flatMap(row =>
-      row.type === "background_task" && (this.childSessionCosts.get(key)?.costUsd != null || this.childUsage.get(key)?.size || this.childModels.get(key)?.size || row.workerSession) && !sameWorkerSession(row.workerSession, workerSession)
+      row.type === "background_task" && (this.hasWorkerAccounting(key) || row.workerSession) && !sameWorkerSession(row.workerSession, workerSession)
         ? [[{ kind: "upsert" as const, item: { ...row, workerSession } }]] : []);
     return [...backgroundUpdates, ...rows.flatMap((row, index) => {
       const taskIndex = partial ? tasks.findIndex(task => task.id === row.id) : index;
@@ -6131,6 +6196,12 @@ export class ChatAdapter {
           this.catalogSequence += 1;
           this.inventory.invalidate();
         }
+        if (normalized.pricesChanged) {
+          // Usage read before the catalog lands first, so it cannot undo the refresh's prices.
+          coalescer.flushAll();
+          await coalescer.settled();
+          this.refreshForPrices();
+        }
         if (normalized.outcome === "unrecognized" || normalized.outcome === "unparseable") {
           this.countDiscard(normalized.outcome, normalized.eventType);
         }
@@ -6242,10 +6313,16 @@ export class ChatAdapter {
         // The same reasoning as the mirror, for cost rather than requests: a
         // subagent's model and token spend live in its own session, which the
         // parent's client never sees.
-        await this.attributeSubagent(normalized.conversationId, normalized.assistantUsage, normalized.assistantModel, normalized.sessionCostUsd, normalized.removedMessageId, coalescer);
+        await this.attributeSubagent(normalized.conversationId, normalized.assistantUsage, normalized.assistantModel, normalized.sessionCostUsd, normalized.removedMessageId, coalescer, normalized.priceUnknown === true);
         // And for the subagents a subagent launches itself: they are rows in
         // ITS timeline, so the conversation above it learns of them here.
         await this.trackLaunchers(normalized.conversationId, normalized.updates, coalescer);
+        if (normalized.priceUnknown) {
+          // This step's own cost-less update lands first, so the reread's price is the newer word.
+          coalescer.flushAll();
+          await coalescer.settled();
+          this.rereadUnpriced(normalized.conversationId);
+        }
         } finally { finishTask?.(); }
       }
     } finally {
@@ -6802,7 +6879,7 @@ export class ChatAdapter {
       const item = items[index]!;
       if ((item.type === "tool" || item.type === "background_task") && item.childConversationId) {
         const key = attributionKey(id, item.childConversationId);
-        if (this.childSessionCosts.get(key)?.costUsd != null || this.childUsage.get(key)?.size || this.childModels.get(key)?.size || item.workerSession) items[index] = { ...item, workerSession: workerSessionReport(this.childSessionCosts.get(key)?.costUsd, this.childModels.get(key)) };
+        if (this.hasWorkerAccounting(key) || item.workerSession) items[index] = { ...item, workerSession: this.workerSessionOf(key) };
       }
       if (item.type !== "tool") continue;
       if (item.childConversationId && incomplete.has(item.childConversationId)) {
@@ -7268,6 +7345,7 @@ export class ChatAdapter {
       forgetAttributions(this.attributionArrivals, candidateId);
       forgetAttributions(this.childUsage, candidateId);
       forgetAttributions(this.childSessionCosts, candidateId);
+      forgetAttributions(this.childListPriced, candidateId);
       forgetAttributions(this.childModels, candidateId);
       forgetAttributions(this.childPrompts, candidateId);
       forgetAttributions(this.childTranscripts, candidateId);
@@ -8149,7 +8227,7 @@ function sameAttribution(row: ToolItem, attribution: RowAttribution): boolean {
 }
 
 function sameWorkerSession(left: ToolItem["workerSession"], right: ToolItem["workerSession"]): boolean {
-  return left?.model === right?.model && left?.effort === right?.effort && left?.costUsd === right?.costUsd;
+  return left?.model === right?.model && left?.effort === right?.effort && left?.costUsd === right?.costUsd && left?.costEstimated === right?.costEstimated;
 }
 
 /** Whether the row states something the attribution no longer does — which an upsert's merge would keep. */
@@ -8184,6 +8262,7 @@ function sumUsage(byMessage: Map<string, TokenUsage> | undefined): TokenUsage | 
       if (value !== undefined) total[key] = (total[key] ?? 0) + value;
     }
     if (usage.costUsd !== undefined) total.costUsd = (total.costUsd ?? 0) + usage.costUsd;
+    if (usage.costEstimated) total.costEstimated = true;
   }
   return Object.keys(total).length > 0 ? total : undefined;
 }
@@ -8360,7 +8439,7 @@ function mergeInteraction(current: ConversationItem | undefined, incoming: Conve
       // updates — which know nothing about it.
       childConversationId: incoming.childConversationId ?? current.childConversationId,
       model: incoming.model ?? current.model,
-      ...(current.usage || incoming.usage ? { usage: { ...current.usage, ...incoming.usage } } : {}),
+      ...(current.usage || incoming.usage ? { usage: mergedUsage(current.usage, incoming.usage) } : {}),
       ...(incoming.descendants ?? current.descendants ? { descendants: incoming.descendants ?? current.descendants } : {}),
     };
   }

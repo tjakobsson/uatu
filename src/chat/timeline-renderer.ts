@@ -15,7 +15,7 @@ import { measureChatWork } from "./performance";
 import { resolveWorkspaceFileReference } from "./file-references";
 import { commandSubject, describeToolDetail, deriveTodoActivities, patchDiffLines, todoActivitySummary, toolSubject, type DiffLine, type TodoEntry, type TodoSummary, type ToolDetail } from "./tool-detail";
 import type { AcceptedDraft, ChatProjection } from "./projection";
-import { formatUsd } from "./usage";
+import { ESTIMATE_LABEL, formatCost, hasPrice } from "./usage";
 import { wakeupRowLabel } from "./scheduled-wakeups";
 import { dateTime, dayLabel, fullDate, knownTime, localDayKey, localDaysBetween, nextLocalMidnight, weekdayClock } from "./dates";
 import { LOGIN_FAILED_NOTICE_CODE, isLiveConversationStatus, isRateLimitStanding, type ActivityStatus, type ConversationItem, type ConversationStatus, type MessageAttachment, type PermissionOutcome, type QueuedMessage, type QuestionRequest, type RevertedUserMessage, type StructuredQuestion, type TokenUsage, type ToolItem } from "./types";
@@ -1746,12 +1746,13 @@ function renderTool(item: ToolItem, open: boolean, readerClosed: boolean, todo: 
   // list each time reprints it verbatim on every tool call.
   const label = detail.kind === "todo" && todo ? todo.label : detail.label;
   // A subagent's row states what its child session cost, in context, once
-  // the child has reported a price; zero is an unpriced model, not free.
-  const subagentCost = detail.kind === "agent" && item.usage?.costUsd ? ` · ${formatUsd(item.usage.costUsd)}` : "";
+  // the child has reported a price.
+  const subagentCost = detail.kind === "agent" && hasPrice(item.usage?.costUsd) ? " · " + formatCost(item.usage.costUsd, item.usage.costEstimated) : "";
+  const costNote = subagentCost && item.usage?.costEstimated ? ESTIMATE_LABEL.toLowerCase() : undefined;
   const subject = detail.kind === "todo" ? todo?.task : `${toolSubject(detail) ?? ""}${subagentCost}` || undefined;
   const outcome = worker ? workerActivityStatus(worker) : item.status;
   const state = worker ? workerStateLabel(worker.status, worker.stateUncertain, worker.activity) : undefined;
-  return activityShell(escapeHtmlAttribute(item.id), outcome, label, subject, body, open, autoOpen(item.status, item.output) && !readerClosed, readerClosed, timestampAttribute(item.createdAt), state ?? activityStatusText(item.status, item.elapsedMs));
+  return activityShell(escapeHtmlAttribute(item.id), outcome, label, subject, body, open, autoOpen(item.status, item.output) && !readerClosed, readerClosed, timestampAttribute(item.createdAt), state ?? activityStatusText(item.status, item.elapsedMs), costNote);
 }
 
 // One rendering for every diff the chat shows — a tool's edit, a patch, and a
@@ -1860,8 +1861,10 @@ export function workspaceRelative(reference: string): string {
 // `auto` marks a row the stream opened rather than the reader. It is carried in
 // the DOM because that is where the next render reads the open state back from,
 // and the two have to stay distinguishable there.
-function activityShell(id: string, status: string, label: string, subject: string | undefined, body: string, open: boolean, auto: boolean, readerClosed: boolean, stamp: string, statusText = status): string {
-  const subjectHtml = subject ? `<span class="chat-activity-subject">${escapeHtml(workspaceRelative(subject))}</span>` : "";
+function activityShell(id: string, status: string, label: string, subject: string | undefined, body: string, open: boolean, auto: boolean, readerClosed: boolean, stamp: string, statusText = status, spokenNote?: string): string {
+  // `spokenNote` is said by assistive technology only (a figure's "list-price estimate").
+  const note = spokenNote ? '<span class="sr-only">, ' + escapeHtml(spokenNote) + "</span>" : "";
+  const subjectHtml = subject ? `<span class="chat-activity-subject">${escapeHtml(workspaceRelative(subject))}${note}</span>` : "";
   // Both markers ride on the rebuilt node, because a rebuild is how this row
   // survives streaming and neither state is recoverable from the item itself.
   const markers = `${!open && auto ? " data-auto-open" : ""}${readerClosed ? ` ${READER_CLOSED}` : ""}`;

@@ -29,12 +29,13 @@ import {
   text,
   timestamp,
   tokensToUsage,
-  withStepUsage, compactionNoticeId, TEXT_ENDED } from "../normalization";
-import type { ConversationItem, MessageAttachment, MessageDelivery, StructuredQuestion } from "../../types";
+  withStepUsage, usageCarrier, compactionNoticeId, TEXT_ENDED } from "../normalization";
+import type { ConversationItem, MessageAttachment, MessageDelivery, StructuredQuestion, TokenUsage } from "../../types";
 import { CONTEXT_COMPACTED_NOTICE_CODE, LOGIN_FAILED_NOTICE_CODE } from "../../types";
 import type { InboxDelta, PendingInboxEntry } from "../../provider";
 import { BackgroundWorkers, nativeProof, prepareNotification, prepareTool, shellBirthIdentity, shellCommandFingerprint, type ShellBirthIdentity, type BackgroundControls, type LauncherEvidence, type NativeProof, type PreparedTool, type PreparedNotification } from "./background";
 import { executionEvidence } from "../../turn-liveness";
+import type { ListPrices, Pricer } from "./list-prices";
 import { nativeVisualMessageIdentity } from "../../visual-identity";
 
 export type { NormalizedProviderEvent };
@@ -167,8 +168,8 @@ function prepareV2Event(value: unknown, memory?: OpenCodeV2Memory, controls?: Ba
   }) };
 }
 
-export function createOpenCodeV2Memory(options: { backgroundEntries?: number; backgroundBytes?: number; controls?: BackgroundControls; workers?: BackgroundWorkers } = {}): OpenCodeV2Memory {
-  return { ...createProviderEventMemory(), workers: options.workers ?? new BackgroundWorkers({ entries: options.backgroundEntries, bytes: options.backgroundBytes,
+export function createOpenCodeV2Memory(options: { backgroundEntries?: number; backgroundBytes?: number; controls?: BackgroundControls; workers?: BackgroundWorkers; prices?: ListPrices } = {}): OpenCodeV2Memory {
+  return { ...createProviderEventMemory(), ...(options.prices ? { prices: options.prices } : {}), workers: options.workers ?? new BackgroundWorkers({ entries: options.backgroundEntries, bytes: options.backgroundBytes,
     ...(options.controls ? { retained: () => options.controls!.usage, onSaturation: () => options.controls!.projectionSaturated() } : {}) }), toolNames: new Map(), toolInputs: new Map(), forms: new Map(), failures: new Map(), inbox: new Map() };
 }
 
@@ -718,7 +719,7 @@ export function storedExecutionLiveness(messages: readonly unknown[]): ReadonlyM
  * carrier, as on 1.x. Idle markers and agent/model/location switches carry
  * nothing for the timeline.
  */
-export function normalizeStoredMessage(value: unknown, mintUsageCarrier = true, background?: { workers: BackgroundWorkers; parent: string }, prepared = prepareStoredMessage(value), executionLive?: boolean): ConversationItem[] {
+export function normalizeStoredMessage(value: unknown, mintUsageCarrier = true, background?: { workers: BackgroundWorkers; parent: string }, prepared = prepareStoredMessage(value), executionLive?: boolean, prices?: Pricer): ConversationItem[] {
   const { message, createdAt } = prepared;
   const id = string(message.id, "message id");
   switch (message.type) {
@@ -738,11 +739,11 @@ export function normalizeStoredMessage(value: unknown, mintUsageCarrier = true, 
         return item ? [item.type === "assistant_message" ? { ...item, ...completed, ...textEnd } : item] : [];
       });
       if (background) for (const tool of tools.values()) items.push(...background.workers.launchPrepared(background.parent, tool, createdAt).flatMap(update => update.kind === "upsert" ? [update.item] : []));
-      const usage = tokensToUsage(message.tokens, message.cost);
+      const model = modelSelection(message.model);
+      const usage = stepUsage(message.tokens, message.cost, model, prices);
       if (usage && mintUsageCarrier) {
-        const model = modelSelection(message.model);
         const agent = optionalString(message.agent);
-        items.push({ id: `usage:${id}`, type: "assistant_message", createdAt, markdown: "", usage, ...completed, ...(model ? { model } : {}), ...(agent ? { agent } : {}) });
+        items.push(usageCarrier(`usage:${id}`, createdAt, usage, model, agent, completed.completedAt));
       }
       // A Stop is stored as an `aborted` error on the record; live, that
       // step is an interruption and not a failure, and a reload must not
@@ -792,12 +793,18 @@ export function normalizeStoredMessage(value: unknown, mintUsageCarrier = true, 
   }
 }
 
+/** A step's usage, with OpenCode's zero priced at list prices where `prices` can. */
+function stepUsage(tokens: unknown, cost: unknown, model: { providerId: string; modelId: string } | undefined, prices: Pricer | undefined): TokenUsage | undefined {
+  const usage = tokensToUsage(tokens, cost);
+  return usage && prices ? prices.price(usage, model) : usage;
+}
+
 /** A stored assistant record's own accounting; nothing for any other kind. */
-export function storedAccounting(value: unknown): StoredMessageAccounting | undefined {
+export function storedAccounting(value: unknown, prices?: Pricer): StoredMessageAccounting | undefined {
   const message = record(value);
   const messageId = optionalString(message.id);
   if (!messageId || message.type !== "assistant") return undefined;
-  const usage = tokensToUsage(message.tokens, message.cost);
+  const usage = stepUsage(message.tokens, message.cost, modelSelection(message.model), prices);
   const model = optionalString(record(message.model).id);
   if (usage === undefined && model === undefined) return undefined;
   const effort = optionalString(record(message.model).variant);

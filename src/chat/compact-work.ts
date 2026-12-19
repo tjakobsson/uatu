@@ -78,6 +78,7 @@ export type CompactWorker = {
   tokens?: number;
   effort?: string | null;
   costUsd?: number | null;
+  costEstimated?: boolean;
 };
 
 /** A projection fold, not another worker lifecycle or a task-id tombstone map. */
@@ -160,6 +161,7 @@ export function compactWorkers(items: readonly ConversationItem[]): CompactWorke
       worker.model = report.workerSession?.model;
       worker.effort = report.workerSession?.effort;
       worker.costUsd = report.workerSession?.costUsd;
+      worker.costEstimated = report.workerSession?.costEstimated === true;
     }
   }
   return [...workers.values()].sort((a, b) => {

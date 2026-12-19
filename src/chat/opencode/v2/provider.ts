@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { OpenCodeNotificationLifecycle } from "../notification-lifecycle";
 import { McpServerNames, annotateMcpPermission, looksLikeMcpPermission, mcpToolFromAction } from "../mcp-tools";
 import { OPENCODE_PERMISSION_SCOPE_NOTE } from "../permission-scope";
+import type { ListPrices } from "./list-prices";
 import { stableProviderId } from "../message-id";
 import { measureChatWork } from "../../performance";
 import { HistoryReuse, historyVersion } from "../../history-reuse";
@@ -26,7 +27,7 @@ import type {
   WorkerResultFallback,
   WorkerAssociationWatch,
 } from "../../provider";
-import { pendingPermissionFields, number as numberField } from "../normalization";
+import { pendingPermissionFields, number as numberField, remember } from "../normalization";
 import { BackgroundControls, BackgroundWorkers, launcherChanged, nativeLauncherTaskId, nativeNotificationTaskId, retainLauncherEvidence, sameLauncherIdentity, shellBirthIdentity, shellCommandFingerprint, workerExecutionIds, type ControlRead, type LauncherEvidence, type WorkerOccurrenceEvidence, type WorkerHistoryOutcome } from "./background";
 import { createOpenCodeV2Memory, createOpenCodeV2Normalizer, formPresentation, modelSelection, normalizeStoredMessage, pendingInboxEntry, prepareStoredMessage, storedAccounting, storedExecutionLiveness, storedPromptId, supportedFormFields, type V2Evidence } from "./normalization";
 import type { ChatAccountChange, ChatAgent, ChatCommand, ChatLoginState, ChatMode, ChatModel, ConversationConfiguration, MessageDelivery, ModelSelection, RestoredDraft, ReversibleHistoryResult, ReversibleHistoryState } from "../../types";
@@ -89,6 +90,8 @@ export function createOpenCodeV2Provider(options: {
   // Read-only test observer of each consumer's actual complete history,
   // including shared loads and cache hits. It grants no recovery authority.
   observeHistoryConsumption?: (sessionId: string, messages: readonly unknown[]) => void;
+  // List prices for usage OpenCode reports as costing 0; without them, OpenCode's figures stand.
+  listPrices?: ListPrices;
 }): ChatProvider {
   const authorization = `Basic ${Buffer.from(`opencode:${options.password}`).toString("base64")}`;
   const client = OpenCode.make({
@@ -96,7 +99,7 @@ export function createOpenCodeV2Provider(options: {
     headers: { authorization },
     ...(options.fetch ? { fetch: options.fetch } : {}),
   });
-  return new OpenCodeV2Provider(client, options.directory, options.commandAdmissionMs, options.reloadSettleMs, options.observeHistoryConsumption);
+  return new OpenCodeV2Provider(client, options.directory, options.commandAdmissionMs, options.reloadSettleMs, options.observeHistoryConsumption, options.listPrices);
 }
 
 export class OpenCodeV2Provider implements ChatProvider {
@@ -167,6 +170,10 @@ export class OpenCodeV2Provider implements ChatProvider {
   // stream ever coming they must not grow without limit.
   private readonly injected: NormalizedProviderEvent[] = [];
   private static readonly INJECTED_LIMIT = 64;
+  // Set when a list-price catalog becomes usable; the stream then announces
+  // one `pricesChanged` event, however many catalogs arrived meanwhile.
+  private pricesChanged = false;
+  private readonly stopListPrices: (() => void) | undefined;
   private wake: (() => void) | undefined;
   // Reloads waiting for the workspace's rebuilt catalogs to be announced.
   private readonly reloadWaiters = new Set<ReloadWaiter>();
@@ -183,9 +190,11 @@ export class OpenCodeV2Provider implements ChatProvider {
     // before reporting success anyway (see `reload()`).
     private readonly reloadSettleMs = 10_000,
     private readonly observeHistoryConsumption?: (sessionId: string, messages: readonly unknown[]) => void,
+    private readonly listPrices?: ListPrices,
   ) {
     this.workspace = path.resolve(directory);
     this.normalize = createOpenCodeV2Normalizer(directory);
+    this.stopListPrices = listPrices?.onCatalog(() => { this.pricesChanged = true; this.wake?.(); });
     this.nativeHistory = new V2NativeHistory({
       client, directory,
       version: () => this.streamConnected ? String(this.streamGeneration) : undefined,
@@ -416,7 +425,10 @@ export class OpenCodeV2Provider implements ChatProvider {
     let completeRead = false;
     try {
     const signal = this.readSignal(options.signal);
-    const { complete, info, boundaryId, visible, normalized, allNormalized, excludedItemIds, positions, end } = await this.readHistoryVisibility(sessionId, signal, controlRead, options.cursor, true, sourceRead.source);
+    // One catalog for the whole read: the receipt's carriers and the worker's
+    // accounting price every step alike, however long the read takes.
+    const prices = this.listPrices?.snapshot();
+    const { complete, info, boundaryId, visible, normalized, allNormalized, excludedItemIds, positions, end } = await this.readHistoryVisibility(sessionId, signal, controlRead, options.cursor, true, sourceRead.source, prices);
     const start = Math.max(0, end - Math.max(1, options.limit));
     const page = visible.slice(start, end);
     const reversible = reversibleContext(complete, info);
@@ -431,7 +443,7 @@ export class OpenCodeV2Provider implements ChatProvider {
       const message = visible[index]!;
       newestPrompt = storedPromptId(message) ?? newestPrompt;
       if (index < start) continue;
-      const reported = storedAccounting(message);
+      const reported = storedAccounting(message, prices);
       if (reported) accounting.push(newestPrompt === undefined ? reported : { ...reported, promptId: newestPrompt });
     }
     sourceRead.capture();
@@ -470,8 +482,9 @@ export class OpenCodeV2Provider implements ChatProvider {
     }
   }
 
-  private async readHistoryVisibility(sessionId: string, signal: AbortSignal, controlRead: ControlRead, cursor?: string, optionalEnrichment = false, source?: HistoryWorkerSource) {
+  private async readHistoryVisibility(sessionId: string, signal: AbortSignal, controlRead: ControlRead, cursor?: string, optionalEnrichment = false, source?: HistoryWorkerSource, prices = this.listPrices?.snapshot()) {
     const complete = await this.allMessages(sessionId, signal, source);
+    this.rememberRunningSteps(complete);
     const executionLiveness = storedExecutionLiveness(complete);
     const info = await this.lookupWorkerParent(sessionId, signal);
     const { boundaryId, boundaryIndex, visible } = storedHistoryVisibility(complete, info);
@@ -482,7 +495,7 @@ export class OpenCodeV2Provider implements ChatProvider {
     // The rows include the worker identities the history fold first yields at
     // each message, which a message read alone cannot see: a rewrite that
     // drops a launch's background state removes its task row.
-    const normalized = await this.backgroundHistory(sessionId, visible, signal, controlRead, true, optionalEnrichment, complete, source, executionLiveness);
+    const normalized = await this.backgroundHistory(sessionId, visible, signal, controlRead, true, optionalEnrichment, complete, source, executionLiveness, prices);
     const foldRows = visible.map(() => [] as { id: string }[]);
     for (const [id, index] of normalized.origins) foldRows[index]!.push({ id });
     const positions = TimelinePositions.of(visible.map((message, index) => {
@@ -490,7 +503,7 @@ export class OpenCodeV2Provider implements ChatProvider {
       return messageRowsIdentity(messageIdentity(message), [...rows, ...foldRows[index]!.filter(row => !own.has(row.id))]);
     }));
     const end = positions.resolve(cursor);
-    const allNormalized = boundaryIndex >= 0 ? await this.backgroundHistory(sessionId, complete, signal, controlRead, true, optionalEnrichment, complete, source, executionLiveness) : normalized;
+    const allNormalized = boundaryIndex >= 0 ? await this.backgroundHistory(sessionId, complete, signal, controlRead, true, optionalEnrichment, complete, source, executionLiveness, prices) : normalized;
     // An optional prefix omission is not native visibility evidence. A full
     // fold may recover that metadata, but only rows first introduced by the
     // actual hidden suffix can become exclusions. Keep canonical alias origins
@@ -531,7 +544,7 @@ export class OpenCodeV2Provider implements ChatProvider {
     return boundary;
   }
 
-  private async backgroundHistory(sessionId: string, visible: StoredMessage[], signal = this.readSignal(), controlRead?: ControlRead, overlay = true, optionalEnrichment = false, competitionHistory = visible, owner?: HistoryWorkerSource, executionLiveness = storedExecutionLiveness(competitionHistory)) {
+  private async backgroundHistory(sessionId: string, visible: StoredMessage[], signal = this.readSignal(), controlRead?: ControlRead, overlay = true, optionalEnrichment = false, competitionHistory = visible, owner?: HistoryWorkerSource, executionLiveness = storedExecutionLiveness(competitionHistory), prices = this.listPrices?.snapshot()) {
     const transcriptSignal = signal;
     // Child enrichment has its own lifetime. Its deadline must leave time to
     // return the required parent transcript, and never turn missing metadata
@@ -691,7 +704,7 @@ export class OpenCodeV2Provider implements ChatProvider {
     const normalized = new Map<string, { item: import("../../types").ConversationItem; index: number }>();
     const origins = new Map<string, number>();
     visible.forEach((message, index) => {
-      for (let item of normalizeStoredMessage(message, true, { workers, parent: sessionId }, prepared[index], executionLiveness.get(messageIdentity(message)))) {
+      for (let item of normalizeStoredMessage(message, true, { workers, parent: sessionId }, prepared[index], executionLiveness.get(messageIdentity(message)), prices)) {
         if (!origins.has(item.id)) origins.set(item.id, index);
         if (optionalEnrichment && item.type === "tool" && item.childConversationId && !verified.has(item.childConversationId)) {
           const { childConversationId: _unverified, ...transcript } = item;
@@ -1984,7 +1997,7 @@ export class OpenCodeV2Provider implements ChatProvider {
     // Control revocations live in `this.controls`; its observation gap retired
     // every pre-gap Stop basis, so only workers born after it can gain Stop.
     const retained = this.streamWorkers?.controlEvidenceAvailable ? this.streamWorkers : undefined;
-    const memory = createOpenCodeV2Memory({ controls: this.controls, workers: retained });
+    const memory = createOpenCodeV2Memory({ controls: this.controls, workers: retained, ...(this.listPrices ? { prices: this.listPrices } : {}) });
     this.streamWorkers = memory.workers;
     this.eventMemory = memory;
     // Live only once a frame has arrived: until the subscription's first
@@ -2002,6 +2015,11 @@ export class OpenCodeV2Provider implements ChatProvider {
         // The provider's own events go first: a refusal reported here must
         // not queue behind a stream that may stay quiet.
         while (this.injected.length > 0) yield this.injected.shift()!;
+        if (this.pricesChanged) {
+          // Usage is priced where it is read; the adapter rereads what is open.
+          this.pricesChanged = false;
+          yield { eventType: "uatu.list-prices", outcome: "handled", pricesChanged: true, updates: [] };
+        }
         next ??= source.next();
         const woken = new Promise<undefined>(resolve => { this.wake = () => resolve(undefined); });
         const arrived = await Promise.race([next, woken]);
@@ -2406,6 +2424,21 @@ export class OpenCodeV2Provider implements ChatProvider {
     }
   }
 
+  /**
+   * A step still running when this stream attached never shows its start
+   * here. Its stored record names its model, so its end can still be priced.
+   */
+  private rememberRunningSteps(messages: readonly StoredMessage[]): void {
+    const steps = this.eventMemory?.steps;
+    if (!steps) return;
+    for (const message of messages) {
+      const { id, type, time, model, agent } = message as { id?: unknown; type?: unknown; time?: { created?: unknown; completed?: unknown }; model?: unknown; agent?: unknown };
+      const selection = modelSelection(model);
+      if (type !== "assistant" || typeof id !== "string" || time?.completed !== undefined || !selection || steps.has(id)) continue;
+      remember(steps, id, { model: selection, startedAt: typeof time?.created === "number" ? time.created : 0, ...(typeof agent === "string" ? { agent } : {}) });
+    }
+  }
+
   private inject(event: NormalizedProviderEvent): void {
     this.injected.push(event);
     if (this.injected.length > OpenCodeV2Provider.INJECTED_LIMIT) this.injected.shift();
@@ -2471,6 +2504,7 @@ export class OpenCodeV2Provider implements ChatProvider {
 
   async dispose(): Promise<void> {
     this.readLifetime.abort();
+    this.stopListPrices?.();
     for (const ready of this.streamReadyWaiters) ready(false);
     this.nativeHistory.dispose();
     this.childParents.dispose();

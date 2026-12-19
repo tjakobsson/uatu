@@ -27,6 +27,7 @@ import { MetricsRegistry } from "../debug/metrics";
 import type { ConversationInventorySubscription } from "./inventory-broadcaster";
 import { OpenCodeNotificationLifecycle } from "./opencode/notification-lifecycle";
 import { createOpenCodeV2Provider } from "./opencode/v2/provider";
+import { ListPrices, priceTable } from "./opencode/v2/list-prices";
 import { createOpenCodeV2Memory, createOpenCodeV2Normalizer, normalizeStoredMessage, prepareStoredMessage, storedExecutionLiveness } from "./opencode/v2/normalization";
 import type { AgentNotificationEvent } from "./notifications";
 import { notificationPipeline } from "../../tests/notification-pipeline";
@@ -37,6 +38,7 @@ import { activeInteractionRequests } from "./interaction-order";
 import type { LiveEnvelope } from "../shared/live-protocol";
 import { buildRoutes } from "../server/routes";
 import { ConversationProjection } from "./adapter";
+import { ProviderUpdateCoalescer } from "./coalescer";
 import { ChatApiClient } from "./client";
 import { Composer } from "./composer";
 import { ConversationReplay, decodeReplayCursor } from "./replay";
@@ -57,6 +59,19 @@ import { compactWorkerEvidence, workerDismissalEvidence } from "./worker-dismiss
 import { WORKER_DISMISSAL_ALIAS_LIMIT } from "./worker-dismissal-identity";
 import { compactWorkers } from "./compact-work";
 import { visibleWorkers, workerDismissible } from "./worker-dismissal-client";
+
+test("merging a tool row clears costEstimated when a native cost replaces an estimate (#591)", () => {
+  const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
+  const base: ToolItem = { id: "tool:sub", type: "tool", createdAt: 1, name: "subagent", status: "running", childConversationId: "child" };
+  projection.apply({ kind: "upsert", item: { ...base, usage: { input: 100, costUsd: 0.0036, costEstimated: true } } });
+  // A sparse tool part update without cost keeps the estimate provenance.
+  projection.apply({ kind: "upsert", item: { ...base, status: "completed", output: "Done" } });
+  expect((projection.get("tool:sub") as ToolItem).usage).toEqual({ input: 100, costUsd: 0.0036, costEstimated: true });
+  // Restating costUsd with a native cost clears the stale estimate label.
+  projection.apply({ kind: "upsert", item: { ...base, status: "completed", usage: { input: 100, costUsd: 0.004 } } });
+  expect((projection.get("tool:sub") as ToolItem).usage).toEqual({ input: 100, costUsd: 0.004 });
+  expect((projection.get("tool:sub") as ToolItem).usage?.costEstimated).toBeUndefined();
+});
 
 test("weak native text-start evidence preserves only the established timestamp, not stale message/model/usage fields", () => {
   const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
@@ -3700,6 +3715,403 @@ test("real V2 live delivery completion and worker metadata survive an older in-f
       expect(snapshot.items).toContainEqual(expect.objectContaining({ id: `tool:${worker.callId}`, workerSession: { model: "fake-model", effort: null, costUsd: null } }));
     } finally { client.events.cancel(); await clientPump; }
   } finally { release(); await reading?.catch(() => undefined); await adapter.dispose(); await fake.stop(); }
+});
+
+test("a late list-price catalog rereads what is open: zeros become estimates on the receipt, the task row and the worker row, and a real cost stands (#591)", async () => {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const prices = new ListPrices(async () => {
+    await gate;
+    return { table: priceTable({ openai: { id: "openai", models: { sub: { id: "Subscription Fixture", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+  });
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, listPrices: prices });
+  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  // The fake's steps: 1,200 input and 120 output tokens at $2 and $10 per million.
+  const listed = (1_200 * 2 + 120 * 10) / 1e6;
+  const carriers = (id: string) => adapter.projectionForTests(id).items().filter((item): item is import("./types").AssistantMessageItem => item.type === "assistant_message" && item.id.startsWith("usage:"));
+  try {
+    const session = await provider.createSession("Late catalog");
+    await adapter.prompt(session.id, "initial", "Initial work");
+    const worker = fake.launchWorker(session.id, true);
+    fake.workerReport(worker.childId, "Subscription Fixture", "high", 0, "openai");
+    fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
+    fake.workerReport(session.id, "Subscription Fixture", "high", 0.5, "openai");
+    const pump = adapter.startEventPump();
+    try {
+      // Read before any catalog: OpenCode's zeros stand, unpriced for now.
+      await adapter.history(session.id);
+      expect(carriers(session.id).map(carrier => carrier.usage?.costUsd).sort()).toEqual([0, 0.5]);
+      release();
+      await prices.settled();
+      const task = () => adapter.projectionForTests(session.id).items().find(item => item.type === "tool" && item.childConversationId === worker.childId) as import("./types").ToolItem | undefined;
+      const workerRow = () => adapter.projectionForTests(session.id).items().find(item => item.type === "background_task" && item.childConversationId === worker.childId) as import("./types").BackgroundTaskItem | undefined;
+      await waitUntil(() => carriers(session.id).some(carrier => carrier.usage?.costEstimated) && task()?.usage?.costEstimated === true && workerRow()?.workerSession?.costEstimated === true, 5_000);
+      const [estimated, paid] = [carriers(session.id).find(carrier => carrier.usage?.costEstimated)!, carriers(session.id).find(carrier => !carrier.usage?.costEstimated)!];
+      expect(estimated.usage?.costUsd).toBeCloseTo(listed, 12);
+      // A real cost is never replaced.
+      expect(paid.usage).toMatchObject({ costUsd: 0.5 });
+      expect(paid.usage?.costEstimated).toBeUndefined();
+      // The worker's task line and session report carry the same estimate as its step.
+      expect(task()?.usage?.costUsd).toBeCloseTo(listed, 12);
+      expect(workerRow()?.workerSession?.costUsd).toBeCloseTo(listed, 12);
+    } finally { await adapter.stopEventPump(); await pump; }
+  } finally { await adapter.dispose(); await fake.stop(); }
+});
+
+test("a late list-price catalog prices the whole held history: an older step, and a worker whose rows sit only on an older page (#591)", async () => {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const prices = new ListPrices(async () => {
+    await gate;
+    return { table: priceTable({ openai: { id: "openai", models: { sub: { id: "Subscription Fixture", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+  });
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, listPrices: prices });
+  // As OpenCode stores it once settled: the worker row is completed, and it stays on its own
+  // older page instead of riding on the newest one, as a running worker would.
+  let workerId: string | undefined;
+  const list = provider.listMessages.bind(provider);
+  provider.listMessages = async (id, options) => {
+    const page = await list(id, options);
+    const settled = <T extends import("./types").ConversationItem>(item: T): T => item.type === "background_task" && item.childConversationId === workerId ? { ...item, status: "completed" as const } : item;
+    const items = page.items.map(settled).filter(item => options?.cursor !== undefined || !(item.type === "background_task" && item.childConversationId === workerId));
+    const facts = page.facts;
+    return { ...page, items,
+      ...(page.timeline ? { timeline: page.timeline.map(settled) } : {}),
+      ...(facts ? { facts: { ...facts, ...(facts.backgroundTasks ? { backgroundTasks: facts.backgroundTasks.map(settled) } : {}), item: (id: string) => { const item = facts.item(id); return item && settled(item); } } } : {}) };
+  };
+  const reconcile = provider.reconcileBackgroundTasks!.bind(provider);
+  provider.reconcileBackgroundTasks = async (id, options) => (await reconcile(id, options)).filter(item => item.childConversationId !== workerId);
+  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  const listed = (1_200 * 2 + 120 * 10) / 1e6;
+  const items = () => adapter.projectionForTests(session.id).items();
+  const carriers = () => items().filter((item): item is import("./types").AssistantMessageItem => item.type === "assistant_message" && item.id.startsWith("usage:"));
+  let session!: Awaited<ReturnType<typeof provider.createSession>>;
+  try {
+    session = await provider.createSession("Held pages");
+    await adapter.prompt(session.id, "initial", "Initial work");
+    fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
+    // A worker that ran and settled early, then a long conversation after it.
+    const worker = fake.launchWorker(session.id, true);
+    workerId = worker.childId;
+    fake.workerReport(worker.childId, "Subscription Fixture", "high", 0, "openai");
+    fake.settleWorker(worker.childId, "completed", "Done");
+    fake.appendHistory(session.id, 60);
+    fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
+    const pump = adapter.startEventPump();
+    try {
+      // The reader holds every page, all read before any catalog.
+      let page = await adapter.history(session.id);
+      const workerRow = () => items().find(item => item.type === "background_task" && item.childConversationId === worker.childId) as import("./types").BackgroundTaskItem | undefined;
+      expect(page.items.some(item => item.type === "background_task" && item.childConversationId === worker.childId)).toBe(false);
+      while (page.olderCursor) page = await adapter.history(session.id, { cursor: page.olderCursor });
+      expect(workerRow()).toBeDefined();
+      expect(carriers().map(carrier => carrier.usage?.costUsd)).toEqual([0, 0]);
+      release();
+      await prices.settled();
+      const task = () => items().find(item => item.type === "tool" && item.childConversationId === worker.childId) as import("./types").ToolItem | undefined;
+      await waitUntil(() => carriers().every(carrier => carrier.usage?.costEstimated === true) && task()?.usage?.costEstimated === true
+        && workerRow()?.workerSession?.costEstimated === true, 5_000);
+      for (const carrier of carriers()) expect(carrier.usage?.costUsd).toBeCloseTo(listed, 12);
+      expect(task()?.usage?.costUsd).toBeCloseTo(listed, 12);
+      expect(workerRow()?.workerSession?.costUsd).toBeCloseTo(listed, 12);
+    } finally { await adapter.stopEventPump(); await pump; }
+  } finally { await adapter.dispose(); await fake.stop(); }
+}, 15_000);
+
+test("a history read in flight when the catalog arrives reads again and publishes the estimate (#591)", async () => {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  let releaseCatalog!: () => void;
+  const catalog = new Promise<void>(resolve => { releaseCatalog = resolve; });
+  const prices = new ListPrices(async () => {
+    await catalog;
+    return { table: priceTable({ openai: { id: "openai", models: { sub: { id: "Subscription Fixture", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+  });
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, listPrices: prices });
+  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  // The next read of the conversation returns its page, priced without a catalog, only once released.
+  let hold: { id: string; read?: () => void; release: Promise<void> } | undefined;
+  const list = provider.listMessages.bind(provider);
+  provider.listMessages = async (id, options) => {
+    const page = await list(id, options);
+    const held = hold?.id === id ? hold : undefined;
+    if (held) { hold = undefined; held.read?.(); await held.release; }
+    return page;
+  };
+  try {
+    const session = await provider.createSession("Read in flight");
+    fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
+    const pump = adapter.startEventPump();
+    try {
+      let releaseRead!: () => void, read!: () => void;
+      const reading = new Promise<void>(resolve => { read = resolve; });
+      hold = { id: session.id, read, release: new Promise<void>(resolve => { releaseRead = resolve; }) };
+      const history = adapter.history(session.id);
+      await reading;
+      releaseCatalog();
+      await prices.settled();
+      // The catalog's refresh reaches the read in flight before that read returns its zeros.
+      await waitUntil(() => (adapter as unknown as { priceRefreshes: Set<string> }).priceRefreshes.has(session.id), 5_000);
+      releaseRead();
+      const snapshot = await history;
+      const carrier = snapshot.items.find(item => item.type === "assistant_message" && item.id.startsWith("usage:")) as import("./types").AssistantMessageItem;
+      expect(carrier.usage).toMatchObject({ costEstimated: true });
+    } finally { await adapter.stopEventPump(); await pump; }
+  } finally { await adapter.dispose(); await fake.stop(); }
+});
+
+test("a child accounting read in flight when the catalog arrives is not taken as complete, so the next parent read reads the child again (#591)", async () => {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
+  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  // The child's first read returns its page, as priced before the catalog, only once released.
+  let hold: { id: string; read: () => void; release: Promise<void> } | undefined;
+  const list = provider.listMessages.bind(provider);
+  provider.listMessages = async (id, options) => {
+    const page = await list(id, options);
+    const held = hold?.id === id ? hold : undefined;
+    if (held) { hold = undefined; held.read(); await held.release; }
+    return page;
+  };
+  const internals = adapter as unknown as { reconstructAttribution(parentId: string, childId: string): Promise<void>; refreshForPrices(): void; completeAttributions: Map<string, number> };
+  try {
+    const session = await provider.createSession("Child read in flight");
+    await adapter.prompt(session.id, "initial", "Initial work");
+    const worker = fake.launchWorker(session.id, true);
+    fake.workerReport(worker.childId, "Subscription Fixture", "high", 0, "openai");
+    const complete = () => [...internals.completeAttributions.keys()].some(key => key.endsWith(worker.childId));
+    // Control: an undisturbed read squares the child's accounting.
+    await internals.reconstructAttribution(session.id, worker.childId);
+    expect(complete()).toBe(true);
+    internals.completeAttributions.clear();
+    let releaseRead!: () => void, read!: () => void;
+    const reading = new Promise<void>(resolve => { read = resolve; });
+    hold = { id: worker.childId, read, release: new Promise<void>(resolve => { releaseRead = resolve; }) };
+    const reconstruction = internals.reconstructAttribution(session.id, worker.childId);
+    await reading;
+    internals.refreshForPrices();
+    releaseRead();
+    await reconstruction;
+    expect(complete()).toBe(false);
+  } finally { await adapter.dispose(); await fake.stop(); }
+});
+
+test("a zero step still in the coalescing window when the catalog arrives never undoes the refresh's estimate (#591)", async () => {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const prices = new ListPrices(async () => {
+    await gate;
+    return { table: priceTable({ openai: { id: "openai", models: { sub: { id: "Subscription Fixture", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+  });
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, listPrices: prices });
+  // A window long enough that the live zero is still buffered when the catalog's refresh lands.
+  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 60_000, historyReadTimeoutMs: 10_000 });
+  let stepEnded = false;
+  const events = provider.events.bind(provider);
+  provider.events = async function* (signal) {
+    for await (const event of events(signal)) {
+      yield event;
+      if (event.eventType === "session.step.ended") stepEnded = true;
+    }
+  };
+  const carrier = (id: string) => adapter.projectionForTests(id).items().find(item => item.type === "assistant_message" && item.id.startsWith("usage:")) as import("./types").AssistantMessageItem | undefined;
+  try {
+    const session = await provider.createSession("Buffered zero");
+    await adapter.history(session.id);
+    const pump = adapter.startEventPump();
+    try {
+      // A live step OpenCode reports at zero, priced without a catalog and held in the window.
+      fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
+      await waitUntil(() => stepEnded, 5_000);
+      release();
+      await prices.settled();
+      await waitUntil(() => carrier(session.id)?.usage?.costEstimated === true, 5_000);
+    } finally { await adapter.stopEventPump(); await pump; }
+    // Stopping applies whatever the window still held; the estimate stands.
+    expect(carrier(session.id)?.usage).toMatchObject({ costEstimated: true });
+  } finally { await adapter.dispose(); await fake.stop(); }
+});
+
+test("a nested subagent's unpriced step retires its ancestors' accounting reads in flight and rereads every open ancestor (#591)", async () => {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
+  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  const refreshes: string[] = [];
+  const internals = adapter as unknown as {
+    runTask: (label: string, task: () => Promise<unknown>) => Promise<unknown>;
+    parentOf: (id: string) => Promise<string | null>;
+    rereadUnpriced: (id: string) => void;
+    completeAttributions: Map<string, number>;
+    nativeAccountingReads: Map<string, { controller: AbortController }>;
+  };
+  const runTask = internals.runTask.bind(adapter);
+  internals.runTask = (label, task) => { if (label.startsWith("prices.history:")) refreshes.push(label); return runTask(label, task); };
+  try {
+    const session = await provider.createSession("Open");
+    await adapter.history(session.id);
+    // Only the top conversation is open; the step belongs to its grandchild.
+    const parents = new Map<string, string>([["ses_grandchild", "ses_child"], ["ses_child", session.id]]);
+    internals.parentOf = async id => parents.get(id) ?? null;
+    internals.completeAttributions.set("ses_child\u0000ses_grandchild", Date.now());
+    internals.completeAttributions.set(`${session.id}\u0000ses_child`, Date.now());
+    // Accounting reads already in flight priced before the step ended; they must not bank it as complete.
+    const inFlight = [new AbortController(), new AbortController()];
+    internals.nativeAccountingReads.set("ses_child\u0000ses_grandchild", { controller: inFlight[0]! });
+    internals.nativeAccountingReads.set(`${session.id}\u0000ses_child`, { controller: inFlight[1]! });
+    internals.rereadUnpriced("ses_grandchild");
+    await waitUntil(() => refreshes.length > 0, 5_000);
+    expect(refreshes).toEqual([`prices.history:${session.id}`]);
+    expect(internals.completeAttributions.size).toBe(0);
+    expect(inFlight.map(controller => controller.signal.aborted)).toEqual([true, true]);
+    internals.nativeAccountingReads.clear();
+  } finally { await adapter.dispose(); await fake.stop(); }
+});
+
+test("a child step whose live cost is unknown keeps the estimate its accounting already counted (#591)", async () => {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
+  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  const internals = adapter as unknown as {
+    parentOf: (id: string) => Promise<string | null>;
+    childUsage: Map<string, Map<string, import("./types").TokenUsage>>;
+    attributeSubagent: (conversationId: string, reported: { messageId: string; usage: import("./types").TokenUsage } | undefined, assistantModel: undefined, sessionCostUsd: undefined, removedMessageId: undefined, coalescer: ProviderUpdateCoalescer, priceUnknown?: boolean) => Promise<void>;
+  };
+  const coalescer = new ProviderUpdateCoalescer({ windowMs: 0, onFlush: () => undefined });
+  const tokens = { input: 1_200, output: 100, reasoning: 20, cacheRead: 0, cacheWrite: 0 };
+  try {
+    internals.parentOf = async id => id === "ses_child" ? "ses_parent" : null;
+    const key = "ses_parent\u0000ses_child";
+    internals.childUsage.set(key, new Map([["msg_step", { ...tokens, costUsd: 0.0036, costEstimated: true }]]));
+    // The same step ends on a stream that never saw it start: tokens, no cost.
+    await internals.attributeSubagent("ses_child", { messageId: "msg_step", usage: tokens }, undefined, undefined, undefined, coalescer, true);
+    expect(internals.childUsage.get(key)?.get("msg_step")).toMatchObject({ costUsd: 0.0036, costEstimated: true });
+    // A real cost still replaces the estimate.
+    await internals.attributeSubagent("ses_child", { messageId: "msg_step", usage: { ...tokens, costUsd: 0.5 } }, undefined, undefined, undefined, coalescer);
+    expect(internals.childUsage.get(key)?.get("msg_step")).toEqual({ ...tokens, costUsd: 0.5 });
+  } finally { coalescer.flushAll(); await adapter.dispose(); await fake.stop(); }
+});
+
+test("a burst of catalog announcements rereads each open conversation once (#591)", async () => {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
+  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  let announce = false;
+  const events = provider.events.bind(provider);
+  provider.events = async function* (signal) {
+    for await (const event of events(signal)) {
+      yield event;
+      if (announce && event.eventType === "session.step.ended") {
+        announce = false;
+        yield { eventType: "uatu.list-prices", outcome: "handled", pricesChanged: true, updates: [] };
+        yield { eventType: "uatu.list-prices", outcome: "handled", pricesChanged: true, updates: [] };
+      }
+    }
+  };
+  const refreshes: string[] = [];
+  const internals = adapter as unknown as { runTask: (label: string, task: () => Promise<unknown>) => Promise<unknown> };
+  const runTask = internals.runTask.bind(adapter);
+  internals.runTask = (label, task) => { if (label.startsWith("prices.history:")) refreshes.push(label); return runTask(label, task); };
+  try {
+    const session = await provider.createSession("Open");
+    await adapter.history(session.id);
+    const pump = adapter.startEventPump();
+    try {
+      announce = true;
+      fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
+      await waitUntil(() => !announce && refreshes.length > 0, 5_000);
+      await adapter.history(session.id);
+      expect(refreshes).toEqual([`prices.history:${session.id}`]);
+    } finally { await adapter.stopEventPump(); await pump; }
+  } finally { await adapter.dispose(); await fake.stop(); }
+});
+
+test("evicted worker cache preserves estimate provenance only when reusing prior cost (#591)", async () => {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  const prices = new ListPrices(async () => ({
+    table: priceTable({ openai: { id: "openai", models: { sub: { id: "sub", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }),
+  }));
+  await prices.warm();
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, listPrices: prices });
+  let failChildren = false;
+  const childIds = new Set<string>();
+  const list = provider.listMessages.bind(provider);
+  provider.listMessages = async (id, options) => {
+    if (failChildren && childIds.has(id)) throw new Error("synthetic child outage");
+    return list(id, options);
+  };
+  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  const internals = adapter as unknown as {
+    childSessionCosts: Map<string, { costUsd: number | null; highest: number; sequence: number }>;
+    childListPriced: Map<string, Map<string, number>>;
+    childModels: Map<string, Map<string, unknown>>;
+    childUsage: Map<string, Map<string, unknown>>;
+    childPrompts: Map<string, Map<string, string>>;
+    childTranscripts: Map<string, unknown>;
+    completeAttributions: Map<string, number>;
+    attributionEpochs: Map<string, unknown>;
+    attributionArrivals: Map<string, Map<string, number>>;
+  };
+  try {
+    const session = await provider.createSession("Evicted worker cost provenance");
+    const estimated = fake.launchWorker(session.id, true);
+    const native = fake.launchWorker(session.id, true);
+    const replaced = fake.launchWorker(session.id, true);
+    for (const worker of [estimated, native, replaced]) childIds.add(worker.childId);
+    fake.settleWorker(estimated.childId, "completed", "Done");
+    fake.workerReport(estimated.childId, "sub", "high", 0, "openai");
+    fake.settleWorker(native.childId, "completed", "Done");
+    fake.workerReport(native.childId, "paid", "low", 0.05, "fixture");
+    fake.settleWorker(replaced.childId, "completed", "Done");
+    fake.workerReport(replaced.childId, "sub", "medium", 0, "openai");
+    fake.step(session.id);
+
+    await adapter.history(session.id);
+    const initial = await adapter.history(session.id);
+    const workerOf = (items: ConversationItem[], childId: string) =>
+      items.find(item => item.type === "background_task" && item.childConversationId === childId) as BackgroundTaskItem | undefined;
+    expect(workerOf(initial.items, estimated.childId)?.workerSession).toEqual({ model: "sub", effort: "high", costUsd: 0.0036, costEstimated: true });
+    expect(workerOf(initial.items, native.childId)?.workerSession).toEqual({ model: "paid", effort: "low", costUsd: 0.05 });
+    expect(workerOf(initial.items, replaced.childId)?.workerSession).toEqual({ model: "sub", effort: "medium", costUsd: 0.0036, costEstimated: true });
+
+    // Evict all cached accounting for these workers so the covered refresh
+    // sees empty caches and a failing child read.
+    for (const childId of childIds) {
+      const key = `${session.id}\0${childId}`;
+      for (const map of [
+        internals.childSessionCosts,
+        internals.childListPriced,
+        internals.childModels,
+        internals.childUsage,
+        internals.childPrompts,
+        internals.childTranscripts,
+        internals.completeAttributions,
+        internals.attributionEpochs,
+        internals.attributionArrivals,
+      ]) map.delete(key);
+    }
+    // Give `replaced` a cached native session cost without list-priced steps
+    // so `!priorCost` runs and must not inherit `prior.workerSession.costEstimated`.
+    internals.childSessionCosts.set(`${session.id}\0${replaced.childId}`, { costUsd: 0.05, highest: 0.05, sequence: 1 });
+    failChildren = true;
+
+    const refreshed = await adapter.history(session.id);
+    expect(workerOf(refreshed.items, estimated.childId)?.workerSession).toEqual({ model: "sub", effort: "high", costUsd: 0.0036, costEstimated: true });
+    expect(workerOf(refreshed.items, native.childId)?.workerSession).toEqual({ model: "paid", effort: "low", costUsd: 0.05 });
+    expect(workerOf(refreshed.items, native.childId)?.workerSession?.costEstimated).toBeUndefined();
+    expect(workerOf(refreshed.items, replaced.childId)?.workerSession).toEqual({ model: "sub", effort: "medium", costUsd: 0.05 });
+    expect(workerOf(refreshed.items, replaced.childId)?.workerSession?.costEstimated).toBeUndefined();
+  } finally { await adapter.dispose(); await fake.stop(); }
 });
 
 test("real V2 reconnect refreshes child model effort and cost without reusing the previous generation", async () => {
@@ -12028,7 +12440,8 @@ describe("pending permission recovery", () => {
     const report = (conversationId: string, cost: number) => provider.eventQueue.push({ normalized: { conversationId, updates: [], eventType: "session.usage.updated", outcome: "handled", sessionCostUsd: cost } } as never);
     report("parent", 999); // parent's receipt is never the child's cost
     report("child", 0);
-    await waitUntil(() => rows().every(row => row.workerSession?.costUsd === 0));
+    // A zero total before any child step has ended is not a cost yet (#591).
+    await waitUntil(() => rows().every(row => row.workerSession !== undefined && row.workerSession.costUsd === null));
     report("child", 0.3);
     report("child", 0.8); // includes cost not recoverable from visible message history
     report("child", 0.8); // replay is replacement, not +0.8
