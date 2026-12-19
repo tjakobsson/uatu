@@ -33,7 +33,12 @@ async function openClient(page: Page, credential: string, conversationId: string
 }
 
 // Send submits history commands even while a turn is running; Stop is separate.
+// The response arrives before the composer settles: a changed outcome still
+// re-reads the conversation, then replaces the draft. Submitting notes
+// "Undoing..."/"Redoing..." synchronously, so wait for that note to give way,
+// or the next fill lands before the replacement and is wiped.
 async function historyCommand(page: Page, operation: "undo" | "redo", { running = false }: { running?: boolean } = {}) {
+  const pending = `${operation[0]!.toUpperCase()}${operation.slice(1)}ing...`;
   const response = page.waitForResponse(
     candidate => new URL(candidate.url()).pathname.endsWith(`/${operation}`),
     { timeout: 10_000 },
@@ -45,7 +50,9 @@ async function historyCommand(page: Page, operation: "undo" | "redo", { running 
   await expect(sendButton).toBeEnabled();
   if (await page.locator("html").getAttribute("data-ui-mode") === "touch") await sendButton.tap();
   else await sendButton.click();
-  return response;
+  const result = await response;
+  await expect(page.locator("#chat-composer-status-live")).not.toHaveText(pending);
+  return result;
 }
 
 async function selectedHistory(page: Page, operation: "revert" | "restore", messageId: string) {
