@@ -286,6 +286,10 @@ type FocusWatch = {
   left: boolean;
   /** This platform's keyboard has been seen to shorten the window, see `windowShortened`. */
   shortens: boolean;
+  /** The tallest this shape has been, the window or the block it lays out in: a rotation turns it into the next width. */
+  height: number;
+  /** The last change of shape was a rotation, which keeps its keyboard: see `noteShape`. */
+  turned: boolean;
   seenAt: number;
   timer: ReturnType<typeof setTimeout> | null;
 };
@@ -309,7 +313,9 @@ const shapeWidth = (win: ViewportWindow) => win.document?.documentElement?.clien
  * Focus is not always enough either. An unfold with the keyboard up can leave
  * the field focused, no keyboard drawn and the old short viewport reported.
  * Where the keyboard is known to shorten the window, a window at its whole
- * height says so, and the doubted reading is not used.
+ * height says so, and the doubted reading is not used. Not after a rotation:
+ * a keyboard stays up when the screen turns, and the window need not be
+ * shortened for it on the new side.
  *
  * Undefined is "nothing to doubt", which reads as it always did: before any
  * change of shape, and where the window cannot say (a stand-in with no
@@ -325,7 +331,7 @@ export function mayBeTyping(win: ViewportWindow = window): boolean | undefined {
   if (!doc || !("activeElement" in doc)) return undefined;
   let watch = focusWatches.get(doc);
   if (!watch) {
-    watch = { width: null, doubted: false, awaiting: false, telling: false, rest: null, typed: false, left: false, shortens: false, seenAt: -Infinity, timer: null };
+    watch = { width: null, doubted: false, awaiting: false, telling: false, rest: null, typed: false, left: false, shortens: false, height: 0, turned: false, seenAt: -Infinity, timer: null };
     focusWatches.set(doc, watch);
     watchTextFocus(win, watch);
   }
@@ -336,13 +342,17 @@ export function mayBeTyping(win: ViewportWindow = window): boolean | undefined {
     // has its whole height on a platform whose keyboard shortens it: no
     // keyboard is up, whatever the visual viewport goes on reporting. Nor
     // is one leaving, so the time a keyboard was last believed stays.
-    else if (watch.doubted && watch.shortens && !isPageZoomed(win)) return false;
+    else if (watch.doubted && watch.shortens && !watch.turned && !isPageZoomed(win)) return false;
     watch.seenAt = clock();
     return true;
   }
   if (keyboardStillUp(win, watch)) return true;
   if (!watch.doubted) return undefined;
-  return clock() - watch.seenAt < KEYBOARD_LEAVES_MS;
+  const leaving = clock() - watch.seenAt < KEYBOARD_LEAVES_MS;
+  // The keyboard carried through the turn has gone: a field focused later on
+  // this side is doubted like any other.
+  if (!leaving) watch.turned = false;
+  return leaving;
 }
 
 /**
@@ -365,10 +375,18 @@ function keyboardStillUp(win: ViewportWindow, watch: FocusWatch): boolean {
   return windowShortened(win) || (active?.tagName === "BUTTON" && win.innerHeight < (watch.rest ?? 0) - 1);
 }
 
-/** A new layout width is a new shape: from here a keyboard is doubted. */
+/**
+ * A new layout width is a new shape: from here a keyboard is doubted. A new
+ * width that is the height the old shape had, with a field focused, is the
+ * same screen turned while typing.
+ */
 function noteShape(win: ViewportWindow, watch: FocusWatch): void {
   const width = shapeWidth(win);
   if (watch.width !== null && width !== watch.width) {
+    // Only a turn made while typing carries a keyboard; a field focused
+    // after a turn made without one is doubted like any other.
+    watch.turned = Math.abs(width - watch.height) <= 1 && takesText(win.document?.activeElement);
+    watch.height = 0;
     watch.doubted = true;
     watch.awaiting = false;
     // The height with no keyboard belongs to the old shape.
@@ -376,6 +394,7 @@ function noteShape(win: ViewportWindow, watch: FocusWatch): void {
     watch.typed = false;
   }
   watch.width = width;
+  watch.height = Math.max(watch.height, win.innerHeight || 0, win.document?.documentElement?.clientHeight || 0);
 }
 
 function watchTextFocus(win: ViewportWindow, watch: FocusWatch): void {
