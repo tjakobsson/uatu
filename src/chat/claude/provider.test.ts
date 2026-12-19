@@ -226,15 +226,16 @@ test("looking up one Claude session reads only its own transcript, and only what
       expect(await provider.getSession(activeId)).toEqual(await listed(activeId));
       expect(await provider.getSession(activeId)).toMatchObject({ title: "the active question", createdAt: Date.parse("2026-08-30T10:00:00.000Z") });
       // Each appended event costs the appended bytes of one file, whatever the
-      // project directory holds.
+      // project directory holds, plus the 4 KiB prefix each of the two scan
+      // caches rereads to see the file was appended to, not rewritten.
       for (let event = 0; event < 3; event++) {
         const appended = reply(`a${event + 2}`, `2026-08-30T10:01:0${event}.000Z`, `streamed ${event}`)
           + (event === 1 ? record({ type: "ai-title", aiTitle: "Streaming session", sessionId: activeId }) : "");
         appendFileSync(active, appended);
         const opens = work.counts["claude-scan-opens"] ?? 0, bytes = work.counts["claude-scan-bytes"] ?? 0;
         const session = await provider.getSession(activeId);
-        expect((work.counts["claude-scan-opens"] ?? 0) - opens).toBeLessThanOrEqual(1);
-        expect((work.counts["claude-scan-bytes"] ?? 0) - bytes).toBe(appended.length);
+        expect((work.counts["claude-scan-opens"] ?? 0) - opens).toBeLessThanOrEqual(3);
+        expect((work.counts["claude-scan-bytes"] ?? 0) - bytes).toBe(appended.length + 2 * 4096);
         expect(session).toEqual(await listed(activeId));
         expect(session).toMatchObject({ title: event >= 1 ? "Streaming session" : "the active question", updatedAt: Math.round(statSync(active).mtimeMs) });
       }
@@ -252,6 +253,23 @@ test("looking up one Claude session reads only its own transcript, and only what
       expect(await provider.getSession(activeId)).toBeNull();
     } finally { await provider.dispose(); }
   });
+});
+
+test("a transcript rewritten in place by a larger one recording a foreign directory stops being offered", async () => {
+  const { provider, configDir, workspace } = fixture();
+  const projectDir = claudeProjectDir(workspace, configDir);
+  const id = "eeeeeeee-1111-4222-8333-444444444444";
+  const file = path.join(projectDir, `${id}.jsonl`);
+  const line = (uuid: string, text: string, cwd: string) => JSON.stringify({ type: "user", uuid, parentUuid: null, isSidechain: false, timestamp: "2026-08-30T10:00:00.000Z", cwd, message: { role: "user", content: text } }) + "\n";
+  writeFileSync(file, line("u1", "mine", workspace));
+  try {
+    expect(await provider.getSession(id)).not.toBeNull();
+    const inode = statSync(file).ino;
+    // Truncated and rewritten through the same inode, larger than before.
+    writeFileSync(file, line("r1", "moved away " + "x".repeat(8000), "/somewhere/else"));
+    expect(statSync(file).ino).toBe(inode);
+    expect(await provider.getSession(id)).toBeNull();
+  } finally { await provider.dispose(); }
 });
 
 test("a finished subagent's session and history share one transcript read", async () => {

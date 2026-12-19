@@ -8,24 +8,29 @@ import { HistoryChangedError } from "../history-position";
 import { PendingInteractions, type InteractionRegistration, type PendingInteraction, type Synchronous } from "../pending-interactions";
 import { PushQueue } from "../push-queue";
 
-import type {
-  ChatProvider,
-  NormalizedProviderEvent,
-  NormalizedProviderUpdate,
-  PendingBackgroundTask,
-  PendingPermission,
-  PendingQuestion,
-  PendingScheduledWakeup,
-  ProviderAttachment,
-  ProviderHistoryPage,
-  ProviderPermissionReply,
-  ProviderSession,
+import {
+  BackgroundTaskUnavailableError,
+  type ChatProvider,
+  InvalidQuestionAnswerError,
+  type NormalizedProviderEvent,
+  type NormalizedProviderUpdate,
+  type PendingBackgroundTask,
+  type PendingPermission,
+  type PendingQuestion,
+  type PendingScheduledWakeup,
+  type ProviderAttachment,
+  type ProviderHistoryPage,
+  type ProviderPermissionReply,
+  type ProviderSession,
+  ReleaseUnavailableError,
+  ReversibleHistoryTargetError,
+  ScheduledWakeupUnavailableError,
+  type TranscriptReadIntent,
+  UnsupportedVariantSelectionError,
 } from "../provider";
 import type { ContextWindowItem, ContextWindowMetadata, ConversationItem, MessageDelivery, ScheduledWakeupItem } from "../types";
 import { claudeWindowAnswer, type ClaudeWindowAnswer, type WindowDiagnostic } from "./context-window";
-import { ScheduledWakeupUnavailableError, type TranscriptReadIntent } from "../provider";
 import { LOGIN_FAILED_NOTICE_CODE, TASK_OUTPUT_TAIL_MAX_BYTES, type AgentUsageReport, type BackgroundTaskOutput, type ChatAgent, type ChatLoginState, type ChatCommand, type ChatMode, type ChatModel, type ConversationConfiguration, type ModelSelection, type PermissionRequest, type PlanExtraUsage, type PlanModelWindow, type PlanUtilization, type PlanUtilizationWindow, type QuestionRequest, type ReversibleHistoryResult, type ReversibleHistoryState, type SessionModelTotals, type SessionTotals, type StructuredQuestion, type UsageReadMode, type UsageReadResult } from "../types";
-import { BackgroundTaskUnavailableError, InvalidQuestionAnswerError, ReleaseUnavailableError, ReversibleHistoryTargetError, UnsupportedVariantSelectionError } from "../provider";
 import { nextCronFire } from "./cron";
 import { CLAUDE_MODELS, MORE_MODELS_GROUP, claudeContextWindow, findClaudeModel, moreModelDetail, stripWindowMarker, versionedModelName, withMoreModels } from "./models";
 import { claudeToolInteraction, createClaudeEventMemory, describeSessionScopedUpdates, markTasksBackgrounded, normalizeClaudeMessage, normalizeContextUsage, claudeModelSelection, sessionScopedSuggestions, settleForegroundRuns, startsAgentRun, taskFacts, type BackgroundTaskFacts, type ClaudeEventMemory } from "./normalization";

@@ -456,8 +456,9 @@ describe("enumerating a workspace's sessions", () => {
       const grown = await readTranscriptSession(workspace, "imageonly", configDir);
       expect(grown?.firstPrompt).toBeNull();
       expect(grown?.updatedAt).toBe(Math.round(statSync(file).mtimeMs));
-      // Titles scan appended bytes only; the head scan reads nothing.
-      expect(scanBytes() - before).toBeLessThan(1024);
+      // Titles scan appended bytes only; the head scan reads nothing. Each
+      // cache rereads its 4 KiB prefix first.
+      expect(scanBytes() - before).toBeLessThan(1024 + 2 * 4096);
     });
   });
 
@@ -497,7 +498,7 @@ describe("enumerating a workspace's sessions", () => {
         const appended = assistantLine(`a${event}`, "x".repeat(20_000), `2026-08-22T10:01:${String(event).padStart(2, "0")}.000Z`, { cwd: workspace });
         appendFileSync(file, appended);
         const { summary, bytes } = await read();
-        expect(bytes).toBeLessThanOrEqual(2 * Buffer.byteLength(appended));
+        expect(bytes).toBeLessThanOrEqual(2 * Buffer.byteLength(appended) + 2 * 4096);
         expect(summary).toEqual(await fresh());
       }
       expect(statSync(file).size).toBeGreaterThan(3 * 256 * 1024);
@@ -545,7 +546,8 @@ describe("enumerating a workspace's sessions", () => {
       appendFileSync(active, appended);
       expect((await readActive())?.firstPrompt).toBe("first question");
       // The title scan reads the appended bytes; the head scan reads none.
-      expect(activeBytes).toBe(Buffer.byteLength(appended));
+      // Each cache also rereads its 4 KiB prefix to see the file was appended to.
+      expect(activeBytes).toBe(Buffer.byteLength(appended) + 2 * 4096);
     });
   }, 30_000);
 
@@ -647,6 +649,18 @@ describe("transcript titles (D12)", () => {
     expect(await readTranscriptTitles(large)).toEqual({ generatedTitle: "Past the chunk", customTitle: "Split" });
   });
 
+  test("a transcript rewritten in place and larger is titled from its new content", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "uatu-transcript-titles-"));
+    const file = path.join(root, "rewritten.jsonl");
+    const title = (aiTitle: string) => JSON.stringify({ type: "ai-title", aiTitle, sessionId: "rewritten" }) + "\n";
+    writeFileSync(file, title("Old"));
+    expect(await readTranscriptTitles(file)).toEqual({ generatedTitle: "Old" });
+    const inode = statSync(file).ino;
+    writeFileSync(file, title("New") + JSON.stringify({ type: "user", uuid: "u1", message: { role: "user", content: "x".repeat(500) } }) + "\n");
+    expect(statSync(file).ino).toBe(inode);
+    expect(await readTranscriptTitles(file)).toEqual({ generatedTitle: "New" });
+  });
+
   test("a grown transcript's titles scan only the bytes appended since the last scan", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "uatu-transcript-titles-"));
     const file = path.join(root, "grown.jsonl");
@@ -665,14 +679,14 @@ describe("transcript titles (D12)", () => {
       let before = scanned();
       appendFileSync(file, half);
       expect(await readTranscriptTitles(file)).toEqual({ generatedTitle: "First" });
-      expect(scanned() - before).toBe(half.length);
+      expect(scanned() - before).toBe(half.length + 4096); // plus the prefix check
       const rest = `${split.slice(30)}\n${JSON.stringify({ type: "ai-title", aiTitle: "Second", sessionId: "grown" })}\n`;
       before = scanned();
       appendFileSync(file, rest);
       // A later marker wins, as in a whole-file scan.
       expect(await readTranscriptTitles(file)).toEqual({ generatedTitle: "Second", customTitle: "Split across appends" });
       // The appended bytes, plus the incomplete line read again: never the file.
-      expect(scanned() - before).toBe(half.length + rest.length);
+      expect(scanned() - before).toBe(half.length + rest.length + 4096); // plus the prefix check
       // An unchanged file is not read at all.
       before = scanned();
       expect(await readTranscriptTitles(file)).toEqual({ generatedTitle: "Second", customTitle: "Split across appends" });

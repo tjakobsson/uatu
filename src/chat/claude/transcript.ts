@@ -391,6 +391,10 @@ export type TranscriptTitles = { generatedTitle?: string; customTitle?: string }
 // scanned from the last complete line on, its titles written over the cached
 // ones, so a streaming session pays for what it appended, not for its size.
 // Anything else — shrunk, replaced, rewritten at the same size — rescans.
+// So does growth whose first bytes are no longer the ones the entry was built
+// from: a rewrite in place keeps the inode, so each entry remembers a hash of
+// its file's first 4 KiB and growth rereads that prefix (one positional read)
+// before trusting the cache.
 const TITLE_MARKERS: Array<[Buffer, "generatedTitle" | "customTitle", string]> = [
   [Buffer.from('"type":"ai-title"'), "generatedTitle", "aiTitle"],
   [Buffer.from('"type":"custom-title"'), "customTitle", "customTitle"],
@@ -402,7 +406,33 @@ const stampOf = (info: FileStamp): FileStamp => ({ dev: info.dev, ino: info.ino,
 const sameFile = (stamp: FileStamp, info: FileStamp): boolean => stamp.dev === info.dev && stamp.ino === info.ino;
 const unchanged = (stamp: FileStamp, info: FileStamp): boolean =>
   sameFile(stamp, info) && stamp.size === info.size && stamp.mtimeMs === info.mtimeMs;
-type TitleScan = FileStamp & {
+/** A hash of the file's first bytes, how many, so growth can tell an append from a rewrite in place. */
+type Prefix = { prefixLength: number; prefixHash: number };
+const PREFIX_BYTES = 4096;
+const prefixFields = ({ prefixLength, prefixHash }: Prefix): Prefix => ({ prefixLength, prefixHash });
+const prefixOf = (bytes: Buffer): Prefix => {
+  const head = bytes.subarray(0, PREFIX_BYTES);
+  return { prefixLength: head.length, prefixHash: Number(Bun.hash(head)) };
+};
+/** Whether `file` still begins with the bytes `entry` was built from. */
+async function prefixHolds(file: string, entry: Prefix): Promise<boolean> {
+  if (entry.prefixLength === 0) return true;
+  try {
+    const handle = await fs.open(file, "r");
+    countChatWork("claude-scan-opens", 1);
+    try {
+      const buffer = Buffer.alloc(entry.prefixLength);
+      const { bytesRead } = await handle.read(buffer, 0, entry.prefixLength, 0);
+      countChatWork("claude-scan-bytes", bytesRead);
+      return bytesRead === entry.prefixLength && prefixOf(buffer).prefixHash === entry.prefixHash;
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return false;
+  }
+}
+type TitleScan = FileStamp & Prefix & {
   /** End of the last complete line scanned; `complete` holds its titles. */
   offset: number;
   complete: TranscriptTitles;
@@ -461,7 +491,8 @@ export async function readTranscriptTitles(file: string): Promise<TranscriptTitl
   }
   const cached = cacheGet(titleCache, file);
   if (cached && unchanged(cached, info)) return cached.titles;
-  const resume = cached && sameFile(cached, info) && info.size > cached.size ? cached : undefined;
+  const resume = cached && sameFile(cached, info) && info.size > cached.size && await prefixHolds(file, cached) ? cached : undefined;
+  let prefix: Prefix | undefined = resume && prefixFields(resume);
   const complete: TranscriptTitles = { ...resume?.complete };
   let offset = resume?.offset ?? 0;
   let titles: TranscriptTitles;
@@ -482,6 +513,7 @@ export async function readTranscriptTitles(file: string): Promise<TranscriptTitl
         const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, info.size - position), position);
         if (bytesRead === 0) break;
         countChatWork("claude-scan-bytes", bytesRead);
+        if (position === 0) prefix = prefixOf(chunk.subarray(0, bytesRead));
         position += bytesRead;
         const read = chunk.subarray(0, bytesRead);
         const newline = read.lastIndexOf(0x0a);
@@ -505,7 +537,7 @@ export async function readTranscriptTitles(file: string): Promise<TranscriptTitl
   } catch {
     return {};
   }
-  cacheSet(titleCache, file, { ...stampOf(info), offset, complete, titles });
+  cacheSet(titleCache, file, { ...stampOf(info), ...(prefix ?? prefixOf(Buffer.alloc(0))), offset, complete, titles });
   return titles;
 }
 
@@ -598,7 +630,7 @@ async function summarizeTranscript(file: string, id: string, canonicalWorkspace:
 type SummaryFacts = { recordedCwd: string | undefined; firstPrompt: string | null; createdAt: number; updatedAt: number };
 /** What the head scan gathered from the mainline entries it parsed. */
 type HeadFacts = { entries: number; createdAt: number; lastAt: number; recordedCwd?: string; firstPrompt?: string };
-type SummaryScan = FileStamp & {
+type SummaryScan = FileStamp & Prefix & {
   /** Null for a file with no mainline entry. */
   facts: SummaryFacts | null;
   /** The offset past which growth no longer changes the facts: the end of
@@ -617,7 +649,9 @@ type SummaryScan = FileStamp & {
 // exactly what a fresh scan would answer. One that grew while its identity is
 // still incomplete (an image-only first prompt, only CLI-authored records so
 // far) continues the scan from its last complete line rather than byte 0, so
-// a streaming session pays for what it appended. Anything else scans again.
+// a streaming session pays for what it appended. Growth rereads the entry's
+// 4 KiB prefix first; a file that no longer begins with it was rewritten in
+// place, and scans again from byte 0, like anything else.
 const summaryCache = new Map<string, SummaryScan>();
 
 async function readSummaryFacts(file: string): Promise<SummaryFacts | null> {
@@ -625,12 +659,13 @@ async function readSummaryFacts(file: string): Promise<SummaryFacts | null> {
   const cached = cacheGet(summaryCache, file);
   if (cached && sameFile(cached, info)) {
     if (unchanged(cached, info)) return cached.facts;
-    if (info.size > cached.size && cached.settledAt !== undefined && info.size > cached.settledAt) {
+    const grown = info.size > cached.size && await prefixHolds(file, cached);
+    if (grown && cached.settledAt !== undefined && info.size > cached.settledAt) {
       const facts = cached.facts && { ...cached.facts, updatedAt: Math.round(info.mtimeMs) };
       cacheSet(summaryCache, file, { ...cached, size: info.size, mtimeMs: info.mtimeMs, facts });
       return facts;
     }
-    if (info.size > cached.size && cached.resume) return scanSummaryHead(file, info, cached.resume);
+    if (grown && cached.resume) return scanSummaryHead(file, info, { ...cached.resume, prefix: prefixFields(cached) });
   }
   return scanSummaryHead(file, info);
 }
@@ -666,7 +701,7 @@ function foldSummaryLines(head: HeadFacts, text: string): void {
  * its stopping rules only at their ends, so a continued scan stops where a
  * fresh one would.
  */
-async function scanSummaryHead(file: string, info: FileStamp, from?: { offset: number; head: HeadFacts }): Promise<SummaryFacts | null> {
+async function scanSummaryHead(file: string, info: FileStamp, from?: { offset: number; head: HeadFacts; prefix: Prefix }): Promise<SummaryFacts | null> {
   // The head can be defeated by a single oversized first line — an image
   // prompt's base64 easily exceeds it — and a session must not vanish from
   // the chooser for that. Grow the window until at least one mainline entry
@@ -682,6 +717,7 @@ async function scanSummaryHead(file: string, info: FileStamp, from?: { offset: n
   let lineStart = from?.offset ?? 0;
   let offset = lineStart;
   let settledAt: number | undefined;
+  let prefix: Prefix | undefined = from?.prefix;
   // The facts with the file's unterminated last line folded in, once the
   // scan reaches the end.
   let atEndFacts: HeadFacts | undefined;
@@ -705,6 +741,7 @@ async function scanSummaryHead(file: string, info: FileStamp, from?: { offset: n
       if (bytesRead === 0) break;
       const chunk = buffer.subarray(0, bytesRead);
       countChatWork("claude-scan-bytes", bytesRead);
+      if (offset === 0) prefix = prefixOf(chunk);
       offset += bytesRead;
       const atEnd = offset >= info.size;
       // A record spanning many chunks accumulates without recopying: the
@@ -744,7 +781,7 @@ async function scanSummaryHead(file: string, info: FileStamp, from?: { offset: n
     // needs, and reading the tail would defeat the bound.
     updatedAt: atEndFacts ? atEndFacts.lastAt : Math.round(info.mtimeMs),
   };
-  cacheSet(summaryCache, file, { ...stampOf(info), facts, settledAt, resume: atEndFacts ? { offset: lineStart, head } : undefined });
+  cacheSet(summaryCache, file, { ...stampOf(info), ...(prefix ?? prefixOf(Buffer.alloc(0))), facts, settledAt, resume: atEndFacts ? { offset: lineStart, head } : undefined });
   return facts;
 }
 
