@@ -38,7 +38,7 @@
 
 ## 6. Follow-ups
 
-- [ ] 6.1 Archive (or sync) `fast-claude-history-loading` before this change, so the main spec holds its rebuild requirement first; then archive this change with task 2.4's modification applied, so the main spec never holds both "boundary move or attribution change rebuilds" and "does not reread" (its D7 is superseded by D6 here)
+- [ ] 6.1 Archive (or sync) `fast-claude-history-loading` before this change, so the main spec holds its rebuild requirement first; then archive this change with task 2.4's modification applied, so the main spec never holds both "boundary move or attribution change rebuilds" and "does not reread" (its D7 is superseded by D6 here). Do not sync or archive this change before phase 3 delivers the 512 MiB memory ceiling: until then the "Huge Claude transcripts stay within a memory ceiling" requirement is not true
 
 ## Evidence
 
@@ -60,6 +60,8 @@ Phase 1 (the benchmark also has a "resume crons, attribution changed" step: the 
 | Recovery scan (whole file, worst case) | 1,384 ms | 1,029 MiB | 11 ms |
 
 Process: peak RSS 2,887 MiB; after GC heap 1,089 MiB, RSS 1,340 MiB.
+
+Phase 1 is measured up to 1 GiB. A transcript over 2 GiB (the size that used to fail) has not been run yet; the benchmark can do it with `--gb 3` given about 7 GiB of free memory.
 
 Small run (`bun run bench:claude-transcript --gb 0.02`; 0.03 GiB actually
 written, 26.6 MiB read per full pass, shared development machine):

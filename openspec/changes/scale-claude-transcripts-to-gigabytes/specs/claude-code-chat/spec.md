@@ -4,7 +4,7 @@
 
 ### Requirement: Claude transcripts of several gigabytes stay readable
 
-Reading a Claude Code transcript SHALL NOT hold the whole file as one string or buffer, so a transcript beyond the runtime's limits stays readable. A transcript read or existence check that a decision depends on (resumed crons, revert-commit recovery, the paused-wakeup listing, whether a session start resumes) MUST report a failure other than a missing file. For huge transcripts, a workspace session SHALL hold under 512 MiB for them.
+Reading a Claude Code transcript SHALL NOT hold the whole file as one string or buffer, so a transcript beyond the runtime's limits stays readable. A transcript read or existence check that a decision depends on (resumed crons, revert-commit recovery, the paused-wakeup listing, whether a session start resumes) MUST report a failure other than a missing file.
 
 #### Scenario: A resumed session reads its rebuilt crons without rereading the transcript
 - **WHEN** a conversation that was just opened is resumed
@@ -27,6 +27,10 @@ Reading a Claude Code transcript SHALL NOT hold the whole file as one string or 
 #### Scenario: A transcript whose existence cannot be checked is reported at session start
 - **WHEN** starting a session finds that the transcript's existence check fails with an error other than a missing file
 - **THEN** the failure is logged without transcript content and the start does not resume that transcript, as before
+
+### Requirement: Huge Claude transcripts stay within a memory ceiling
+
+For huge transcripts, a workspace session SHALL hold under 512 MiB for them.
 
 #### Scenario: A huge transcript stays within the memory ceiling
 - **WHEN** a workspace session opens and pages a Claude transcript of several gigabytes

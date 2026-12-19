@@ -202,6 +202,10 @@ change (a follow-up, not part of this change).
   the index rebuilds once. That read streams, but the rebuilt index stays
   cached after priming the crons, so it retains the conversation's entries
   where the old whole-file read released them; phase 2 removes the key.
+- In phase 1, resuming a conversation that has no index yet (never opened in
+  this session) or whose model attribution changed builds the whole normalized
+  index, so a multi-GiB conversation resumed cold can use several GiB of
+  memory (phase-1 figures: about 2.9 GiB peak RSS at 1 GiB). Phases 2-3 bound it.
 - The recovery scan stops at chunk granularity: it reads at least one
   8 MiB chunk (or the file).
 - The cache (phase 4) holds transcript content on disk outside Claude's
