@@ -131,6 +131,28 @@ describe("parseQuote", () => {
     expect(parseQuote(formatQuote({ path: " spaced ", text: "t" }))).toMatchObject({ path: " spaced " });
   });
 
+  test("a path or element path with spaces beside backticks reads back unchanged", () => {
+    expect(parseQuote(formatQuote({ path: " `a` ", elementPath: " `p` ", text: "t" })))
+      .toMatchObject({ path: " `a` ", elementPath: " `p` " });
+  });
+
+  test("every mix of spaces, backticks and letters round-trips through a header", () => {
+    const pieces = [" ", "`", "``", "a", "\t"];
+    const values: string[] = [];
+    const build = (prefix: string, depth: number) => {
+      if (prefix) values.push(prefix);
+      if (depth === 0) return;
+      for (const piece of pieces) build(prefix + piece, depth - 1);
+    };
+    build("", 5);
+    for (const value of values) {
+      const single = formatQuote({ path: value, lines: { start: 1, end: 1 }, elementPath: value, text: "t" });
+      expect(parseQuote(single)).toMatchObject({ path: value, elementPath: value });
+      const set = formatQuoteSet({ path: value, parts: [{ elementPath: value, text: "A" }, { elementPath: "p", text: "B" }] });
+      expect(parseQuote(set)).toMatchObject({ path: value, elements: 2 });
+    }
+  });
+
   test("a file name with line breaks or backslashes keeps the header on one line and reads back whole", () => {
     for (const path of ["odd\nname.md", "two\r\nbreaks\n.md", "back\\slash.md", "literal\\n.md", "end\\"]) {
       const single = formatQuote({ path, lines: { start: 2, end: 3 }, elementPath: "p", text: "Body" });

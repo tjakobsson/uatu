@@ -452,8 +452,10 @@ export function startPicker(options: PickerOptions): Picker {
     const bounds = viewport.edges();
     const point = gesture.last;
     const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(value, high - 1));
+    // Only what lies in the picking area: the page's own layers over it (the
+    // review sheet's comment list) are not the picker's to scroll.
     const under = doc.elementFromPoint(clamp(point.x, bounds.left, bounds.right), clamp(point.y, bounds.top, bounds.bottom));
-    const choice = edgeScrollChoice(scrollChain(under ?? gesture.anchor.element), point, scrollState, element => visibleEdges(element, bounds));
+    const choice = edgeScrollChoice(scrollChain(inArea(under) ? under : gesture.anchor.element), point, scrollState, element => visibleEdges(element, bounds));
     let moved = false;
     for (const axis of AXES) {
       const chosen = choice[axis];
@@ -718,6 +720,10 @@ export function startPicker(options: PickerOptions): Picker {
 
   return {
     clear() {
+      // The last element pressed or hovered keeps no outline or path: a tap
+      // shows it, and a touch, or a mouse gone to the host's bar, never
+      // moves it off.
+      hover(null);
       if (marked.length === 0) return;
       setMarked([], false);
     },

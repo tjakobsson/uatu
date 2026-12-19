@@ -927,6 +927,9 @@ for (const size of SIZES) {
       await press(page, pickBar(page).getByRole("button", { name: "Clear" }));
       await expect(pickLabel(page)).toHaveText(/drag a box/);
       await expect(page.locator("uatu-picker-overlay .mark")).toHaveCount(0);
+      // Nothing stays outlined or named on the last element pressed.
+      await expect(page.locator("uatu-picker-overlay .box")).toBeHidden();
+      await expect(page.locator("uatu-picker-overlay .label")).toBeHidden();
       await expect(pickBar(page).getByRole("button", { name: "Clear" })).toBeHidden();
       await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "true");
       await press(page, page.locator("#preview h1"));
@@ -935,6 +938,23 @@ for (const size of SIZES) {
       await expect(pickBar(page)).toBeHidden();
       await expect(page.locator("uatu-picker-overlay")).toHaveCount(0);
       await expect(quoteChips(page)).toHaveCount(0);
+    });
+
+    test("in rendered HTML, Clear leaves no outline or element path on the last element pressed", async ({ page, request }) => {
+      await selectSeededConversation(page, request, "");
+      await openFile(page, HTML);
+      const plans = frame(page).locator("#plans");
+      await expect(plans).toBeVisible();
+      await press(page, pickToggle(page));
+      await expect(frame(page).locator("uatu-picker-overlay")).toHaveCount(1);
+      await press(page, plans);
+      await expect(pickLabel(page)).toHaveText("h2#plans");
+      await expect(frame(page).locator("uatu-picker-overlay .box")).toBeVisible();
+      await press(page, pickBar(page).getByRole("button", { name: "Clear" }));
+      await expect(pickLabel(page)).toHaveText(/drag a box/);
+      await expect(frame(page).locator("uatu-picker-overlay .mark")).toHaveCount(0);
+      await expect(frame(page).locator("uatu-picker-overlay .box")).toBeHidden();
+      await expect(frame(page).locator("uatu-picker-overlay .label")).toBeHidden();
     });
 
     test("the confirm bar shows its status in full, the element path stays on what it names, and the touch controls are full targets", async ({ page, request }, testInfo) => {

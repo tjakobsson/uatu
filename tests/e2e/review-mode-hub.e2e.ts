@@ -15,6 +15,7 @@ import type { Browser, BrowserContext, Page } from "@playwright/test";
 import { captureScreenshot } from "./evidence";
 import { DUO, onDisplay, type Display } from "./foldable-helpers";
 import { childChatControl, expect, signIn, test, type HubE2EInfo, type HubE2EWorkspace } from "./hub-fixtures";
+import { cdpTouchDrag } from "./touch-input-helpers";
 import { expectTouchTarget } from "./touch-target-helpers";
 import { openTreeFile } from "./tree-helpers";
 
@@ -732,6 +733,55 @@ for (const size of SIZES) {
     });
   });
 }
+
+// At touch size review mode's sheet lies over the bottom of Preview, where a
+// box held at the bottom edge scrolls it: the preview scrolls, not the
+// sheet's comment list under the finger.
+test("at touch size, a box held at Preview's bottom edge over review mode's sheet scrolls the preview, not the comment list", async ({ browser, hub }) => {
+  const workspace = hub.workspaces[0]!;
+  const longDoc = "review/long.md";
+  await fs.mkdir(path.join(workspace.path, "review"), { recursive: true });
+  await fs.writeFile(path.join(workspace.path, longDoc), `# Long\n\n${Array.from({ length: 60 }, (_, index) => `Paragraph ${index + 1} of the long review.`).join("\n\n")}\n`);
+  const context = await signedInContext(browser, hub, SIZES[1]);
+  try {
+    const page = await openReviewDoc(context, workspace, longDoc);
+    const status = await page.evaluate(async ({ url, doc }) => {
+      const { revision } = await (await fetch(url)).json() as { revision: number };
+      const comments = Array.from({ length: 12 }, (_, index) => ({ id: `c${index}`, path: doc, quote: `Paragraph ${index + 1} of the long review.`, note: `Note ${index + 1}` }));
+      return (await fetch(url, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ expectedRevision: revision, comments }) })).status;
+    }, { url: commentsUrl(workspace), doc: longDoc });
+    expect(status).toBe(200);
+    await turnOnReview(page);
+    await expect(items(page)).toHaveCount(12);
+    const list = panel(page).locator(".preview-review-panel__list");
+    expect(await list.evaluate(element => element.scrollHeight > element.clientHeight + 100)).toBe(true);
+    const listTop = () => list.evaluate(element => element.scrollTop);
+    const previewTop = () => page.evaluate(() => Math.max(document.scrollingElement?.scrollTop ?? 0, document.body.scrollTop, document.querySelector(".preview-shell")?.scrollTop ?? 0));
+    expect(await previewTop()).toBe(0);
+
+    await press(page, page.locator("#preview-pick-toggle"));
+    await expect(page.locator("uatu-picker-overlay")).toHaveCount(1);
+    // From the first paragraph shown clear of the header, the bar and the
+    // sheet, into the bottom edge zone, over the sheet's comment list.
+    const start = await page.locator("#preview p").evaluateAll(paragraphs => {
+      for (const paragraph of paragraphs) {
+        const rect = paragraph.getBoundingClientRect();
+        const point = { x: rect.left + 4, y: rect.top + rect.height / 2 };
+        if (document.elementFromPoint(point.x, point.y) === paragraph) return point;
+      }
+      return null;
+    });
+    expect(start).not.toBeNull();
+    const listBox = (await list.boundingBox())!;
+    await cdpTouchDrag(page, start!, { x: listBox.x + listBox.width / 2, y: listBox.y + listBox.height - 4 }, {
+      longPress: page,
+      atEnd: () => expect.poll(previewTop, { message: "the preview scrolls while the box is held at its bottom edge" }).toBeGreaterThan(200),
+    });
+    expect(await listTop()).toBe(0);
+  } finally {
+    await context.close();
+  }
+});
 
 // A narrow desktop window stacks the sidebar over the preview and puts the
 // review toggle near the window's left edge: the popover stays inside it.

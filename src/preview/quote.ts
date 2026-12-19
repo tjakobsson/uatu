@@ -49,11 +49,19 @@ export const QUOTE_SET_BYTES = 32 * 1024;
 const PART_TEXT_LIMITS = [QUOTE_TEXT_LIMIT, 600, 300, 150, 80];
 const OMISSION = "…";
 
-// A Markdown code span that survives backticks inside `value`.
+// Whether a code span's content loses one space at each end when read, the
+// CommonMark rule: it starts and ends with a space and is not all spaces.
+function stripsSpaces(content: string): boolean {
+  return content.startsWith(" ") && content.endsWith(" ") && /[^ ]/.test(content);
+}
+
+// A Markdown code span that survives backticks inside `value` and reads back
+// as `value` (readCodeSpan): padded with a space each side when it starts or
+// ends with a backtick, or would itself lose its outer spaces.
 function codeSpan(value: string): string {
   const longestRun = Math.max(0, ...(value.match(/`+/g) ?? []).map(run => run.length));
   const fence = "`".repeat(longestRun + 1);
-  const padded = value.startsWith("`") || value.endsWith("`") ? ` ${value} ` : value;
+  const padded = value.startsWith("`") || value.endsWith("`") || stripsSpaces(value) ? ` ${value} ` : value;
   return `${fence}${padded}${fence}`;
 }
 
@@ -176,8 +184,7 @@ function readCodeSpan(line: string, start: number): { value: string; end: number
     while (line[close] === "`") close++;
     if (close - next === size) {
       const inner = line.slice(open, next);
-      const padded = inner.length >= 2 && inner.startsWith(" ") && inner.endsWith(" ") && (inner[1] === "`" || inner.at(-2) === "`");
-      return { value: padded ? inner.slice(1, -1) : inner, end: close };
+      return { value: stripsSpaces(inner) ? inner.slice(1, -1) : inner, end: close };
     }
     cursor = close;
   }

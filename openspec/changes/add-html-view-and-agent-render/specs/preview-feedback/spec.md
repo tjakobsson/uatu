@@ -267,6 +267,7 @@ Clicks, taps and boxes SHALL build up one set of at most 10 marked elements, eac
 #### Scenario: Clear empties the set
 - **WHEN** the user chooses Clear with elements marked
 - **THEN** no element is marked and picking goes on
+- **AND** no element keeps a highlight or element path, also the one last tapped or hovered
 
 ### Requirement: Outlines stay within Preview
 A marked element's outline SHALL stop at the edges of Preview's visible area, and a marked element scrolled out of it SHALL stay marked without an outline.
@@ -390,7 +391,7 @@ While the picker is on, the picking area SHALL NOT select text, show the long-pr
 - **THEN** text in the preview can be selected again
 
 ### Requirement: A box dragged to the viewport's edge scrolls it
-While a box is drawn with mouse, pen or touch, a pointer within 40 CSS pixels of an edge of the visible scrolling area SHALL scroll it, faster nearer the edge, until the drag ends or the pointer leaves that zone. That area SHALL be the nearest scrolling element under the pointer that can move toward the edge, else the preview (below its sticky header and above the touch tab bar; in the HTML frame, the frame's page). The box SHALL keep its start in the content.
+While a box is drawn with mouse, pen or touch, a pointer within 40 CSS pixels of an edge of the visible scrolling area SHALL scroll it, faster nearer the edge, until the drag ends or the pointer leaves that zone. That area SHALL be the nearest scrolling element in the picking area under the pointer that can move toward the edge, else the preview (below its sticky header and above the touch tab bar; in the HTML frame, the frame's page). The box SHALL keep its start in the content.
 
 #### Scenario: A box held at the bottom edge takes in content below
 - **WHEN** the user drags a box from near the top of a long document to the bottom edge of the preview and holds it there
@@ -399,6 +400,10 @@ While a box is drawn with mouse, pen or touch, a pointer within 40 CSS pixels of
 #### Scenario: A box held at a scrolling area's edge scrolls that area
 - **WHEN** a rendered page's document does not scroll but its main area does, and the user holds a box at the bottom edge of that area
 - **THEN** the main area scrolls down, and on release the box takes in the elements scrolled into it
+
+#### Scenario: A box held at the bottom edge under review mode's sheet scrolls the preview
+- **WHEN** review mode's touch sheet lies over the bottom of Preview and the user holds a box at Preview's bottom edge over the sheet's comment list
+- **THEN** the preview scrolls down and the comment list does not
 
 ### Requirement: Marking actions follow review mode
 While review mode is on, the marking actions and the picker toggle SHALL name the comment, also when review mode is turned on or off while picking. On desktop the review panel SHALL open inside the window, however narrow. In touch mode the review sheet SHALL stay inside Preview (the screen above the tab bar, or Preview's pane in a split), below Preview's header and with room above it for the picker's confirm bar.
