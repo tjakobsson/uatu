@@ -420,10 +420,15 @@ is path-filtered (`.github/workflows/desktop-ci.yml`); it builds with plain
   those tests; do not change product behavior to accommodate nested projection.
 - `bun run test:e2e` — the whole Playwright suite, both projects (about 870
   tests, one worker per core up to 8, `fullyParallel`, retries only on CI).
-  CI splits the `e2e` project into two legs by file list (`UATU_E2E_LEG=1`/`2`, see
-  `playwright.config.ts`; each leg takes about 15–17 min on a 4-core runner)
-  and runs `perf` in its own job, then merges their blob reports into one
-  HTML report. Unset, `UATU_E2E_LEG` runs the whole project.
+  CI splits the `e2e` project into four legs (`UATU_E2E_LEG=k/4`, see
+  `playwright.config.ts` and `scripts/e2e-legs.ts`): whole spec files packed
+  largest first by the per-file worker milliseconds in
+  `tests/e2e-timings.json`, a file missing from it weighing the median. LPT
+  on the seed data predicts about 9–11 min per leg on a 4-core runner. CI runs
+  `perf` in its own job, then merges their blob reports into one HTML report.
+  Unset, `UATU_E2E_LEG` runs the whole project. Refresh the timings when files
+  move a lot: `gh run view <run-id> --log > run.log` for one or more green
+  runs, then `bun run scripts/e2e-timings.ts run*.log`
 - `bun run test:e2e:perf` — only the `perf` project: tests tagged `@perf`
   that hold a frame, interaction, or load budget (chat-follow-stability,
   the long-output shell test, hub-live-stream), at most 2 workers.
