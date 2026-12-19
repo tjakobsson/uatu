@@ -393,7 +393,7 @@ export type TranscriptTitles = { generatedTitle?: string; customTitle?: string }
 // Anything else — shrunk, replaced, rewritten at the same size — rescans.
 // So does growth whose first bytes are no longer the ones the entry was built
 // from: a rewrite in place keeps the inode, so each entry remembers a hash of
-// its file's first 4 KiB and growth rereads that prefix (one positional read)
+// its file's first 4 KiB (all of it, if shorter) and growth rereads that prefix (one positional read)
 // before trusting the cache.
 const TITLE_MARKERS: Array<[Buffer, "generatedTitle" | "customTitle", string]> = [
   [Buffer.from('"type":"ai-title"'), "generatedTitle", "aiTitle"],
