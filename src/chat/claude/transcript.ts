@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { promises as fs, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { boundedSet } from "../../shared/bounded-map";
 import { countChatWork, measureChatWork } from "../performance";
 import { nextCronFire } from "./cron";
 
@@ -414,6 +415,8 @@ const prefixOf = (bytes: Buffer): Prefix => {
   const head = bytes.subarray(0, PREFIX_BYTES);
   return { prefixLength: head.length, prefixHash: Number(Bun.hash(head)) };
 };
+/** The prefix of a file nothing was read from yet (an empty file). */
+const EMPTY_PREFIX: Prefix = prefixOf(Buffer.alloc(0));
 /** Whether `file` still begins with the bytes `entry` was built from. */
 async function prefixHolds(file: string, entry: Prefix): Promise<boolean> {
   if (entry.prefixLength === 0) return true;
@@ -454,9 +457,7 @@ function cacheGet<V>(cache: Map<string, V>, key: string): V | undefined {
   return value;
 }
 function cacheSet<V>(cache: Map<string, V>, key: string, value: V): void {
-  cache.delete(key);
-  cache.set(key, value);
-  if (cache.size > SCAN_CACHE_LIMIT) cache.delete(cache.keys().next().value!);
+  boundedSet(cache, key, value, SCAN_CACHE_LIMIT);
 }
 
 /** The last title each marker names within `bytes` (whole lines only), written over `titles`. */
@@ -537,7 +538,7 @@ export async function readTranscriptTitles(file: string): Promise<TranscriptTitl
   } catch {
     return {};
   }
-  cacheSet(titleCache, file, { ...stampOf(info), ...(prefix ?? prefixOf(Buffer.alloc(0))), offset, complete, titles });
+  cacheSet(titleCache, file, { ...stampOf(info), ...(prefix ?? EMPTY_PREFIX), offset, complete, titles });
   return titles;
 }
 
@@ -781,7 +782,7 @@ async function scanSummaryHead(file: string, info: FileStamp, from?: { offset: n
     // needs, and reading the tail would defeat the bound.
     updatedAt: atEndFacts ? atEndFacts.lastAt : Math.round(info.mtimeMs),
   };
-  cacheSet(summaryCache, file, { ...stampOf(info), ...(prefix ?? prefixOf(Buffer.alloc(0))), facts, settledAt, resume: atEndFacts ? { offset: lineStart, head } : undefined });
+  cacheSet(summaryCache, file, { ...stampOf(info), ...(prefix ?? EMPTY_PREFIX), facts, settledAt, resume: atEndFacts ? { offset: lineStart, head } : undefined });
   return facts;
 }
 
