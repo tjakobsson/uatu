@@ -76,6 +76,9 @@ export type PickerOptions = {
   // an addition was left out at the set's limit.
   onChange(marked: Element[], limited: boolean): void;
   onCancel(): void;
+  // Whether an Escape is the picker's to take; every Escape when absent (in
+  // a frame, where the focus being in the frame means Preview).
+  ownsEscape?(event: KeyboardEvent): boolean;
   // Where the picking area scrolls; the window when absent.
   viewport?: PickerViewport;
 };
@@ -697,7 +700,7 @@ export function startPicker(options: PickerOptions): Picker {
   };
 
   const onKey = (event: KeyboardEvent) => {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || options.ownsEscape?.(event) === false) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     options.onCancel();

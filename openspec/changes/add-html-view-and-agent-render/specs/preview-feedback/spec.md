@@ -213,7 +213,7 @@ When an add needs the agent menu before the chat has loaded its agents, the menu
 - **AND** the filled menu's agents show on screen too
 
 ### Requirement: Elements can be picked like an inspector
-The preview SHALL offer an element picker that works the same with mouse, pen and touch. While it is on, a mouse or pen pointer SHALL highlight the element under it with its element path, a click or tap SHALL mark one element, and the page's own handlers SHALL NOT run. A confirm bar SHALL show at every size, with an action that adds the marked elements as one quote, Clear, and Cancel. Adding SHALL end picking; Cancel, the toggle and Escape SHALL end it without side effects.
+The preview SHALL offer an element picker that works the same with mouse, pen and touch. While it is on, a mouse or pen pointer SHALL highlight the element under it with its element path, a click or tap SHALL mark one element, and the page's own handlers SHALL NOT run. A confirm bar SHALL show at every size, with an action that adds the marked elements as one quote, Clear, and Cancel. Adding SHALL end picking; Cancel, the toggle and Escape in Preview SHALL end it without side effects.
 
 #### Scenario: Pick an element in rendered HTML
 - **WHEN** the user turns on the picker, hovers a heading in a rendered HTML page, clicks it and chooses "Add to chat"
@@ -221,8 +221,12 @@ The preview SHALL offer an element picker that works the same with mouse, pen an
 - **AND** the page's own click handler for that heading does not run
 
 #### Scenario: Cancel picking
-- **WHEN** the user presses Escape, or chooses Cancel, while picking
+- **WHEN** the user presses Escape with the focus in Preview, or chooses Cancel, while picking
 - **THEN** picking ends and nothing is added
+
+#### Scenario: Escape in another surface while picking
+- **WHEN** the user presses Escape in the chat composer or the terminal while picking
+- **THEN** that surface receives the key and picking stays on, as it does for Escape in a dialog, a menu or the find bar
 
 #### Scenario: Picking in touch mode
 - **WHEN** the user turns on the picker in touch mode and taps an element

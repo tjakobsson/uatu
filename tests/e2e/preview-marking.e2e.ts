@@ -750,6 +750,41 @@ for (const size of SIZES) {
       expect(await page.evaluate(() => (window as unknown as { __headingClicks: number }).__headingClicks)).toBe(1);
     });
 
+    test("while picking, Escape in the chat composer stays the composer's; Escape in Preview ends picking", async ({ page, request }) => {
+      await selectSeededConversation(page, request, "");
+      const touch = await isTouch(page);
+      for (const path of [MD, HTML]) {
+        await openFile(page, path);
+        if (path === HTML) await expect(frame(page).locator("#plans")).toBeVisible();
+        await press(page, pickToggle(page));
+        await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "true");
+
+        await showChat(page);
+        const input = draft(page);
+        await input.evaluate(element => {
+          (window as unknown as { __composerEscapes: number }).__composerEscapes = 0;
+          element.addEventListener("keydown", event => {
+            if ((event as KeyboardEvent).key === "Escape") (window as unknown as { __composerEscapes: number }).__composerEscapes += 1;
+          }, { once: true });
+        });
+        await input.focus();
+        await page.keyboard.press("Escape");
+        expect(await page.evaluate(() => (window as unknown as { __composerEscapes: number }).__composerEscapes)).toBe(1);
+        await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "true");
+
+        // Back in Preview, with the focus there, Escape ends picking.
+        await input.blur();
+        if (touch) {
+          await page.locator("#touch-tab-preview").click();
+          await expect(pickBar(page)).toBeVisible();
+        } else await page.locator("#chat-collapse").click();
+        await pickToggle(page).focus();
+        await page.keyboard.press("Escape");
+        await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "false");
+        await expect(pickBar(page)).toBeHidden();
+      }
+    });
+
     test("the element picker quotes an AsciiDoc block with its lines", async ({ page, request }) => {
       await selectSeededConversation(page, request, "");
       await openFile(page, ADOC);

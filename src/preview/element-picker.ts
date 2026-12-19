@@ -3,7 +3,8 @@
 // long press) draws a box that marks the blocks it covers by half or more, building up one set (frame-bridge/picker.ts
 // and its rules in frame-bridge/mark-set.ts). The confirm bar shows the count
 // and adds the whole set as one quote ("Add N to chat"), or in review mode one
-// comment; Clear empties the set, and Cancel, Escape or the toggle end picking
+// comment; Clear empties the set, and Cancel, Escape (pressed in Preview or
+// the bar, see escapeIsPreviews) or the toggle end picking
 // without adding anything. The bar shows only while Preview is in front (a
 // touch split keeps it beside the other tab). The page's own click handlers do not run while
 // picking.
@@ -131,8 +132,22 @@ export function stopPicking(): void {
   syncToggle();
 }
 
+// Escape ends picking only when it is meant for Preview: pressed with the
+// focus on the page itself, in Preview (its header and rendered pane, but not
+// the find bar, a menu, a dialog or a text field there) or in the confirm bar.
+// Focus is where the key goes, so it decides; anywhere else (the terminal,
+// the chat composer, a dialog) the Escape is that surface's and is left alone.
+// Inside an HTML frame the frame's own picker takes it: focus there is Preview.
+function escapeIsPreviews(event: KeyboardEvent): boolean {
+  const target = event.target;
+  if (!(target instanceof Element) || target === document.body || target === document.documentElement) return true;
+  if (target.closest("#preview-pick-confirm")) return true;
+  if (!target.closest(".preview-shell")) return false;
+  return !target.closest('#find-bar, [role="menu"], dialog, input, textarea, select, [contenteditable]:not([contenteditable="false"])');
+}
+
 function onKey(event: KeyboardEvent): void {
-  if (event.key !== "Escape" || !session) return;
+  if (event.key !== "Escape" || !session || !escapeIsPreviews(event)) return;
   event.preventDefault();
   event.stopImmediatePropagation();
   stopPicking();
@@ -172,6 +187,7 @@ function startPicking(): void {
       label: element => elementPath(element, root),
       onChange: (marked, limited) => marksChanged(marked.map(element => describeElement(element, root)), limited),
       onCancel: stopPicking,
+      ownsEscape: escapeIsPreviews,
       viewport: previewViewport(),
     });
   } else {
@@ -183,8 +199,8 @@ function startPicking(): void {
     sheetObserver.observe(sheet);
   }
   unwatchFront = onFrontSurfaceChange(() => syncConfirm());
-  // Escape where the focus is in this page (in this page's DOM picker, the
-  // picker's own listener has already handled it).
+  // Escape meant for Preview where the focus is in this page (in this page's
+  // DOM picker, the picker's own listener has already handled it).
   document.addEventListener("keydown", onKey, true);
   syncConfirm();
   syncToggle();
