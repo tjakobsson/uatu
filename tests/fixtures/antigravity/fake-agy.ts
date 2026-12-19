@@ -40,6 +40,8 @@
 //                        its answer, then holds it while `list-held` exists and
 //                        logs `session/list-released` when it lets go
 //   hang-new, hang-load  present: `session/new` or `session/load` never answers
+//   hold-next-load       present: the next `session/load` takes the flag, sends
+//                        its replay, then holds its answer while `load-held` exists
 //   orphan-child         present: each process starts a `sleep 30` worker in its
 //                        group, its pid in `orphans`
 //
@@ -220,6 +222,7 @@ app.onRequest(methods.agent.session.load, async ({ params, client }) => {
   for (const update of session.replay) await client.notify(methods.client.session.update, { sessionId: session.sessionId, update } as never);
   // agy ends a replay with the context's latest used and size.
   if (session.usage) await client.notify(methods.client.session.update, { sessionId: session.sessionId, update: session.usage } as never);
+  if (takeFlag("hold-next-load", "load-held")) while (flag("load-held")) await Bun.sleep(5);
   if (flag("fail-load")) throw new RequestError(-32603, "Failed to load the conversation");
   setTimeout(() => void client.notify(methods.client.session.update, { sessionId: session.sessionId, update: { sessionUpdate: "available_commands_update", availableCommands: fixture.commands } } as never), 0);
   return sessionAnswer({ ...session, model: fixture.defaultModel, thoughtLevel: fixture.defaultThoughtLevel, mode: fixture.modes.currentModeId }) as never;

@@ -108,6 +108,9 @@ type Conversation = {
   idle?: () => void;
   readonly cancels: Set<() => void>;
   permissions: number;
+  // Counts retirements (agy stopped listing it), so a load or prompt
+  // started before one can tell it no longer belongs to the conversation.
+  retirements: number;
 };
 
 type PermissionDetail = { options: RequestPermissionRequest["options"] };
@@ -852,7 +855,19 @@ export class AntigravityProvider implements ChatProvider {
       if (!(await this.inventory(true)).some(session => session.id === conversation.sessionId)) {
         throw new ConversationNotFoundError();
       }
+      // A load the conversation's retirement overtakes after that check
+      // installs nothing: its process is closed and its replay dropped, so a
+      // returning id loads afresh (task 8.13), and the caller learns the
+      // session is gone.
+      const retirements = conversation.retirements;
+      const retired = async (process: AcpProcess) => {
+        if (conversation.retirements === retirements) return;
+        conversation.applied = null;
+        await this.closeProcess(process);
+        throw new ConversationNotFoundError();
+      };
       const process = await this.startProcess();
+      await retired(process);
       conversation.loading = true;
       if (!conversation.seeded || conversation.fromTranscript) conversation.replay = { memory: createAcpMemory(conversation.sessionId, this.workspacePath), items: [] };
       try {
@@ -872,6 +887,7 @@ export class AntigravityProvider implements ChatProvider {
       }
       const replay = conversation.replay;
       conversation.replay = undefined;
+      await retired(process);
       if (replay) {
         conversation.fromTranscript = undefined;
         conversation.version = randomUUID();
@@ -880,6 +896,8 @@ export class AntigravityProvider implements ChatProvider {
         conversation.accounting.splice(0);
         Object.assign(conversation.memory, replay.memory);
         await this.enrichFromTranscript(conversation);
+        if (conversation.retirements !== retirements) this.forgetHistory(conversation);
+        await retired(process);
         conversation.seeded = true;
       }
       conversation.process = process;
@@ -987,6 +1005,7 @@ export class AntigravityProvider implements ChatProvider {
   private retire(sessionId: string): void {
     const conversation = this.conversations.get(sessionId);
     if (!conversation) return;
+    conversation.retirements += 1;
     this.interactions.abandon(sessionId, NO_LONGER_LISTED_MESSAGE);
     if (conversation.turn) this.endTurn(conversation, conversation.turn, "failed", NO_LONGER_LISTED_MESSAGE);
     this.releaseProcess(conversation);
@@ -1139,7 +1158,7 @@ export class AntigravityProvider implements ChatProvider {
     if (!conversation) {
       conversation = {
         sessionId, memory: createAcpMemory(sessionId, this.workspacePath), items: [], accounting: [], seeded: false, version: randomUUID(),
-        loading: false, configuration: {}, applied: null, holds: 0, cancels: new Set(), permissions: 0,
+        loading: false, configuration: {}, applied: null, holds: 0, cancels: new Set(), permissions: 0, retirements: 0,
       };
       this.conversations.set(sessionId, conversation);
     }
