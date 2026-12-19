@@ -1,5 +1,6 @@
 import { TOKEN_USAGE_COMPONENTS } from "./usage";
 import { CHAT_VISUAL_ID_PATTERN, VISUAL_MAX_COUNT } from "./visual-types";
+import { TOOL_IMAGE_MAX_BASE64_CHARS, TOOL_IMAGES_PER_ROW } from "./tool-images";
 import type { AutomaticBackgroundFeedback, AutomaticBackgroundOutcome } from "./types";
 import type {
   AgentChatStatus,
@@ -415,6 +416,18 @@ function expectContextWindow(value: unknown): void {
   }
 }
 
+// A tool row's images: raster base64, within the bounds normalization keeps.
+function expectToolImages(value: unknown): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value) || value.length === 0 || value.length > TOOL_IMAGES_PER_ROW) throw new Error("invalid tool images");
+  for (const entry of value) {
+    const image = expectRecord(entry, "tool image");
+    expectKeys(image, ["mimeType", "data"], "tool image");
+    expectOneOf(image.mimeType, ["image/png", "image/jpeg", "image/gif", "image/webp"], "tool image mime type");
+    if (typeof image.data !== "string" || image.data.length === 0 || image.data.length > TOOL_IMAGE_MAX_BASE64_CHARS) throw new Error("invalid tool image data");
+  }
+}
+
 export function parseConversationItem(value: unknown): ConversationItem {
   const record = expectRecord(value, "conversation item");
   const type = expectString(record.type, "conversation item type");
@@ -463,7 +476,7 @@ export function parseConversationItem(value: unknown): ConversationItem {
       if (record.label !== undefined) expectNonEmptyString(record.label, "reasoning label");
       break;
     case "tool":
-      expectKeys(record, ["id", "type", "createdAt", "name", "status", "completedAt", "input", "output", "error", "childConversationId", "model", "usage", "descendants", "elapsedMs", "workerSession"], type);
+      expectKeys(record, ["id", "type", "createdAt", "name", "status", "completedAt", "input", "output", "error", "images", "imagesOmitted", "childConversationId", "model", "usage", "descendants", "elapsedMs", "workerSession"], type);
       expectWorkerSession(record.workerSession);
       expectOptionalTimestamp(record.completedAt, "completedAt");
       expectNonEmptyString(record.name, "tool name");
@@ -476,6 +489,8 @@ export function parseConversationItem(value: unknown): ConversationItem {
       expectTokenUsage(record.usage, "tool usage");
       expectSubagentLines(record.descendants, record.id);
       expectOptionalTimestamp(record.elapsedMs, "tool elapsedMs");
+      expectToolImages(record.images);
+      if (record.imagesOmitted !== undefined && record.imagesOmitted !== true) throw new Error("invalid tool imagesOmitted");
       break;
     case "command":
       expectKeys(record, ["id", "type", "createdAt", "command", "status", "completedAt", "output", "exitCode"], type);
@@ -650,7 +665,7 @@ export function parseConversationItem(value: unknown): ConversationItem {
 
 export function parseConversationSnapshot(value: unknown): ConversationSnapshot {
   const record = expectRecord(value, "conversation snapshot");
-  expectKeys(record, ["conversation", "configuration", "generation", "cursor", "items", "queued", "reversibleHistory", "olderCursor", "historyStart", "replayFloor", "readThrough"], "conversation snapshot");
+  expectKeys(record, ["conversation", "configuration", "generation", "cursor", "items", "queued", "reversibleHistory", "olderCursor", "historyStart", "renderPage", "replayFloor", "readThrough"], "conversation snapshot");
   parseConversationSummary(record.conversation);
   parseConversationConfiguration(record.configuration);
   expectIdentity(record.generation, "generation");
@@ -660,6 +675,7 @@ export function parseConversationSnapshot(value: unknown): ConversationSnapshot 
   if (record.queued !== undefined) parseQueuedMessages(record.queued);
   if (record.reversibleHistory !== undefined) parseReversibleHistoryState(record.reversibleHistory);
   if (record.olderCursor !== undefined) expectNonEmptyString(record.olderCursor, "older cursor");
+  if (record.renderPage !== undefined) expectNonEmptyString(record.renderPage, "render page");
   if (record.historyStart !== undefined) {
     const start = expectRecord(record.historyStart, "history start");
     expectKeys(start, ["id", "createdAt"], "history start");
@@ -789,6 +805,10 @@ export function parseChatEvent(value: unknown): ChatEvent {
       expectIdentity(change.messageId, "queue change message id");
       break;
     }
+    case "render.page":
+      expectKeys(record, ["generation", "sequence", "conversationId", "type", "path"], "render page event");
+      if (record.path !== null) expectNonEmptyString(record.path, "render page path");
+      break;
     case "resync":
       expectKeys(record, ["generation", "sequence", "conversationId", "type", "reason"], "resync event");
       expectOneOf(record.reason, ["generation-changed", "retention-gap", "invalid-cursor", "conversation-rewritten"], "resync reason");

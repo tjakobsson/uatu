@@ -1,7 +1,7 @@
 import { isViewableImageName } from "./viewable-image";
 import { mediaKind } from "./media";
 
-export type DocumentKind = "markdown" | "asciidoc" | "text" | "binary";
+export type DocumentKind = "markdown" | "asciidoc" | "html" | "text" | "binary";
 
 export type DocumentMeta = {
   gitIgnoreStatus?: "ignored" | "not-ignored" | "unknown";

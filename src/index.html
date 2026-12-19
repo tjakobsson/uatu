@@ -588,10 +588,33 @@
               <code id="preview-path">Waiting for viewable files</code>
               <span id="preview-type" class="preview-type" hidden></span>
               <span id="preview-updated" class="preview-updated" hidden>Updated</span>
+              <!-- The selected conversation's agent has this file open as its
+                   render page (preview/render-badge.ts); Watch only in the tab
+                   that holds the page, like the composer's. -->
+              <span id="preview-render-page" class="preview-render-page" hidden>
+                <span class="preview-render-page-label">Agent is viewing<span class="preview-render-page-extra"> this file</span></span>
+                <button id="preview-render-watch" class="preview-render-watch" type="button" hidden>Watch</button>
+              </span>
               <span id="preview-reload-status" class="sr-only" role="status"></span>
               <span id="preview-reload-notice" class="preview-reload-notice" hidden>
                 <span class="preview-reload-message"></span>
                 <button type="button" class="preview-reload-retry" aria-label="Retry loading this file" hidden>Retry</button>
+              </span>
+              <!-- Rendered HTML only (preview/html-frame.ts): which per-file
+                   switches are on, and the notice that external resources
+                   were blocked, with the control that allows them. -->
+              <span id="html-view-modes" class="preview-type html-view-modes" hidden></span>
+              <span id="html-blocked-notice" class="preview-reload-notice" role="status" hidden>
+                <span class="preview-reload-message"><span class="sr-only">External resources blocked</span><span aria-hidden="true">External blocked</span></span>
+                <span aria-hidden="true">·</span>
+                <button type="button" class="preview-reload-retry" id="html-blocked-allow" aria-label="Allow external resources">Allow</button>
+              </span>
+              <!-- A link followed inside the page shows another page than
+                   the opened file: which one, and Back to the opened file. -->
+              <span id="html-linked-notice" class="html-linked-notice" role="status" hidden>
+                <span class="html-linked-message">Showing <code id="html-linked-path"></code><span id="html-linked-outside"></span></span>
+                <span class="html-linked-separator" aria-hidden="true">·</span>
+                <button type="button" class="preview-reload-retry" id="html-linked-back" aria-label="Back to the opened file">Back</button>
               </span>
             </div>
             <div id="file-facts-strip" class="file-facts-strip" hidden></div>
@@ -648,6 +671,93 @@
               role="group"
               aria-label="Document actions"
             >
+              <!-- Rendered HTML's per-file switches and Open in new tab
+                   (preview/html-frame.ts), shown only while a page is. -->
+              <button
+                id="html-external-toggle"
+                class="action-icon"
+                type="button"
+                title="Allow external resources"
+                aria-label="Allow external resources"
+                aria-pressed="false"
+                hidden
+              >
+                <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                  <path
+                    fill="currentColor"
+                    d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0ZM5.78 8.75a9.64 9.64 0 0 0 1.363 4.177c.255.426.542.832.857 1.215.245-.296.551-.705.857-1.215A9.64 9.64 0 0 0 10.22 8.75Zm4.44-1.5a9.64 9.64 0 0 0-1.363-4.177c-.307-.51-.612-.919-.857-1.215a9.927 9.927 0 0 0-.857 1.215A9.64 9.64 0 0 0 5.78 7.25Zm-5.944 1.5H1.543a6.507 6.507 0 0 0 4.666 5.5c-.123-.181-.24-.365-.352-.552-.715-1.192-1.437-2.874-1.581-4.948Zm-2.733-1.5h2.733c.144-2.074.866-3.756 1.58-4.948.12-.197.237-.381.353-.552a6.507 6.507 0 0 0-4.666 5.5Zm10.181 1.5c-.144 2.074-.866 3.756-1.58 4.948-.12.197-.237.381-.353.552a6.507 6.507 0 0 0 4.666-5.5Zm2.733-1.5a6.507 6.507 0 0 0-4.666-5.5c.123.181.24.365.353.552.714 1.192 1.436 2.874 1.58 4.948Z"
+                  />
+                </svg>
+              </button>
+              <button
+                id="html-scripts-toggle"
+                class="action-icon"
+                type="button"
+                title="Disable scripts"
+                aria-label="Disable scripts"
+                aria-pressed="false"
+                hidden
+              >
+                <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                  <path
+                    fill="currentColor"
+                    d="m11.28 3.22 4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.749.749 0 0 1-1.275-.326.749.749 0 0 1 .215-.734L13.94 8l-3.72-3.72a.749.749 0 0 1 .326-1.275.749.749 0 0 1 .734.215Zm-6.56 0a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042L2.06 8l3.72 3.72a.749.749 0 0 1-.326 1.275.749.749 0 0 1-.734-.215L.47 8.53a.75.75 0 0 1 0-1.06Z"
+                  />
+                  <path fill="currentColor" d="M2.22 1.22a.75.75 0 0 1 1.06 0l11.5 11.5a.75.75 0 1 1-1.06 1.06L2.22 2.28a.75.75 0 0 1 0-1.06Z" />
+                </svg>
+              </button>
+              <button
+                id="html-open-tab"
+                class="action-icon"
+                type="button"
+                title="Open in new tab"
+                aria-label="Open in new tab"
+                hidden
+              >
+                <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                  <path
+                    fill="currentColor"
+                    d="M3.75 2h3.5a.75.75 0 0 1 0 1.5h-3.5a.25.25 0 0 0-.25.25v8.5c0 .138.112.25.25.25h8.5a.25.25 0 0 0 .25-.25v-3.5a.75.75 0 0 1 1.5 0v3.5A1.75 1.75 0 0 1 12.25 14h-8.5A1.75 1.75 0 0 1 2 12.25v-8.5C2 2.784 2.784 2 3.75 2Zm6.854-1h4.146a.25.25 0 0 1 .25.25v4.146a.25.25 0 0 1-.427.177L13.03 4.03 9.28 7.78a.751.751 0 0 1-1.042-.018.751.751 0 0 1-.018-1.042l3.75-3.75-1.543-1.543A.25.25 0 0 1 10.604 1Z"
+                  />
+                </svg>
+              </button>
+              <!-- Element picker (preview/element-picker.ts): pick a part
+                   of rendered Markdown, AsciiDoc or HTML to quote in chat. -->
+              <button
+                id="preview-pick-toggle"
+                class="action-icon"
+                type="button"
+                title="Pick elements to add to chat"
+                aria-label="Pick elements to add to chat"
+                aria-pressed="false"
+                hidden
+              >
+                <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                  <path
+                    fill="currentColor"
+                    d="M2.75 1.5h8.5c.69 0 1.25.56 1.25 1.25v3a.75.75 0 0 1-1.5 0v-3a.25.25 0 0 0-.25-.25h-8.5a.25.25 0 0 0-.25.25v8.5c0 .138.112.25.25.25h3a.75.75 0 0 1 0 1.5h-3A1.75 1.75 0 0 1 1 11.25v-8.5C1 1.784 1.784 1 2.75 1Zm4.03 5.22 8 3a.75.75 0 0 1 .06 1.38l-3.12 1.56-1.56 3.12a.75.75 0 0 1-1.38-.06l-3-8a.75.75 0 0 1 .97-.97Zm1.24 2.3 1.79 4.77.86-1.72a.75.75 0 0 1 .34-.34l1.72-.86Z"
+                  />
+                </svg>
+              </button>
+              <!-- Review mode (preview/review.ts): pin comments to the
+                   preview and send them to chat together. Hub pages only. -->
+              <button
+                id="preview-review-toggle"
+                class="action-icon preview-review-toggle"
+                type="button"
+                title="Review mode: collect comments, then send them to chat"
+                aria-label="Review mode"
+                aria-pressed="false"
+                hidden
+              >
+                <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                  <path
+                    fill="currentColor"
+                    d="M1 2.75C1 1.784 1.784 1 2.75 1h10.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 13.25 12H9.06l-2.573 2.573A1.458 1.458 0 0 1 4 13.543V12H2.75A1.75 1.75 0 0 1 1 10.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h2a.75.75 0 0 1 .75.75v2.19l2.72-2.72a.749.749 0 0 1 .53-.22h4.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"
+                  />
+                </svg>
+                <span class="preview-review-count" hidden></span>
+              </button>
               <button
                 id="copy-source-action"
                 class="action-icon"
@@ -702,6 +812,19 @@
               >A+</button>
             </div>
           </div>
+          <!-- Narrow widths only (CSS): replaces the segmented View control
+               and the Wrap button; its menu is built by preview/view-mode.ts
+               from the same state. -->
+          <button
+            id="view-menu-button"
+            class="action-icon view-menu-button"
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-label="View"
+            title="Choose view"
+            hidden
+          ></button>
         </header>
 
         <!-- Find-bar slot for the preview. Zero-height and sticky — the same
@@ -722,6 +845,7 @@
             aria-label="Find in document"
           />
           <span id="find-status" class="find-status" role="status" aria-live="polite"></span>
+          <button id="find-show-source" class="find-show-source" type="button" hidden>Show Source</button>
           <div class="find-toggles" role="group" aria-label="Match options">
             <button
               id="find-case"
@@ -971,13 +1095,21 @@
                is typed, with the way to log in (the Hub's Settings, or the
                agent's own command outside a Hub). -->
           <div id="chat-login-notice" class="chat-login-notice" role="status" hidden></div>
+          <!-- The page the agent is viewing through Uatu's render tools; Watch
+               only in the tab that holds that page (chat/render-indicator). -->
+          <div id="chat-render-page" class="chat-render-page" hidden>
+            <span class="chat-render-page-label">Agent is viewing <code id="chat-render-page-path"></code></span>
+            <button id="chat-render-watch" class="chat-render-watch" type="button" hidden>Watch</button>
+          </div>
           <form id="chat-composer" class="chat-composer" hidden>
             <label class="sr-only" id="chat-input-label" for="chat-input">Send a message</label>
             <div id="chat-command-menu" class="chat-command-menu" role="listbox" aria-label="Slash commands" hidden></div>
             <!-- Images staged for the next message: removable thumbnails,
-                 uploaded at attach time and referenced by id at send. -->
+                 uploaded at attach time and referenced by id at send. Quotes
+                 marked in the preview: removable chips, sent as quoted text
+                 after the typed words. -->
             <div id="chat-attachments" class="chat-attachments" role="list" aria-label="Pending attachments" hidden></div>
-            <!-- Touch's compact composer shows the staged images as a count;
+            <!-- Touch's compact composer shows the staged images and quotes as a count;
                  tapping it ends editing so the keyboard closes and the
                  removable thumbnails return. -->
             <button id="chat-attachment-count" class="chat-attachment-count" type="button" title="Show attachments" hidden></button>
@@ -1115,6 +1247,17 @@
               <div class="chat-action-confirm-buttons">
                 <button type="submit" class="chat-secondary-button" value="cancel" autofocus>Cancel</button>
                 <button id="chat-action-confirm-accept" type="submit" class="chat-secondary-button" value="confirm">Confirm</button>
+              </div>
+            </form>
+          </dialog>
+          <!-- A quote attachment's full text, read-only: opened from a quote
+               chip in the composer or under a sent message (chat/quote-chip). -->
+          <dialog id="chat-quote-dialog" class="chat-action-confirm chat-quote-dialog" aria-labelledby="chat-quote-dialog-title">
+            <form method="dialog">
+              <h2 id="chat-quote-dialog-title"></h2>
+              <pre id="chat-quote-dialog-text" class="chat-quote-dialog-text" tabindex="0" aria-label="Quoted text"></pre>
+              <div class="chat-action-confirm-buttons">
+                <button type="submit" class="chat-secondary-button" value="close" autofocus>Close</button>
               </div>
             </form>
           </dialog>
@@ -1355,6 +1498,7 @@
         </svg>
         <span class="touch-tab-label">Chat</span>
         <span class="touch-tab-badge chat-inventory-attention" aria-hidden="true"></span>
+        <span class="touch-tab-viewing" aria-hidden="true"></span>
       </button>
       <button
         id="touch-tab-terminal"

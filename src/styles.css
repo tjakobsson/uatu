@@ -2151,6 +2151,49 @@ html[data-ui-mode="touch"] .find-slot {
   color: light-dark(#cf222e, #f85149);
 }
 
+/* Rendered HTML: the counter becomes a sentence, wrapped rather than widening
+   the bar past a phone's width, next to the Show Source control. */
+.find-status[data-state="unavailable"] {
+  max-width: 11rem;
+  text-align: left;
+  line-height: 1.25;
+}
+
+.find-show-source[hidden] {
+  display: none;
+}
+
+/* On a phone the sentence would push the query box off the left edge: the
+   bar wraps instead, keeping its controls on screen. */
+@media (max-width: 600px) {
+  .find-bar-inner:has(> .find-show-source:not([hidden])) {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    max-width: calc(100vw - 1.5rem);
+  }
+}
+
+.find-show-source {
+  flex-shrink: 0;
+  padding: 0.2rem 0.55rem;
+  border: 1px solid var(--border-medium);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.find-show-source:hover {
+  background: var(--surface-muted);
+}
+
+.find-show-source:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .find-toggles,
 .find-nav {
   display: flex;
@@ -3328,6 +3371,23 @@ html:not([data-ui-mode="touch"]) .app-shell:has(.terminal-panel[data-dock="right
   flex-shrink: 0;
 }
 
+/* A Diff or an image preview has no type label: keep the empty pill out of
+   the header (display above would otherwise override [hidden]). */
+.preview-type[hidden] {
+  display: none;
+}
+
+/* Rendered HTML's per-file switches that are on (preview/html-frame.ts),
+   in the accent the pressed switch buttons use. */
+.html-view-modes {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.html-view-modes[hidden] {
+  display: none;
+}
+
 /* File facts strip — the one-line repo-derived summary framing Rendered,
    Source, and Diff views. The [hidden] state is retained for non-document
    previews and the rare case where facts collection fails entirely. */
@@ -3472,6 +3532,148 @@ html:not([data-ui-mode="touch"]) .app-shell:has(.terminal-panel[data-dock="right
   }
 
   .preview-reload-retry::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: 44px;
+    transform: translate(-50%, -50%);
+  }
+}
+
+/* Rendered HTML showing a page a followed link reached, not the opened file
+   (preview/html-frame.ts): a quiet chip like the reload notice, in neutral
+   colors, whose path wraps in a narrow column; Back is the reload chip's
+   text control, with its touch overlay. */
+.html-linked-notice[hidden] {
+  display: none;
+}
+
+.html-linked-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: var(--text-subtle);
+  border: 1px solid var(--border-soft);
+  background: var(--surface-muted);
+  padding: 0.1rem 0.5rem;
+  border-radius: 0.6rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.html-linked-message {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.html-linked-message code {
+  font-size: inherit;
+  color: var(--text-strong);
+  word-break: break-all;
+  background: transparent;
+  padding: 0;
+}
+
+.html-linked-notice .preview-reload-retry {
+  color: var(--accent);
+}
+
+@media (max-width: 640px) {
+  .html-linked-notice {
+    gap: 0.3rem;
+    padding: 0.05rem 0.4rem;
+  }
+}
+
+/* In touch mode Back is a real 44px target; negative block margins keep it
+   from opening up the header's row. */
+html[data-ui-mode="touch"] #html-linked-back,
+html[data-ui-mode="touch"] #preview-render-watch,
+html[data-ui-mode="touch"] #html-blocked-allow {
+  min-width: 44px;
+  min-height: 44px;
+  margin-block: -14px;
+}
+
+/* The selected conversation's agent has this file open as its render page
+   (preview/render-badge.ts). Sized like .preview-type, in the accent; the
+   Watch button inside it is a text control like the reload chip's Retry. */
+.preview-render-page[hidden],
+.preview-render-watch[hidden] {
+  display: none;
+}
+
+.preview-render-page {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.7rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  padding: 0.1rem 0.5rem;
+  /* Like .preview-reload-notice: in a narrow preview column (Chat beside
+     it) the label wraps rather than pushing the header's row wider, and a
+     full pill's round ends would clip the wrapped lines. */
+  border-radius: 0.6rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.preview-render-page-label {
+  min-width: 0;
+}
+
+.preview-render-watch {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.preview-render-watch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+/* Narrow: "Agent is viewing · Watch"; " this file" stays in the accessible
+   text. */
+@media (max-width: 640px) {
+  .preview-render-page {
+    gap: 0.3rem;
+    padding: 0.05rem 0.4rem;
+  }
+
+  .preview-render-page-extra {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
+}
+
+/* Touch target, drawn as an overlay like .preview-reload-retry's. */
+@media (pointer: coarse) {
+  .preview-render-watch {
+    position: relative;
+  }
+
+  .preview-render-watch::after {
     content: "";
     position: absolute;
     left: 50%;
@@ -5753,6 +5955,372 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
   box-shadow: 0 1px 2px rgba(36, 41, 47, 0.08);
 }
 
+/* Marking the preview for chat (preview/add-to-chat.ts, element-picker.ts,
+   marking.ts): the "Add to chat" button beside a selection, the picker's
+   touch confirm bar, and the confirmation that offers to open Chat. All are
+   fixed to the viewport and appended to <body>. */
+.preview-add-to-chat {
+  position: fixed;
+  z-index: 40;
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: var(--accent);
+  color: #ffffff;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 20%);
+  cursor: pointer;
+}
+
+.preview-pick-confirm,
+.preview-quote-confirmation {
+  position: fixed;
+  z-index: 40;
+  left: 0;
+  right: 0;
+  width: max-content;
+  margin-inline: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  max-width: calc(100vw - 2rem);
+  padding: 0.5rem 0.6rem 0.5rem 0.9rem;
+  border: 1px solid var(--border-medium);
+  border-radius: 0.7rem;
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  font-size: 0.9rem;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+}
+
+.preview-pick-confirm[hidden],
+.preview-quote-confirmation[hidden],
+.preview-quote-confirmation__action[hidden],
+.preview-add-to-chat[hidden] {
+  display: none;
+}
+
+.preview-quote-confirmation > span {
+  white-space: nowrap;
+}
+
+.preview-pick-confirm__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview-pick-confirm button,
+.preview-quote-confirmation__action {
+  flex: none;
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--border-medium);
+  border-radius: 0.5rem;
+  background: var(--surface-muted);
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.preview-pick-confirm__add,
+.preview-quote-confirmation__action {
+  border-color: var(--accent) !important;
+  color: var(--accent) !important;
+  font-weight: 600 !important;
+}
+
+/* The picker's confirm bar before anything is marked: a hint, not a path. */
+.preview-pick-confirm__label.is-hint {
+  color: var(--text-subtle);
+  font-family: inherit;
+}
+
+.preview-pick-confirm button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.preview-pick-confirm button[hidden] {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .preview-pick-confirm button,
+  .preview-add-to-chat {
+    min-height: 44px;
+  }
+}
+
+/* A phone-width bar puts its status (the hint, the element path or the
+   count) on a row of its own, so the buttons never squeeze it to "…". */
+@media (max-width: 640px) {
+  .preview-pick-confirm {
+    flex-wrap: wrap;
+    row-gap: 0.4rem;
+  }
+
+  .preview-pick-confirm__label {
+    flex: 1 0 100%;
+  }
+
+  .preview-pick-confirm button {
+    flex: 1 1 auto;
+  }
+}
+
+/* Review mode (preview/review.ts): the toggle's pending count, and the
+   review panel — a popover under the toggle on desktop, a sheet above the
+   tab bar in touch mode. Fixed to the viewport and appended to <body>. */
+.preview-review-toggle {
+  position: relative;
+}
+
+.preview-review-count {
+  position: absolute;
+  top: -0.35rem;
+  right: -0.35rem;
+  min-width: 1rem;
+  height: 1rem;
+  padding: 0 0.25rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 0.65rem;
+  font-weight: 600;
+  line-height: 1rem;
+  text-align: center;
+}
+
+.preview-review-count[hidden],
+.preview-review-panel[hidden],
+.preview-review-panel [hidden] {
+  display: none !important;
+}
+
+.preview-review-panel {
+  position: fixed;
+  z-index: 39;
+  display: flex;
+  flex-direction: column;
+  width: min(24rem, calc(100vw - 1rem));
+  max-height: min(70vh, 40rem);
+  border: 1px solid var(--border-medium);
+  border-radius: 0.7rem;
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  font-size: 0.88rem;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+}
+
+.preview-review-panel[data-presentation="sheet"] {
+  left: 0;
+  right: 0;
+  width: auto;
+  max-height: 45vh;
+  border-width: 1px 0 0;
+  border-radius: 0.9rem 0.9rem 0 0;
+  padding-bottom: var(--usable-bottom);
+}
+
+/* Shown with Preview: its tab, or its pane in a split beside another tab. */
+html[data-ui-mode="touch"]:not([data-active-tab="preview"], [data-split="side"], [data-split="stacked"]) .preview-review-panel {
+  display: none;
+}
+
+.preview-review-panel__header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.55rem 0.6rem 0.4rem 0.9rem;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.preview-review-panel__header h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.preview-review-panel__header button,
+.preview-review-item__remove,
+.preview-review-group__open {
+  padding: 0.3rem 0.65rem;
+  border: 1px solid var(--border-medium);
+  border-radius: 0.5rem;
+  background: var(--surface-muted);
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.preview-review-panel__send {
+  border-color: var(--accent) !important;
+  color: var(--accent) !important;
+  font-weight: 600;
+}
+
+.preview-review-panel__send:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.preview-review-panel__hint,
+.preview-review-panel__alert {
+  margin: 0;
+  padding: 0.45rem 0.9rem 0;
+  color: var(--text-subtle);
+  font-size: 0.8rem;
+}
+
+.preview-review-panel__alert {
+  color: var(--danger);
+}
+
+.preview-review-panel__list {
+  overflow-y: auto;
+  padding: 0.3rem 0.9rem 0.8rem;
+}
+
+.preview-review-group__path {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.6rem 0 0.3rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.preview-review-group__path code {
+  flex: 1;
+  min-width: 0;
+}
+
+.preview-review-group__open {
+  flex: none;
+  font-weight: 400;
+}
+
+/* Other files' comments: collapsed under one summary, below the shown file's. */
+.preview-review-others {
+  margin-top: 0.6rem;
+  border-top: 1px solid var(--border-soft);
+}
+
+.preview-review-others > summary {
+  padding: 0.55rem 0 0.2rem;
+  color: var(--text-subtle);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.preview-review-others__note {
+  margin: 0.2rem 0 0;
+  color: var(--text-subtle);
+  font-size: 0.78rem;
+}
+
+.preview-review-group ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.preview-review-item {
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--border-soft);
+}
+
+.preview-review-item__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--text-subtle);
+  font-size: 0.78rem;
+}
+
+.preview-review-item__where {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.preview-review-flag {
+  padding: 0 0.4rem;
+  border: 1px solid var(--attention);
+  border-radius: 999px;
+  color: var(--attention);
+  font-weight: 600;
+}
+
+.preview-review-flag[data-flag="missing"] {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.preview-review-item__quote {
+  margin: 0.35rem 0;
+  padding-left: 0.6rem;
+  border-left: 3px solid var(--border-medium);
+  max-height: 6rem;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* A comment on several elements: each element's place and quote. */
+.preview-review-anchor + .preview-review-anchor {
+  margin-top: 0.3rem;
+}
+
+.preview-review-anchor__where {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--text-subtle);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.preview-review-anchor .preview-review-item__quote {
+  margin-top: 0.15rem;
+  max-height: 4rem;
+}
+
+.preview-review-item__note {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 2.6rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--border-medium);
+  border-radius: 0.45rem;
+  background: var(--surface);
+  color: var(--text-primary);
+  font: inherit;
+  resize: vertical;
+}
+
+@media (pointer: coarse) {
+  .preview-review-panel__header button,
+  .preview-review-item__remove,
+  .preview-review-group__open,
+  .preview-review-others > summary {
+    min-height: 44px;
+  }
+
+  /* Kept a list item, so it keeps its disclosure marker. */
+  .preview-review-others > summary {
+    box-sizing: border-box;
+    padding: 0.8rem 0 0.6rem;
+  }
+}
+
 /* Transient feedback for the copy-source action (success / failure flash). */
 .action-icon.is-copied {
   color: var(--success-strong);
@@ -6006,6 +6574,52 @@ html[data-ui-mode="touch"]:not([data-active-tab="preview"], [data-split="side"],
   .uatu-outline-head button {
     width: 44px;
     height: 44px;
+  }
+}
+
+/* Rendered HTML: one sandboxed frame (mount.ts mountHtmlFrame) filling the
+   preview card. A page without its own background renders on white, as a
+   browser tab would. */
+.preview:has(> .uatu-html-frame) {
+  padding: 0;
+  overflow: hidden;
+}
+
+.uatu-html-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}
+
+/* Where the shell scrolls (desktop wider than the stacked breakpoint), the
+   card fills the space below the sticky header, as a split does. */
+@media (min-width: 901px) {
+  html:not([data-ui-mode="touch"]) .preview-shell:has(> .preview > .uatu-html-frame) {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  html:not([data-ui-mode="touch"]) .preview-shell:has(> .preview > .uatu-html-frame) > .preview {
+    flex: 1 1 0;
+    min-height: 0;
+  }
+}
+
+/* Where the page scrolls (touch mode, the stacked layout), the shell has no
+   definite height: the frame takes the viewport less the header reservation
+   and the tab bar. */
+html[data-ui-mode="touch"] .uatu-html-frame {
+  height: calc(100dvh - var(--preview-scroll-inset) - var(--tab-bar-total, 0px));
+  min-height: 20rem;
+}
+
+@media (max-width: 900px) {
+  .uatu-html-frame {
+    height: calc(100dvh - var(--preview-scroll-inset) - var(--tab-bar-total, 0px));
+    min-height: 20rem;
   }
 }
 
@@ -6471,6 +7085,11 @@ html[data-ui-mode="touch"]:not([data-active-tab="preview"], [data-split="side"],
   font-size: calc(16px * var(--preview-text-scale, 1));
 }
 
+/* The View menu button exists for narrow widths only (see the 640px rule). */
+.view-menu-button {
+  display: none;
+}
+
 /* Preview header: below this width one flex row cannot hold the heading and
    the toolbar (the toolbar is flex-shrink: 0 by design — its segmented
    labels ARE the control), so the header becomes a column with the toolbar
@@ -6486,6 +7105,78 @@ html[data-ui-mode="touch"]:not([data-active-tab="preview"], [data-split="side"],
   .preview-toolbar {
     flex-wrap: wrap;
   }
+
+  /* The segmented View control and the Wrap button give way to one icon
+     button in the header's top-right corner; its menu carries both. */
+  .view-control,
+  .wrap-control {
+    display: none;
+  }
+
+  .view-menu-button:not([hidden]) {
+    display: inline-flex;
+    position: absolute;
+    top: 0.6rem;
+    right: 1rem;
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  .preview-header:has(.view-menu-button:not([hidden])) .preview-heading {
+    padding-right: 2.75rem;
+  }
+}
+
+/* View menu (narrow widths): same surface as the chat agent menu, with
+   44px rows for touch. Fixed so the sticky header's stacking does not clip it. */
+.view-menu {
+  position: fixed;
+  z-index: 60;
+  min-width: 13rem;
+  display: flex;
+  flex-direction: column;
+  padding: 0.25rem;
+  border: 1px solid var(--border-medium);
+  border-radius: 0.7rem;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow, 0 8px 24px rgb(0 0 0 / 18%));
+}
+
+.view-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.view-menu__item:hover,
+.view-menu__item:focus-visible {
+  background: var(--surface-hover, rgb(127 127 127 / 12%));
+}
+
+.view-menu__item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.view-menu__check {
+  width: 1rem;
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.view-menu__item--separated {
+  margin-top: 0.25rem;
+  border-top: 1px solid var(--border-soft);
+  border-radius: 0 0 0.5rem 0.5rem;
 }
 
 /* Desktop chat panel (chat-side-panel change): Preview and Chat are
@@ -6948,6 +7639,125 @@ html[data-ui-mode="desktop"][data-notification-chat] .chat-expand-strip {
 .chat-attachment-remove:hover {
   color: var(--text-strong);
   background: var(--surface-raised);
+}
+
+/* Quote attachments: a chip naming the quoted file and place, which opens
+   the full quote; in the composer strip it sits in an attachment frame with
+   its remove control, under a message it stands alone. */
+.chat-quote-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 2.25rem;
+  padding: 0.3rem 0.55rem;
+  border: 1px solid var(--border-soft);
+  border-radius: 0.45rem;
+  background: var(--surface);
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 0.8em;
+  line-height: 1.3;
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.chat-quote-chip:hover {
+  border-color: var(--border-medium);
+}
+
+.chat-quote-chip:focus-visible {
+  outline: 0.125rem solid var(--accent);
+  outline-offset: 0.125rem;
+}
+
+.chat-quote-attachment {
+  max-width: 20rem;
+}
+
+.chat-quote-attachment .chat-quote-chip {
+  flex: 1 1 auto;
+  border: none;
+  padding-inline: 0.15rem;
+  background: transparent;
+}
+
+.chat-quote-chip-icon {
+  flex: 0 0 auto;
+  color: var(--text-subtle);
+}
+
+/* Two lines, the file over the place: each gets the chip's whole width.
+   quote-chip.ts already shortens a long name or element path in the middle;
+   the ellipses here only catch what still does not fit. */
+.chat-quote-chip-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.chat-quote-chip-file {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+.chat-quote-chip-detail {
+  display: flex;
+  gap: 0.3em;
+  min-width: 0;
+  color: var(--text-subtle);
+}
+
+.chat-quote-chip-place {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* "with note" never gives way: the place shortens first. */
+.chat-quote-chip-note {
+  flex: 0 0 auto;
+}
+
+.chat-message-quotes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.4rem;
+  white-space: normal;
+}
+
+.chat-message-quote {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.chat-quote-dialog {
+  width: min(40rem, calc(100vw - 2rem));
+}
+
+.chat-quote-dialog h2 {
+  margin: 0 0 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.chat-quote-dialog-text {
+  max-height: min(60vh, 32rem);
+  margin: 0 0 1rem;
+  padding: 0.75rem;
+  overflow: auto;
+  border: 1px solid var(--border-soft);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  font-family: var(--mono-font-family);
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* A missing-bytes placeholder keeps the message legible without a broken
@@ -8722,6 +9532,13 @@ html[data-ui-mode="desktop"]:not(.uatu-desktop-host) .chat-composer {
   overflow: hidden;
 }
 
+/* Anchored to the preview ("Add to chat", review mode's "Send to chat"): it
+   opens from the preview's fixed marking layers (z-index 40) and the review
+   panel (39), so it sits one above them, or they would take its clicks. */
+.chat-agent-menu[data-anchor="preview"] {
+  z-index: 41;
+}
+
 .chat-agent-menu__item {
   display: flex;
   flex-direction: column;
@@ -8756,6 +9573,53 @@ html[data-ui-mode="desktop"]:not(.uatu-desktop-host) .chat-composer {
   font-size: 0.75rem;
   color: var(--text-muted);
   max-width: 18rem;
+}
+
+/* An add from the preview waiting for the chat to load: the menu opens at
+   once with this row and fills in place. Cancel keeps a 44px target in
+   touch mode. */
+.chat-agent-menu__loading {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.5rem 0.5rem 0.75rem;
+  color: var(--text-subtle);
+}
+
+.chat-agent-menu__loading > span:not(.chat-agent-menu__spinner) {
+  flex: 1 1 auto;
+}
+
+.chat-agent-menu__spinner {
+  flex: 0 0 auto;
+  width: 0.9rem;
+  height: 0.9rem;
+  border: 2px solid var(--border-medium);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: chat-status-spin 0.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-agent-menu__spinner {
+    animation: none;
+  }
+}
+
+.chat-agent-menu__cancel {
+  flex: 0 0 auto;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--border-medium);
+  border-radius: 0.4rem;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+html[data-ui-mode="touch"] .chat-agent-menu__cancel {
+  min-width: 44px;
+  min-height: 44px;
 }
 
 .chat-command-menu {
@@ -9799,6 +10663,26 @@ html[data-ui-mode="touch"]:not([data-active-tab="chat"]) #touch-tab-chat[data-ch
   background: var(--attention);
 }
 
+/* The selected conversation's agent has a render page open (chat/render-
+   indicator.ts), out of sight while another tab is in front. A hollow ring on
+   the icon's other corner, so it never reads as the unread or attention dot
+   beside it; the tab's accessible name says it too. */
+.touch-tab-viewing {
+  display: none;
+  position: absolute;
+  top: 0.4rem;
+  left: calc(50% - 1.2rem);
+  width: 7px;
+  height: 7px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent);
+}
+
+html[data-ui-mode="touch"]:not([data-active-tab="chat"]) #touch-tab-chat[data-render-viewing] .touch-tab-viewing {
+  display: block;
+}
+
 /* The UI-mode toggle: ONE control for both directions, in the sidebar
    header — which touch mode renders inside the Files tab — plus a rail
    variant for the collapsed desktop sidebar. Never in the tab bar (the bar
@@ -10138,6 +11022,20 @@ html[data-ui-mode="touch"]:not([data-active-tab="preview"], [data-split="side"],
 html[data-ui-mode="touch"] .preview-shell {
   overflow: visible;
   height: auto;
+}
+
+/* The preview header's action icons (the HTML switches, Open in new tab,
+   the picker, review mode, copy, outline and text size) and the review
+   panel's close button are full 44px touch targets. In px, not rem: a large
+   root font must not widen the header past a phone's width, which would make
+   the page rest below scale 1 (shared/zoom-free-text.ts). */
+html[data-ui-mode="touch"] .action-icon {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+html[data-ui-mode="touch"] .preview-review-panel__close {
+  min-width: 44px;
 }
 
 /* Preview alone with Source and Rendered both open: the two panes scroll and
@@ -12179,6 +13077,33 @@ html[data-ui-mode="touch"] .chat-prompt-rail-label {
   cursor: default;
 }
 
+/* Images a tool returned (render screenshots): thumbnails under the row's
+   output, or the placeholder where the agent's history dropped them. */
+.chat-tool-images {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-block: 0.4rem;
+}
+
+.chat-tool-image-thumb {
+  display: block;
+  max-width: min(12rem, 100%);
+  max-height: 9rem;
+  border-radius: 0.4rem;
+  border: 1px solid var(--border-soft);
+  object-fit: contain;
+}
+
+.chat-tool-image-missing {
+  font-size: 0.8em;
+  color: var(--text-subtle);
+  border: 1px dashed var(--border-soft);
+  border-radius: 0.4rem;
+  padding: 0.3rem 0.6rem;
+}
+
 /* Agent visuals are part of the answer, not attachment thumbnails. */
 .chat-visual {
   display: block;
@@ -12670,6 +13595,10 @@ html[data-ui-mode="touch"] .chat-composer[hidden] { display: none; }
    long their names, they cannot push the input and Send below the band. */
 html[data-ui-mode="touch"] .chat-attachments { grid-area: attachments; flex-wrap: nowrap; min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; }
 html[data-ui-mode="touch"] .chat-attachments > .chat-attachment { flex: 0 0 auto; max-width: min(14rem, 70%); }
+/* A quote chip and its remove control keep 44px targets. */
+html[data-ui-mode="touch"] .chat-quote-chip { min-height: 44px; }
+html[data-ui-mode="touch"] .chat-attachments > .chat-quote-attachment { max-width: min(18rem, 85%); padding-block: 0; }
+html[data-ui-mode="touch"] .chat-quote-attachment .chat-attachment-remove { width: 44px; height: 44px; margin-inline-end: -0.4rem; }
 html[data-ui-mode="touch"] .chat-attachment-count { grid-area: attachments; }
 html[data-ui-mode="touch"] .chat-composer textarea { grid-area: input; width: 100%; }
 html[data-ui-mode="touch"] .chat-composer-notices { grid-area: notices; min-width: 0; }
@@ -12796,6 +13725,10 @@ html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat
 html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-actions { margin-top: 0; }
 html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-notices { max-height: 44px; }
 html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-notices > p { margin: 0; }
+/* A composer error (a message too large to send) is read whole: it is the
+   one notice that says what to do next, and the bands above would cut its
+   last line. It still yields to a short viewport. */
+html[data-ui-mode] .chat-composer-notices:has(> #chat-composer-error:not([hidden])) { max-height: min(9rem, 40dvh); }
 /* Short landscape keeps Send beside the input; attachments still span the
    row directly above it, and a shown notice takes a middle column. */
 html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer {
@@ -13095,6 +14028,145 @@ html[data-layout-offer] .preview-shell { min-height: calc(100dvh - var(--titleba
 html[data-layout-offer][data-ui-mode="desktop"] .app-shell { padding-bottom: calc(var(--device-safe-bottom, 0px) + var(--layout-offer-reserve, 0px)); }
 .layout-offer button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+/* The agent's render page (render tools, add-html-view-and-agent-render D7).
+   Hidden frames sit fixed in the viewport's box, transparent and behind the
+   page, so the browser keeps rendering them without them ever showing, taking
+   clicks or focus. Watch restyles one in place over its panel's stage. */
+.render-frames {
+  position: fixed;
+  inset: 0 auto auto 0;
+  width: 0;
+  height: 0;
+  overflow: visible;
+  pointer-events: none;
+  z-index: -1;
+}
+
+.uatu-render-frame {
+  position: fixed;
+  left: 0;
+  top: 0;
+  border: 0;
+  background: #fff;
+  opacity: 0;
+  pointer-events: none;
+  transform-origin: 0 0;
+}
+
+.uatu-render-frame.is-watched {
+  opacity: 1;
+  z-index: 1001;
+}
+
+/* Watch lifts the frames layer above the page while one frame shows. */
+.render-frames:has(.is-watched) {
+  z-index: 1001;
+}
+
+.render-watch {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  width: min(480px, calc(100vw - 2rem));
+  border: 1px solid var(--border-soft);
+  border-radius: 0.6rem;
+  background: var(--surface-raised);
+  box-shadow: 0 0.6rem 2rem rgb(0 0 0 / 0.25);
+  overflow: hidden;
+}
+
+.render-watch.is-sheet {
+  inset: 0;
+  width: auto;
+  border: 0;
+  border-radius: 0;
+  padding-top: var(--usable-top);
+  padding-bottom: var(--usable-bottom);
+}
+
+.render-watch-header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem 0.5rem 0.4rem 0.75rem;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.render-watch-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.render-watch-note {
+  font-size: 0.75rem;
+  opacity: 0.7;
+}
+
+.render-watch-close {
+  min-width: 2.25rem;
+  min-height: 2.25rem;
+  border: 0;
+  border-radius: 0.4rem;
+  background: transparent;
+  color: inherit;
+  font-size: 1.25rem;
+  cursor: pointer;
+}
+
+.render-watch-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 8rem;
+  background: color-mix(in srgb, var(--border-soft) 35%, transparent);
+}
+
+.chat-render-page {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.5rem max(1rem, calc((100% - 52rem) / 2)) 0;
+  padding: 0.3rem 0.4rem 0.3rem 0.75rem;
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  background: var(--surface-raised);
+  font-size: 0.8rem;
+}
+
+.chat-render-page[hidden],
+.chat-render-watch[hidden] {
+  display: none;
+}
+
+.chat-render-page-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-render-watch {
+  flex: 0 0 auto;
+  min-height: 1.75rem;
+  padding: 0.1rem 0.7rem;
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
 /* No text control zooms the page (touch-navigation). iOS zooms on focus for
    any text control whose text is under 16px and never zooms back, which on a
    small screen leaves the app magnified until a pinch undoes it. So wherever
@@ -13135,7 +14207,8 @@ html[data-layout-offer][data-ui-mode="desktop"] .app-shell { padding-bottom: cal
   .chat-configuration-dialog input,
   .chat-configuration-dialog select,
   .chat-request input[type="text"],
-  .chat-rename-form input {
+  .chat-rename-form input,
+  .preview-review-item__note {
     font-size: max(var(--zoom-free-text, 16px), 1em);
   }
 
@@ -13352,6 +14425,47 @@ html[data-split-preview="narrow"] .preview-header::before {
   mask-image: none;
 }
 html[data-split-preview="narrow"] .preview { margin-top: 0.75rem; padding: 0; border: 0; border-radius: 0; background: none; }
+
+/* The same for the preview's own narrow rules (the View menu, the header's
+   notices and the render badge, the picker's bar and find's Show Source),
+   keyed on the pane: their `max-width: 640px` and `600px` blocks above. */
+html[data-split-preview="narrow"] :is(.view-control, .wrap-control) { display: none; }
+html[data-split-preview="narrow"] .view-menu-button:not([hidden]) {
+  display: inline-flex;
+  position: absolute;
+  top: 0.6rem;
+  right: 1rem;
+  width: 2.75rem;
+  height: 2.75rem;
+}
+html[data-split-preview="narrow"] .preview-header:has(.view-menu-button:not([hidden])) .preview-heading { padding-right: 2.75rem; }
+/* Under a status cluster the View button keeps beside it, as the header's
+   other controls do. */
+html[data-ui-mode="touch"][data-status-corner] .view-menu-button:not([hidden]) { right: max(1rem, var(--status-corner-width)); }
+html[data-split-preview="narrow"] :is(.html-linked-notice, .preview-render-page) { gap: 0.3rem; padding: 0.05rem 0.4rem; }
+html[data-split-preview="narrow"] .preview-render-page-extra {
+  position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap;
+}
+html[data-split-preview="narrow"] .preview-pick-confirm { flex-wrap: wrap; row-gap: 0.4rem; }
+html[data-split-preview="narrow"] .preview-pick-confirm__label { flex: 1 0 100%; }
+html[data-split-preview="narrow"] .preview-pick-confirm button { flex: 1 1 auto; }
+html[data-split-preview="narrow"] .find-bar-inner:has(> .find-show-source:not([hidden])) { flex-wrap: wrap; justify-content: flex-end; }
+
+/* Rendered HTML fills the pane below its header, as on a desktop whose
+   shell scrolls: the frame scrolls its page, the pane does not scroll it. */
+html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .preview-shell:has(> .preview > .uatu-html-frame) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .preview-shell:has(> .preview > .uatu-html-frame) > .preview {
+  flex: 1 1 0;
+  min-height: 0;
+}
+html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .uatu-html-frame {
+  height: 100%;
+  min-height: 0;
+}
 
 /* The outline hangs off the main stack, beside the pane, so it has to be
    lifted over it. The pane is its own stacking context and holds the find

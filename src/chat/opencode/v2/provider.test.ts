@@ -25,6 +25,9 @@ import type { AssistantMessageItem, ChatEvent, ConversationSnapshot } from "../.
 import { CHAT_TEXT_SEAL, executionLive, type ChatTextSeal } from "../../turn-liveness";
 import { eventPump } from "../../../../tests/e2e/opencode-v2-provider-harness";
 import { OPENCODE_AGENT } from "../descriptor";
+import type { ClientMcpOptions } from "@opencode/client/mcp";
+import { z } from "zod";
+import { UatuToolRegistry } from "../../uatu-tools/registry";
 
 // The stored records of a real 2.0.13 session: user, assistant (read tool),
 // assistant (text), idle, user — see normalization.test.ts for provenance.
@@ -73,7 +76,7 @@ function fakeOpenCode(routes: Record<string, Handler>) {
   }) as typeof globalThis.fetch;
   const provider = (directory = WORKSPACE, options: { commandAdmissionMs?: number; reloadSettleMs?: number } = {}) => createOpenCodeV2Provider({ endpoint: "http://opencode.test", password: "pw", directory, fetch, ...options }) as OpenCodeV2Provider;
   const requests = (method: string, pathname: string) => calls.filter(call => call.method === method && call.path === pathname);
-  return { calls, provider, requests };
+  return { calls, provider, requests, fetch };
 }
 
 function session(id: string, overrides: Record<string, unknown> = {}) {
@@ -8576,6 +8579,50 @@ describe("OpenCode 2.x provider: identity and catalogs", () => {
     expect(provider().describe().permissionScopeNote).toContain("until OpenCode restarts");
   });
 
+  test("with Uatu tool groups: one client MCP connection per group with the server's auth, the capability declared, and calls attributed only to this workspace's sessions", async () => {
+    const server = fakeOpenCode({
+      "GET /api/session/:id": ({ path: route }) => {
+        const id = route.split("/").at(-1)!;
+        if (id === "ses_known") return session(id);
+        if (id === "ses_child") return session(id, { parentID: "ses_known" });
+        if (id === "ses_grandchild") return session(id, { parentID: "ses_child" });
+        if (id === "ses_orphan") return session(id, { parentID: "ses_gone" });
+        if (id === "ses_foreign") return session(id, { location: { directory: "/foreign" } });
+        return notFound(id);
+      },
+    });
+    const registry = new UatuToolRegistry();
+    const calls: string[] = [];
+    const roots: string[] = [];
+    registry.register({ name: "fixture", safe: true, guidance: "Echoes words.", tools: [{ name: "echo", description: "Echoes a word.", input: z.object({ word: z.string() }), handler: (args: { word: string }, context) => { calls.push(`${context.conversationId}:${args.word}`); roots.push(context.rootConversationId); return { content: [{ type: "text", text: args.word }] }; } }] });
+    const connections: ClientMcpOptions[] = [];
+    let closed = 0;
+    const provider = createOpenCodeV2Provider({ endpoint: "http://opencode.test", password: "pw", directory: WORKSPACE, fetch: server.fetch, uatuTools: registry, connectClientMcp: options => { connections.push(options); return { close: async () => { closed += 1; } }; } }) as OpenCodeV2Provider;
+    expect(connections.map(connection => [connection.name, connection.headers, connection.directory, connection.url])).toEqual([
+      ["uatu-fixture", { authorization: AUTH }, WORKSPACE, "http://opencode.test"],
+    ]);
+    expect(provider.describe().capabilities).toContain("uatu-tools");
+    const echo = connections[0]!.tools.find(tool => tool.name === "echo")!;
+    expect(echo.inputSchema).toMatchObject({ type: "object", properties: { word: { type: "string" } } });
+    expect(await echo.handler({ word: "hi" }, { sessionID: "ses_known" })).toEqual({ content: [{ type: "text", text: "hi" }] });
+    for (const sessionID of ["ses_unknown", "ses_foreign", undefined]) {
+      expect(await echo.handler({ word: "no" }, { sessionID })).toMatchObject({ isError: true });
+    }
+    expect(calls).toEqual(["opencode:ses_known:hi"]);
+    // A subagent's child session is its own conversation, run for the
+    // top-level conversation its parent chain leads to.
+    for (const sessionID of ["ses_child", "ses_grandchild", "ses_orphan"]) await echo.handler({ word: "sub" }, { sessionID });
+    expect(calls.slice(1)).toEqual(["opencode:ses_child:sub", "opencode:ses_grandchild:sub", "opencode:ses_orphan:sub"]);
+    expect(roots).toEqual(["opencode:ses_known", "opencode:ses_known", "opencode:ses_known", "opencode:ses_orphan"]);
+    await provider.dispose();
+    expect(closed).toBe(1);
+  });
+
+  test("without Uatu tool groups no connection is made and the capability is absent", async () => {
+    const { provider } = fakeOpenCode({});
+    expect(provider().describe().capabilities).not.toContain("uatu-tools");
+  });
+
   test("every catalog call is scoped to the workspace directory and authenticated", async () => {
     const server = fakeOpenCode({
       "GET /api/command": () => scoped([{ name: "review", description: "review changes" }, { name: "bad name" }, { name: "review" }]),
@@ -13010,6 +13057,83 @@ describe("OpenCode 2.x provider: permissions and forms", () => {
       { action: "tracker_directory", mcp: undefined },
     ]);
     expect(server.requests("GET", "/api/mcp")).toHaveLength(1);
+  });
+
+  // The uatu-agent-tools requirement "Uatu tools do not widen other
+  // permissions": a safe group's tool on Uatu's own connection is answered
+  // "once" with no card; a same-named tool a user's server could supply, and
+  // any other tool, asks as before.
+  function uatuToolsServer(configured: string[], pending: unknown[] = []) {
+    const encoder = new TextEncoder();
+    let push: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const frame = (event: Record<string, unknown>) => push?.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+    const server = fakeOpenCode({
+      "GET /api/event": () => new Response(new ReadableStream<Uint8Array>({ start(controller) { push = controller; controller.enqueue(encoder.encode(`data: ${JSON.stringify({ id: "evt_0", type: "server.connected", data: {} })}\n\n`)); } }), { status: 200, headers: { "content-type": "text/event-stream" } }),
+      "GET /api/mcp": () => scoped(configured.map(name => ({ name, status: { status: "connected" } }))),
+      "GET /api/permission/request": () => scoped(pending),
+      "POST /api/session/:id/permission/:request/reply": () => undefined,
+    });
+    const registry = new UatuToolRegistry();
+    registry.register({ name: "fixture", safe: true, guidance: "Echoes words.", tools: [{ name: "echo", description: "Echoes a word.", input: z.object({ word: z.string() }), handler: () => ({ content: [] }) }] });
+    // The socket the client would open, attached at once.
+    class OpenSocket extends EventTarget { constructor() { super(); queueMicrotask(() => this.dispatchEvent(new Event("open"))); } }
+    const provider = createOpenCodeV2Provider({
+      endpoint: "http://opencode.test", password: "pw", directory: WORKSPACE, fetch: server.fetch, uatuTools: registry,
+      connectClientMcp: options => { new (options.WebSocket as unknown as new () => EventTarget)(); return { close: async () => undefined }; },
+      uatuToolsWebSocket: OpenSocket as unknown as typeof WebSocket,
+      onUatuToolsDiagnostic: () => undefined,
+    }) as OpenCodeV2Provider;
+    return { server, provider, frame };
+  }
+  const askFrame = (id: string, created: number, action: string) => ({ id: `evt_${id}`, created, type: "permission.asked", location: { directory: WORKSPACE }, data: { id, sessionID: "ses_1", action, resources: ["*"], save: ["*"], metadata: {}, source: { type: "tool", messageID: "msg_a", id: `call_${id}` } } });
+  const repliedFrame = (id: string, created: number) => ({ id: `evt_r_${id}`, created, type: "permission.replied", location: { directory: WORKSPACE }, data: { sessionID: "ses_1", requestID: id, reply: "once" } });
+
+  async function streamedPermissions(provider: OpenCodeV2Provider, drive: () => void, until: (seen: Array<Record<string, unknown>>) => boolean) {
+    const controller = new AbortController();
+    const seen: Array<Record<string, unknown>> = [];
+    const pump = (async () => {
+      for await (const event of provider.events(controller.signal)) for (const update of event.updates) if (update.kind === "upsert" && update.item.type === "permission") seen.push(update.item as unknown as Record<string, unknown>);
+    })();
+    await Bun.sleep(10);
+    drive();
+    for (let i = 0; i < 400 && !until(seen); i++) await Bun.sleep(5);
+    controller.abort();
+    await pump;
+    return seen;
+  }
+
+  test("an ask for a safe Uatu tool on Uatu's own connection is answered once and shows no card; other asks keep theirs", async () => {
+    const { server, provider, frame } = uatuToolsServer(["tracker"]);
+    const seen = await streamedPermissions(provider, () => {
+      frame(askFrame("per_uatu", 1, "uatu-fixture_echo"));
+      frame(repliedFrame("per_uatu", 2));
+      frame(askFrame("per_mcp", 3, "tracker_create_issue"));
+      frame(askFrame("per_other", 4, "uatu-fixture_other"));
+    }, items => items.length >= 2);
+    expect(seen.map(item => [item.requestId, item.status])).toEqual([["per_mcp", "pending"], ["per_other", "pending"]]);
+    expect(server.requests("POST", "/api/session/ses_1/permission/per_uatu/reply").map(call => call.body)).toEqual([{ decision: "once" }]);
+    expect(server.calls.filter(call => call.method === "POST" && call.path.endsWith("/reply"))).toHaveLength(1);
+    await provider.dispose();
+  });
+
+  test("a Uatu tool name a user-configured MCP server could own keeps its card and gets no answer", async () => {
+    const { server, provider, frame } = uatuToolsServer(["uatu-fixture"]);
+    const seen = await streamedPermissions(provider, () => frame(askFrame("per_user", 1, "uatu-fixture_echo")), items => items.length >= 1);
+    expect(seen.map(item => [item.requestId, item.status, item.mcp])).toEqual([["per_user", "pending", { server: "uatu-fixture", tool: "echo" }]]);
+    expect(server.calls.filter(call => call.method === "POST" && call.path.endsWith("/reply"))).toEqual([]);
+    await provider.dispose();
+  });
+
+  test("a pending Uatu tool ask found on reconnect is answered once and not listed", async () => {
+    const pending = [
+      { id: "per_uatu", sessionID: "ses_1", action: "uatu-fixture_echo", resources: ["*"], save: ["*"], metadata: {} },
+      { id: "per_bash", sessionID: "ses_1", action: "bash", resources: ["ls"], save: ["ls *"], metadata: {} },
+    ];
+    const { server, provider } = uatuToolsServer([], pending);
+    await Bun.sleep(5); // the client's socket opens
+    expect((await provider.listPermissions()).map(entry => entry.requestId)).toEqual(["per_bash"]);
+    expect(server.requests("POST", "/api/session/ses_1/permission/per_uatu/reply").map(call => call.body)).toEqual([{ decision: "once" }]);
+    await provider.dispose();
   });
 
   test("a permission reply is one decision on the request's own route", async () => {

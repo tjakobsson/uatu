@@ -10,6 +10,13 @@ import { installAnchorHandlers } from "./preview/anchors";
 import { initPreviewMediaZoom } from "./preview/media-zoom";
 import { initViewModeControls, scheduleDiffPrewarmWhenIdle } from "./preview/view-mode";
 import { initOutline } from "./preview/outline";
+import { initAddToChat } from "./preview/add-to-chat";
+import { initElementPicker } from "./preview/element-picker";
+import { initReviewMode } from "./preview/review";
+import { startRenderPerformer } from "./preview/render-performer";
+import { initRenderWatch } from "./preview/render-watch";
+import { connectRenderWatch } from "./chat/render-indicator";
+import { initPreviewRenderBadge } from "./preview/render-badge";
 import { attachAutoStackObserver } from "./preview/layout";
 import { initSidebarCollapse, initSidebarWidth } from "./sidebar/shell";
 import { initSidebarPanes } from "./sidebar/panes";
@@ -144,7 +151,19 @@ installAnchorHandlers();
 initPreviewMediaZoom();
 initViewModeControls();
 initOutline();
+initAddToChat();
+initElementPicker();
+initReviewMode();
 attachAutoStackObserver();
+// Agents' render work for this user (render tools): this page performs it
+// in hidden frames, and Watch shows a held page from the composer's chip
+// or the preview header's badge.
+{
+  const renderPerformer = startRenderPerformer();
+  const renderWatch = initRenderWatch(renderPerformer);
+  connectRenderWatch({ holds: renderPerformer.holds, watch: renderWatch.open, onChange: renderPerformer.onChange, onRequest: renderPerformer.onRequest, onPagesChange: renderPerformer.onPagesChange });
+  initPreviewRenderBadge();
+}
 
 // Pull the URL token into sessionStorage and strip it from `location.search`
 // before anything else reads the URL. Pathname/hash are preserved.

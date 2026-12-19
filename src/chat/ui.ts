@@ -20,8 +20,11 @@ import { parseMarkdownAnchorKey } from "./markdown-anchor-key";
 import { ChatViewportController } from "./viewport";
 import { revealCaret, revealsAfterRefit } from "./caret";
 import { notificationAwaiting, notificationConversation } from "./notification-navigation";
-import { setActiveTab } from "../shell/tab-bar";
+import { setActiveTab, tabBarBottomInset } from "../shell/tab-bar";
 import { expandChatPanel, isChatPanelOpen } from "./surface";
+import { createChatDraftSink, registerChatDraftSink, type ChatDraftWait } from "./draft-insert";
+import { attachmentCountLabel, openQuoteDialog, QUOTE_CHIP_SELECTOR, quoteChipLabel, quoteChipMarkup, readQuoteChip } from "./quote-chip";
+import { personalTopic } from "../shell/personal-live";
 import { CHAT_SURFACE_ACTIVE_EVENT, chatSurfaceInView } from "./surface-visibility";
 import { newRequestId } from "./ids";
 import { activeInteractionRequests } from "./interaction-order";
@@ -74,6 +77,7 @@ import { ConversationInventoryTracker, SerializedInventoryReconciler, conversati
 import { dateTime, nextLocalMidnight } from "./dates";
 import { watchPinnedDayLabels } from "./pinned-day";
 import { setSessionUrl } from "../shell/hub-return";
+import { seedRenderPage, showRenderPage } from "./render-indicator";
 
 const PRESENTATION_KEY = "uatu:chat-presentation";
 const TOO_LATE = "Too late — already delivered";
@@ -87,6 +91,9 @@ const REFRESH_RETRY_MAX_MS = 5_000;
 type Presentation = {
   selectedId?: string;
   drafts: Record<string, string>;
+  // Each draft's quote attachments (the preview's marked quotes), kept and
+  // pruned with its text.
+  quotes: Record<string, string[]>;
   expanded: string[];
   anchors: Record<string, TimelineAnchor | Extract<TimelinePosition, { kind: "paused" }>>;
   workingSince: Record<string, number>;
@@ -112,7 +119,7 @@ type Announcer = ((message: string, error?: boolean) => void) & {
   spoken: Set<() => void>;
 };
 
-const EMPTY_PRESENTATION: Presentation = { drafts: {}, expanded: [], anchors: {}, workingSince: {}, dismissedSubagents: {} };
+const EMPTY_PRESENTATION: Presentation = { drafts: {}, quotes: {}, expanded: [], anchors: {}, workingSince: {}, dismissedSubagents: {} };
 
 export function initChat(api = new ChatApiClient()): void {
   let notificationTarget = notificationConversation(window.location?.search ?? "");
@@ -308,6 +315,9 @@ export function initChat(api = new ChatApiClient()): void {
   // global window while an in-flight read still owes us a save after pagehide.
   const presentationStorage = presentationLocalStorage();
   let presentation = readPresentation(presentationStorage);
+  // The viewing indicator reads the session's render pages for the
+  // conversation this surface will select, without waiting for the surface.
+  seedRenderPage(notificationTarget ?? presentation.selectedId ?? null);
   let conversations: ConversationSummary[] = [];
   // Every offered agent with its availability, in server presentation order.
   let agentStatuses: AgentChatStatus[] = [];
@@ -1037,6 +1047,7 @@ export function initChat(api = new ChatApiClient()): void {
     // boot must not wipe every stored draft.
     if (conversations.length > 0) {
       for (const key of Object.keys(presentation.drafts)) if (!known.has(key)) delete presentation.drafts[key];
+      for (const key of Object.keys(presentation.quotes)) if (!known.has(key)) delete presentation.quotes[key];
       for (const key of Object.keys(presentation.anchors)) if (!known.has(key)) delete presentation.anchors[key];
       for (const key of Object.keys(presentation.workingSince)) if (!known.has(key)) delete presentation.workingSince[key];
       for (const key of Object.keys(presentation.dismissedSubagents)) if (!known.has(key)) delete presentation.dismissedSubagents[key];
@@ -1111,7 +1122,7 @@ export function initChat(api = new ChatApiClient()): void {
   // measured, bounded and keyboard-scrollable feedback band. An extra dock
   // sibling would consume unallocated space between Workers and Pending.
   document.querySelector("#chat-composer-notices")?.append(dismissalNotice);
-  const personalDismissals = hubDismissals ? new WorkerDismissalClient({ channel: liveChannel(), changed: () => syncCompactWork() }) : null;
+  const personalDismissals = hubDismissals ? new WorkerDismissalClient({ channel: personalTopic(liveChannel()), changed: () => syncCompactWork() }) : null;
   registerLiveTeardown(() => { personalDismissals?.dispose(); checkingPresentation.dispose(); resetWorkerView(); });
   const compactWorkerState = new CompactDisclosure();
   const compactPendingState = new CompactDisclosure();
@@ -2056,6 +2067,7 @@ export function initChat(api = new ChatApiClient()): void {
   }
 
   const scheduleRender = (newContent = false, captureCurrent = true, incremental = false) => {
+    showRenderPage(projection?.conversationId ?? null, projection?.renderPage ?? null);
     renderDirty = true;
     pendingNewContent ||= newContent;
     if (!chatSurfaceActive()) { syncChatAttention(); return; }
@@ -2164,6 +2176,20 @@ export function initChat(api = new ChatApiClient()): void {
   // ------------------------------------------------------------------
   const activeConversationId = (): string | null =>
     projection?.conversationId ?? presentation.selectedId ?? null;
+  const draftStore = {
+    read: (id: string) => activeConversationId() === id ? input.value : presentation.drafts[id] ?? "",
+    write: (id: string, text: string) => {
+      presentation.drafts[id] = text;
+      if (activeConversationId() === id && input.value !== text) { input.value = text; slashQueryActive = false; autosize(input); }
+      save();
+    },
+    readQuotes: (id: string): readonly string[] => presentation.quotes[id] ?? [],
+    writeQuotes: (id: string, quotes: readonly string[]) => {
+      if (quotes.length) presentation.quotes[id] = [...quotes];
+      else delete presentation.quotes[id];
+      save();
+    },
+  };
   const composer = new Composer({
     selected: activeConversationId, read: () => projection,
     write: next => { projection = next; }, epoch: () => projectionEpoch,
@@ -2172,12 +2198,19 @@ export function initChat(api = new ChatApiClient()): void {
     agentId: () => contextAgentId,
     refreshCommands: agentId => { void refreshBankedCommands(agentId); },
     reloadCommands: async () => {
-      if (!contextAgentId) return false;
+      // The agent whose commands were asked for: the user may move to
+      // another agent's conversation before they arrive, and that
+      // conversation keeps its own agent's list.
+      const agentId = contextAgentId;
+      if (!agentId) return false;
       try {
-        commands = await api.commands(contextAgentId);
-        commandInventoryAvailable = true;
-        const cached = agentCatalogs.get(contextAgentId);
-        if (cached) agentCatalogs.set(contextAgentId, { ...cached, commands, commandInventoryAvailable: true });
+        const list = await api.commands(agentId);
+        const cached = agentCatalogs.get(agentId);
+        if (cached) agentCatalogs.set(agentId, { ...cached, commands: list, commandInventoryAvailable: true });
+        if (contextAgentId === agentId) {
+          commands = list;
+          commandInventoryAvailable = true;
+        }
         return true;
       } catch { return false; }
     },
@@ -2203,14 +2236,7 @@ export function initChat(api = new ChatApiClient()): void {
       const waiting = activeRecovery(id, selectionGeneration);
       if (waiting?.waitingForHistory) endRecoveryWait(waiting);
     },
-  }, api, {
-    read: id => activeConversationId() === id ? input.value : presentation.drafts[id] ?? "",
-    write: (id, text) => {
-      presentation.drafts[id] = text;
-      if (activeConversationId() === id && input.value !== text) { input.value = text; slashQueryActive = false; autosize(input); }
-      save();
-    },
-  }, {
+  }, api, draftStore, {
     changed: (change, id) => {
       if (change === "draft") closeCommandMenu();
       if (change === "attachments" || change === "submit" || (change === "edit" || change === "history" || change === "restored") && activeConversationId() === id) renderAttachments();
@@ -2260,12 +2286,14 @@ export function initChat(api = new ChatApiClient()): void {
     if (!attachmentsStrip) return;
     const entries = currentPendingAttachments();
     const unavailable = currentUnavailableAttachments();
+    const quotes = composer.pendingQuotes();
     attachmentsStrip.textContent = "";
-    const staged = entries.length + unavailable.length;
+    const images = entries.length + unavailable.length;
+    const staged = images + quotes.length;
     attachmentsStrip.hidden = staged === 0;
     if (attachmentCount) {
       attachmentCount.hidden = staged === 0;
-      attachmentCount.textContent = `${staged} ${staged === 1 ? "image" : "images"}`;
+      attachmentCount.textContent = attachmentCountLabel(images, quotes.length);
     }
     for (const entry of entries) {
       const item = document.createElement("span");
@@ -2325,6 +2353,22 @@ export function initChat(api = new ChatApiClient()): void {
       item.append(placeholder, name, remove);
       attachmentsStrip.append(item);
     }
+    // Quote attachments: the chip opens the quote (the delegated listener
+    // below); × removes it from the draft.
+    quotes.forEach((quote, index) => {
+      const item = document.createElement("span");
+      item.className = "chat-attachment chat-quote-attachment";
+      item.setAttribute("role", "listitem");
+      item.innerHTML = quoteChipMarkup(quote);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "chat-attachment-remove";
+      remove.setAttribute("aria-label", `Remove ${quoteChipLabel(quote).name.replace(/^Quote/, "quote")}`);
+      remove.textContent = "\u00d7";
+      remove.addEventListener("click", () => composer.removeQuote(index));
+      item.append(remove);
+      attachmentsStrip.append(item);
+    });
   };
 
   // A typeless file stays a candidate — the staging gate and the upload
@@ -2367,6 +2411,14 @@ export function initChat(api = new ChatApiClient()): void {
     const kind = chatMediaKind(attachment.type);
     // A click with no pointer detail is Enter or Space on the thumbnail button.
     openChatMedia({ source: attachment.source, name: attachment.name, kind, opener: view, viaKeyboard: event.detail === 0 });
+  });
+
+  // Quote chips, in the composer strip and under sent, pending and queued
+  // messages alike, open their quote read-only.
+  surface.addEventListener("click", event => {
+    const chip = event.target instanceof Element ? event.target.closest<HTMLElement>(QUOTE_CHIP_SELECTOR) : null;
+    const quote = chip && readQuoteChip(chip);
+    if (chip && quote !== null) openQuoteDialog(quote, chip);
   });
 
   attachButton?.addEventListener("click", () => {
@@ -2848,7 +2900,7 @@ export function initChat(api = new ChatApiClient()): void {
       asideButton.disabled = !projection || Boolean(activeId && composer.sideGenerating(activeId));
       asideButton.textContent = activeId && composer.sideGenerating(activeId) ? "Side answer…" : activeId && composer.sideAnswer(activeId)?.failed ? "Side question failed" : "Side answer ready";
     }
-    const hasContent = Boolean(input.value.trim()) || currentPendingAttachments().length > 0
+    const hasContent = Boolean(input.value.trim()) || currentPendingAttachments().length > 0 || composer.pendingQuotes().length > 0
       || (activeId !== null && composer.uploading(activeId));
     // Initial openings wait for a snapshot. After failure, keep that
     // conversation's private draft editable through explicit read retries.
@@ -3690,76 +3742,177 @@ export function initChat(api = new ChatApiClient()): void {
   // unavailable agent is explained rather than hidden; choosing it does not
   // create a conversation (spec: an unavailable agent is explained at
   // creation).
-  const chooseAgentForCreation = (): Promise<string | undefined | null> => {
-    if (agentStatuses.length <= 1) return Promise.resolve(agentStatuses[0]?.agent.id);
-    return new Promise(resolve => {
-      document.querySelector("#chat-agent-menu")?.remove();
-      const menu = document.createElement("div");
-      menu.id = "chat-agent-menu";
-      menu.className = "chat-agent-menu";
-      menu.setAttribute("role", "menu");
-      const defaultId = agentStatusFor(presentation.lastAgentId)?.agent.id ?? agentStatuses[0]!.agent.id;
-      const finish = (value: string | null) => {
-        menu.remove();
-        document.removeEventListener("pointerdown", onOutside, true);
-        document.removeEventListener("keydown", onKey, true);
-        resolve(value);
-      };
-      const onOutside = (event: Event) => {
-        if (!menu.contains(event.target as Node)) finish(null);
-      };
-      const onKey = (event: KeyboardEvent) => {
-        if (event.key === "Escape") finish(null);
-      };
-      for (const status of agentStatuses) {
-        const unavailable = status.availability.state === "unavailable";
-        const item = document.createElement("button");
-        item.type = "button";
-        item.className = "chat-agent-menu__item";
-        item.setAttribute("role", "menuitem");
-        item.dataset.agentId = status.agent.id;
-        if (status.agent.id === defaultId) item.classList.add("is-default");
-        if (unavailable) item.classList.add("is-unavailable");
-        const name = document.createElement("span");
-        name.textContent = status.agent.name;
-        item.append(name);
-        if (unavailable) {
-          const note = document.createElement("span");
-          note.className = "chat-agent-menu__note";
-          note.textContent = status.availability.state === "unavailable" ? status.availability.message : "";
-          item.append(note);
-          item.setAttribute("aria-disabled", "true");
-        }
-        item.addEventListener("click", () => {
-          if (unavailable) {
-            // The menu entry may be the only access to an agent with no
-            // conversations; choosing it presents the diagnosis and Retry
-            // (spec: an unavailable agent is explained at creation, and
-            // every failed agent is repairable from the page). The menu
-            // stays open — the healthy agent remains one click away.
-            if (status.availability.state === "unavailable") showUnavailable(status.agent.id, status.availability, { takeover: false });
-            return;
-          }
-          finish(status.agent.id);
-        });
-        menu.append(item);
-      }
-      // Fixed positioning against the button: the header row is not a
-      // positioning context, and the menu must not disturb its layout.
-      const anchor = newButton.getBoundingClientRect();
-      menu.style.position = "fixed";
-      menu.style.top = `${Math.round(anchor.bottom + 4)}px`;
-      menu.style.right = `${Math.round(Math.max(8, window.innerWidth - anchor.right))}px`;
-      newButton.insertAdjacentElement("afterend", menu);
-      menu.querySelector<HTMLButtonElement>(".chat-agent-menu__item.is-default")?.focus();
-      document.addEventListener("pointerdown", onOutside, true);
-      document.addEventListener("keydown", onKey, true);
-    });
+  // `anchor` places the menu at a rectangle outside the chat (the preview's
+  // "Add to chat"); without one it sits under the New button.
+  //
+  // The preview can ask before the chat has loaded its agents: the menu then
+  // opens at once with a loading row (agentMenuWait) and fills in place once
+  // they are known. While it loads only its Cancel or Escape ends it, so a
+  // press elsewhere cannot silently drop the waiting add.
+  type AgentMenu = {
+    element: HTMLElement;
+    // Ends the menu: removes it and settles whoever waits on it with `value`.
+    end(value: string | null): void;
+    // Removes the menu without settling anyone.
+    close(): void;
+    // Who waits on the menu's outcome (replaced when it fills).
+    onEnd: (value: string | null) => void;
+    loading: boolean;
+    // Places the menu at its anchor for its current size.
+    place(): void;
+  };
+  let openAgentMenu: AgentMenu | null = null;
+
+  const mountAgentMenu = (anchorRect: DOMRect | undefined): AgentMenu => {
+    // One menu at a time; a newer one dismisses the older (whose add then
+    // adds nothing) rather than leaving it waiting forever.
+    openAgentMenu?.end(null);
+    document.querySelector("#chat-agent-menu")?.remove();
+    const element = document.createElement("div");
+    element.id = "chat-agent-menu";
+    element.className = "chat-agent-menu";
+    let ended = false;
+    const finish = (value: string | null, settle: boolean) => {
+      if (ended) return;
+      ended = true;
+      element.remove();
+      document.removeEventListener("pointerdown", onOutside, true);
+      document.removeEventListener("keydown", onKey, true);
+      if (openAgentMenu === menu) openAgentMenu = null;
+      if (settle) menu.onEnd(value);
+    };
+    const onOutside = (event: Event) => {
+      if (!menu.loading && !element.contains(event.target as Node)) finish(null, true);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") finish(null, true);
+    };
+    const menu: AgentMenu = {
+      element,
+      end: value => finish(value, true),
+      close: () => finish(null, false),
+      onEnd: () => {},
+      loading: false,
+      // Below the anchor where it fits, else above it where that fits, else
+      // as low as fits above the touch tab bar: near the bottom of Preview
+      // the menu (and its loading row's Cancel) stays on screen.
+      place: () => {
+        const height = element.getBoundingClientRect().height;
+        const bottom = window.innerHeight - tabBarBottomInset() - 8;
+        const below = anchor.bottom + 4;
+        const above = anchor.top - 4 - height;
+        const top = below + height <= bottom ? below : above >= 8 ? above : Math.max(8, bottom - height);
+        element.style.top = `${Math.round(top)}px`;
+      },
+    };
+    // Fixed positioning against the button: the header row is not a
+    // positioning context, and the menu must not disturb its layout.
+    const anchor = anchorRect ?? newButton.getBoundingClientRect();
+    element.style.position = "fixed";
+    if (anchorRect) {
+      // Outside the chat, which may be collapsed or behind another tab,
+      // and above the preview's marking layers (the review panel).
+      element.dataset.anchor = "preview";
+      element.style.left = `${Math.round(Math.max(8, Math.min(anchor.left, window.innerWidth - 240)))}px`;
+      document.body.append(element);
+    } else {
+      element.style.right = `${Math.round(Math.max(8, window.innerWidth - anchor.right))}px`;
+      newButton.insertAdjacentElement("afterend", element);
+    }
+    menu.place();
+    document.addEventListener("pointerdown", onOutside, true);
+    document.addEventListener("keydown", onKey, true);
+    openAgentMenu = menu;
+    return menu;
   };
 
-  newButton.addEventListener("click", async () => {
-    const chosenAgent = await chooseAgentForCreation();
-    if (chosenAgent === null) return;
+  // The menu with its loading row, for an add that waits for the chat.
+  const agentMenuWait = (anchorRect: DOMRect | undefined): ChatDraftWait & { menu: AgentMenu } => {
+    const menu = mountAgentMenu(anchorRect);
+    menu.loading = true;
+    menu.element.setAttribute("aria-busy", "true");
+    menu.element.setAttribute("aria-label", "Choose an agent");
+    const row = document.createElement("div");
+    row.className = "chat-agent-menu__loading";
+    row.setAttribute("role", "status");
+    const spinner = document.createElement("span");
+    spinner.className = "chat-agent-menu__spinner";
+    spinner.setAttribute("aria-hidden", "true");
+    const label = document.createElement("span");
+    label.textContent = "Loading chat…";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "chat-agent-menu__cancel";
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", () => menu.end(null));
+    row.append(spinner, label, cancel);
+    menu.element.append(row);
+    menu.place();
+    const cancelled = new Promise<void>(resolve => { menu.onEnd = () => resolve(); });
+    return { menu, cancelled, close: () => menu.close() };
+  };
+
+  // Fills `menu` with the offered agents; resolves with the one chosen, or
+  // null when dismissed.
+  const fillAgentMenu = (menu: AgentMenu): Promise<string | null> => new Promise(resolve => {
+    menu.onEnd = resolve;
+    menu.loading = false;
+    menu.element.replaceChildren();
+    menu.element.removeAttribute("aria-busy");
+    menu.element.removeAttribute("aria-label");
+    menu.element.setAttribute("role", "menu");
+    const defaultId = agentStatusFor(presentation.lastAgentId)?.agent.id ?? agentStatuses[0]!.agent.id;
+    for (const status of agentStatuses) {
+      const unavailable = status.availability.state === "unavailable";
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "chat-agent-menu__item";
+      item.setAttribute("role", "menuitem");
+      item.dataset.agentId = status.agent.id;
+      if (status.agent.id === defaultId) item.classList.add("is-default");
+      if (unavailable) item.classList.add("is-unavailable");
+      const name = document.createElement("span");
+      name.textContent = status.agent.name;
+      item.append(name);
+      if (unavailable) {
+        const note = document.createElement("span");
+        note.className = "chat-agent-menu__note";
+        note.textContent = status.availability.state === "unavailable" ? status.availability.message : "";
+        item.append(note);
+        item.setAttribute("aria-disabled", "true");
+      }
+      item.addEventListener("click", () => {
+        if (unavailable) {
+          // The menu entry may be the only access to an agent with no
+          // conversations; choosing it presents the diagnosis and Retry
+          // (spec: an unavailable agent is explained at creation, and
+          // every failed agent is repairable from the page). The menu
+          // stays open — the healthy agent remains one click away.
+          if (status.availability.state === "unavailable") showUnavailable(status.agent.id, status.availability, { takeover: false });
+          return;
+        }
+        menu.end(status.agent.id);
+      });
+      menu.element.append(item);
+    }
+    // Filled, it is taller than its loading row: placed again for its size.
+    menu.place();
+    menu.element.querySelector<HTMLButtonElement>(".chat-agent-menu__item.is-default")?.focus();
+  });
+
+  // `waiting`: the menu an add opened while the chat loaded, which this
+  // fills (or closes, when there is no choice to offer).
+  const chooseAgentForCreation = (anchorRect?: DOMRect, waiting?: AgentMenu | null): Promise<string | undefined | null> => {
+    if (agentStatuses.length <= 1) {
+      waiting?.close();
+      return Promise.resolve(agentStatuses[0]?.agent.id);
+    }
+    return fillAgentMenu(waiting ?? mountAgentMenu(anchorRect));
+  };
+
+  // Creates a conversation with the chosen agent (undefined: the only one)
+  // and selects it; its id, or null when creation failed.
+  const createConversationWith = async (chosenAgent: string | undefined, focusComposer: boolean): Promise<string | null> => {
     supersedeStartupSelection();
     newButton.disabled = true;
     announce("Creating conversation...");
@@ -3777,17 +3930,46 @@ export function initChat(api = new ChatApiClient()): void {
       selectedConversationDeleted = false;
       patchChooser(snapshot.conversation.id);
       if (await selectConversation(snapshot.conversation.id, undefined, outgoingSelectionId)) {
-        input.focus();
+        if (focusComposer) input.focus();
         announce(newConversationAnnouncement(projection?.configuration ?? snapshot.configuration));
       }
+      return snapshot.conversation.id;
     } catch (error) {
       announce(messageOf(error), true);
       // The agent has no usable login: reread its status so its login
       // notice, with how to log in, replaces the failed creation.
       if (error instanceof ChatTransportError && error.code === AGENT_LOGIN_REQUIRED_CODE) rereadStatuses();
+      return null;
     }
     finally { newButton.disabled = false; }
+  };
+
+  newButton.addEventListener("click", async () => {
+    const chosenAgent = await chooseAgentForCreation();
+    if (chosenAgent === null) return;
+    await createConversationWith(chosenAgent, true);
   });
+
+  // The preview's quotes (draft-insert.ts): attached to the selected
+  // conversation's draft, or, with none selected, to a new conversation's
+  // after the agent menu. Focus stays where it is, so the preview stays where
+  // the user is working.
+  const draftWaits = new WeakMap<ChatDraftWait, AgentMenu>();
+  registerChatDraftSink(createChatDraftSink({
+    isReady: () => bootstrapped,
+    ready: () => bootstrap(),
+    wait: options => {
+      const wait = agentMenuWait(options.anchor);
+      draftWaits.set(wait, wait.menu);
+      return wait;
+    },
+    selected: () => activeConversationId(),
+    create: async (options, wait) => {
+      const chosenAgent = await chooseAgentForCreation(options.anchor, wait ? draftWaits.get(wait) : null);
+      return chosenAgent === null ? null : createConversationWith(chosenAgent, false);
+    },
+    attach: (id, quotes) => composer.attachQuotes(id, quotes),
+  }));
 
   renameButton?.addEventListener("click", () => {
     if (!projection || !renameForm || !renameInput || !declares("conversation-rename")) return;
@@ -5659,11 +5841,18 @@ export function initChat(api = new ChatApiClient()): void {
   };
   // An agent idle at page load has not declared anything yet, and a
   // workspace with no conversations never selects one to make it. The
-  // inventory read has started every agent by the time it answers, so each
-  // usable one is asked then; one that does not report usage says so once.
+  // inventory read has started every agent by the time it answers, so the
+  // status read bootstrap makes then (or, when that read fails, the statuses
+  // already held) decides: each agent that declares usage is asked, and only
+  // one that still has not declared is asked blind (it answers 409 once if it
+  // does not report usage). One that declared no usage is never asked, so a
+  // page opening the chat logs no failed request.
   const seedUsageFromInventory = () => {
     for (const status of agentStatuses) {
-      if (status.availability.state !== "unavailable") void seedUsage(status.agent.id);
+      const { availability } = status;
+      if (availability.state === "unavailable") continue;
+      const declared = availability.state === "ready" && availability.agent;
+      if (!declared || availability.agent?.capabilities.includes("usage")) void seedUsage(status.agent.id);
     }
   };
 
@@ -5904,7 +6093,14 @@ export function initChat(api = new ChatApiClient()): void {
     state.hidden = false;
   };
 
-  const bootstrap = async () => {
+  // One run at a time; callers that need its result (the preview's quotes,
+  // which may arrive before the chat was ever shown) await the run in flight.
+  let bootstrapRun: Promise<void> | null = null;
+  const bootstrap = (): Promise<void> => {
+    if (bootstrapped) return Promise.resolve();
+    return bootstrapRun ??= runBootstrap().finally(() => { bootstrapRun = null; });
+  };
+  const runBootstrap = async () => {
     if (bootstrapped || bootstrapping) return;
     bootstrapping = true;
     const initialRead = readSignal.start("Loading conversations...");
@@ -5939,7 +6135,6 @@ export function initChat(api = new ChatApiClient()): void {
       // as soon as the inventory answers.
       const contextReady = applyAgentContext(preferred.agent.id);
       const nextConversations = await api.conversations();
-      seedUsageFromInventory();
       conversations = dedupeConversationInventory([...conversations, ...nextConversations]);
       // Bootstrap is the silent page-local baseline. The stream starts only
       // after this point, so its mandatory initial frame reconciles rather
@@ -5966,6 +6161,7 @@ export function initChat(api = new ChatApiClient()): void {
       // rather than after a reload.
       void api.status().then(next => {
         setAgentStatuses(next);
+        seedUsageFromInventory();
         if (next.length > 0 && next.every(status => status.availability.state === "unavailable")) {
           for (const status of next) {
             if (status.availability.state === "unavailable") showUnavailable(status.agent.id, status.availability, { takeover: true });
@@ -5984,7 +6180,7 @@ export function initChat(api = new ChatApiClient()): void {
         if ((current?.availability.state === "ready" && !agent) || current?.availability.state === "unavailable") {
           void applyAgentContext(contextAgentId);
         }
-      }).catch(() => undefined);
+      }).catch(() => { seedUsageFromInventory(); });
       startInventoryStream();
     } catch (error) { showReadError(readError, error, () => { void bootstrap(); }); }
     finally { bootstrapping = false; readSignal.settle(bootstrapRead ?? initialRead); bootstrapRead = null; }
@@ -6186,12 +6382,17 @@ function readPresentation(storage: Storage | null): Presentation {
       lastAgentId: typeof value.lastAgentId === "string" ? value.lastAgentId : undefined,
       receiptView: parseReceiptView(value.receiptView),
       drafts: value.drafts && typeof value.drafts === "object" ? value.drafts : {},
+      quotes: parseStoredQuotes(value.quotes),
       expanded: Array.isArray(value.expanded) ? value.expanded.filter(item => typeof item === "string") : [],
       anchors: parseStoredPositions(value.anchors),
       workingSince: parseStoredTimestamps(value.workingSince),
       dismissedSubagents: parseStoredIdLists(value.dismissedSubagents),
     };
   } catch { return structuredClone(EMPTY_PRESENTATION); }
+}
+
+function parseStoredQuotes(value: unknown): Record<string, string[]> {
+  return Object.fromEntries(Object.entries(parseStoredIdLists(value)).filter(([, quotes]) => quotes.length > 0));
 }
 
 function parseStoredIdLists(value: unknown): Record<string, string[]> {

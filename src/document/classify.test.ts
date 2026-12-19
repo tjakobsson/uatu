@@ -3,7 +3,7 @@ import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { classifyFile, isAsciidocPath, isMarkdownPath } from "./classify";
+import { classifyFile, classifyFileName, isAsciidocPath, isHtmlPath, isMarkdownPath } from "./classify";
 import { isUncontained } from "./contained-file";
 
 const tempDirectories: string[] = [];
@@ -67,6 +67,19 @@ describe("classifyFile", () => {
       "-----BEGIN PGP SIGNATURE-----\nVersion: GnuPG v1\n\nabc\n-----END PGP SIGNATURE-----\n",
     );
     expect(await classifyFile(filePath)).not.toBe("asciidoc");
+  });
+
+  test("classifies .html and .htm as html, ahead of the text fallback", async () => {
+    expect(await classifyFile(await makeTempFile("index.html", "<!doctype html><p>hi</p>\n"))).toBe("html");
+    expect(await classifyFile(await makeTempFile("legacy.HTM", "<p>hi</p>\n"))).toBe("html");
+    expect(classifyFileName("page.Html")).toBe("html");
+    expect(isHtmlPath("page.xhtml")).toBe(false);
+  });
+
+  test("keeps .svg on the binary image path and .txt as text", async () => {
+    expect(await classifyFile(await makeTempFile("diagram.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"/>"))).toBe("binary");
+    expect(isHtmlPath("diagram.svg")).toBe(false);
+    expect(await classifyFile(await makeTempFile("notes.txt", "<html>not html</html>\n"))).toBe("text");
   });
 
   test("classifies known-text extensions as text", async () => {

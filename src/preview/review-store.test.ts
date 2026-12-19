@@ -1,0 +1,103 @@
+import { describe, expect, test } from "bun:test";
+
+import type { ReviewComment, ReviewCommentList } from "../shared/review-comments";
+import { ReviewStore } from "./review-store";
+
+const item = (id: string, note = ""): ReviewComment => ({ id, path: "a.md", quote: id, note, updatedAt: 1 });
+
+// A fake Hub: one list, revisioned, with optional queued status overrides.
+function fakeHub(initial: ReviewCommentList) {
+  let list = initial;
+  const puts: unknown[] = [];
+  const overrides: Array<{ status: number; body: unknown }> = [];
+  const fetcher = async (_url: string, init?: RequestInit) => {
+    if (!init?.method) return Response.json(list);
+    const body = JSON.parse(String(init.body)) as { expectedRevision: number; comments: ReviewComment[] };
+    puts.push(body);
+    const override = overrides.shift();
+    if (override) return Response.json(override.body, { status: override.status });
+    if (body.expectedRevision !== list.revision) return Response.json({ error: "conflict", code: "conflict", current: list }, { status: 409 });
+    list = { revision: list.revision + 1, comments: body.comments.map(comment => ({ ...comment, updatedAt: 2 })) };
+    return Response.json(list);
+  };
+  return {
+    fetcher, puts, overrides,
+    get list() { return list; },
+    set list(next) { list = next; },
+  };
+}
+
+describe("ReviewStore", () => {
+  test("every read and write names the folder the page was served for", async () => {
+    const hub = fakeHub({ revision: 0, comments: [] });
+    const urls: string[] = [];
+    const store = new ReviewStore({
+      url: "/api/hub/review-comments?workspace=ws", workspacePath: "/srv/ws ø", changed: () => {},
+      fetcher: (url, init) => { urls.push(url); return hub.fetcher(url, init); },
+    });
+    await store.refresh();
+    await store.apply(list => [...list, item("a")]);
+    expect(urls).toEqual(Array(2).fill(`/api/hub/review-comments?workspace=ws&path=${encodeURIComponent("/srv/ws ø")}`));
+  });
+
+  test("a page whose workspace was replaced reports it", async () => {
+    const hub = fakeHub({ revision: 0, comments: [] });
+    const store = new ReviewStore({ url: "/x?workspace=ws", workspacePath: "/srv/ws", fetcher: hub.fetcher, changed: () => {} });
+    await store.refresh();
+    hub.overrides.push({ status: 404, body: { code: "workspace-replaced" } });
+    expect(await store.apply(list => [...list, item("a")])).toEqual({ ok: false, code: "workspace-replaced" });
+  });
+
+  test("a write based on a stale list re-applies the user's edit to the latest list", async () => {
+    const hub = fakeHub({ revision: 1, comments: [item("a")] });
+    const store = new ReviewStore({ url: "/x", fetcher: hub.fetcher, changed: () => {} });
+    await store.refresh();
+    // Another device adds "b" meanwhile.
+    hub.list = { revision: 2, comments: [item("a"), item("b")] };
+    const result = await store.apply(list => [...list, item("c")]);
+    expect(result).toEqual({ ok: true, applied: true });
+    expect(store.comments.map(comment => comment.id)).toEqual(["a", "b", "c"]);
+    expect(hub.puts).toHaveLength(2);
+  });
+
+  test("a second conflict is reported, never dropped silently", async () => {
+    const hub = fakeHub({ revision: 1, comments: [] });
+    const store = new ReviewStore({ url: "/x", fetcher: hub.fetcher, changed: () => {} });
+    await store.refresh();
+    const conflict = { status: 409, body: { code: "conflict", current: { revision: 1, comments: [] } } };
+    hub.overrides.push(conflict, conflict);
+    expect(await store.apply(list => [...list, item("c")])).toEqual({ ok: false, code: "conflict" });
+  });
+
+  test("a refused write reports the store's code and keeps the list", async () => {
+    const hub = fakeHub({ revision: 1, comments: [item("a")] });
+    const store = new ReviewStore({ url: "/x", fetcher: hub.fetcher, changed: () => {} });
+    await store.refresh();
+    hub.overrides.push({ status: 413, body: { code: "too-many-comments" } });
+    expect(await store.apply(list => [...list, item("b")])).toEqual({ ok: false, code: "too-many-comments" });
+    expect(store.comments.map(comment => comment.id)).toEqual(["a"]);
+  });
+
+  test("an edit whose target is gone does nothing", async () => {
+    const hub = fakeHub({ revision: 1, comments: [] });
+    const store = new ReviewStore({ url: "/x", fetcher: hub.fetcher, changed: () => {} });
+    expect(await store.apply(() => null)).toEqual({ ok: true, applied: false });
+    expect(hub.puts).toHaveLength(0);
+  });
+});
+
+describe("ReviewStore reads", () => {
+  test("an older read answering last never replaces a newer list", async () => {
+    const answers: Array<(list: ReviewCommentList) => void> = [];
+    const fetcher = () => new Promise<Response>(resolve => answers.push(list => resolve(Response.json(list))));
+    const store = new ReviewStore({ url: "/x", fetcher, changed: () => {} });
+    const first = store.refresh();
+    const second = store.refresh();
+    // The second read sees "a" removed on another device and answers first.
+    answers[1]!({ revision: 3, comments: [] });
+    await second;
+    answers[0]!({ revision: 2, comments: [item("a")] });
+    await first;
+    expect(store.comments).toEqual([]);
+  });
+});

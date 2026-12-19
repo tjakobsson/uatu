@@ -417,7 +417,7 @@ export async function __drainMermaidQueueForTests(): Promise<void> {
 
 export function replaceMermaidCodeBlocks(html: string): string {
   return html.replaceAll(
-    /<pre><code class="language-mermaid">([\s\S]*?)<\/code><\/pre>/g,
+    /<pre(?:\s[^>]*)?><code class="language-mermaid">([\s\S]*?)<\/code><\/pre>/g,
     (_match, source) => `<div class="mermaid">${source}</div>`,
   );
 }

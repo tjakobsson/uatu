@@ -2700,8 +2700,16 @@ export class ChatAdapter {
     if (sideQuestionOperation(text)) throw new SideGenerationUnsupportedError("Use the separate side-answer action for /btw; it is never sent to conversation history");
     if (!text.trim() && !attachments?.length) throw new Error("prompt must not be empty");
     context = context ? { ...context } : undefined;
+    // The admission hook (add-html-view-and-agent-render D7) runs inside the
+    // receipt, so a cached replay never runs it again. An unknown outcome may
+    // still have reached the agent; only a definite refusal undoes it.
+    let undoAdmission: (() => void) | undefined;
+    const undoOnRefusal = (error: unknown): never => {
+      if (!(error instanceof OperationOutcomeUnknownError)) undoAdmission?.();
+      throw error;
+    };
     return this.steerActionReceipt(this.actionReceiptKey("prompt", conversationId, requestId, context, operationReceipt), () =>
-      this.enqueuePromptAdmission(conversationId, async () => {
+      this.enqueuePromptAdmission(conversationId, () => (async (): Promise<Awaited<ReturnType<ChatAdapter["prompt"]>>> => {
         // Refused only for text that actually parses as a listed command — an
         // unlisted "/typo" or a pasted path fragment is prose and keeps its
         // images. The classification freezes here: dispatch never re-parses an
@@ -2729,6 +2737,9 @@ export class ChatAdapter {
         // the draft to restore.
         const attachmentRefs = await this.validateAttachments(attachments);
         const reversible = await this.readReversibleHistoryState(conversationId);
+        // Admitted: whatever runs next can start the agent, whose tool calls
+        // must already see who sent this message.
+        undoAdmission = context?.admit?.();
         // opencode-v2-steering D6: on a steering agent, a prompt that is not a
         // command can go to the agent's inbox as a steer — the replacement
         // under a staged revert always does, a busy submission when asked to.
@@ -2853,7 +2864,7 @@ export class ChatAdapter {
         if (!this.settledTurns.has(conversationId)) this.dormantQueues.delete(conversationId);
         this.publishPausedChanges(conversationId);
         return { ...dispatched, pending: false, delivery: "queue" };
-      }));
+      })().catch(undoOnRefusal)));
   }
 
   /**
@@ -4020,6 +4031,11 @@ export class ChatAdapter {
       this.trimSettlements();
     });
     return next;
+  }
+
+  /** The render tools' page for this conversation changed (D7). */
+  publishRenderPage(conversationId: string, path: string | null): void {
+    this.projection(conversationId).replay.publish({ type: "render.page", path });
   }
 
   async renameConversation(conversationId: string, requestId: string, rawTitle: string): Promise<{ conversation: ConversationSummary }> {

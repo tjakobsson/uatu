@@ -39,8 +39,10 @@ import {
 import type { createTerminalServer } from "../terminal/server";
 import { handleTerminalSessionsRoute } from "../terminal/sessions-route";
 import { joinBasePath, stripBasePath } from "../shared/base-path";
+import { CHAT_PROMPT_BYTES } from "../shared/chat-limits";
 import { DOCUMENT_NOT_READABLE_ERROR } from "../shared/document-errors";
-import { CHAT_OPERATION_RECEIPT_HEADER, SESSION_REPLAY_RESYNC_HEADER, validChatOperationReceipt } from "../session-contract/headers";
+import { CHAT_OPERATION_RECEIPT_HEADER, decodeHubUser, HUB_USER_HEADER, SESSION_REPLAY_RESYNC_HEADER, validChatOperationReceipt } from "../session-contract/headers";
+import { RENDER_RESULT_BODY_MAX_BYTES, RenderRequests } from "../chat/uatu-tools/render-requests";
 import {
   SESSION_ACCOUNTS_CHANGED_PATH,
   SESSION_ACTIVITY_EVENT,
@@ -51,6 +53,8 @@ import {
   SESSION_INVENTORY_EVENTS_PATH,
   SESSION_NOTIFICATIONS_PATH,
   SESSION_POLICY_PROOF_PATH,
+  SESSION_RENDER_CLOSED_EVENT, SESSION_RENDER_EVENT, SESSION_RENDER_PAGE_EVENT,
+  SESSION_RENDER_EVENTS_PATH,
   SESSION_WORKER_EVIDENCE_ROUTE,
 } from "../session-contract/paths";
 import { CHILD_POLICY_HEADER, CHAT_ACTION_BODY_BYTES, isChildPolicyAction, type readChildPolicyBootstrap } from "../session-contract/policy";
@@ -59,6 +63,9 @@ import { SideGenerationUnsupportedError } from "../chat/adapter";
 import { findDocument, isViewMode } from "../shared/types";
 import { parseWatchContext, type WatchContext } from "../shared/watch-context";
 import { documentErrorStatus, renderDocument } from "./render-dispatch";
+import { createHtmlViewHandler, type HtmlViewMode, isHtmlViewMode, mintHtmlViewUrl } from "./html-view";
+import { FRAME_BRIDGE_SCRIPT, frameBridgeTag, RENDER_WRAPPER_CSS, transformHtmlViewPage } from "./html-view-bridge";
+import { createHtmlViewTokenTable, type HtmlViewTokenTable } from "./html-view-tokens";
 import { buildSearchPattern, searchDocuments } from "./search";
 import { isDocumentVisible } from "../shared/file-visibility";
 import { FolderListingError, type WatchSession } from "./watch-session";
@@ -123,6 +130,13 @@ type BaseDeps = {
   // unset — a focused route test would otherwise have to wait a real 15
   // seconds to observe one comment frame.
   chatKeepaliveMs?: number;
+  // Test seam: the HTML view token table (an injected clock). Product code
+  // leaves it unset; each route table owns one, empty at start.
+  htmlViewTokens?: HtmlViewTokenTable;
+  // The session's render requests (add-html-view-and-agent-render D7),
+  // shared with the render tools. Absent: the route table owns one that
+  // publishes the render page through the chat service.
+  renderRequests?: RenderRequests;
 };
 
 export type ProdRouteDeps = BaseDeps & {
@@ -171,7 +185,10 @@ export function buildRoutes(deps: BuildRoutesDeps): Serve.Routes<unknown, string
     return parsed.context;
   };
 
-  const chat = buildChatRoutes(deps, p);
+  const renderRequests = deps.renderRequests ?? new RenderRequests({
+    publishPage: (conversationId, path) => deps.chatService.publishRenderPage?.(conversationId, path),
+  });
+  const chat = buildChatRoutes(deps, p, renderRequests);
   const media = (request: Request) => {
     if (!hasValidWorkspaceCredentials(request, new URL(request.url), deps.getWorkspaceCredential())) {
       return new Response(null, { status: 401, headers: { "cache-control": "no-store, no-transform", "content-length": "0" } });
@@ -179,6 +196,34 @@ export function buildRoutes(deps: BuildRoutesDeps): Serve.Routes<unknown, string
     return getSession().mediaResponse(request);
   };
   const provenance = new Map<string, Promise<unknown>>();
+  const htmlViewTokens = deps.htmlViewTokens ?? createHtmlViewTokenTable();
+  const htmlView = createHtmlViewHandler({
+    tokens: htmlViewTokens,
+    getPolicy: () => getSession().getStaticFilePolicy(),
+    basePath,
+    transformHtml: transformHtmlViewPage,
+    bridgeScript: FRAME_BRIDGE_SCRIPT,
+    // An agent's render page of a Markdown or AsciiDoc file: its Rendered
+    // payload, as the preview shows it (add-html-view-and-agent-render D7).
+    renderWrapper: {
+      css: RENDER_WRAPPER_CSS,
+      bridgeTag: frameBridgeTag,
+      render: async filePath => {
+        const document = await getSession().ensureDocument(filePath);
+        if (!document || (document.kind !== "markdown" && document.kind !== "asciidoc")) return null;
+        const rendered = await renderDocument(getSession().getDocumentRoots(document.id), document.id, { view: "rendered" });
+        return { title: rendered.title, html: rendered.html };
+      },
+    },
+  });
+  const mintFrameUrl = (documentId: string, rootId?: string, mode?: HtmlViewMode) => mintHtmlViewUrl({
+    tokens: htmlViewTokens,
+    entries: getSession().getStaticFilePolicy().entries,
+    basePath,
+    documentId,
+    rootId,
+    mode,
+  });
 
   const modeRoutes =
     deps.mode === "prod"
@@ -328,7 +373,16 @@ export function buildRoutes(deps: BuildRoutesDeps): Serve.Routes<unknown, string
 
         try {
           if (!await getSession().ensureDocument(documentId)) throw new Error("document not found");
-          const document = await renderDocument(getSession().getDocumentRoots(documentId, context), documentId, { view });
+          const roots = getSession().getDocumentRoots(documentId, context);
+          const rootId = findDocument(roots, documentId)?.rootId;
+          const document = await renderDocument(roots, documentId, {
+            view,
+            frameUrl: id => {
+              const url = mintFrameUrl(id, rootId);
+              if (url === null) throw new Error("document not found");
+              return url;
+            },
+          });
           return Response.json(document, { headers: { "cache-control": "no-store" } });
         } catch (error) {
           const status = documentErrorStatus(error);
@@ -380,6 +434,28 @@ export function buildRoutes(deps: BuildRoutesDeps): Serve.Routes<unknown, string
           return Response.json({ error: "file facts changed" }, { status: 409 });
         }
         return Response.json(facts, { headers: { "cache-control": "no-store" } });
+      },
+    },
+    // The sandboxed HTML view: authorized by its view token alone, since an
+    // opaque-origin frame carries no Uatu cookies. GET/HEAD only; the handler
+    // answers every other method 405 (a function route sees all methods, so
+    // nothing falls through to navigation).
+    [p("/html-view/*")]: htmlView,
+    // Mints a view token for one indexed document and answers its page URL.
+    // Authenticated and same-origin like the other browser mutations.
+    [p("/api/html-view/tokens")]: {
+      POST: async (request: Request) => {
+        if (!hasValidWorkspaceCredentials(request, new URL(request.url), deps.getWorkspaceCredential())) return new Response("Unauthorized", { status: 401 });
+        if (!isAllowedOrigin(request.headers.get("origin"), new URL(request.url))) return new Response("Forbidden", { status: 403 });
+        const body = await request.json().catch(() => null) as { id?: unknown; mode?: unknown } | null;
+        if (!body || typeof body.id !== "string" || body.id.length === 0 || (body.mode !== undefined && !isHtmlViewMode(body.mode))) {
+          return Response.json({ error: "id is required and mode must be one of w, x, wn, xn" }, { status: 400 });
+        }
+        const document = await getSession().ensureDocument(body.id);
+        // SVG is binary but renders as an image in an agent's render page.
+        const frameUrl = document && (document.kind !== "binary" || /\.svg$/i.test(document.id)) ? mintFrameUrl(document.id, document.rootId, body.mode) : null;
+        if (frameUrl === null) return Response.json({ error: "document not found" }, { status: 404 });
+        return Response.json({ frameUrl }, { headers: { "cache-control": "no-store" } });
       },
     },
     [p("/api/index/recover")]: {
@@ -556,7 +632,6 @@ export function buildRoutes(deps: BuildRoutesDeps): Serve.Routes<unknown, string
 
 const CHAT_ID_LIMIT = 512;
 const CHAT_CURSOR_LIMIT = 2_048;
-const CHAT_PROMPT_BYTES = 64 * 1024;
 const CHAT_TITLE_BYTES = 200;
 const CHAT_BODY_BYTES = CHAT_ACTION_BODY_BYTES;
 const CHAT_KEEPALIVE_MS = 15_000;
@@ -567,7 +642,7 @@ const CHAT_ATTACHMENT_FORM_OVERHEAD_BYTES = 16 * 1024;
 
 type RouteRequest = Request & { params?: Record<string, string> };
 
-function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string) {
+function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, renderRequests: RenderRequests) {
   const keepaliveMs = deps.chatKeepaliveMs ?? CHAT_KEEPALIVE_MS;
   const streamMetrics = new StreamLifecycleMetrics(deps.metrics);
   const authenticated = (request: Request): Response | null => {
@@ -618,7 +693,140 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string) {
     }
   };
 
+  // The conversation's latest prompter, for render work (D7): the Hub user
+  // the verified chat policy names, recorded when the workspace admits the
+  // message, before the agent runs (its tool calls can arrive before the
+  // prompt call returns), and undone if the agent refuses it. A cached
+  // receipt's replay is not an admission. An unsigned request names nobody
+  // and changes nothing.
+  const withPrompterAdmission = (conversationId: string, context: ChatActionContext | undefined): ChatActionContext | undefined =>
+    context && { ...context, admit: () => renderRequests.prompters.record(conversationId, context.receiptScope) };
+  const renderUser = (request: Request) => decodeHubUser(request.headers.get(HUB_USER_HEADER));
+
   return {
+    // Internal hub-to-child protocol (add-html-view-and-agent-render D7):
+    // render requests for the user's open tabs. The Hub's broker relays them
+    // as the `render` live topic, to the request's user only.
+    [p(SESSION_RENDER_EVENTS_PATH)]: {
+      GET: (request: Request) => {
+        const rejected = authenticated(request);
+        if (rejected) return rejected;
+        const encoder = new TextEncoder();
+        let unsubscribe = () => {};
+        let unsubscribePages = () => {};
+        let keepalive: ReturnType<typeof setInterval> | undefined;
+        const stop = () => { unsubscribe(); unsubscribePages(); clearInterval(keepalive); };
+        return new Response(new ReadableStream<Uint8Array>({
+          start(controller) {
+            const write = (text: string) => { try { controller.enqueue(encoder.encode(text)); } catch { stop(); } };
+            write(": open\n\n");
+            unsubscribe = renderRequests.subscribe(
+              event => write(`event: ${SESSION_RENDER_EVENT}\ndata: ${JSON.stringify(event)}\n\n`),
+              // Tells the Hub a request can no longer be claimed, so it stops
+              // resending it to tabs that attach.
+              requestId => write(`event: ${SESSION_RENDER_CLOSED_EVENT}\ndata: ${JSON.stringify({ requestId })}\n\n`),
+            );
+            // Tells that user's tabs their render pages changed (a page
+            // released when its tab closed, above all), so a tab showing
+            // the viewing state without the chat reads them again.
+            unsubscribePages = renderRequests.onPageChange(change => write(`event: ${SESSION_RENDER_PAGE_EVENT}\ndata: ${JSON.stringify(change)}\n\n`));
+            keepalive = setInterval(() => write(": keepalive\n\n"), keepaliveMs);
+            request.signal.addEventListener("abort", () => { stop(); try { controller.close(); } catch { /* consumer cancelled */ } }, { once: true });
+          },
+          cancel: stop,
+        }), { headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store, no-transform", "x-accel-buffering": "no" } });
+      },
+    },
+    // A tab claims a render request: `{claimId?}` (the render page's claim
+    // id, for a request that carries one) → 200 `{claimId}`. The Hub stamps
+    // the user (HUB_USER_HEADER); 403 another user's, 404 unknown or
+    // settled, 409 already claimed or for another tab's page.
+    [p("/api/render/:requestId/claim")]: {
+      POST: async (request: RouteRequest) => {
+        const rejected = mutationGate(request);
+        if (rejected) return rejected;
+        const requestId = routeIdentity(request, "requestId");
+        if (requestId instanceof Response) return requestId;
+        const body = await parseJsonObject(request, ["claimId"]);
+        if (body instanceof Response) return body;
+        if (body.claimId !== undefined && (typeof body.claimId !== "string" || !validIdentity(body.claimId))) return chatError(400, "invalid claimId");
+        const outcome = renderRequests.claim(requestId, renderUser(request), body.claimId as string | undefined);
+        return outcome.ok ? Response.json({ claimId: outcome.claimId }, { headers: { "cache-control": "no-store" } }) : chatError(outcome.status, outcome.error);
+      },
+    },
+    // The claiming tab's outcome, JSON: `{claimId, page, seq?, data, image?}`
+    // or `{claimId, page, seq?, error}`; `image` is `{mimeType: "image/png", data:
+    // <base64>}`. The `claimId` query parameter repeats the claim id outside
+    // the body, so a body refused unread still names its claim. 204 on
+    // acceptance; 400 when the two claim ids disagree; 413 over the size
+    // bounds (the request fails only under the winning claim id); 404 once
+    // the request has settled, so a late reply is ignored.
+    [p("/api/render/:requestId/result")]: {
+      POST: async (request: RouteRequest) => {
+        const rejected = mutationGate(request);
+        if (rejected) return rejected;
+        const requestId = routeIdentity(request, "requestId");
+        if (requestId instanceof Response) return requestId;
+        const user = renderUser(request);
+        const queryClaimId = new URL(request.url).searchParams.get("claimId");
+        const body = await parseJsonObject(request, ["claimId", "page", "seq", "data", "image", "error"], undefined, RENDER_RESULT_BODY_MAX_BYTES);
+        if (body instanceof Response) {
+          if (body.status === 413) renderRequests.oversized(requestId, user, queryClaimId);
+          return body;
+        }
+        if (queryClaimId !== null && queryClaimId !== body.claimId) return chatError(400, "claimId query and body disagree");
+        const outcome = renderRequests.result(requestId, user, body);
+        return outcome.ok ? new Response(null, { status: 204, headers: { "cache-control": "no-store" } }) : chatError(outcome.status, outcome.error);
+      },
+    },
+    // The user's render pages, by conversation: what a page that loaded after
+    // the agent opened one reads before its chat surface is shown (the
+    // viewing indicator). Reads session memory only; it never starts the
+    // agent runtime. Stamped with the Hub user like a claim.
+    [p("/api/render/pages")]: {
+      GET: (request: RouteRequest) => authenticated(request) ?? Response.json(
+        { pages: renderRequests.pagesOf(renderUser(request)) },
+        { headers: { "cache-control": "no-store" } },
+      ),
+    },
+    // The render page's holder ends it (its tab was hidden or closed):
+    // `{claimId}` → 204, and the conversation's indicator clears. Stamped
+    // with the Hub user like a claim; 403 another user's page, 404 no page,
+    // 409 another tab's claim.
+    [p("/api/render/pages/:conversationId/release")]: {
+      POST: async (request: RouteRequest) => {
+        const rejected = mutationGate(request);
+        if (rejected) return rejected;
+        const conversationId = routeIdentity(request, "conversationId");
+        if (conversationId instanceof Response) return conversationId;
+        const body = await parseJsonObject(request, ["claimId"]);
+        if (body instanceof Response) return body;
+        if (typeof body.claimId !== "string" || !validIdentity(body.claimId)) return chatError(400, "invalid claimId");
+        const outcome = renderRequests.release(conversationId, renderUser(request), body.claimId);
+        return outcome.ok ? new Response(null, { status: 204, headers: { "cache-control": "no-store" } }) : chatError(outcome.status, outcome.error);
+      },
+    },
+    // The render page's holder reports that its page navigated itself to
+    // another workspace file between calls: `{claimId, page, seq}` → 204, and
+    // the new path is published (`page: null` when it left the workspace).
+    // `seq` numbers the claim's moves 1, 2, 3…: a report at or below the last
+    // applied one is stale (409), so moves apply in the holder's order. Same
+    // stamping and refusals as a release, and 400 an invalid path or seq.
+    [p("/api/render/pages/:conversationId/moved")]: {
+      POST: async (request: RouteRequest) => {
+        const rejected = mutationGate(request);
+        if (rejected) return rejected;
+        const conversationId = routeIdentity(request, "conversationId");
+        if (conversationId instanceof Response) return conversationId;
+        const body = await parseJsonObject(request, ["claimId", "page", "seq"]);
+        if (body instanceof Response) return body;
+        if (typeof body.claimId !== "string" || !validIdentity(body.claimId)) return chatError(400, "invalid claimId");
+        if (typeof body.page !== "string" && body.page !== null) return chatError(400, "page must be a string or null");
+        if (typeof body.seq !== "number") return chatError(400, "seq must be a positive integer");
+        const outcome = renderRequests.moved(conversationId, renderUser(request), body.claimId, body.page, body.seq);
+        return outcome.ok ? new Response(null, { status: 204, headers: { "cache-control": "no-store" } }) : chatError(outcome.status, outcome.error);
+      },
+    },
     // Internal hub-to-child protocol (hub-brokered-live-stream D5): the
     // workspace's activity summary for the hub's cross-workspace badge —
     // whether any conversation is working and whether any interaction awaits
@@ -1075,7 +1283,7 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string) {
         // workspace decides and reports what it did.
         const delivery = parseDelivery(body.delivery);
         if (delivery instanceof Response) return delivery;
-        return run(() => deps.chatService.prompt(id, requestId, body.text as string, model, mode, variant, attachments, delivery, context, operationReceipt), 202);
+        return run(() => deps.chatService.prompt(id, requestId, body.text as string, model, mode, variant, attachments, delivery, withPrompterAdmission(id, context), operationReceipt), 202);
       }),
     },
     // Multipart rather than JSON: image bytes ride the request as a file
@@ -1231,13 +1439,15 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string) {
         return uncertaintyId instanceof Response ? uncertaintyId : run(() => deps.chatService.discardUnconfirmedSteer(id, messageId, requestId, uncertaintyId));
       }),
     },
-    // Sends a pending message now (D8).
+    // Sends a pending message now (D8). The prompter stays as it is: the
+    // message's own prompt recorded its sender, whoever sends it now.
     [p("/api/chat/conversations/:conversationId/queue/:messageId/send-now")]: {
       POST: async (request: RouteRequest) => chatMutation(request, ["requestId"], async (id, body, context, operationReceipt) => {
         const messageId = routeIdentity(request, "messageId");
         if (messageId instanceof Response) return messageId;
         const requestId = bodyIdentity(body, "requestId");
-        return requestId instanceof Response ? requestId : run(() => deps.chatService.sendNow(id, messageId, requestId, context, operationReceipt));
+        if (requestId instanceof Response) return requestId;
+        return run(() => deps.chatService.sendNow(id, messageId, requestId, context, operationReceipt));
       }),
     },
     [p("/api/chat/conversations/:conversationId/permissions/:interactionId")]: {
@@ -1361,7 +1571,7 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string) {
   }
 }
 
-async function parseJsonObject(request: Request, allowedKeys: string[], onText?: (text: string) => void): Promise<Record<string, unknown> | Response> {
+async function parseJsonObject(request: Request, allowedKeys: string[], onText?: (text: string) => void, maxBytes = CHAT_BODY_BYTES): Promise<Record<string, unknown> | Response> {
   if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) {
     return chatError(415, "content-type must be application/json");
   }
@@ -1375,7 +1585,7 @@ async function parseJsonObject(request: Request, allowedKeys: string[], onText?:
       const chunk = await reader.read();
       if (chunk.done) break;
       bytes += chunk.value.byteLength;
-      if (bytes > CHAT_BODY_BYTES) return chatError(413, "request body is too large");
+      if (bytes > maxBytes) return chatError(413, "request body is too large");
       text += decoder.decode(chunk.value, { stream: true });
     }
     text += decoder.decode();

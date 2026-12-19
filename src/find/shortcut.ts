@@ -8,7 +8,7 @@
 
 import { detectIsMac } from "../terminal/clipboard";
 import { shortcutsHeld } from "../shared/shortcut-hold";
-import { getActiveSurface } from "./active-surface";
+import { getActiveSurface, noteInteraction } from "./active-surface";
 import type { FindEngine } from "./engine";
 import {
   closeFindBar,
@@ -163,6 +163,17 @@ export function initFindShortcuts(): void {
   });
 
   installHostBridge();
+}
+
+// A find key pressed where this page cannot see it, in a sandboxed frame
+// (the HTML preview's): the same keydown, as if pressed here, with the
+// preview as the surface the user is working in.
+export function forwardFindKey(keys: { ctrl: boolean; meta: boolean; shift: boolean }): void {
+  // The key came from the user working in the preview frame.
+  noteInteraction(document.querySelector("#preview"));
+  document.dispatchEvent(new KeyboardEvent("keydown", {
+    key: keys.shift ? "F" : "f", ctrlKey: keys.ctrl, metaKey: keys.meta, shiftKey: keys.shift, bubbles: true, cancelable: true,
+  }));
 }
 
 // Entry point for a native host that intercepts the shortcut before the page

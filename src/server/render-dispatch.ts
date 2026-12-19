@@ -15,8 +15,10 @@ export type RenderedDocument = {
   id: string;
   title: string;
   path: string;
+  // Empty for a rendered HTML document, which carries `frameUrl` instead:
+  // its page runs in a sandboxed frame, never inline in the preview.
   html: string;
-  kind: "markdown" | "asciidoc" | "text";
+  kind: "markdown" | "asciidoc" | "html" | "text";
   // The rendering applied for this response. "rendered" runs Markdown /
   // AsciiDoc through their full pipelines; "source" returns the file's
   // verbatim text in a `<pre class="uatu-source-pre"><code>` block. Text /
@@ -30,10 +32,16 @@ export type RenderedDocument = {
   // the client gates display on view mode. Absent only if collection failed
   // outright (stat error).
   fileFacts?: FileFacts;
+  // Rendered HTML only: the token-route URL of the page (see
+  // server/html-view.ts), in workspace-only mode with scripts enabled.
+  frameUrl?: string;
 };
 
 export type RenderDocumentOptions = {
   view?: ViewMode;
+  // Mints the frame URL for a rendered HTML document. Without it an HTML
+  // document falls back to source, as text does.
+  frameUrl?: (documentId: string) => string;
 };
 
 // The HTTP status `/api/document` answers a `renderDocument` failure with.
@@ -99,12 +107,29 @@ export async function renderDocument(
   });
   const requestedView: ViewMode = options.view ?? "rendered";
   // Text / source files have no separate rendered representation, so a
-  // request for "rendered" still produces source rendering. Markdown and
-  // AsciiDoc honor the requested view.
+  // request for "rendered" still produces source rendering. Markdown,
+  // AsciiDoc and HTML honor the requested view.
+  const rendersHtmlFrame = document.kind === "html" && options.frameUrl !== undefined;
   const effectiveView: ViewMode =
-    document.kind === "markdown" || document.kind === "asciidoc"
+    document.kind === "markdown" || document.kind === "asciidoc" || rendersHtmlFrame
       ? requestedView
       : "source";
+
+  if (document.kind === "html" && effectiveView === "rendered") {
+    const frameUrl = options.frameUrl!(document.id);
+    const fileFacts = await fileFactsPromise;
+    return {
+      id: document.id,
+      path: document.relativePath,
+      title: document.name,
+      html: "",
+      kind: "html",
+      view: "rendered",
+      language: null,
+      frameUrl,
+      ...(fileFacts ? { fileFacts } : {}),
+    };
+  }
 
   let html: string;
   let metadata: DocumentMetadata | undefined;

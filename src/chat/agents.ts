@@ -140,6 +140,9 @@ export interface MultiAgentWorkspaceChatService {
   configureVisualReader?(reader: VisualFileReader): void;
   resolveVisual?(id: string): Promise<StoredVisual | null>;
   renameConversation(id: string, requestId: string, title: string): Promise<{ conversation: AgentConversationSummary }>;
+  // Publishes `render.page` on the conversation's stream (render tools, D7).
+  // Starts nothing: a conversation whose agent is not running hears nothing.
+  publishRenderPage?(id: string, path: string | null): void;
   cancel(id: string, requestId: string): Promise<{ cancelled: true }>;
   undo(id: string, requestId: string): Promise<ReversibleHistoryResult>;
   redo(id: string, requestId: string): Promise<ReversibleHistoryResult>;
@@ -165,6 +168,9 @@ export interface MultiAgentWorkspaceChatService {
  * the result. Status and inventory fan out and merge; one agent failing
  * affects only its own entries.
  */
+// Conversations whose render page is remembered for snapshots, newest kept.
+const RENDER_PAGES_MAX = 1024;
+
 export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
   readonly notificationFeed = new NotificationFeed();
   private readonly notificationUnsubscribes: Array<() => void> = [];
@@ -176,6 +182,8 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
   // Keep boundary-time decisions out of the wire and reuse them when seeding
   // the ordered live accumulator after snapshot enrichment finishes.
   private readonly snapshotVisualLiveness = new WeakMap<AgentConversationSnapshot, ReadonlyMap<string, boolean>>();
+  // Each conversation's render page (render tools, D7), for its snapshots.
+  private readonly renderPages = new Map<string, string>();
   // Entries exist only while a conversation has attaching/active subscriptions.
   // History contributes pending assistant rows, never a second event stream.
   private readonly visualHistorySubscribers = new Map<string, Set<VisualHistorySubscriber>>();
@@ -844,9 +852,23 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
       // second mutable-token completion read inside enrichItem.
       items.push(await this.enrichItem(snapshot.conversation.id, item, live, true));
     }
-    const enriched = { ...snapshot, items };
+    const renderPage = newestPage ? this.renderPages.get(snapshot.conversation.id) : undefined;
+    const enriched = { ...snapshot, items, ...(renderPage ? { renderPage } : {}) };
     this.snapshotVisualLiveness.set(enriched, liveness);
     return enriched;
+  }
+
+  publishRenderPage(id: string, path: string | null): void {
+    let resolved: { agent: RegisteredChatAgent; conversationId: string };
+    try { resolved = this.resolve(id); } catch { return; }
+    // Remembered for snapshots first, so a snapshot taken after this event's
+    // cursor carries the page and one taken before it is followed by it.
+    this.renderPages.delete(id);
+    if (path !== null) {
+      this.renderPages.set(id, path);
+      while (this.renderPages.size > RENDER_PAGES_MAX) this.renderPages.delete(this.renderPages.keys().next().value!);
+    }
+    resolved.agent.service.publishRenderPage?.(resolved.conversationId, path);
   }
 
   async renameConversation(id: string, requestId: string, title: string): Promise<{ conversation: AgentConversationSummary }> {

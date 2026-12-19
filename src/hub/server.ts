@@ -49,6 +49,7 @@ import { hubUserScope } from "./hub-return";
 import { isPathAtOrBelow, normalizeAbsolutePath, pathsOverlap, type PathReservationCoordinator } from "./path-reservations";
 import {
   bridgeWebSocketHandlers,
+  framedAsProxied,
   proxyHttp,
   upgradeToBridge,
   type BridgeData,
@@ -71,8 +72,10 @@ import { HubPreferencesError, type HubPreferencesStore } from "./preferences";
 import { PAGE_ORIGIN_HEADER } from "../session-contract/headers";
 import { classifySessionPath, classifySessionRequest, parseSessionPath, SESSION_TERMINAL_SESSIONS_PATH } from "../session-contract/paths";
 import type { VerifiedChatPolicy } from "../session-contract/policy";
+import { htmlViewRefusal } from "../session-contract/html-view-refusal";
 import { PersonalChatPreferencesError, type PersonalChatPreferencesStore } from "./personal-chat-preferences";
 import type { PersonalWorkspaceStateStore } from "./personal-state";
+import { ReviewCommentsError, type ReviewCommentStore } from "./review-comments";
 import type { WorkerDismissalsStore } from "./worker-dismissals";
 import { handleWorkerDismissals, readAuthoritativeWorkerEvidence, WORKER_DISMISSALS_PATH } from "./worker-dismissals-api";
 import { observeWorkerProjection } from "./worker-dismissals-observation";
@@ -106,6 +109,7 @@ export type HubDeps = {
   preferences?: HubPreferencesStore;
   personalChatPreferences?: PersonalChatPreferencesStore;
   workerDismissals?: WorkerDismissalsStore;
+  reviewComments?: ReviewCommentStore;
   onboarding?: WorkspaceOnboardingCoordinator;
   folderManager?: Pick<FolderManager, "create" | "rename" | "remove" | "assertNoPendingMutation">;
   reservations?: PathReservationCoordinator;
@@ -1515,6 +1519,32 @@ export function createHubFetchHandler(deps: HubDeps) {
       });
     }
 
+    // The sandboxed HTML view, ahead of the gate: its pages have an opaque
+    // origin and send no Hub cookie, so the session authorizes each request
+    // by its view token alone (api/exclusions.yaml, workspace-html-view).
+    // GET/HEAD only; nothing else on the prefix reaches a session. A stopped
+    // or unknown workspace, or a non-canonical spelling of a slug, gets
+    // exactly the session's answer to a token it never minted, so an
+    // anonymous caller learns nothing about which workspaces exist or run.
+    const htmlViewMatch = parseSessionPath(pathname);
+    if (htmlViewMatch) {
+      const htmlViewClass = classifySessionPath(request.method, htmlViewMatch.suffix);
+      if (htmlViewClass === "html-view-refused") {
+        return new Response("Method Not Allowed", { status: 405, headers: { allow: "GET, HEAD", ...NO_STORE_HEADERS } });
+      }
+      if (htmlViewClass === "html-view") {
+        let workspaceId: string | null = null;
+        try { workspaceId = decodeURIComponent(htmlViewMatch.workspaceId); } catch { /* Answered 404 below. */ }
+        // Only the canonical spelling names a workspace: the path is
+        // forwarded as written, and an encoded slug (`%6Dyproject`) would
+        // reach the session outside its base prefix and answer differently.
+        if (workspaceId !== null && encodeURIComponent(workspaceId) !== htmlViewMatch.workspaceId) workspaceId = null;
+        const running = workspaceId === null ? undefined : sessions.get(workspaceId);
+        if (!running) return framedAsProxied(htmlViewRefusal(request));
+        return proxyHttp(request, running);
+      }
+    }
+
     // The gate. Everything below requires an authenticated hub session
     // belonging to a still-configured user — on every interface, loopback
     // included.
@@ -1758,6 +1788,7 @@ export function createHubFetchHandler(deps: HubDeps) {
         return proxyHttp(request, running, policy);
       }
       return proxyHttp(request, running, undefined, {
+        ...(pathClass === "render-action" ? { hubUser: session.user } : {}),
         ...(deps.workerDismissals
           ? { observeSnapshot: (conversationId: string, value: unknown) => observeWorkerProjection(deps.workerDismissals!, workspaceId, conversationId, value) }
           : {}),
@@ -1802,6 +1833,59 @@ export function createHubFetchHandler(deps: HubDeps) {
           }, NO_STORE_HEADERS);
         }
         return json(503, { error: "personal chat preferences are unavailable" }, NO_STORE_HEADERS);
+      }
+    }
+    if (pathname === "/api/hub/review-comments") {
+      if (request.method !== "GET" && !csrfOk(request, session.transport)) {
+        return json(403, { error: "cross-origin request rejected" }, NO_STORE_HEADERS);
+      }
+      if (request.method !== "GET" && request.method !== "PUT") {
+        return json(405, { error: "method not allowed" }, { ...NO_STORE_HEADERS, allow: "GET, PUT" });
+      }
+      // Identity comes only from the verified session. The workspace is
+      // selected by its slug and the folder the page was served for (meta
+      // uatu-hub-path), since a forgotten workspace's slug can be taken by
+      // another folder while an old tab is still open.
+      const workspaceId = url.searchParams.get("workspace");
+      const servedPath = url.searchParams.get("path");
+      if (!workspaceId || !servedPath || [...url.searchParams.keys()].some(key => key !== "workspace" && key !== "path")
+        || request.headers.has("x-hub-user") || request.headers.has("x-hub-account")) {
+        return json(400, { error: "workspace and path query parameters are required" }, NO_STORE_HEADERS);
+      }
+      const workspace = registry.byId(workspaceId);
+      if (!workspace) return json(404, { error: `unknown workspace: ${workspaceId}` }, NO_STORE_HEADERS);
+      const replaced = () => json(404, { error: "this page was opened for a workspace that has since been removed; reopen it from the Hub", code: "workspace-replaced" }, NO_STORE_HEADERS);
+      if (workspace.path !== servedPath) return replaced();
+      const reviewComments = deps.reviewComments;
+      if (!reviewComments) return json(503, { error: "review comments are unavailable" }, NO_STORE_HEADERS);
+      try {
+        if (request.method === "GET") return json(200, reviewComments.get(session.user, workspaceId), NO_STORE_HEADERS);
+        let input: unknown;
+        try { input = await request.json(); } catch { return json(400, { error: "invalid JSON body" }, NO_STORE_HEADERS); }
+        // The body can arrive after the workspace was forgotten (and its slug
+        // even re-registered for another folder). Write only under the
+        // workspace's lifecycle lock, which forget holds through its
+        // cleanup, and only while the registration admitted above is still
+        // the one registered, so a late write never recreates a forgotten
+        // workspace's comments.
+        const saved = await sessions.runExclusive(workspaceId, async () => {
+          if (registry.byId(workspaceId) !== workspace) return null;
+          return reviewComments.replace(session.user, workspaceId, input);
+        });
+        if (!saved) return registry.byId(workspaceId) ? replaced() : json(404, { error: `unknown workspace: ${workspaceId}` }, NO_STORE_HEADERS);
+        return json(200, saved, NO_STORE_HEADERS);
+      } catch (error) {
+        if (error instanceof ReviewCommentsError) {
+          const status = error.code === "conflict" ? 409
+            : error.code === "invalid-input" ? 400
+            : error.code === "unavailable" ? 503 : 413;
+          return json(status, {
+            error: error.message,
+            code: error.code,
+            ...(error.current ? { current: error.current } : {}),
+          }, NO_STORE_HEADERS);
+        }
+        return json(503, { error: "review comments are unavailable", code: "unavailable" }, NO_STORE_HEADERS);
       }
     }
     // The published JSON worktree family, behind the same gate as the
@@ -2173,6 +2257,7 @@ export function createHubFetchHandler(deps: HubDeps) {
               () => registry.remove(workspaceId),
               async () => {
                 await deps.workerDismissals?.forgetWorkspace(workspaceId);
+                await deps.reviewComments?.forgetWorkspace(workspaceId);
                 await deps.credentialApi?.metadata.removeWorkspaceAssignments(workspaceId);
               },
             );
@@ -2224,7 +2309,17 @@ function assembleLive(deps: HubDeps): { live: LiveEndpoint; liveBroker: LiveBrok
   // production endpoint. Changed marks notify after atomic commits; storage
   // health invalidations make personal reads report failure without touching chat.
   if (deps.workerDismissals) bindWorkerDismissals(deps.workerDismissals, live);
+  if (deps.reviewComments) bindReviewComments(deps.reviewComments, live);
   return { live, liveBroker };
+}
+
+const reviewCommentBindings = new WeakMap<LiveEndpoint, WeakSet<ReviewCommentStore>>();
+function bindReviewComments(store: ReviewCommentStore, live: LiveEndpoint): void {
+  let stores = reviewCommentBindings.get(live);
+  if (!stores) { stores = new WeakSet(); reviewCommentBindings.set(live, stores); }
+  if (stores.has(store)) return;
+  stores.add(store);
+  store.subscribe((user, workspaceId) => live.invalidatePersonal(user, workspaceId));
 }
 
 const dismissalBindings = new WeakMap<LiveEndpoint, WeakSet<WorkerDismissalsStore>>();

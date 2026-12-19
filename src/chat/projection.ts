@@ -36,6 +36,8 @@ export type ChatProjection = {
   // spoken since the submission left — the stream publishes commits in
   // server order, so whatever it said is at least as new as the response.
   configurationRevision: number;
+  // The page the agent is viewing through the render tools, or null.
+  renderPage?: string | null;
   // Rows installed from reads taken after the projection's own position
   // (a loaded range assembled from several reads): the position each row's
   // read covers. An event about such a row at or before that position is
@@ -73,6 +75,7 @@ export function projectionFromSnapshot(snapshot: LoadedRange, acceptedDrafts: Ac
     queued,
     queueRevision: 0,
     configurationRevision: 0,
+    renderPage: snapshot.renderPage ?? null,
   };
 }
 
@@ -241,6 +244,7 @@ export function applyChatEvent(current: ChatProjection, event: ChatEvent, cursor
   let queueRevision = current.queueRevision;
   let configurationRevision = current.configurationRevision;
   let removedIds = current.removedIds;
+  let renderPage = current.renderPage;
   if (event.type === "item.upsert") {
     if (removedIds?.includes(event.item.id)) removedIds = removedIds.filter(id => id !== event.item.id);
     const index = items.findIndex(item => item.id === event.item.id);
@@ -264,6 +268,8 @@ export function applyChatEvent(current: ChatProjection, event: ChatEvent, cursor
   } else if (event.type === "conversation.queue") {
     queued = event.queued;
     queueRevision += 1;
+  } else if (event.type === "render.page") {
+    renderPage = event.path;
   }
   const { rowReads: _previous, ...base } = current;
   return {
@@ -279,6 +285,7 @@ export function applyChatEvent(current: ChatProjection, event: ChatEvent, cursor
       queued,
       queueRevision,
       configurationRevision,
+      renderPage,
       ...(removedIds ? { removedIds } : {}),
       acceptedDrafts: reconcileDrafts(current.acceptedDrafts, items, queued),
     },
@@ -493,8 +500,10 @@ export class ChatEventLog {
 /** A projection as the snapshot it would install as, over a template's
  * paging fields (older cursor, history frontier). */
 export function snapshotOfProjection(projection: ChatProjection, template: ConversationSnapshot): LoadedRange {
+  // The render page follows the events, like the queue: never the template's.
+  const { renderPage: _templatePage, ...paging } = template;
   return {
-    ...template,
+    ...paging,
     conversation: projection.conversation ?? template.conversation,
     ...(projection.configuration ? { configuration: projection.configuration } : {}),
     generation: projection.generation,
@@ -503,5 +512,6 @@ export function snapshotOfProjection(projection: ChatProjection, template: Conve
     queued: projection.queued,
     ...(projection.reversibleHistory ? { reversibleHistory: projection.reversibleHistory } : {}),
     ...(projection.rowReads ? { rowReads: projection.rowReads.rows } : {}),
+    ...(projection.renderPage ? { renderPage: projection.renderPage } : {}),
   };
 }

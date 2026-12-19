@@ -43,6 +43,7 @@ import { renderMediaPreview, releaseMediaPreview } from "../media/preview";
 import { documentIndex } from "../shell/document-state";
 import { currentMermaidThemeInputs } from "./mermaid";
 import { refreshOutline } from "./outline";
+import { htmlFrameUrl, presentHtmlFrame } from "./html-frame";
 import { clearUpdateSignal, signalActiveDocumentUpdated, syncFileFactsStrip } from "./file-facts-strip";
 import { attachMetadataCardToggleListener, renderMetadataCard } from "./metadata-card";
 import { syncViewToggle } from "./view-mode";
@@ -79,8 +80,11 @@ export type RenderedDocument = {
   title: string;
   path: string;
   html: string;
-  kind: "markdown" | "asciidoc" | "text";
+  kind: "markdown" | "asciidoc" | "html" | "text";
   view: ViewMode;
+  // Rendered HTML only (whose `html` is empty): the sandboxed page's URL on
+  // the token route. See mountHtmlFrame.
+  frameUrl?: string;
   language: string | null;
   metadata?: RenderedDocumentMetadata;
   fileFacts?: FileFacts;
@@ -278,14 +282,14 @@ export function documentSupportsSplit(payload: { kind: string } | null): boolean
   return payload !== null && (payload.kind === "markdown" || payload.kind === "asciidoc");
 }
 
-// Per-document set of allowed ViewModes used by the view chooser. Markdown
-// and AsciiDoc support all three (Rendered, Source, Diff); plain text /
+// Per-document set of allowed ViewModes used by the view chooser. Markdown,
+// AsciiDoc and HTML support all three (Rendered, Source, Diff); plain text /
 // source files have no distinct rendered representation, so the chooser
 // only offers Source and Diff. Non-document previews return an empty set
 // and the chooser is hidden entirely.
 export function availableViewModes(payload: RenderedDocument | null): Set<ViewMode> {
   if (!payload) return new Set();
-  if (payload.kind === "markdown" || payload.kind === "asciidoc") {
+  if (payload.kind === "markdown" || payload.kind === "asciidoc" || payload.kind === "html") {
     return new Set<ViewMode>(["rendered", "source", "diff"]);
   }
   if (payload.kind === "text") {
@@ -296,11 +300,11 @@ export function availableViewModes(payload: RenderedDocument | null): Set<ViewMo
 
 // First viewMode the chooser should fall back to when the persisted preference
 // is not in the set available for the active document's kind. Mirrors the
-// existing "first available segment" rule (Rendered for markdown/asciidoc,
-// Source for text). Returns null when no segments are available.
+// existing "first available segment" rule (Rendered for markdown/asciidoc/
+// html, Source for text). Returns null when no segments are available.
 export function firstAvailableViewMode(payload: RenderedDocument | null): ViewMode | null {
   if (!payload) return null;
-  if (payload.kind === "markdown" || payload.kind === "asciidoc") return "rendered";
+  if (payload.kind === "markdown" || payload.kind === "asciidoc" || payload.kind === "html") return "rendered";
   if (payload.kind === "text") return "source";
   return null;
 }
@@ -312,6 +316,10 @@ export async function renderSinglePayload(
   isCurrent: () => boolean = alwaysCurrent,
 ): Promise<void> {
   if (!isCurrent()) return;
+  if (payload.kind === "html" && payload.view === "rendered") {
+    await mountHtmlFrame(payload, isCurrent);
+    return;
+  }
   previewElement.classList.remove("is-split", "is-split-h", "is-split-v");
   previewElement.removeAttribute("data-auto-stack");
   const cardHtml = renderMetadataCard(payload.metadata);
@@ -347,6 +355,36 @@ export async function renderSinglePayload(
   // Rebuild the outline + action bar from the freshly-mounted content. In
   // Source view this hides the outline (a `<pre>` has no heading elements);
   // in Rendered view it enumerates the headings under #preview.
+  refreshOutline({ id: payload.id, kind: payload.kind, view: payload.view });
+}
+
+// Rendered HTML runs in a sandboxed frame on the token route
+// (server/html-view.ts), never inline: `allow-scripts` without
+// `allow-same-origin`, so the page has an opaque origin and cannot reach this
+// page, its cookies, storage or API. Find, zoom, anchors and the outline see
+// only the <iframe> element. html-frame.ts owns the frame (token URL, bridge,
+// scroll kept across reloads, per-file switches); the guards here discard a
+// reload that is no longer current.
+async function mountHtmlFrame(payload: RenderedDocument, isCurrent: () => boolean): Promise<void> {
+  // The previous render stays on screen while the token is minted.
+  const frameUrl = await htmlFrameUrl(payload);
+  if (!isCurrent()) return;
+  if (!frameUrl) {
+    renderUnavailableDocument(payload.id, "The page could not be opened. Select the file again to retry.");
+    return;
+  }
+  previewElement.classList.remove("is-split", "is-split-h", "is-split-v");
+  previewElement.removeAttribute("data-auto-stack");
+  const { iframe, reused } = presentHtmlFrame(payload, frameUrl);
+  if (!reused) {
+    mountPreviewMedia(() => {
+      previewElement.replaceChildren(iframe);
+      return previewElement;
+    });
+  }
+  // HTML has no split form: this single pane stands in every layout.
+  notePresentedRender(payload.id, appState.viewLayout);
+  mountLayoutToolbar(false);
   refreshOutline({ id: payload.id, kind: payload.kind, view: payload.view });
 }
 

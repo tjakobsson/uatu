@@ -1,4 +1,5 @@
 import { setChatInert } from "./inert";
+import { setChatTabLabelPart } from "./tab-label";
 
 const deletedConversationInert = {};
 const DELETED_OPTION_ATTRIBUTE = "data-chat-deleted-conversation";
@@ -66,7 +67,7 @@ export function renderConversationInventoryAwareness(root: Document, count: numb
     }
   }
   touchTab?.toggleAttribute("data-chat-inventory-attention", hasUnseen);
-  touchTab?.setAttribute("aria-label", hasUnseen ? `Chat, ${countLabel}` : "Chat");
+  if (touchTab) setChatTabLabelPart(touchTab, "inventory", hasUnseen ? countLabel : null);
   expandStrip?.toggleAttribute("data-chat-inventory-attention", hasUnseen);
   const expandLabel = hasUnseen ? `Open chat panel, ${countLabel}` : "Open chat panel";
   expandStrip?.setAttribute("aria-label", expandLabel);

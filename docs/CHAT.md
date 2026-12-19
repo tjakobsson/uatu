@@ -268,8 +268,8 @@ completion-time focus/scroll change. The reader uses the same sanitized Markdown
 as normal chat, with selectable text and locally scrolling tables/code. It opens
 at the answer's beginning with Close in its header; Escape closes only the reader,
 retaining an expanded worker list, and returns focus to the notice. Empty native text is
-reported honestly (the model may have attempted a tool call). Pending attachments
-are refused and retained; V1/Claude do not offer this command, and typing it there
+reported honestly (the model may have attempted a tool call). Pending attachments,
+images and quotes alike, are refused and retained; V1/Claude do not offer this command, and typing it there
 is refused rather than sent as an ordinary prompt. No automatic replay/retry is
 performed. Like native inference it may consume model usage; these tests use only
 the scripted fake, not a paid/live model. User-installed native plugins retain
@@ -1031,6 +1031,254 @@ itself: cancelling while a permission card is open, plan updates, quota
 errors and image prompts. A quota error appears as "Antigravity could not
 answer" with `agy`'s message.
 
+## Marking The Preview For Chat
+
+You can point the agent at parts of a rendered Markdown, AsciiDoc or HTML
+preview instead of describing where they are.
+
+- **Selected text.** Select text in the rendered preview and choose **Add to
+  chat** beside it. The selection is cleared once its quote is taken, also
+  inside a rendered HTML page.
+- **Picked elements.** Turn on the element picker in the preview action bar.
+  Hover an element to see its element path, and click or tap it to mark it;
+  click or tap a marked element (or anything inside it) to unmark it. Drag
+  with the mouse to draw a box; with a finger or a pen, press and hold until a circle
+  appears around it, then drag. The box marks the blocks it covers: a
+  paragraph, heading, list item, quote, code block, table row, image or, in
+  an HTML page, any element with a box of its own counts when the box
+  reaches it sideways by any amount and covers at least half of its height.
+  A container (a list, a section) is marked as one only when the box covers
+  all of its height; otherwise the blocks inside it that the box covers are
+  marked. So a box started in the middle of a paragraph and dragged down
+  marks that paragraph and each block it covers by half or more, and a
+  heading it only brushes stays unmarked.
+  Dragging a box to an edge of the preview, or of a scrolling box inside the
+  page, scrolls it, faster the closer you get, and the box grows with the
+  content. A box can
+  start on a link, an image or a button and end outside the HTML frame. If
+  the browser takes a held finger anyway (to drag a link), the box follows
+  the finger and is marked when you lift it. Marks
+  build up a set of at most 10 elements, each outlined. The bar at the bottom
+  shows how many are marked (for one, its element path); **Add N to chat**
+  adds them all as one quote and ends picking, **Clear** unmarks everything,
+  and **Cancel** or Escape ends picking without adding anything. While the
+  picker is on, a one-finger drag and the mouse wheel still scroll, and the
+  marks stay as you scroll. On a touch screen Uatu does that scrolling
+  itself, so the browser cannot mistake a long press for a scroll: a flick
+  keeps scrolling after you lift your finger, and a tap stops it without
+  marking. Like the browser's own scrolling, a drag moves the innermost
+  scrolling part under your finger that can still move that way (a page's
+  scrolling main area, a wide table or code block, sideways too), then the
+  ones around it; a drag mostly up and down, or mostly sideways, keeps to
+  that direction. Pinch zoom is off while picking; turning the picker off
+  brings it back. A long press opens no text
+  selection, callout menu or link or image drag, and a selection already in
+  the preview is cleared. The page's own click handlers do not run while
+  you pick.
+
+Each addition attaches one quote to the selected conversation's draft. It
+shows as a chip in the composer, beside any staged images, naming the file
+on its first line and the place on its second: the lines and element path, or
+"2 elements" for a set, and "with note" for a review comment. A long file name
+or element path is shortened in the middle, keeping its end (the path's first
+and last steps); the chip's tooltip and accessible name keep them whole. The
+text you typed stays as you typed it. Click or tap a chip to read the whole
+quote; × removes it. When you send, Uatu adds each quote, in the order you
+added them, as plain text after your own words, so every agent receives the
+same message; a message can be only quotes. The whole message, quotes
+included, must fit the 64 KiB message limit: Send refuses a larger one, names
+its size and keeps everything for you to remove a quote or shorten the text.
+Quotes are kept with the draft in this browser, like its text: they survive a
+reload, are cleared when the message is sent, and come back with the text
+when a send fails, a pending message is edited, or undo restores a message.
+In the timeline your message shows your words with the same chips under them,
+also when it is read back from the agent's history. In the message the agent
+receives, each quote starts after a `<!-- uatu:quote -->` line (an HTML comment
+that rendered Markdown hides), so a quote you paste into your own words or a
+review note stays part of that text. A line of yours that is exactly that
+comment is sent with a backslash in front and shown as you typed it. A message
+typed in the agent's own interface with that line but no quote after it shows
+as text.
+
+The quote names the file, the source lines when Uatu knows them, the element
+path for a picked element, and the text. In rendered HTML the file is the page
+shown in the preview at that moment, which can differ from the selected file
+after you follow a link inside the page:
+
+<!-- quote-example: formatQuote output, checked by src/preview/review-model.test.ts -->
+```text
+In `docs/page.html` lines 42–57 (`main > section.pricing > h2`):
+> Choose your plan
+```
+
+Several picked elements make one quote that names the file once and lists the
+elements in document order, whatever order you marked them in:
+
+<!-- quote-set-example: formatQuoteSet output, checked by src/preview/review-model.test.ts -->
+```text
+In `docs/page.html`, 2 elements:
+
+Element `main > section.pricing > h2`, lines 42–57:
+> Choose your plan
+
+Element `p#lede`, line 58:
+> Plans for every team.
+```
+
+A line break or backslash in the file name or element path is written as
+`\n`, `\r` or `\\`, so each header stays on one line. A quote without known
+lines names only the file. Text longer than 1,200
+characters keeps its start and end around `…`. A quote of several elements
+takes at most 32 KiB (half a chat message's limit), so their texts are
+shortened further when they would not fit together. The preview stays in front; a
+confirmation says **Added to chat** and offers **Open chat** (desktop) or
+**Show Chat** (touch), unless the chat is already in front (the desktop chat
+panel open beside the preview). With no conversation selected, the agent menu
+for a new conversation opens first with your last-used agent preselected;
+dismissing it adds nothing. When the chat has not loaded yet (the first
+addition after opening the page), the menu opens at once with **Loading
+chat…** and fills in with the agents when they are known; while it loads,
+only its **Cancel** or Escape ends it, so a click elsewhere does not drop the
+quote.
+
+### Review mode
+
+On a Hub workspace, **Review mode** in the preview action bar collects several
+comments before anything goes to chat. While it is on, **Add comment**
+(beside a selection, or in the picker) pins a comment with its quote instead of
+adding it to the draft. Several marked elements pin one comment (**Add comment
+on N**) that lists each element's place and quote, and is sent as one quote of
+all of them followed by its note. The review panel, under the toggle on desktop and a sheet
+above the tabs in touch mode, lists the shown document's comments with an
+editable note each. Comments on other files wait under **Other files (N)**,
+collapsed, by file name, each file with **Open** to show it (and from there
+send its comments). **Remove** deletes one. While review mode is
+on, the picker's button and its bar say **comment** instead of **chat**, and
+in touch mode the bar sits above the sheet.
+
+**Send to chat** attaches the shown document's comments to the draft, one
+quote chip per comment in document order, each holding its quote followed by
+its note, and then clears them; other files' comments stay. Sent, the review
+reads as:
+
+<!-- review-example: reviewQuotes output as sent, checked by src/preview/review-model.test.ts -->
+```text
+<!-- uatu:quote -->
+In `docs/guide.md` line 3 (`h2`):
+> Install
+
+Rename to "Getting started".
+
+<!-- uatu:quote -->
+In `docs/guide.md` lines 12–14 (`p`):
+> Run the installer and follow the prompts.
+
+Mention the macOS permission prompt.
+```
+
+Comments are kept on the Hub for your account and that workspace, so they
+survive reloads and appear on your other devices; other Hub users never see
+them. Your other open pages update when you add, edit or remove one. When two
+devices change the list at once, Uatu applies your change again to the latest
+list instead of overwriting the other device's. If both devices edit the same
+comment's note, Uatu does not overwrite the other device's note: it shows that
+note and keeps your text in the field, and typing in the field again saves
+yours. A note you edit while **Send to chat** is still choosing the agent or
+creating the conversation keeps its comment, with your newer text saved;
+only the version that went into the draft is cleared. A workspace keeps at most 200
+comments of at most 4,096 bytes each, quotes included, each referring to at
+most 10 places; Uatu shortens the quotes of a new comment so that about 1 KiB
+stays free for your note, refuses a comment beyond the limits, and says which
+limit was reached. Unsent comments expire 30 days
+after their last edit, and open pages drop them when they do. A page left
+open after its workspace was removed from the Hub can no longer read or
+change the comments of a workspace added later under the same name; reopen
+the workspace from the Hub.
+
+A comment on the shown document is marked **Possibly outdated** when the
+document no longer contains its quoted text at its lines; it keeps the
+original quote. Comments on other files are checked once their file is shown. In a
+comment on several elements, each element's quote is checked on its own and
+the one that moved is flagged. For HTML,
+Uatu compares against the file's source text at those lines, without markup,
+because it cannot read the sandboxed page. A comment whose file was deleted
+stays listed as **File missing** until you remove or send it. Outside a Hub,
+review mode is not offered.
+
+## Agents Viewing Rendered Pages
+
+Claude Code and OpenCode 2.x agents can look at workspace pages the way you
+see them. The `uatu-render` tools render an HTML, SVG, Markdown or AsciiDoc
+file, take screenshots, read the page as text and click or type in it. They
+run without a permission prompt, and each call appears in the timeline as a
+tool step named for what it did, such as **Render: open** or **Render:
+screenshot**, with screenshots as thumbnails that open in the media viewer.
+Hover the step's name to see the agent's own tool name, such as
+`mcp__uatu-render__render_open` for Claude Code or `uatu-render_render_open`
+for OpenCode 2.x. Only Uatu's own `uatu-render` tools skip the prompt: if you configure an
+OpenCode MCP server that is also named `uatu-render`, its tools and Uatu's ask
+for permission like any other tool, and Uatu logs a warning naming the server.
+
+<!-- render-tools: checked against the uatu-render group by src/chat/uatu-tools/render-tools.test.ts -->
+| Tool | Parameters | What it does |
+| --- | --- | --- |
+| `render_open` | `path`, `viewport` | Renders a workspace file and reports its title, viewport, page size and your settings for the file. `viewport` is `desktop` (1280×800, the default), `phone` (390×844) or `{width, height}` from 240 to 2560 pixels. |
+| `render_screenshot` | `mode`, `ref` | Returns a PNG of the visible viewport (the default), the `full` page, or one `element` by its reference. |
+| `render_snapshot` | none | Lists the page's headings, landmarks, text, links, buttons and form fields, each with a reference, the element as `<tag#id.class>` when it has an id or class, and its source lines when known. |
+| `render_click` | `ref` | Clicks an element. |
+| `render_fill` | `ref`, `text` | Replaces the value of a field, select or editable element. |
+| `render_press` | `key` | Presses a key, such as `Enter` or `Shift+Tab`, in the field last filled. |
+| `render_scroll` | `dy`, `ref` | Scrolls by `dy` pixels or to an element. |
+
+Each conversation has one render page. `render_open` replaces it, and the
+other tools act on it. References from `render_snapshot` stop working when
+the page reloads, navigates or is opened again; the agent then takes a new
+snapshot. A snapshot line such as `- text "Clicks: 0" <p#clicks> [ref=…]
+(lines 12-12)` shows the element's id and first two classes so the agent can
+find it in the source. Long ids and classes are shortened, and no other
+attribute value appears.
+
+**Your open tab does the work.** Uatu renders the page in a hidden frame of
+your open, visible tab of the workspace. It does not change your preview,
+scroll position, selection or focus, and it works whichever conversation the
+tab shows. Only tabs of the Hub user who sent the conversation's latest
+message take the work; other users' tabs never see it. When several of your
+tabs are open, the first to answer keeps the page. If no suitable tab
+answers within 15 seconds, the tool tells the agent that Uatu must be open on
+the workspace. If you close or hide the tab holding the page, the next call
+says the render page was lost and the agent opens it again.
+
+**The page follows your settings.** HTML renders in the same sandbox as the
+preview, with your **Allow external resources** and **Disable scripts**
+choices for that file on the rendering device, and the result names them. No
+tool argument can loosen them. Markdown and AsciiDoc render as the preview
+shows them, with external images but no scripts; Mermaid diagrams are not
+drawn. SVG shows as an image, so its scripts do not run.
+
+**Clicks stay inside the workspace.** Page handlers run as they would for
+you. A link to another workspace page loads it in the render page; a link to
+any other site is not followed, and the result says so. Forms do not submit
+and popups do not open.
+
+**See what the agent sees.** While a conversation has a render page, its
+composer shows **Agent is viewing** with the file's path, in every tab showing
+that conversation. When the preview shows that same file, its header says
+**Agent is viewing this file**. In touch mode, the Chat tab shows a small ring
+while the conversation has a render page, so you can tell from the Preview
+tab. The tab holding the page also offers **Watch**, beside the composer line
+and the preview's badge: a floating panel on desktop, or a full-screen sheet
+in touch mode, showing the live page scaled to fit. Watch is view-only: your
+clicks there do not reach the page. All of these follow the conversation
+selected in Chat, show from page load without opening Chat first, and
+disappear when the page is lost.
+
+**Screenshots are DOM-based captures.** Uatu redraws the page from its DOM
+and styles, so canvas contents, video frames, some CSS filters and fonts the
+page cannot read back may differ from what your browser shows. The result
+says so. Images are scaled down to at most 1568 pixels on the long edge and
+2 MB, never refused, and the result says when it scaled one. A call fails
+after 30 seconds, and a workspace runs at most four render calls at a time.
+
 ## Images And SVG In Replies
 
 Agents can show PNG, JPEG, and SVG directly in their replies using ordinary
@@ -1237,8 +1485,9 @@ edit repository instructions or global configuration, or change tool
 permissions. Agents still choose when a visual is useful.
 Claude Code receives it from a session-scoped SessionStart command hook
 (exec form, no shell: `printf`, or PowerShell on Windows) passed as flag-tier settings, so it arrives on
-startup, resume, fork and compaction alike. Hooks from your own Claude Code
-settings still run alongside it.
+startup, resume, fork and compaction alike; the guidance for Uatu's own
+tools (such as `uatu-render`) follows it in the same hook. Hooks from your own
+Claude Code settings still run alongside it.
 OpenCode hints are best-effort: an unmergeable inline configuration or unwritable
 guidance state logs a sanitized warning and leaves native startup/configuration
 validation to OpenCode. Startup also performs bounded cleanup of guidance owned
