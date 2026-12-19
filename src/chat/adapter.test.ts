@@ -1199,7 +1199,11 @@ for (const count of [128, 129, 318]) test(`real V2 cold paginated history conver
     await waitUntil(() => projections.open(parent).items().some(item => item.type === "background_task" && item.taskId === workers[0]!.taskId && item.workerSession?.model === "New native report beyond cache retention"));
     expect(projections.open(parent).replay.latestCursor()).not.toBe(cursor);
   } finally { clock.mockRestore(); await adapter.dispose(); await producer.dispose!(); await fake.stop(); }
-}, 30_000);
+  // The budget fits the real work and only catches a hang: five complete
+  // ranges over HTTP (35 pages at 318 workers), which grow faster than the
+  // worker count. Alone, 318 workers take about 10 s and 128 about 1.5 s;
+  // beside a loaded parallel run they take three to four times as long.
+}, 120_000);
 
 test("real V2 resumed-worker paginated history reaches a stable cursor and retains native progress", async () => {
   const directory = process.cwd(), fake = startOpenCodeV2Fake({ directory });
