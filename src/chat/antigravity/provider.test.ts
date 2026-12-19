@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -11,12 +11,14 @@ import { pathAgentRuntime } from "../path-agent-runtime";
 import { LazyChatService } from "../service";
 import type { AntigravityPriceTable } from "./pricing";
 import { ChatAdapter } from "../adapter";
+import { LruProjectionStore } from "../adapter/conversation-projection";
 import { applyChatEvent, type ChatProjection } from "../projection";
 import { contextReadout } from "../context-readout";
 import { SIGTERM_GRACE_MS } from "../../session-contract/spawn";
 import { STDIN_CLOSE_GRACE_MS, TERM_GRACE_MS } from "./connection";
 import { AntigravityProvider, type AntigravityProviderOptions } from "./provider";
 import { AntigravityRuntime } from "./runtime";
+import * as transcript from "./transcript";
 
 // Every test drives the real provider against the fake `agy` (fake-agy.ts),
 // a Bun ACP agent answering from redacted trial fixtures. No real agy, no
@@ -273,6 +275,307 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       expect((await fake.log()).filter(entry => entry.method === "session/load")).toEqual([]);
     });
 
+    test("a session agy's listing no longer holds is reported deleted once; a logged-out listing, one created here and not listed yet, and one never known are not", async () => {
+      const { fake, provider, events } = await setup();
+      const deletions = () => events.filter(event => event.sessionLifecycle?.kind === "deleted");
+      const known = await provider.createSession("a");
+      expect((await provider.listSessions()).map(session => session.id)).toEqual([known.id]);
+      const stored = await fake.sessions();
+      // A logged-out listing stands in with the sessions already known.
+      await fake.setFlag("auth-missing", true);
+      expect((await provider.listSessions()).map(session => session.id)).toEqual([known.id]);
+      await fake.setFlag("auth-missing", false);
+      // Created here and not listed yet: agy has not written it down.
+      const fresh = await provider.createSession("b");
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify(stored));
+      // Never known: a lookup of an id agy never listed.
+      expect(await provider.getSession("00000000-0000-0000-0000-000000000000")).toBeNull();
+      expect(deletions()).toEqual([]);
+      // agy drops the known session (deleted elsewhere): the next listing says so, once.
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), "[]");
+      expect((await provider.listSessions()).map(session => session.id)).toEqual([fresh.id]);
+      expect(await provider.listSessions()).toHaveLength(1);
+      expect(deletions()).toEqual([{ conversationId: known.id, updates: [], outcome: "handled", eventType: "session/list",
+        sessionLifecycle: { kind: "deleted", id: known.id, directory: fake.workspace, title: known.title } }]);
+    });
+
+    // Each listing runs in an agy process of its own. One that agy answered
+    // before a newer reading must not undo what the newer one found, so the
+    // provider runs one listing at a time and a later one reads only after
+    // the earlier is applied.
+    const heldListing = async (fake: Awaited<ReturnType<typeof setup>>["fake"], provider: AntigravityProvider) => {
+      await fake.setFlag("hold-next-list", true);
+      const listing = provider.listSessions();
+      for (let i = 0; i < 1_600 && !(await fake.hasFlag("list-held")); i++) await Bun.sleep(5);
+      expect(await fake.hasFlag("list-held")).toBe(true);
+      return { listing, release: async () => { await fake.setFlag("list-held", false); return listing; } };
+    };
+    const listReads = async (fake: Awaited<ReturnType<typeof setup>>["fake"]) => (await fake.log()).filter(entry => entry.method === "session/list").length;
+    // Waits on work a provider on an agy of its own finishes: two whole
+    // listings, each starting a process, initializing and reading. A listing
+    // the provider under test started when asked would have read by then, so
+    // the reads on its agy are those it made.
+    const afterOtherListings = async () => {
+      const other = await installFakeAgy();
+      const reader = new AntigravityProvider({ workspacePath: other.workspace, executable: other.executable, env: other.env });
+      cleanups.push(async () => { await reader.dispose(); await other.remove(); });
+      await reader.listSessions();
+      await reader.listSessions();
+    };
+    // A session agy holds that the provider under test has not loaded.
+    // Reading its history loads it, after the check D10 asks for: a listing
+    // of the load's own, which starts when the read asks and is applied to
+    // nothing (task 8.18).
+    const sessionElsewhere = async (fake: Awaited<ReturnType<typeof setup>>["fake"]) => {
+      const other = new AntigravityProvider({ workspacePath: fake.workspace, executable: fake.executable, env: fake.env, stdinCloseGraceMs: 500, termGraceMs: 500 });
+      try { return (await other.createSession("elsewhere")).id; } finally { await other.dispose(); }
+    };
+    // The caller that still needs an applied listing starting after it asks
+    // (a load no longer does, 8.18): a prompt while agy's login is missing,
+    // which rechecks it with one. A failed `session/new` marks the login
+    // missing without listing. The conversation prompted has its process, so
+    // the prompt loads nothing and lists nothing more.
+    const loginRecheck = async (fake: Awaited<ReturnType<typeof setup>>["fake"], provider: AntigravityProvider, sessionId: string) => {
+      await fake.setFlag("auth-missing", true);
+      await expect(provider.createSession("logged out")).rejects.toBeInstanceOf(AgentLoginRequiredError);
+      await fake.setFlag("auth-missing", false);
+      expect(provider.loginState()).toBe("missing");
+      return { prompt: provider.prompt(sessionId, { id: crypto.randomUUID(), text: "hello", delivery: "queue" }) };
+    };
+    // The newer listing read agy's sessions after the held one let go.
+    const readAfterRelease = async (fake: Awaited<ReturnType<typeof setup>>["fake"]) => {
+      const methods = (await fake.log()).map(entry => entry.method);
+      const released = methods.indexOf("session/list-released");
+      expect(released).toBeGreaterThan(-1);
+      expect(methods.indexOf("session/list", released)).toBeGreaterThan(released);
+    };
+
+    test("an older listing held after its read does not delete a session created here before a newer one listed it", async () => {
+      const { fake, provider, events } = await setup();
+      const deletions = () => events.filter(event => event.sessionLifecycle?.kind === "deleted");
+      const elsewhere = await sessionElsewhere(fake);
+      // The older listing reads agy's sessions before the conversation exists.
+      const older = await heldListing(fake, provider);
+      const created = await provider.createSession("a");
+      // A newer listing, asked for now by a login recheck, sees it, so it
+      // stops being "created here, not listed yet".
+      const newer = await loginRecheck(fake, provider, created.id);
+      await afterOtherListings();
+      expect(await listReads(fake)).toBe(1);
+      const stale = await older.release();
+      expect(stale.map(session => session.id)).toEqual([created.id, elsewhere]);
+      await newer.prompt;
+      expect(await listReads(fake)).toBe(2);
+      await readAfterRelease(fake);
+      expect(deletions()).toEqual([]);
+      expect(await provider.getSession(created.id)).not.toBeNull();
+    });
+
+    test("an older listing held after its read does not delete a session a newer one found", async () => {
+      const { fake, provider, events } = await setup();
+      const deletions = () => events.filter(event => event.sessionLifecycle?.kind === "deleted");
+      const known = await provider.createSession("a");
+      await provider.listSessions();
+      const reads = await listReads(fake);
+      const older = await heldListing(fake, provider);
+      // A session appears in agy (made elsewhere) after the older listing read.
+      const [stored] = await fake.sessions();
+      const elsewhere = { ...stored!, sessionId: crypto.randomUUID(), replay: [] };
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify([stored, elsewhere]));
+      // A newer listing, asked for by a login recheck, finds it.
+      const newer = await loginRecheck(fake, provider, known.id);
+      await afterOtherListings();
+      expect(await listReads(fake)).toBe(reads + 1);
+      expect((await older.release()).map(session => session.id)).toEqual([known.id]);
+      await newer.prompt;
+      expect(await listReads(fake)).toBe(reads + 2);
+      await readAfterRelease(fake);
+      expect(deletions()).toEqual([]);
+      expect(await provider.getSession(elsewhere.sessionId)).not.toBeNull();
+    });
+
+    test("a picker read arriving while a listing runs gets that listing's result without waiting for another", async () => {
+      const { fake, provider } = await setup();
+      const known = await provider.createSession("a");
+      const older = await heldListing(fake, provider);
+      // The chooser's list, and a lookup of an id nothing has listed, asked
+      // while the held listing runs.
+      const picker = provider.listSessions();
+      const lookup = provider.getSession(crypto.randomUUID());
+      const listed = await older.release();
+      expect(listed.map(session => session.id)).toEqual([known.id]);
+      expect(await picker).toEqual(listed);
+      expect(await lookup).toBeNull();
+      expect(await listReads(fake)).toBe(1);
+    });
+
+    test("a load arriving while a listing runs checks with a listing of its own, so it waits for one listing, not two, and applies none of it", async () => {
+      const { fake, provider, events } = await setup();
+      const deletions = () => events.filter(event => event.sessionLifecycle?.kind === "deleted");
+      const elsewhere = await sessionElsewhere(fake);
+      const older = await heldListing(fake, provider);
+      // The load's check lists beside the held listing and loads, while that is still held.
+      let loaded = false;
+      const loading = provider.listMessages(elsewhere, { limit: 10 }).then(() => { loaded = true; });
+      for (let i = 0; i < 1_600 && !loaded; i++) await Bun.sleep(5);
+      expect(loaded).toBe(true);
+      expect(await fake.hasFlag("list-held")).toBe(true);
+      expect(await listReads(fake)).toBe(2);
+      await loading;
+      // The held listing is the only one applied; nothing runs after it.
+      expect((await older.release()).map(session => session.id)).toEqual([elsewhere]);
+      await afterOtherListings();
+      expect(await listReads(fake)).toBe(2);
+      expect(deletions()).toEqual([]);
+    }, 20_000);
+
+    test("a caller arriving as a listing hands off to the queued one shares it rather than overlapping it", async () => {
+      const { fake, provider } = await setup();
+      const known = await provider.createSession("a");
+      const older = await heldListing(fake, provider);
+      // A login recheck queues the next listing. A chooser read asks the
+      // moment the held listing settles, before the queued one has started.
+      const queued = (await loginRecheck(fake, provider, known.id)).prompt;
+      let third: Promise<unknown> | undefined;
+      const thirdAsked = older.listing.then(() => { third = provider.listSessions(); });
+      // Whichever listing reads next is held, so a second one alongside it
+      // would read while it is.
+      await fake.setFlag("hold-next-list", true);
+      await older.release();
+      await thirdAsked;
+      for (let i = 0; i < 1_600 && !(await fake.hasFlag("list-held")); i++) await Bun.sleep(5);
+      expect(await fake.hasFlag("list-held")).toBe(true);
+      await afterOtherListings();
+      expect(await listReads(fake)).toBe(2);
+      await fake.setFlag("list-held", false);
+      await Promise.all([queued, third]);
+      expect(await listReads(fake)).toBe(2);
+      await readAfterRelease(fake);
+    });
+
+    test("a listing whose process starts slowly does not let one that read agy's sessions before it undo what it found", async () => {
+      const { fake, provider, events } = await setup();
+      const deletions = () => events.filter(event => event.sessionLifecycle?.kind === "deleted");
+      const known = await provider.createSession("known");
+      // The first listing asked for is still starting its agy process...
+      await fake.setFlag("hold-next-initialize", true);
+      const first = provider.listSessions();
+      for (let i = 0; i < 1_600 && !(await fake.hasFlag("initialize-held")); i++) await Bun.sleep(5);
+      expect(await fake.hasFlag("initialize-held")).toBe(true);
+      // ...when a login recheck asks for a second. It waits: agy has read nothing for it.
+      const second = (await loginRecheck(fake, provider, known.id)).prompt;
+      await afterOtherListings();
+      expect(await listReads(fake)).toBe(0);
+      // The conversation is created, then the first listing starts, reads and is applied.
+      const created = await provider.createSession("a");
+      await fake.setFlag("initialize-held", false);
+      expect((await first).map(session => session.id).sort()).toEqual([known.id, created.id].sort());
+      // The second read only after, so it finds the conversation.
+      await second;
+      expect(await listReads(fake)).toBe(2);
+      expect(deletions()).toEqual([]);
+      expect(await provider.getSession(created.id)).not.toBeNull();
+    });
+
+    test("a load whose session agy's listing drops while it runs gives up: its process is closed, and a returning id loads afresh", async () => {
+      const { fake, provider, events } = await setup();
+      const elsewhere = await sessionElsewhere(fake);
+      expect((await provider.listSessions()).map(session => session.id)).toEqual([elsewhere]);
+      // The load has passed its listing check and waits on agy's answer.
+      await fake.setFlag("hold-next-load", true);
+      const reading = provider.listMessages(elsewhere, { limit: 10 });
+      for (let i = 0; i < 1_600 && !(await fake.hasFlag("load-held")); i++) await Bun.sleep(5);
+      expect(await fake.hasFlag("load-held")).toBe(true);
+      // agy no longer lists the session (deleted elsewhere) before the load answers.
+      const stored = await fake.sessions();
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), "[]");
+      expect(await provider.listSessions()).toEqual([]);
+      expect(events.filter(event => event.sessionLifecycle?.kind === "deleted").map(event => event.conversationId)).toEqual([elsewhere]);
+      await fake.setFlag("load-held", false);
+      await expect(reading).rejects.toBeInstanceOf(ConversationNotFoundError);
+      for (let i = 0; i < 1_600 && await fake.running() > 0; i++) await Bun.sleep(5);
+      expect(await fake.running()).toBe(0);
+      // The id comes back: it is loaded again, not served from the dropped load.
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify(stored));
+      const loads = (await fake.log()).filter(entry => entry.method === "session/load").length;
+      await provider.listMessages(elsewhere, { limit: 10 });
+      expect((await fake.log()).filter(entry => entry.method === "session/load")).toHaveLength(loads + 1);
+    }, 20_000);
+
+    test("a load whose session an applied listing drops while the load's own listing runs installs nothing", async () => {
+      const { fake, provider, events } = await setup();
+      const elsewhere = await sessionElsewhere(fake);
+      expect((await provider.listSessions()).map(session => session.id)).toEqual([elsewhere]);
+      // The load's own listing has read agy's sessions, the id among them, and is held.
+      await fake.setFlag("hold-next-list", true);
+      const reading = provider.listMessages(elsewhere, { limit: 10 });
+      for (let i = 0; i < 1_600 && !(await fake.hasFlag("list-held")); i++) await Bun.sleep(5);
+      expect(await fake.hasFlag("list-held")).toBe(true);
+      // Meanwhile an applied listing finds the session gone and retires it.
+      const stored = await fake.sessions();
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), "[]");
+      expect(await provider.listSessions()).toEqual([]);
+      expect(events.filter(event => event.sessionLifecycle?.kind === "deleted").map(event => event.conversationId)).toEqual([elsewhere]);
+      await fake.setFlag("list-held", false);
+      await expect(reading).rejects.toBeInstanceOf(ConversationNotFoundError);
+      for (let i = 0; i < 1_600 && await fake.running() > 0; i++) await Bun.sleep(5);
+      expect(await fake.running()).toBe(0);
+      // The id comes back: it is loaded again, not served from the dropped load.
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify(stored));
+      const loads = (await fake.log()).filter(entry => entry.method === "session/load").length;
+      await provider.listMessages(elsewhere, { limit: 10 });
+      expect((await fake.log()).filter(entry => entry.method === "session/load")).toHaveLength(loads + 1);
+    }, 20_000);
+
+    test("a load whose session agy's listing drops before agy answers it keeps none of the settings the answer names", async () => {
+      const { fake, provider } = await setup();
+      const elsewhere = await sessionElsewhere(fake);
+      expect((await provider.listSessions()).map(session => session.id)).toEqual([elsewhere]);
+      // The load has passed its listing check and waits on agy's answer.
+      await fake.setFlag("hold-next-load", true);
+      const reading = provider.listMessages(elsewhere, { limit: 10 });
+      for (let i = 0; i < 1_600 && !(await fake.hasFlag("load-held")); i++) await Bun.sleep(5);
+      expect(await fake.hasFlag("load-held")).toBe(true);
+      // agy no longer lists the session before the load answers.
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), "[]");
+      expect(await provider.listSessions()).toEqual([]);
+      await fake.setFlag("load-held", false);
+      await expect(reading).rejects.toBeInstanceOf(ConversationNotFoundError);
+      // Nothing of the answer stays for the id, so a returning id's load
+      // starts from agy's defaults alone.
+      expect(await provider.getConversationConfiguration(elsewhere)).toEqual({});
+    }, 20_000);
+
+    test("a logged-out read whose session agy's listing drops while its transcript is read serves nothing from it", async () => {
+      const { fake, provider } = await setup();
+      const elsewhere = await sessionElsewhere(fake);
+      expect((await provider.listSessions()).map(session => session.id)).toEqual([elsewhere]);
+      await Bun.write(path.join(fake.stateDirectory, "home", ".gemini", "antigravity-cli", "brain", elsewhere, ".system_generated", "logs", "transcript.jsonl"), [
+        { step_index: 0, type: "USER_INPUT", content: "<USER_REQUEST>\nEarlier words\n</USER_REQUEST>" },
+        { step_index: 1, type: "PLANNER_RESPONSE", model: "gemini-4-neon-low", content: "An earlier answer", input_tokens: 10, output_tokens: 1 },
+      ].map(step => JSON.stringify(step)).join("\n"));
+      // Logged out, the transcript is the read's only history; its read is held.
+      await fake.setFlag("auth-missing", true);
+      await provider.listSessions();
+      const real = transcript.readSessionTranscript;
+      let release!: () => void;
+      const released = new Promise<void>(resolve => { release = resolve; });
+      let entered!: () => void;
+      const held = new Promise<void>(resolve => { entered = resolve; });
+      const spy = spyOn(transcript, "readSessionTranscript").mockImplementation(async (...args) => { entered(); await released; return real(...args); });
+      cleanups.push(async () => spy.mockRestore());
+      const reading = provider.listMessages(elsewhere, { limit: 10 });
+      void reading.catch(() => undefined);
+      await held;
+      spy.mockRestore();
+      // The login is back, and agy's listing no longer holds the session.
+      await fake.setFlag("auth-missing", false);
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), "[]");
+      expect(await provider.listSessions()).toEqual([]);
+      release();
+      await expect(reading).rejects.toBeInstanceOf(ConversationNotFoundError);
+    }, 20_000);
+
     test("a load that fails after part of its replay leaves no partial history behind", async () => {
       const { fake, provider, run } = await setup();
       const session = await provider.createSession("a");
@@ -354,12 +657,13 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       // The adapter is the only consumer of the provider's events here.
       const fake = await installFakeAgy();
       const provider = new AntigravityProvider({ workspacePath: fake.workspace, executable: fake.executable, env: fake.env });
-      const adapter = new ChatAdapter({ provider, workspacePath: fake.workspace });
+      const projectionStore = new LruProjectionStore();
+      const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: fake.workspace });
       cleanups.push(async () => { await adapter.dispose(); await provider.dispose(); await fake.remove(); });
       void adapter.startEventPump().catch(() => undefined);
       const { conversation } = await adapter.createConversation();
       await adapter.prompt(conversation.id, "r1", "command: run");
-      const pending = () => adapter.projectionForTests(conversation.id).items().find(item => item.type === "permission" && item.status === "pending") as Extract<ConversationItem, { type: "permission" }> | undefined;
+      const pending = () => projectionStore.open(conversation.id).items().find(item => item.type === "permission" && item.status === "pending") as Extract<ConversationItem, { type: "permission" }> | undefined;
       for (let i = 0; i < 1_000 && !pending(); i++) await Bun.sleep(5);
       const card = pending()!;
       expect(card).toEqual(expect.objectContaining({ action: "echo hi", resources: ["echo hi"] }));
@@ -653,6 +957,163 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       await ended(session.id);
       expect(statuses(session.id)).toEqual(["interrupted"]);
     });
+
+    test("a conversation agy's listing drops stops working in the workspace and loses its refusal notices, so a returning id starts clean", async () => {
+      const fake = await installFakeAgy();
+      const provider = new AntigravityProvider({ workspacePath: fake.workspace, executable: fake.executable, env: fake.env, stdinCloseGraceMs: 500, termGraceMs: 500 });
+      const projectionStore = new LruProjectionStore();
+      const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: fake.workspace });
+      cleanups.push(async () => { await adapter.dispose(); await provider.dispose(); await fake.remove(); });
+      void adapter.startEventPump().catch(() => undefined);
+      const waitUntil = async (predicate: () => boolean, what: string) => {
+        for (let i = 0; i < 1_600 && !predicate(); i++) await Bun.sleep(5);
+        if (!predicate()) throw new Error(`timed out waiting for ${what}`);
+      };
+      const { conversation } = await adapter.createConversation();
+      await adapter.prompt(conversation.id, "r-run", "cancel: run long");
+      await waitUntil(() => projectionStore.open(conversation.id).has("tool:call_sleep_1"), "the running command");
+      await fake.setFlag("refuse-steer", true);
+      await adapter.prompt(conversation.id, "r-steer", "Steer", undefined, undefined, undefined, undefined, "steer").catch(() => undefined);
+      await waitUntil(() => projectionStore.open(conversation.id).has("notice:steer-refused:r-steer"), "the refusal notice");
+      expect(adapter.activity().working).toBe(true);
+      expect((await adapter.listConversations()).map(listed => listed.id)).toEqual([conversation.id]);
+      // agy no longer lists the conversation (deleted elsewhere).
+      const stored = await fake.sessions();
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), "[]");
+      expect(await adapter.listConversations()).toEqual([]);
+      await waitUntil(() => !adapter.activity().working, "the workspace to stop working");
+      // The id comes back: its snapshot is agy's history, not the dropped one's notices.
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify(stored));
+      const snapshot = await adapter.history(conversation.id);
+      expect(snapshot.items.find(item => item.id === "notice:steer-refused:r-steer")).toBeUndefined();
+    }, 20_000);
+
+    test("a conversation agy's listing drops gives up its process and history, so a steer it had sent adds nothing and a returning id loads afresh", async () => {
+      const { fake, provider, waitFor, upserts, statuses } = await setup();
+      const session = await provider.createSession("a");
+      expect((await provider.listSessions()).map(listed => listed.id)).toEqual([session.id]);
+      await provider.prompt(session.id, { id: "p", text: "steer: run it", delivery: "queue" });
+      await waitFor(() => upserts(session.id).some(item => item.id === "tool:call_steer_1"), "the running command");
+      // A steer agy has not taken in yet.
+      await fake.setFlag("hold-take-in", true);
+      const sent = await provider.prompt(session.id, { id: "s", text: "Steer", delivery: "steer" }) as { confirmation: Promise<SteerConfirmation> };
+      // agy no longer lists the conversation (a listing that left it out).
+      const stored = await fake.sessions();
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), "[]");
+      expect(await provider.listSessions()).toEqual([]);
+      const loads = (await fake.log()).filter(entry => entry.method === "session/load").length;
+      // Had its process lived on, agy would take the steer in now.
+      await fake.setFlag("hold-take-in", false);
+      expect(await sent.confirmation).toEqual({ outcome: "unknown" });
+      // The retired turn's end is not published (the deletion ends it in the
+      // coordinator, task 8.23), and the closing process adds none.
+      expect(statuses(session.id)).toEqual([]);
+      // The id comes back: its history is agy's, loaded again.
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify(stored));
+      const users = (await provider.listMessages(session.id, { limit: 100 })).items.filter(item => item.type === "user_message").map(item => item.type === "user_message" ? item.text : "");
+      expect(users).toEqual(["steer: run it"]);
+      expect((await fake.log()).filter(entry => entry.method === "session/load")).toHaveLength(loads + 1);
+    }, 20_000);
+
+    test("a conversation agy's listing drops mid-turn ends that turn in its warm projection, so a returning id is idle and takes the next prompt at once", async () => {
+      const fake = await installFakeAgy();
+      const provider = new AntigravityProvider({ workspacePath: fake.workspace, executable: fake.executable, env: fake.env, stdinCloseGraceMs: 500, termGraceMs: 500 });
+      const projectionStore = new LruProjectionStore();
+      const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: fake.workspace });
+      cleanups.push(async () => { await adapter.dispose(); await provider.dispose(); await fake.remove(); });
+      void adapter.startEventPump().catch(() => undefined);
+      const waitUntil = async (predicate: () => boolean, what: string) => {
+        for (let i = 0; i < 1_600 && !predicate(); i++) await Bun.sleep(5);
+        if (!predicate()) throw new Error(`timed out waiting for ${what}`);
+      };
+      const { conversation } = await adapter.createConversation();
+      await adapter.prompt(conversation.id, "r-run", "cancel: run long");
+      await waitUntil(() => projectionStore.open(conversation.id).has("tool:call_sleep_1"), "the running command");
+      expect((await adapter.history(conversation.id)).conversation.status).toBe("running");
+      expect((await adapter.listConversations()).map(listed => listed.id)).toEqual([conversation.id]);
+      // agy has written the running command down, so it writes nothing more.
+      for (let i = 0; i < 1_600 && !(await fake.sessions()).some(stored => stored.replay.some(entry => entry.toolCallId === "call_sleep_1")); i++) await Bun.sleep(5);
+      // agy no longer lists the conversation (deleted elsewhere).
+      const stored = await fake.sessions();
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), "[]");
+      expect(await adapter.listConversations()).toEqual([]);
+      await waitUntil(() => !adapter.activity().working, "the workspace to stop working");
+      // The id comes back before its projection is evicted: no turn runs in it.
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify(stored));
+      expect((await adapter.history(conversation.id)).conversation.status).not.toBe("running");
+      const next = await adapter.prompt(conversation.id, "r-next", "hello");
+      expect(next.pending).toBe(false);
+      await waitUntil(() => adapter.activity().working === false && projectionStore.open(conversation.id).status === "completed", "the next turn to end");
+    }, 20_000);
+
+    test("a conversation agy's listing drops with a turn and a permission pending holds up no event behind a lookup of the deleted id", async () => {
+      const fake = await installFakeAgy();
+      const provider = new AntigravityProvider({ workspacePath: fake.workspace, executable: fake.executable, env: fake.env, stdinCloseGraceMs: 500, termGraceMs: 500 });
+      const projectionStore = new LruProjectionStore();
+      const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: fake.workspace });
+      cleanups.push(async () => { await adapter.dispose(); await provider.dispose(); await fake.remove(); });
+      void adapter.startEventPump().catch(() => undefined);
+      const waitUntil = async (predicate: () => boolean, what: string) => {
+        for (let i = 0; i < 1_600 && !predicate(); i++) await Bun.sleep(5);
+        if (!predicate()) throw new Error(`timed out waiting for ${what}`);
+      };
+      const listReads = async () => (await fake.log()).filter(entry => entry.method === "session/list").length;
+      const { conversation } = await adapter.createConversation();
+      await adapter.prompt(conversation.id, "r-run", "command: run it");
+      for (let i = 0; i < 1_600 && (await provider.listPermissions()).length === 0; i++) await Bun.sleep(5);
+      expect(await provider.listPermissions()).toHaveLength(1);
+      expect((await adapter.listConversations()).map(listed => listed.id)).toEqual([conversation.id]);
+      // agy no longer lists the conversation (deleted elsewhere).
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), "[]");
+      expect(await adapter.listConversations()).toEqual([]);
+      const reads = await listReads();
+      // The pump has handled the deletion: no lookup of the deleted id ran
+      // first, so no listing of its own held the pump up.
+      await waitUntil(() => !adapter.activity().working, "the workspace to stop working");
+      expect(await listReads()).toBe(reads);
+    }, 20_000);
+
+    test("a prompt whose conversation agy's listing drops while it is prepared is refused, records nothing, and leaves no turn behind", async () => {
+      const { fake, provider, upserts, events, run } = await setup();
+      const session = await provider.createSession("a");
+      expect((await provider.listSessions()).map(listed => listed.id)).toEqual([session.id]);
+      // The attachment is a pipe, so preparing the prompt waits until it is written.
+      const image = path.join(fake.workspace, "pixel.png");
+      expect(Bun.spawnSync(["mkfifo", image]).exitCode).toBe(0);
+      const prompting = provider.prompt(session.id, { id: "p", text: "Look", delivery: "queue", attachments: [{ id: "att-1", name: "pixel.png", mimeType: "image/png", absolutePath: image }] });
+      void prompting.catch(() => undefined);
+      // agy no longer lists the conversation, which gives up its process meanwhile.
+      const stored = await fake.sessions();
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), "[]");
+      expect(await provider.listSessions()).toEqual([]);
+      await writeFile(image, new Uint8Array([137, 80, 78, 71]));
+      await expect(prompting).rejects.toBeInstanceOf(ConversationNotFoundError);
+      expect(upserts(session.id).filter(item => item.type === "user_message")).toEqual([]);
+      expect(events.some(event => event.conversationId === session.id && event.notificationTurns?.length)).toBe(false);
+      // The id comes back: no turn holds the next prompt.
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify(stored));
+      await run(session.id, "hello");
+    }, 20_000);
+
+    test("a prompt whose conversation agy's listing drops while a setting is changed is refused as not found", async () => {
+      const { fake, provider, upserts, run } = await setup();
+      const session = await provider.createSession("a");
+      expect((await provider.listSessions()).map(listed => listed.id)).toEqual([session.id]);
+      // agy holds the model change, so the prompt waits on it.
+      await fake.setFlag("hold-config", true);
+      const prompting = provider.prompt(session.id, { id: "p", text: "Say hello", delivery: "queue", model: { providerId: "antigravity", modelId: "gemini-4-argon" } });
+      void prompting.catch(() => undefined);
+      for (let i = 0; i < 1_600 && !(await fake.log()).some(entry => entry.method === "session/set_config_option"); i++) await Bun.sleep(5);
+      // agy no longer lists the conversation, whose process closes under the change.
+      const stored = await fake.sessions();
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), "[]");
+      expect(await provider.listSessions()).toEqual([]);
+      await expect(prompting).rejects.toBeInstanceOf(ConversationNotFoundError);
+      await fake.setFlag("hold-config", false);
+      expect(upserts(session.id).filter(item => item.type === "user_message")).toEqual([]);
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify(stored));
+      await run(session.id, "hello");
+    }, 20_000);
 
     test("a steer taken in after more of the reply streamed sits, in the browser's projection, where history has it", async () => {
       // Every reading of the clock is later than the one before.
@@ -992,6 +1453,29 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       // The opening prompt's own ACP usage (8,897 in, 130 out), and the steer's from the transcript, once each.
       expect(carriers(upserts, session.id).map(carrier => carrier.usage)).toEqual([expect.objectContaining({ input: 8897 + 500, output: 130 + 50 })]);
     });
+
+    test("a turn retired mid-run publishes no usage its transcript gives after the retirement", async () => {
+      const { fake, provider, events, upserts, waitFor } = await setup({ prices });
+      const session = await provider.createSession("a");
+      expect((await provider.listSessions()).map(listed => listed.id)).toEqual([session.id]);
+      await fake.setFlag("no-usage", true);
+      await Bun.write(path.join(fake.stateDirectory, "home", ".gemini", "antigravity-cli", "brain", session.id, ".system_generated", "logs", "transcript.jsonl"), [
+        { step_index: 0, type: "USER_INPUT", content: "<USER_REQUEST>\ncancel: run long\n</USER_REQUEST>" },
+        { step_index: 1, type: "PLANNER_RESPONSE", model: "gemini-4-neon-low", input_tokens: 1000, output_tokens: 100, cache_read_tokens: 0 },
+      ].map(step => JSON.stringify(step)).join("\n"));
+      await provider.prompt(session.id, { id: "p", text: "cancel: run long", delivery: "queue" });
+      await waitFor(() => upserts(session.id).some(item => item.id === "tool:call_sleep_1"), "the running command");
+      // agy no longer lists the conversation: its turn ends, and the usage
+      // its end would read from the transcript belongs to the retired lifetime.
+      const stored = await fake.sessions();
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), "[]");
+      expect(await provider.listSessions()).toEqual([]);
+      // The id comes back and loads afresh, long after a transcript read finishes.
+      await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify(stored));
+      await provider.listMessages(session.id, { limit: 10 });
+      expect(events.filter(event => event.conversationId === session.id && event.eventType === "transcript.usage")).toEqual([]);
+      expect(carriers(upserts, session.id)).toEqual([]);
+    }, 20_000);
 
     test("a turn on an unpriced model has no cost", async () => {
       const { provider, run, upserts } = await setup({ prices });

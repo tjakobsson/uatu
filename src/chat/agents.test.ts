@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { MultiAgentChatService, parseQualifiedConversationId, qualifyConversationId, UnknownAgentError, type RegisteredChatAgent } from "./agents";
-import { ConversationProjection } from "./adapter";
+import { ConversationProjection } from "./adapter/conversation-projection";
 import { createAcpMemory, normalizeAcpUpdate } from "./antigravity/normalization";
 import { createClaudeEventMemory, normalizeClaudeMessage, normalizeTranscriptEntries } from "./claude/normalization";
 import { readSessionTranscript } from "./claude/transcript";
@@ -2218,7 +2218,7 @@ test("background reconciliation after a completed repeat ends the repeat continu
     expect((await deliveredBatch(h.replay, h.iterator)).map(event => event.type)).toEqual(["conversation.status"]);
     expect(isVisualTurnLive((await h.service.history("opencode:c")).conversation)).toBe(true);
     expect(h.files.reads).toBe(1);
-    h.projection.statusUpdate("background"); // What syncBackgroundState reports for the running worker.
+    h.projection.statusUpdate("background"); // What background recovery's sync reports for the running worker.
     expect((await deliveredBatch(h.replay, h.iterator)).map(event => event.type)).toEqual(["conversation.status", "resync"]);
     expect(h.files.reads).toBe(2);
     const reloaded = await h.service.history("opencode:c");

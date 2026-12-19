@@ -30,6 +30,7 @@ test("sparse pending entries grow from one to two to five beside busy workers", 
     const sizes: number[] = [];
     for (let count = 1; count <= 5; count++) {
       await page.locator("#chat-input").fill(`Follow-up ${count}`);
+      await expect(page.locator("#chat-send")).toBeEnabled();
       await page.locator("#chat-input").press("Alt+Enter");
       await expect(page.locator(".chat-queued-message")).toHaveCount(count);
       const toggle = page.locator("[data-pending-toggle]");

@@ -3,7 +3,7 @@ import { ProviderUpdateCoalescer } from "./coalescer";
 import { createProviderEventMemory, normalizeProviderEvent } from "./opencode/v1/normalization";
 import { createClaudeEventMemory, normalizeClaudeMessage } from "./claude/normalization";
 import type { NormalizedProviderUpdate } from "./provider";
-import { ConversationProjection } from "./adapter";
+import { ConversationProjection } from "./adapter/conversation-projection";
 import { ConversationReplay } from "./replay";
 import { CHAT_TEXT_SEAL, CHAT_TURN, provisionalTurn, type ChatTextSeal, type ChatTurnIdentity } from "./turn-liveness";
 import type { AssistantMessageItem } from "./types";
@@ -123,16 +123,44 @@ describe("ProviderUpdateCoalescer", () => {
     const coalescer = new ProviderUpdateCoalescer({ windowMs: 5_000, onFlush: sink.onFlush });
     coalescer.push("c1", [textUpdate("part:stale", "old"), { kind: "status", status: "completed" }]);
     // The urgent status queued a flush on the promise tail, but it has not run
-    // yet. A rewrite must invalidate that work as well as the visible buffer.
+    // yet. A rewrite must invalidate that work as well as the visible buffer,
+    // except the status: a rewrite replaces rows, never the turn's status.
     coalescer.discard("c1");
     coalescer.push("c1", [textUpdate("part:fresh", "new")]);
     coalescer.flushAll();
     await coalescer.settled();
 
-    expect(sink.flushes).toEqual([{
-      conversationId: "c1",
-      updates: [textUpdate("part:fresh", "new")],
-    }]);
+    expect(sink.flushes).toEqual([
+      { conversationId: "c1", updates: [{ kind: "status", status: "completed" }] },
+      { conversationId: "c1", updates: [textUpdate("part:fresh", "new")] },
+    ]);
+  });
+
+  test("a rewrite during a flush keeps the statuses queued behind it, in order", async () => {
+    // The adapter's shape: a flush deferred to a covered history read is still
+    // running when the turn's reply and its end arrive; the read's replacement
+    // then discards. History pages carry rows, not the turn's status, so a
+    // dropped end leaves the turn running forever and its held queue stuck.
+    const flushes: NormalizedProviderUpdate[][] = [];
+    let release!: () => void;
+    const reading = new Promise<void>(resolve => { release = resolve; });
+    const coalescer = new ProviderUpdateCoalescer({ windowMs: 5_000, onFlush: async (_, updates) => {
+      flushes.push(updates);
+      if (flushes.length === 1) await reading;
+    } });
+    coalescer.push("c1", [{ kind: "status", status: "running" }]);
+    await Promise.resolve();
+    coalescer.push("c1", [textUpdate("part:reply", "Answer"), { kind: "status", status: "completed" }]);
+    coalescer.push("c1", [{ kind: "status", status: "idle" }]);
+    coalescer.discard("c1");
+    release();
+    await coalescer.settled();
+
+    expect(flushes).toEqual([
+      [{ kind: "status", status: "running" }],
+      [{ kind: "status", status: "completed" }],
+      [{ kind: "status", status: "idle" }],
+    ]);
   });
 
   test("flushAll drains pending work and dispose stops accepting more", async () => {

@@ -20,6 +20,8 @@
 //   end-then-refuse-steer present: a prompt sent during a run ends the earlier
 //                        prompt (max_tokens), then is refused
 //   hang-initialize      present: `initialize` never answers
+//   hold-next-initialize present: the next `initialize` takes the flag, then
+//                        holds its answer while `initialize-held` exists
 //   fail-thought-level   present: setting `thought_level` fails
 //   no-final-usage       present: a run's last prompt answers without `usage`
 //   fail-run-end         present: the prompt carrying a run fails at its end (-32603)
@@ -34,7 +36,12 @@
 //                        id through `session/set_model`
 //   no-legacy-models     present: session answers carry no legacy model list
 //   hang-list            present: `session/list` never answers
+//   hold-next-list       present: the next `session/list` takes the flag, reads
+//                        its answer, then holds it while `list-held` exists and
+//                        logs `session/list-released` when it lets go
 //   hang-new, hang-load  present: `session/new` or `session/load` never answers
+//   hold-next-load       present: the next `session/load` takes the flag, sends
+//                        its replay, then holds its answer while `load-held` exists
 //   orphan-child         present: each process starts a `sleep 30` worker in its
 //                        group, its pid in `orphans`
 //
@@ -92,6 +99,10 @@ appendFileSync(path.join(stateDir, "pids"), `${process.pid}\n`);
 const flag = (name: string) => existsSync(path.join(stateDir, name));
 // A worker in agy's process group that outlives it if nobody reaps the group.
 if (flag("orphan-child")) appendFileSync(path.join(stateDir, "orphans"), `${Bun.spawn(["sleep", "30"], { stdio: ["ignore", "ignore", "ignore"] }).pid}\n`);
+// Renames flag `name` to `to` if present; true for the one process that does.
+const takeFlag = (name: string, to: string) => {
+  try { renameSync(path.join(stateDir, name), path.join(stateDir, to)); return true; } catch { return false; }
+};
 const log = (entry: unknown) => appendFileSync(path.join(stateDir, "log.jsonl"), `${JSON.stringify(entry)}\n`);
 const readSessions = (): StoredSession[] => existsSync(sessionsFile) ? JSON.parse(readFileSync(sessionsFile, "utf8")) as StoredSession[] : [];
 const writeSessions = (sessions: StoredSession[]) => {
@@ -165,6 +176,7 @@ app.onNotification(methods.agent.session.cancel, ({ params }) => {
 app.onRequest(methods.agent.initialize, async ({ params }) => {
   log({ method: "initialize", params });
   if (flag("hang-initialize")) await new Promise(() => undefined);
+  if (takeFlag("hold-next-initialize", "initialize-held")) while (flag("initialize-held")) await Bun.sleep(5);
   const answer = structuredClone(fixture.initialize);
   if (flag("no-image")) answer.agentCapabilities.promptCapabilities.image = false;
   return answer as never;
@@ -175,6 +187,11 @@ app.onRequest(methods.agent.session.list, async ({ params }) => {
   if (flag("hang-list")) await new Promise(() => undefined);
   requireLogin();
   const sessions = readSessions().filter(session => !params.cwd || session.cwd === params.cwd).map(session => ({ sessionId: session.sessionId, cwd: session.cwd, ...(session.title ? { title: session.title } : {}), updatedAt: session.updatedAt }));
+  if (takeFlag("hold-next-list", "list-held")) {
+    while (flag("list-held")) await Bun.sleep(5);
+    // Where the held answer leaves, for tests asserting what ran after it.
+    log({ method: "session/list-released" });
+  }
   if (!flag("paged-list")) return { sessions };
   // One session per page, the cursor naming the next one.
   const start = Number(params.cursor ?? 0);
@@ -205,6 +222,7 @@ app.onRequest(methods.agent.session.load, async ({ params, client }) => {
   for (const update of session.replay) await client.notify(methods.client.session.update, { sessionId: session.sessionId, update } as never);
   // agy ends a replay with the context's latest used and size.
   if (session.usage) await client.notify(methods.client.session.update, { sessionId: session.sessionId, update: session.usage } as never);
+  if (takeFlag("hold-next-load", "load-held")) while (flag("load-held")) await Bun.sleep(5);
   if (flag("fail-load")) throw new RequestError(-32603, "Failed to load the conversation");
   setTimeout(() => void client.notify(methods.client.session.update, { sessionId: session.sessionId, update: { sessionUpdate: "available_commands_update", availableCommands: fixture.commands } } as never), 0);
   return sessionAnswer({ ...session, model: fixture.defaultModel, thoughtLevel: fixture.defaultThoughtLevel, mode: fixture.modes.currentModeId }) as never;
