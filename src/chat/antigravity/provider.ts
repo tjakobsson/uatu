@@ -238,14 +238,15 @@ export class AntigravityProvider implements ChatProvider {
    * sessions already known stand in.
    *
    * One listing runs at a time, so each is applied in the order agy read it
-   * and none can undo what a later reading found. A `fresh` caller gets a
-   * listing that started after it asked (ensureProcess relies on that):
-   * arriving while one runs, it shares the next, which starts when it ends.
-   * Any other caller (the chooser, a lookup) shares the listing running, so
-   * it waits for one listing at most, as when every caller listed on its
-   * own. The slot stays taken until the next takes it over, so a caller
-   * arriving during that handoff shares the next rather than starting one
-   * beside it.
+   * and none can undo what a later reading found. A `fresh` caller (the
+   * login recheck before a prompt) gets a listing that started after it
+   * asked: arriving while one runs, it shares the next, which starts when it
+   * ends. Any other caller (the chooser, a lookup) shares the listing
+   * running, so it waits for one listing at most, as when every caller
+   * listed on its own. The slot stays taken until the next takes it over,
+   * so a caller arriving during that handoff shares the next rather than
+   * starting one beside it. A load's check is not a caller: it reads a
+   * listing of its own and applies none of it (listsNow).
    */
   private inventory(fresh = false): Promise<ProviderSession[]> {
     if (!this.listing) return this.startListing();
@@ -269,22 +270,7 @@ export class AntigravityProvider implements ChatProvider {
   }
 
   private async readInventory(): Promise<ProviderSession[]> {
-    const listed = await this.withListingProcess(async process => {
-      const sessions: ProviderSession[] = [];
-      const seen = new Set<string>();
-      let cursor: string | undefined;
-      do {
-        const answer = await process.agent.request("session/list", { cwd: this.workspacePath, ...(cursor ? { cursor } : {}) });
-        for (const session of answer.sessions) {
-          const updatedAt = Date.parse(session.updatedAt ?? "") || this.now();
-          sessions.push({ id: session.sessionId, title: session.title || DEFAULT_TITLE, directory: session.cwd, createdAt: updatedAt, updatedAt });
-        }
-        cursor = answer.nextCursor ?? undefined;
-        if (cursor !== undefined && seen.has(cursor)) throw new Error("Antigravity's session list repeated a page");
-        if (cursor !== undefined) seen.add(cursor);
-      } while (cursor !== undefined);
-      return sessions;
-    });
+    const listed = await this.readListing();
     if (listed === "login-missing") return [...this.sessions.values()];
     for (const session of listed) {
       const known = this.sessions.get(session.id);
@@ -303,6 +289,39 @@ export class AntigravityProvider implements ChatProvider {
       this.publish({ conversationId: id, updates: [], outcome: "handled", eventType: "session/list", sessionLifecycle: { kind: "deleted", id, directory: gone.directory, title: gone.title } });
     }
     return [...[...this.created].flatMap(id => this.sessions.get(id) ?? []), ...listed];
+  }
+
+  /**
+   * Whether agy lists the session now, from a listing of the caller's own
+   * that starts when asked and is applied to nothing, so it may run beside
+   * the inventory's without undoing what either found. A session created
+   * here and not listed yet counts, and while the login is missing the
+   * sessions already known stand in, as for the inventory.
+   */
+  private async listsNow(sessionId: string): Promise<boolean> {
+    const listed = await this.readListing();
+    if (listed === "login-missing") return this.sessions.has(sessionId);
+    return this.created.has(sessionId) || listed.some(session => session.id === sessionId);
+  }
+
+  /** One whole listing from a short-lived agy process, applied to nothing. */
+  private readListing(): Promise<ProviderSession[] | "login-missing"> {
+    return this.withListingProcess(async process => {
+      const sessions: ProviderSession[] = [];
+      const seen = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const answer = await process.agent.request("session/list", { cwd: this.workspacePath, ...(cursor ? { cursor } : {}) });
+        for (const session of answer.sessions) {
+          const updatedAt = Date.parse(session.updatedAt ?? "") || this.now();
+          sessions.push({ id: session.sessionId, title: session.title || DEFAULT_TITLE, directory: session.cwd, createdAt: updatedAt, updatedAt });
+        }
+        cursor = answer.nextCursor ?? undefined;
+        if (cursor !== undefined && seen.has(cursor)) throw new Error("Antigravity's session list repeated a page");
+        if (cursor !== undefined) seen.add(cursor);
+      } while (cursor !== undefined);
+      return sessions;
+    });
   }
 
   async getSession(id: string): Promise<ProviderSession | null> {
@@ -857,10 +876,9 @@ export class AntigravityProvider implements ChatProvider {
       // Checked against a fresh listing, not the cache: a cached id agy has
       // since dropped would load "successfully" and break the next prompt.
       // Positive evidence only: agy must list the id (an unavailable
-      // listing fails the load rather than vouching for it).
-      if (!(await this.inventory(true)).some(session => session.id === conversation.sessionId)) {
-        throw new ConversationNotFoundError();
-      }
+      // listing fails the load rather than vouching for it). The listing is
+      // the load's own, so it waits for no other.
+      if (!await this.listsNow(conversation.sessionId)) throw new ConversationNotFoundError();
       // A load the conversation's retirement overtakes after that check
       // installs nothing: its process is closed and its replay dropped, so a
       // returning id loads afresh (task 8.13), and the caller learns the

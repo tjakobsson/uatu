@@ -323,11 +323,23 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
     };
     // A session agy holds that the provider under test has not loaded.
     // Reading its history loads it, after the check D10 asks for: a listing
-    // that starts after the read asks, unlike the chooser's, which shares
-    // one already running.
+    // of the load's own, which starts when the read asks and is applied to
+    // nothing (task 8.18).
     const sessionElsewhere = async (fake: Awaited<ReturnType<typeof setup>>["fake"]) => {
       const other = new AntigravityProvider({ workspacePath: fake.workspace, executable: fake.executable, env: fake.env, stdinCloseGraceMs: 500, termGraceMs: 500 });
       try { return (await other.createSession("elsewhere")).id; } finally { await other.dispose(); }
+    };
+    // The caller that still needs an applied listing starting after it asks
+    // (a load no longer does, 8.18): a prompt while agy's login is missing,
+    // which rechecks it with one. A failed `session/new` marks the login
+    // missing without listing. The conversation prompted has its process, so
+    // the prompt loads nothing and lists nothing more.
+    const loginRecheck = async (fake: Awaited<ReturnType<typeof setup>>["fake"], provider: AntigravityProvider, sessionId: string) => {
+      await fake.setFlag("auth-missing", true);
+      await expect(provider.createSession("logged out")).rejects.toBeInstanceOf(AgentLoginRequiredError);
+      await fake.setFlag("auth-missing", false);
+      expect(provider.loginState()).toBe("missing");
+      return { prompt: provider.prompt(sessionId, { id: crypto.randomUUID(), text: "hello", delivery: "queue" }) };
     };
     // The newer listing read agy's sessions after the held one let go.
     const readAfterRelease = async (fake: Awaited<ReturnType<typeof setup>>["fake"]) => {
@@ -344,14 +356,14 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       // The older listing reads agy's sessions before the conversation exists.
       const older = await heldListing(fake, provider);
       const created = await provider.createSession("a");
-      // A newer listing, asked for now by a load, sees it, so it stops being
-      // "created here, not listed yet".
-      const newer = provider.listMessages(elsewhere, { limit: 10 });
+      // A newer listing, asked for now by a login recheck, sees it, so it
+      // stops being "created here, not listed yet".
+      const newer = await loginRecheck(fake, provider, created.id);
       await afterOtherListings();
       expect(await listReads(fake)).toBe(1);
       const stale = await older.release();
       expect(stale.map(session => session.id)).toEqual([created.id, elsewhere]);
-      await newer;
+      await newer.prompt;
       expect(await listReads(fake)).toBe(2);
       await readAfterRelease(fake);
       expect(deletions()).toEqual([]);
@@ -369,12 +381,12 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       const [stored] = await fake.sessions();
       const elsewhere = { ...stored!, sessionId: crypto.randomUUID(), replay: [] };
       await writeFile(path.join(fake.stateDirectory, "sessions.json"), JSON.stringify([stored, elsewhere]));
-      // Opening it loads it after a newer listing, which finds it.
-      const newer = provider.listMessages(elsewhere.sessionId, { limit: 10 });
+      // A newer listing, asked for by a login recheck, finds it.
+      const newer = await loginRecheck(fake, provider, known.id);
       await afterOtherListings();
       expect(await listReads(fake)).toBe(reads + 1);
       expect((await older.release()).map(session => session.id)).toEqual([known.id]);
-      await newer;
+      await newer.prompt;
       expect(await listReads(fake)).toBe(reads + 2);
       await readAfterRelease(fake);
       expect(deletions()).toEqual([]);
@@ -396,13 +408,33 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       expect(await listReads(fake)).toBe(1);
     });
 
-    test("a caller arriving as a listing hands off to the queued one shares it rather than overlapping it", async () => {
-      const { fake, provider } = await setup();
+    test("a load arriving while a listing runs checks with a listing of its own, so it waits for one listing, not two, and applies none of it", async () => {
+      const { fake, provider, events } = await setup();
+      const deletions = () => events.filter(event => event.sessionLifecycle?.kind === "deleted");
       const elsewhere = await sessionElsewhere(fake);
       const older = await heldListing(fake, provider);
-      // A load queues the next listing. A chooser read asks the moment the
-      // held listing settles, before the queued one has started.
-      const queued = provider.listMessages(elsewhere, { limit: 10 });
+      // The load's check lists beside the held listing and loads, while that is still held.
+      let loaded = false;
+      const loading = provider.listMessages(elsewhere, { limit: 10 }).then(() => { loaded = true; });
+      for (let i = 0; i < 1_600 && !loaded; i++) await Bun.sleep(5);
+      expect(loaded).toBe(true);
+      expect(await fake.hasFlag("list-held")).toBe(true);
+      expect(await listReads(fake)).toBe(2);
+      await loading;
+      // The held listing is the only one applied; nothing runs after it.
+      expect((await older.release()).map(session => session.id)).toEqual([elsewhere]);
+      await afterOtherListings();
+      expect(await listReads(fake)).toBe(2);
+      expect(deletions()).toEqual([]);
+    }, 20_000);
+
+    test("a caller arriving as a listing hands off to the queued one shares it rather than overlapping it", async () => {
+      const { fake, provider } = await setup();
+      const known = await provider.createSession("a");
+      const older = await heldListing(fake, provider);
+      // A login recheck queues the next listing. A chooser read asks the
+      // moment the held listing settles, before the queued one has started.
+      const queued = (await loginRecheck(fake, provider, known.id)).prompt;
       let third: Promise<unknown> | undefined;
       const thirdAsked = older.listing.then(() => { third = provider.listSessions(); });
       // Whichever listing reads next is held, so a second one alongside it
@@ -423,20 +455,20 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
     test("a listing whose process starts slowly does not let one that read agy's sessions before it undo what it found", async () => {
       const { fake, provider, events } = await setup();
       const deletions = () => events.filter(event => event.sessionLifecycle?.kind === "deleted");
-      const elsewhere = await sessionElsewhere(fake);
+      const known = await provider.createSession("known");
       // The first listing asked for is still starting its agy process...
       await fake.setFlag("hold-next-initialize", true);
       const first = provider.listSessions();
       for (let i = 0; i < 1_600 && !(await fake.hasFlag("initialize-held")); i++) await Bun.sleep(5);
       expect(await fake.hasFlag("initialize-held")).toBe(true);
-      // ...when a load asks for a second. It waits: agy has read nothing for it.
-      const second = provider.listMessages(elsewhere, { limit: 10 });
+      // ...when a login recheck asks for a second. It waits: agy has read nothing for it.
+      const second = (await loginRecheck(fake, provider, known.id)).prompt;
       await afterOtherListings();
       expect(await listReads(fake)).toBe(0);
       // The conversation is created, then the first listing starts, reads and is applied.
       const created = await provider.createSession("a");
       await fake.setFlag("initialize-held", false);
-      expect((await first).map(session => session.id).sort()).toEqual([created.id, elsewhere].sort());
+      expect((await first).map(session => session.id).sort()).toEqual([known.id, created.id].sort());
       // The second read only after, so it finds the conversation.
       await second;
       expect(await listReads(fake)).toBe(2);
