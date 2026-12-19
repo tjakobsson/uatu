@@ -63,7 +63,7 @@ Process: peak RSS 2,887 MiB; after GC heap 1,089 MiB, RSS 1,340 MiB.
 
 Phase 1 is measured up to 1 GiB. A transcript over 2 GiB (the size that used to fail) has not been run yet; the benchmark can do it with `--gb 3` given about 7 GiB of free memory.
 
-Small run (`bun run bench:claude-transcript --gb 0.02`; 0.03 GiB actually
+Small run (`bun run bench:claude-transcript -- --gb 0.02`; 0.03 GiB actually
 written, 26.6 MiB read per full pass, shared development machine):
 
 | Step | Time | Bytes read | Longest stall |
