@@ -22,7 +22,7 @@ Reading a Claude Code transcript SHALL NOT hold the whole file as one string or 
 
 #### Scenario: An unreadable transcript is reported once when listing paused wakeups
 - **WHEN** listing a conversation's paused wakeups fails to read its transcript for a reason other than its absence
-- **THEN** the failure is logged by error code, once per code until a read of that transcript succeeds
+- **THEN** the failure is logged by error code, once until its code changes or a read of that transcript succeeds
 
 #### Scenario: A transcript whose existence cannot be checked is reported at session start
 - **WHEN** starting a session finds that the transcript's existence check fails with an error other than a missing file

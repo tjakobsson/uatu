@@ -814,8 +814,8 @@ export class ClaudeProvider implements ChatProvider {
   // enforced here, durably: a cancelled wakeup never holds a session and
   // its fires are blocked at the UserPromptSubmit hook (D12).
   private readonly cancelledWakeups = new Map<string, Map<string, string>>();
-  /** Paused listings already reported unreadable (`session:code`), so a page read that keeps failing logs once. */
-  private readonly unreadPausedListings = new Map<string, Set<string>>();
+  /** The reason each session's paused listing last failed with, so a page read that keeps failing the same way logs once. */
+  private readonly unreadPausedListings = new Map<string, string>();
   // Where each task's output file is, by session and task (`taskOutputKey`),
   // kept past the task's settling and the session's retirement (bounded):
   // the reader's last refresh after a settle must still find it. Never a
@@ -3319,11 +3319,9 @@ export class ClaudeProvider implements ChatProvider {
       alive = (await this.readTranscript(sessionId)).crons(this.now()).alive;
       this.unreadPausedListings.delete(sessionId);
     } catch (error) {
-      const reasons = this.unreadPausedListings.get(sessionId) ?? new Set<string>();
-      this.unreadPausedListings.set(sessionId, reasons);
       const reason = transcriptErrorReason(error);
-      if (!reasons.has(reason)) {
-        reasons.add(reason);
+      if (this.unreadPausedListings.get(sessionId) !== reason) {
+        this.unreadPausedListings.set(sessionId, reason);
         warnUnreadTranscript("listing a conversation's paused wakeups", error);
       }
       return [];
@@ -4965,16 +4963,16 @@ function parseSubagentId(id: string): { parentSessionId: string; agentId: string
   return match ? { parentSessionId: match[1]!, agentId: match[2]! } : null;
 }
 
-/**
- * Says that a transcript a decision depends on could not be read, unless it
- * simply does not exist (which the caller treats as an empty transcript). The
- * error's code (else its name) only, never its message or transcript content.
- */
 /** The error's code, else its name: never its message, which can carry transcript content. */
 function transcriptErrorReason(error: unknown): string {
   return (error as NodeJS.ErrnoException | undefined)?.code ?? (error instanceof Error ? error.name : "unknown");
 }
 
+/**
+ * Says that a transcript a decision depends on could not be read, unless it
+ * simply does not exist (which the caller treats as an empty transcript). The
+ * error's code (else its name) only, never its message or transcript content.
+ */
 function warnUnreadTranscript(purpose: string, error: unknown): void {
   if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return;
   const reason = transcriptErrorReason(error);
