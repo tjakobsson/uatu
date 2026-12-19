@@ -80,6 +80,9 @@ const BACKGROUND_DIRTY_RETRY_MS = 100;
 // Cycle-local high-water marks, never provider metadata. In particular,
 // read-side uncertainty toggles cannot turn the same evidence into progress.
 type WorkerRecoveryProgress = { startedAt: number; reportedAt: number; terminal: boolean };
+// `intent` says whom the read is for; absent means a background read.
+type HistoryReadOptions = { cursor?: string; limit?: number; workers?: true; intent?: TranscriptReadIntent };
+
 type BackgroundRecovery = {
   dirty: boolean;
   running: boolean;
@@ -1141,7 +1144,7 @@ export class ChatAdapter {
     return { version: 1, conversationId: id, complete: true, entries: compactWorkerEvidence(snapshot.items) };
   }
 
-  async history(id: string, options: { cursor?: string; limit?: number } = {}): Promise<ConversationSnapshot> {
+  async history(id: string, options: Pick<HistoryReadOptions, "cursor" | "limit" | "intent"> = {}): Promise<ConversationSnapshot> {
     if (!this.provider.waitForEventStream) return this.readHistory(id, options);
     if (!this.pumpPromise) void this.startEventPump().catch(() => undefined);
     const reusable = !options.cursor && options.limit === undefined;
@@ -1167,7 +1170,7 @@ export class ChatAdapter {
     return marked;
   }
 
-  private async readCoveredHistory(id: string, options: { cursor?: string; limit?: number; workers?: true }, recovery: { dirty: boolean }, replacement?: { isCurrent?: () => boolean }): Promise<ConversationSnapshot> {
+  private async readCoveredHistory(id: string, options: HistoryReadOptions, recovery: { dirty: boolean }, replacement?: { isCurrent?: () => boolean }): Promise<ConversationSnapshot> {
     // Pin only already-known native identities for this bounded read owner.
     // Pending owners can depart, and the global delivery cache can evict,
     // before a native history row (including a dirty reread) is applied.
@@ -1261,7 +1264,7 @@ export class ChatAdapter {
     }
   }
 
-  private async readHistory(id: string, options: { cursor?: string; limit?: number; workers?: true }, coverage?: HistoryCoverage): Promise<ConversationSnapshot> {
+  private async readHistory(id: string, options: HistoryReadOptions, coverage?: HistoryCoverage): Promise<ConversationSnapshot> {
     const questionTick = coverage?.questionTick ?? this.interactionClock;
     for (let attempt = 0; ; attempt++) {
       const questions: QuestionSetRead = { conversationId: id, scope: new Set(), sets: new Map(), age: 0, conflicted: false, revision: 0 };
@@ -1277,7 +1280,7 @@ export class ChatAdapter {
     }
   }
 
-  private async readHistoryWithQuestions(id: string, options: { cursor?: string; limit?: number; workers?: true }, coverage: HistoryCoverage | undefined, questionRead: QuestionSetRead, questionTick: number): Promise<ConversationSnapshot> {
+  private async readHistoryWithQuestions(id: string, options: HistoryReadOptions, coverage: HistoryCoverage | undefined, questionRead: QuestionSetRead, questionTick: number): Promise<ConversationSnapshot> {
     const session = await this.requireSession(id);
     coverage?.assertCurrent();
     // Captured before the provider reads: a pump event landing during them
@@ -1300,7 +1303,7 @@ export class ChatAdapter {
     const knownVisibility = coverage?.projection.reconciledHistoryVisibility;
     const revertInPlay = coverage !== undefined && (!knownVisibility || knownVisibility.boundaryId !== null || knownVisibility.state.staged);
     const timeline = Boolean(options.workers || coverage?.replacement || revertInPlay);
-    let page = await this.provider.listMessages(id, { cursor: cursor?.provider, limit: options.limit ?? DEFAULT_PAGE_SIZE, ...(coverage ? { signal: coverage.signal } : {}), ...(timeline ? { timeline } : {}) });
+    let page = await this.provider.listMessages(id, { cursor: cursor?.provider, limit: options.limit ?? DEFAULT_PAGE_SIZE, intent: options.intent ?? "background", ...(coverage ? { signal: coverage.signal } : {}), ...(timeline ? { timeline } : {}) });
     coverage?.assertCurrent();
     // A separate provider veto is not the guard's replaceable outcome scope.
     // Preserve it even when continuity/inventory supplies a qualified view.
@@ -1338,7 +1341,7 @@ export class ChatAdapter {
       for (let count = 1; next !== undefined; count++) {
         if (count >= 20 || cursors.has(next)) throw new WorkerEvidenceError("unavailable", "authoritative worker history exceeds read budget");
         cursors.add(next);
-        const older = await this.provider.listMessages(id, { cursor: next, limit: DEFAULT_PAGE_SIZE, ...(coverage ? { signal: coverage.signal } : {}) });
+        const older = await this.provider.listMessages(id, { cursor: next, limit: DEFAULT_PAGE_SIZE, intent: options.intent ?? "background", ...(coverage ? { signal: coverage.signal } : {}) });
         coverage?.assertCurrent();
         requireRowOnlyPage(older);
         if (older.isWorkerSourceCurrent && !older.isWorkerSourceCurrent()) throw new HistoryReadChangedError();
@@ -1362,7 +1365,7 @@ export class ChatAdapter {
         ...(page.revertVisibility ? { revertVisibility: { ...page.revertVisibility, excludedItemIds: [...page.revertVisibility.excludedItemIds] } } : {}) };
       let next = page.nextCursor;
       while (next !== undefined) {
-        const older = await this.provider.listMessages(id, { cursor: next, limit: RECONSTRUCTION_READ_LIMIT, signal: coverage.signal });
+        const older = await this.provider.listMessages(id, { cursor: next, limit: RECONSTRUCTION_READ_LIMIT, signal: coverage.signal, intent: options.intent ?? "background" });
         coverage.assertCurrent();
         if (older.revertVisibility?.boundaryId !== page.revertVisibility?.boundaryId) throw new HistoryReadChangedError();
         page.items.unshift(...older.items);
@@ -2143,7 +2146,7 @@ export class ChatAdapter {
     let visibleTimeline = page.timeline;
     let wholeSourceCurrent: (() => boolean) | undefined;
     if (coverage && !visibleTimeline && changedVisibility()) {
-      const whole = await this.provider.listMessages(id, { limit: 1, signal: coverage.signal, timeline: true });
+      const whole = await this.provider.listMessages(id, { limit: 1, signal: coverage.signal, timeline: true, intent: options.intent ?? "background" });
       coverage.assertCurrent();
       const independentWhole = whole.isWorkerSourceCurrent && whole.isWorkerSourceCurrent !== whole.workerSource?.isCurrent
         ? whole.isWorkerSourceCurrent.bind(whole) : undefined;
@@ -2750,7 +2753,7 @@ export class ChatAdapter {
             // commits the boundary, wakes, and delivers every pending steer
             // with it, oldest first. The held queue stays pending behind it.
             const steered = await this.admitSteer(conversationId, requestId, text, attachmentRefs);
-            await this.reconcileReversibleHistory(conversationId).catch(() => undefined);
+            await this.reconcileReversibleHistory(conversationId, undefined, "front").catch(() => undefined);
             if (!this.settledTurns.has(conversationId)) this.dormantQueues.delete(conversationId);
             this.publishPausedChanges(conversationId);
             return this.followAcceptedSteer(conversationId, { messageId: steered.id, pending: true, delivery: "steer" as const, configuration: this.configurations.get(conversationId) ?? currentConfiguration }, context);
@@ -2767,7 +2770,7 @@ export class ChatAdapter {
             ...(mode ? { mode } : {}),
             ...(variant ? { variant } : {}),
           });
-          await this.reconcileReversibleHistory(conversationId).catch(() => undefined);
+          await this.reconcileReversibleHistory(conversationId, undefined, "front").catch(() => undefined);
           if (!this.settledTurns.has(conversationId)) this.dormantQueues.delete(conversationId);
           this.publishPausedChanges(conversationId);
           return { ...dispatched, pending: false, delivery: "queue" };
@@ -4112,7 +4115,7 @@ export class ChatAdapter {
         const provider = this.requireReversibleHistoryProvider();
         await this.requireSession(conversationId);
         const before = operation === "revert" || operation === "restore"
-          ? await this.reconcileReversibleHistory(conversationId)
+          ? await this.reconcileReversibleHistory(conversationId, undefined, "front")
           : await provider.getReversibleHistoryState(conversationId);
         this.rememberReversibleHistory(conversationId, before);
         if (operation === "undo" && !before.canUndo) {
@@ -4148,7 +4151,7 @@ export class ChatAdapter {
           const normalized = await this.normalizeRestoredDraft(result);
           let state = normalized.state;
           try {
-            state = await this.reconcileReversibleHistory(conversationId);
+            state = await this.reconcileReversibleHistory(conversationId, undefined, "front");
           } catch {
             // The boundary already moved. Keep its receipt idempotent and the
             // queue conservatively paused from the provider's returned state;
@@ -4218,7 +4221,7 @@ export class ChatAdapter {
     return { ...result, restoredDraft };
   }
 
-  private async reconcileReversibleHistory(conversationId: string, isCurrent?: () => boolean, intent: TranscriptReadIntent = "front"): Promise<ReversibleHistoryState> {
+  private async reconcileReversibleHistory(conversationId: string, isCurrent: (() => boolean) | undefined, intent: TranscriptReadIntent): Promise<ReversibleHistoryState> {
     if (this.provider.waitForEventStream) {
       if (!this.pumpPromise) void this.startEventPump().catch(() => undefined);
       const projection = this.projection(conversationId);
@@ -4227,7 +4230,7 @@ export class ChatAdapter {
       // Native replacement consumes the same bounded, generation-covered
       // history reconciliation as navigation. Optional page omissions cannot
       // discard known workers or renew their control authority.
-      const snapshot = await this.readCoveredHistory(conversationId, { limit: RECONSTRUCTION_READ_LIMIT }, { dirty: false }, { isCurrent });
+      const snapshot = await this.readCoveredHistory(conversationId, { limit: RECONSTRUCTION_READ_LIMIT, intent }, { dirty: false }, { isCurrent });
       const state = snapshot.reversibleHistory!;
       if (!sameReversibleHistory(previous, state) || !sameConversationItems(before, snapshot.items)) await this.rebuildChildAttribution(conversationId);
       return state;
@@ -4397,7 +4400,7 @@ export class ChatAdapter {
     this.revertReconciliations.delete(conversationId);
   }
 
-  private async authoritativeVisibleHistory(conversationId: string, isCurrent?: () => boolean, intent: TranscriptReadIntent = "front"): Promise<ConversationItem[]> {
+  private async authoritativeVisibleHistory(conversationId: string, isCurrent: (() => boolean) | undefined, intent: TranscriptReadIntent): Promise<ConversationItem[]> {
     const items: ConversationItem[] = [];
     let cursor: string | undefined;
     do {

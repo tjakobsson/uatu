@@ -1435,7 +1435,7 @@ export class ClaudeProvider implements ChatProvider {
     }
     let reading: TranscriptView;
     try {
-      reading = await this.readTranscript(sessionId, options.intent ?? "front");
+      reading = await this.readTranscript(sessionId, options.intent ?? "background");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       // A live run whose transcript is not on disk yet is empty, not
@@ -1471,7 +1471,7 @@ export class ClaudeProvider implements ChatProvider {
    * The transcript index's current reading of a conversation's transcript:
    * a subagent run's own file, or the session's mainline up to any staged
    * revert boundary. Throws ENOENT when the file does not exist. Only a
-   * `front` history page (listMessages without a background intent) makes it
+   * `front` history page (listMessages tagged `intent: "front"`) makes it
    * the transcript in front, exempt from eviction. This is the one place that
    * rule lives.
    */

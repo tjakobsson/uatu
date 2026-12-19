@@ -6223,6 +6223,25 @@ describe("live notification confinement", () => {
 });
 
 describe("OpenCode conversation inventory and history", () => {
+  test("a history read is a background read unless the viewer's route says it is the front", async () => {
+    const provider = new FakeProvider();
+    provider.sessions = [fixtureSession("session")];
+    const intents: Array<string | undefined> = [];
+    const read = provider.listMessages.bind(provider);
+    provider.listMessages = async (id, options) => {
+      intents.push((options as { intent?: string }).intent);
+      return read(id, options);
+    };
+    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd() });
+    await adapter.history("session");
+    expect(intents.length).toBeGreaterThan(0);
+    expect(intents.every(intent => intent === "background")).toBe(true);
+    intents.length = 0;
+    await adapter.history("session", { intent: "front" });
+    expect(intents.length).toBeGreaterThan(0);
+    expect(intents.every(intent => intent === "front")).toBe(true);
+  });
+
   test("repairs a persisted default title from its first user message", async () => {
     const provider = new FakeProvider();
     provider.sessions = [{ ...fixtureSession("session"), title: "New session - 2026-08-15T12:00:00Z" }];

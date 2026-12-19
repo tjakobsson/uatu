@@ -294,7 +294,7 @@ test("a finished subagent's session and history share one transcript read", asyn
   });
 });
 
-test("only a foreground history read moves which Claude transcript stays cached over budget", async () => {
+test("only a front history read moves which Claude transcript stays cached over budget", async () => {
   const { provider, configDir, workspace } = fixture();
   const projectDir = claudeProjectDir(workspace, configDir);
   const frontId = "11111111-aaaa-4bbb-8ccc-dddddddddddd", otherId = "22222222-aaaa-4bbb-8ccc-dddddddddddd", agentId = "a0123456789abcdef";
@@ -309,21 +309,23 @@ test("only a foreground history read moves which Claude transcript stays cached 
   // Whether reading the front conversation's history again rebuilt it.
   const frontRebuilt = async () => {
     const before = transcripts.work.rebuilds;
-    await provider.listMessages(frontId, { limit: 10 });
+    await provider.listMessages(frontId, { limit: 10, intent: "front" });
     return transcripts.work.rebuilds > before;
   };
   try {
-    await provider.listMessages(frontId, { limit: 10 });
+    await provider.listMessages(frontId, { limit: 10, intent: "front" });
     // Worker reconstruction looks up a subagent of another conversation.
     expect(await provider.getSession(`sub:${otherId}:${agentId}`)).toMatchObject({ parentId: otherId });
     expect(await frontRebuilt()).toBe(false);
     // Revert reconciliation reads another conversation's reversible state.
     await provider.getReversibleHistoryState(otherId);
     expect(await frontRebuilt()).toBe(false);
-    // A background history read leaves it too; a foreground one moves it.
+    // A history read moves it only when it says it is for the front.
     await provider.listMessages(otherId, { limit: 10, intent: "background" });
     expect(await frontRebuilt()).toBe(false);
     await provider.listMessages(otherId, { limit: 10 });
+    expect(await frontRebuilt()).toBe(false);
+    await provider.listMessages(otherId, { limit: 10, intent: "front" });
     expect(await frontRebuilt()).toBe(true);
   } finally { await provider.dispose(); }
 });
