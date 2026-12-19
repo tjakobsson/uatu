@@ -79,7 +79,11 @@ src/
 │                   at the root), chat/claude/ (probe runtime,
 │                   per-conversation SDK sessions, transcript reader,
 │                   model catalog, normalization, account: what
-│                   `accountInfo()` says about the login, transcript-index:
+│                   `accountInfo()` says about the login, transcript-scan: the
+│                   shared worker that reads and parses transcript bytes off
+│                   the main thread (in-thread fallback; transcript-scan-worker
+│                   is the worker's entrypoint, transcript-scan-check the
+│                   debug boot check that it runs a scan), transcript-index:
 │                   incremental reading of one transcript file behind
 │                   every history page, undo turn and paused cron) and
 │                   chat/antigravity/ (runtime: the `agy` PATH runtime;
