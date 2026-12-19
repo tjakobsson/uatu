@@ -491,7 +491,10 @@ async function renderWithPierre<T = undefined>(
       if (forcedLang) {
         fileDiff.lang = forcedLang;
       }
-      diff.render({ fileDiff, containerWrapper: host });
+      // The review's annotations go with the patch too: a real pull
+      // request's files are patches, and its threads must be there when the
+      // render returns (a revealed thread is looked for then).
+      diff.render({ fileDiff, containerWrapper: host, ...(review ? { lineAnnotations: review.annotations as unknown as Parameters<typeof diff.setLineAnnotations>[0] } : {}) });
     }
     if (wrap) markIndentedLines(host);
     return review
