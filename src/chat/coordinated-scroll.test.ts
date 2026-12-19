@@ -1942,6 +1942,18 @@ describe("coordinated scrolling", () => {
     f.grow(700); f.owner.request(true); f.flush();
     expect(f.element.scrollTop).toBe(280);
   });
+  test("a shrink that clamps a following reader short of the new bottom keeps following", () => {
+    const f = fixture();
+    f.grow(1300); f.owner.request(); f.flush(0);
+    expect(f.element.scrollTop).toBe(1000);
+    // A disclosure collapsing below the end takes 118px. WebKit can clamp the
+    // unreachable 1000 to 866, 16px (the scroller's bottom padding) short of
+    // the new bottom 882, with no reader input at all.
+    f.grow(1182); f.move(866); f.event("scroll");
+    expect(f.anchor.isPinned()).toBe(true);
+    f.flush(16);
+    expect(f.element.scrollTop).toBe(882);
+  });
   test("clamping a paused reader to bottom does not resume on delayed echoes or regrowth", () => {
     const f = fixture();
     f.owner.pause(); f.move(296); f.event("scroll");

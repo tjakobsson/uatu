@@ -715,8 +715,11 @@ export class CoordinatedScrollOwner {
     const previous = this.previous;
     const changed = geometry.scrollHeight !== previous.scrollHeight || geometry.clientHeight !== previous.clientHeight;
     const bottom = Math.max(0, geometry.scrollHeight - geometry.clientHeight);
+    // A following reader's input pauses before its scroll event, so a pinned
+    // position the shrink made unreachable is a clamp wherever it lands:
+    // WebKit can leave it short of the new bottom (by the bottom padding).
     return changed && bottom < previous.scrollTop - 0.5
-      && (Math.abs(geometry.scrollTop - bottom) <= 1 || (this.options.anchor.isPinned() && geometry.scrollTop > bottom));
+      && (Math.abs(geometry.scrollTop - bottom) <= 1 || this.options.anchor.isPinned());
   }
   private focusIn = (event: FocusEvent): void => {
     if (this.resolvingReveal?.revision !== this.revealRevision) this.cancelNavigationReveal();
