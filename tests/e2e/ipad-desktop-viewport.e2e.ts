@@ -190,6 +190,35 @@ for (const engine of ["chromium", "webkit"] as const) {
     } finally { await browser.close(); }
   });
 
+  test(`${engine} a focus reveal that runs before Chat measures the keyboard's viewport leaves the chat header in view`, async ({ launchBrowser, request, baseURL }) => {
+    const browser = await launchBrowser(engine);
+    const page = await browser.newPage({ baseURL, viewport: LANDSCAPE, hasTouch: true, isMobile: true });
+    try {
+      const credential = await boot(page, request);
+      test.skip(!credential.enabled, "terminal backend unavailable");
+      // The docked terminal leaves Chat too short for its header, the
+      // transcript's minimum and the composer: the surface's content
+      // overflows its clip, so it can be panned.
+      await page.locator("#terminal-toggle").click();
+      await expect(page.locator(".terminal-pane-host .xterm-screen").first()).toBeVisible();
+      // A tap focuses the input and the keyboard opens in the same moment. On
+      // a loaded machine a Chat pass that was already owed (a media layout
+      // change stands in for it) runs in the frame where the shell adopts
+      // the keyboard's viewport, before it, and measures the old panel
+      // height. WebKit's focus reveal then runs against the transcript
+      // minimum that height gives and pans the surface to the input.
+      await page.evaluate(() => {
+        document.querySelector<HTMLElement>("#chat-input")!.focus();
+        document.dispatchEvent(new Event("uatu:media-layout"));
+        Object.assign(window.visualViewport!, { height: 520, offsetTop: 40 });
+        window.visualViewport!.dispatchEvent(new Event("resize"));
+        window.visualViewport!.dispatchEvent(new Event("scroll"));
+      });
+      await expectChromeFits(page);
+      expect(await page.locator("#chat-surface").evaluate(element => element.scrollTop)).toBe(0);
+    } finally { await browser.close(); }
+  });
+
   test(`${engine} a keyboard that opens and closes while the page is zoomed still resizes the iPad workspace`, async ({ launchBrowser, request, baseURL }) => {
     const browser = await launchBrowser(engine);
     const page = await browser.newPage({ baseURL, viewport: LANDSCAPE, hasTouch: true, isMobile: true });

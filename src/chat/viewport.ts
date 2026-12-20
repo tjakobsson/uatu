@@ -214,6 +214,13 @@ export class ChatViewportController {
       // or the window: other shell surfaces can consume part of that height.
       const panelHeight = `${this.surface.clientHeight}px`;
       if (this.surface.style.getPropertyValue("--chat-panel-height") !== panelHeight) this.surface.style.setProperty("--chat-panel-height", panelHeight);
+      // As in touch, only the transcript and dock bodies scroll. A pass that
+      // runs before the shell adopts a keyboard's viewport measures the old
+      // height, and the transcript minimum that height gives overflows the
+      // shrunk panel; WebKit's focus reveal then pans the surface, and when
+      // this pass's resize catch-up fits the content again the header stays
+      // clipped above the panel.
+      if (this.surface.scrollTop !== 0) this.surface.scrollTop = 0;
       // The desktop shell owns this rectangle, including its safe areas.
       this.surface.style.removeProperty("--chat-visual-top");
       this.surface.style.removeProperty("--chat-visual-height");
