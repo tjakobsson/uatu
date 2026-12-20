@@ -96,7 +96,7 @@
 ## 8. Integration checks
 
 - [x] 8.1 Run `bun run test:ci`, `bun run test:e2e` and `bun run build`, and verify they all pass
-- [ ] 8.2 Exercise the flow in `bun run dev` with Claude Code and OpenCode 2.x: view an HTML fixture, send a review, ask the agent to screenshot and click through the page, and record the evidence with `UATU_E2E_SCREENSHOTS_DIR=openspec/changes/add-html-view-and-agent-render/screenshots`
+- [x] 8.2 Exercise the flow in `bun run dev` with Claude Code and OpenCode 2.x: view an HTML fixture, send a review, ask the agent to screenshot and click through the page, and record the evidence with `UATU_E2E_SCREENSHOTS_DIR=openspec/changes/add-html-view-and-agent-render/screenshots` (evidence: `real-agent-*.png` for Claude Code, `real-agent-opencode-*.png` for OpenCode 2.6 on GPT-6.2 Astra; with OpenCode set to call tools through its code-execution tool, the render calls show as Execute rows rather than Render names)
 - [x] 8.3 Run `openspec validate add-html-view-and-agent-render --strict` and verify it passes
 
 ## Workflow follow-up
