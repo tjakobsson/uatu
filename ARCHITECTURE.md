@@ -1439,7 +1439,9 @@ cannot take that priority.
 Native keyboard and accessibility focus navigation remains authoritative; a
 focused button alone does not establish a temporary handoff. A focus transition
 can place several ancestor scrollports; each retires smooth catch-up only for
-its own actual reveal, with range clamps excluded. The observation expires at
+its own actual reveal, with range clamps excluded; a following landing within
+the bottom padding of a shrunk bottom is a clamp unless it reveals the focused
+control the bottom would clip. The observation expires at
 the next correction frame or newer reader input.
 Request-pill jumps retain their logical target until queued rendering finishes,
 then center the current card through the owner without a second native scroll.

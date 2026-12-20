@@ -711,7 +711,8 @@ export class CoordinatedScrollOwner {
     this.revealTarget = null;
     this.revealOptions = undefined;
   }
-  private isExtentClamp(geometry: AnchorGeometry): boolean {
+  /** `focus` is the control a pending focus observation names for this scroll. */
+  private isExtentClamp(geometry: AnchorGeometry, focus?: HTMLElement): boolean {
     const previous = this.previous;
     const changed = geometry.scrollHeight !== previous.scrollHeight || geometry.clientHeight !== previous.clientHeight;
     const bottom = Math.max(0, geometry.scrollHeight - geometry.clientHeight);
@@ -720,10 +721,14 @@ export class CoordinatedScrollOwner {
     if (!this.options.anchor.isPinned()) return false;
     // WebKit can clamp a following reader's unreachable position short of the
     // new bottom, by the scroller's bottom padding. A landing further up is a
-    // focus reveal or other navigation, not a clamp.
+    // focus reveal or other navigation, not a clamp; so is a landing in that
+    // band that reveals the focused control the new bottom would clip.
     const style = typeof getComputedStyle === "function" ? getComputedStyle(this.scroller) : null;
     const padBottom = Number.parseFloat(style?.paddingBottom ?? "") || 0;
-    return geometry.scrollTop >= bottom - padBottom - 1;
+    if (geometry.scrollTop < bottom - padBottom - 1) return false;
+    return !(focus && this.scroller.ownerDocument.activeElement === focus
+      && Math.abs(this.revealDelta(focus, undefined, bottom)) > 0.5
+      && Math.abs(this.revealDelta(focus, undefined, geometry.scrollTop)) <= 0.5);
   }
   private focusIn = (event: FocusEvent): void => {
     if (this.resolvingReveal?.revision !== this.revealRevision) this.cancelNavigationReveal();
@@ -731,7 +736,9 @@ export class CoordinatedScrollOwner {
     this.focusNavigation = null;
     const target = event.target as HTMLElement;
     const geometry = this.options.measure(false);
-    if (this.isExtentClamp(geometry) || this.previous.scrollTop < 0
+    // A clamp that already shows the target leaves focus nothing to place.
+    if ((this.isExtentClamp(geometry, target) && Math.abs(this.revealDelta(target, undefined, geometry.scrollTop)) <= 0.5)
+      || this.previous.scrollTop < 0
       || this.previous.scrollTop > Math.max(0, this.previous.scrollHeight - this.previous.clientHeight)) return;
     // Focusing can scroll before focusin, but scroll delivery is asynchronous.
     // Growth or resize can accompany that placement. A downward reveal of a
@@ -758,7 +765,7 @@ export class CoordinatedScrollOwner {
     const navigation = this.focusNavigation;
     // Retire layout-explained observations before advancing `previous`. A
     // resize alone cannot explain a downward reveal from below the old box.
-    if (navigation && (this.isExtentClamp(geometry)
+    if (navigation && (this.isExtentClamp(geometry, navigation.target)
       || (geometry.clientHeight !== this.previous.clientHeight && this.options.anchor.isPinned()
         && !this.isDownwardFocusPlacement(navigation.target, geometry)))) {
       this.focusNavigation = null;

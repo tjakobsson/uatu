@@ -1964,7 +1964,9 @@ describe("coordinated scrolling", () => {
     f.flush(16);
     expect(f.element.scrollTop).toBe(882);
   }));
-  for (const origin of ["Shift+Tab", "accessibility"] as const) for (const order of ["before", "after"] as const) test(`a ${origin} focus reveal during a shrink is not a clamp, with focusin ${order} native placement`, () => withBottomPadding(16, () => {
+  // Far above the new bottom 882, and just above it: inside the band where
+  // WebKit's short clamp lands (the 16px bottom padding).
+  for (const reveal of [300, 870]) for (const origin of ["Shift+Tab", "accessibility"] as const) for (const order of ["before", "after"] as const) test(`a ${origin} focus reveal to ${reveal} during a shrink is not a clamp, with focusin ${order} native placement`, () => withBottomPadding(16, () => {
     const f = fixture();
     stubRect(f.element, () => ({ top: 0, bottom: 300 }));
     const button = f.document.createElement("button");
@@ -1972,20 +1974,37 @@ describe("coordinated scrolling", () => {
     f.element.append(button, next);
     let active: Element = next;
     Object.defineProperty(f.document, "activeElement", { configurable: true, get: () => active });
-    stubRect(button, () => ({ top: 300 - f.element.scrollTop, bottom: 330 - f.element.scrollTop }));
+    stubRect(button, () => ({ top: reveal - f.element.scrollTop, bottom: reveal + 30 - f.element.scrollTop }));
     f.grow(1300); f.owner.request(); f.flush(0);
     expect(f.element.scrollTop).toBe(1000);
     // The transcript shrinks below the end while focus moves back to a
-    // control far above the new bottom 882; the browser reveals it at 300.
+    // control above the new bottom 882; the browser reveals it at its top.
     if (origin === "Shift+Tab") f.eventAt(next, "keydown", { key: "Tab", shiftKey: true });
     active = button;
     f.grow(1182);
     if (order === "before") f.eventAt(button, "focusin");
-    f.move(300);
+    f.move(reveal);
     if (order === "after") f.eventAt(button, "focusin");
     f.event("scroll");
     for (const time of [16, 32, 64]) f.flush(time);
     expect({ top: button.getBoundingClientRect().top, following: f.anchor.isPinned() }).toEqual({ top: 0, following: false });
+  }));
+  for (const order of ["before", "after"] as const) test(`a short clamp is still a clamp when focus moves to a control the new bottom shows, with focusin ${order} it`, () => withBottomPadding(16, () => {
+    const f = fixture();
+    stubRect(f.element, () => ({ top: 0, bottom: 300 }));
+    const button = f.document.createElement("button");
+    f.element.append(button);
+    Object.defineProperty(f.document, "activeElement", { configurable: true, get: () => button });
+    stubRect(button, () => ({ top: 1000 - f.element.scrollTop, bottom: 1030 - f.element.scrollTop }));
+    f.grow(1300); f.owner.request(); f.flush(0);
+    // Focus explains no landing: the control is in view at 882 and at 866.
+    f.grow(1182);
+    if (order === "before") f.eventAt(button, "focusin");
+    f.move(866);
+    if (order === "after") f.eventAt(button, "focusin");
+    f.event("scroll");
+    for (const time of [16, 32, 64]) f.flush(time);
+    expect({ top: f.element.scrollTop, following: f.anchor.isPinned() }).toEqual({ top: 882, following: true });
   }));
   test("clamping a paused reader to bottom does not resume on delayed echoes or regrowth", () => {
     const f = fixture();
