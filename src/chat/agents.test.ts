@@ -15,7 +15,7 @@ import { OPENCODE_COMPLETION_ALIAS } from "./opencode/normalization-types";
 import { ConversationInventoryBroadcaster } from "./inventory-broadcaster";
 import { ConversationReplay, decodeReplayCursor, encodeReplayCursor, ReplaySubscription } from "./replay";
 import { applyChatEvent, prependSnapshot, projectionFromSnapshot } from "./projection";
-import { CHAT_REPEAT_CONTINUES, CHAT_STATUS_OVERTAKEN, CHAT_STATUS_REPEAT, CHAT_TEXT_SEAL, CHAT_TURN, CHAT_TURN_CONTINUES, executionEvidence, executionLive, isVisualTurnLive, type ChatStatusLiveness, type ChatTextSeal, type ChatTurnIdentity } from "./turn-liveness";
+import { CHAT_REPEAT_CONTINUES, CHAT_STATUS_REPEAT, CHAT_TEXT_SEAL, CHAT_TURN, CHAT_TURN_CONTINUES, executionEvidence, executionLive, isVisualTurnLive, type ChatStatusLiveness, type ChatTextSeal, type ChatTurnIdentity } from "./turn-liveness";
 import { CHAT_TEXT_BLOCKS, nativeVisualMessageIdentity, visualCaptureIdentity } from "./visual-identity";
 import type { NormalizedProviderUpdate } from "./provider";
 import { createWatchedVisualReader, VisualReadError, VisualStore } from "./visual-store";
@@ -2301,30 +2301,29 @@ test("a finished OpenCode 2.x capture stays finished when a later live row carri
   } finally { await h.cleanup(); }
 });
 
-// The adapter's coalescer keeps a status a rewrite overtook while it was
-// queued (CHAT_STATUS_OVERTAKEN). The rewrite may have installed a later
-// execution's live reply; the earlier execution's end must not finish it.
-test("an overtaken end keeps a capture the rewrite's open execution evidence holds live", async () => {
+// A rewrite can install a later execution's live reply while the earlier
+// execution's end is in flight. The adapter publishes every status in the
+// order it arrived, before that rewrite (the adapter test "statuses that
+// arrive while a deferred read runs publish before a later rewrite"), so the
+// earlier end cannot finish the reply's capture.
+test("an earlier execution's end, published before a rewrite, keeps the later reply's capture live", async () => {
   const h = await visualSubscriptionHarness("opencode");
   const reply = { id: "part:second:text:0", type: "assistant_message", createdAt: 2, markdown: "![Later](later.png)", ...executionEvidence(true) } as AssistantMessageItem;
   const status = (events: ChatEvent[]) => (events.flatMap(event => event.type === "item.upsert" ? [event.item] : []).find(item => item.id === reply.id) as AssistantMessageItem | undefined)?.visuals?.[0]?.status;
   try {
+    // The first execution's end, then the second's start.
+    h.projection.statusUpdate("completed");
+    await deliveredBatch(h.replay, h.iterator);
+    h.projection.statusUpdate("running");
+    await deliveredBatch(h.replay, h.iterator);
     // The rewrite installs the second execution's live reply.
     h.projection.replace([reply]);
     await deliveredBatch(h.replay, h.iterator);
     h.projection.upsert({ ...reply, markdown: `${reply.markdown} ` } as AssistantMessageItem);
     expect(status(await deliveredBatch(h.replay, h.iterator))).toBe("pending");
-    const reads = h.files.reads;
-    // The first execution's end, which the rewrite overtook, then the second's start.
-    const end = h.projection.apply({ kind: "status", status: "completed", [CHAT_STATUS_OVERTAKEN]: true } as NormalizedProviderUpdate)!;
-    expect((end as typeof end & ChatStatusLiveness)[CHAT_STATUS_OVERTAKEN]).toBe(true); // A symbol: in process only, like the repeat flag.
-    expect((await deliveredBatch(h.replay, h.iterator)).map(event => event.type)).toEqual(["conversation.status"]); // No finalizing resync.
-    h.projection.statusUpdate("running");
-    await deliveredBatch(h.replay, h.iterator);
-    expect(h.files.reads).toBe(reads); // The completion retry is unspent.
     h.projection.upsert({ ...reply, markdown: `${reply.markdown}  ` } as AssistantMessageItem);
     expect(status(await deliveredBatch(h.replay, h.iterator))).toBe("pending");
-    // The second execution's own end finishes it.
+    // The second execution's own end finishes it, with its completion retry.
     h.projection.statusUpdate("completed");
     expect((await deliveredBatch(h.replay, h.iterator)).map(event => event.type)).toEqual(["conversation.status", "resync"]);
   } finally { await h.cleanup(); }

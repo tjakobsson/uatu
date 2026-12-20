@@ -4594,62 +4594,162 @@ describe("reversible history coordination", () => {
     } finally { release(); await adapter.dispose(); await pump; jest.useRealTimers(); }
   });
 
-  test("a status a rewrite overtook still ends the turn, but cannot seal a live reply the rewrite installed", async () => {
-    // OpenCode 2.x under a staged revert: a flush deferred to a covered read
-    // holds the conversation's flush chain. Meanwhile the first execution ends
-    // and a second one starts (from the TUI, say), and a lifecycle event's
-    // replacement installs the second execution's live reply before the first
-    // execution's queued `completed` drains.
-    const fixture = enabled({ staged: true, canUndo: false, canRedo: true });
+  // OpenCode 2.x under a staged revert: a live flush is deferred to a covered
+  // display read, here one that blocks until `release`. The fixture starts
+  // staged once `ready` has read it, or unstaged for a test that stages later.
+  async function stagedRead(options: { staged?: boolean; steering?: boolean } = {}) {
+    const fixture = enabled(options.staged === false ? { staged: false, canUndo: true, canRedo: false } : { staged: true, canUndo: false, canRedo: true });
     fixture.provider.undo = async () => ({ outcome: "nothing-to-undo", state: fixture.state() });
     fixture.provider.redo = async () => ({ outcome: "nothing-to-redo", state: fixture.state() });
     Object.assign(fixture.provider, { waitForEventStream: async () => undefined, getHistoryRevertBoundary: async () => "boundary" });
-    const firstReply = { id: "part:first", type: "assistant_message", createdAt: 1, markdown: "First", ...executionEvidence(false) } as AssistantMessageItem;
-    const secondReply = { id: "part:second", type: "assistant_message", createdAt: 2, markdown: "Second, still running", ...executionEvidence(true) } as AssistantMessageItem;
-    let rows: ConversationItem[] = [firstReply];
-    let gate: Promise<void> | undefined;
-    let release!: () => void;
-    let gated = 0;
+    if (options.steering) {
+      const provider = fixture.provider;
+      provider.agent = { ...provider.agent, capabilities: [...provider.agent.capabilities, "steering", "send-now"] };
+      provider.listPendingInbox = async () => provider.pendingInbox;
+      provider.cancelInbox = async (_sessionId, inboxId) => { provider.cancelledInbox.push(inboxId); };
+    }
+    const read = { rows: [] as ConversationItem[], gated: 0, gate: undefined as Promise<void> | undefined, release: () => {} };
     fixture.provider.listMessages = async () => {
-      const waiting = gate;
-      if (waiting) { gate = undefined; gated += 1; await waiting; }
-      return { items: rows, accounting: [], timeline: rows, revertVisibility: { boundaryId: "boundary", state: fixture.state(), excludedItemIds: [] } };
+      const waiting = read.gate;
+      if (waiting) { read.gate = undefined; read.gated += 1; await waiting; }
+      return { items: read.rows, accounting: [], timeline: read.rows, revertVisibility: { boundaryId: "boundary", state: fixture.state(), excludedItemIds: [] } };
     };
     const projections = new LruProjectionStore();
     const settle = settlingScheduler();
     const adapter = new ChatAdapter({ projectionStore: projections, taskScheduler: settle.scheduler, provider: fixture.provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
-    const statuses: ConversationStatus[] = [];
     const pump = adapter.startEventPump();
     const projection = projections.open("session");
+    const events: ChatEvent[] = [];
+    let subscription: Awaited<ReturnType<ChatAdapter["subscribe"]>> | undefined;
+    return {
+      fixture, adapter, projection, settle, read, events,
+      /** Reads the conversation once, subscribes, and blocks the next read. */
+      async ready() {
+        await settle.eventsApplied(fixture.provider);
+        await adapter.history("session");
+        expect(projection.reconciledHistoryVisibility?.state.staged).toBe(fixture.state().staged);
+        subscription = await adapter.subscribe("session");
+        const current = subscription;
+        void (async () => { for await (const event of current.events) events.push(event); })();
+      },
+      block() { read.gate = new Promise<void>(resolve => { read.release = resolve; }); },
+      /** A second execution commits the staged revert, and the lifecycle event's replacement shows `rows`. */
+      async commit(rows: ConversationItem[], shown: () => boolean) {
+        read.rows = rows;
+        fixture.setState({ staged: false, canUndo: true, canRedo: false });
+        fixture.provider.emit({ conversationId: "session", eventType: "fixture.revert", outcome: "handled", updates: [], revertLifecycle: "committed" });
+        await waitUntil(() => shown() && projection.reconciledHistoryVisibility?.state.staged === false);
+      },
+      statuses: () => events.flatMap(event => event.type === "conversation.status" ? [event.status] : []),
+      async dispose() { read.release(); subscription?.events.cancel(); await adapter.dispose(); await pump; },
+    };
+  }
+
+  test("an end that arrives while a deferred read runs ends the turn, and cannot seal a live reply a later rewrite installed", async () => {
+    // The first execution ends while its deferred flush's read runs; a second
+    // one starts (from the TUI, say), and a lifecycle event's replacement
+    // installs its live reply. History pages carry rows, not the turn's
+    // status, so the end must not be lost, and it must not seal that reply.
+    const h = await stagedRead();
+    const firstReply = { id: "part:first", type: "assistant_message", createdAt: 1, markdown: "First", ...executionEvidence(false) } as AssistantMessageItem;
+    const secondReply = { id: "part:second", type: "assistant_message", createdAt: 2, markdown: "Second, still running", ...executionEvidence(true) } as AssistantMessageItem;
+    h.read.rows = [firstReply];
     try {
-      await settle.eventsApplied(fixture.provider);
-      await adapter.history("session");
-      expect(projection.reconciledHistoryVisibility?.state.staged).toBe(true);
-      gate = new Promise<void>(resolve => { release = resolve; });
+      await h.ready();
+      h.block();
       // The first execution runs: its flush is deferred to a covered read, which blocks.
-      fixture.provider.emitStatus("session", "running");
-      await waitUntil(() => gated === 1);
-      // It ends, and its end queues behind the blocked flush.
-      fixture.provider.emitStatus("session", "completed");
-      await waitUntil(() => fixture.provider.eventQueue.waiting);
-      // The second execution has started, which commits the staged revert;
-      // the lifecycle event's replacement shows its live reply.
-      rows = [firstReply, secondReply];
-      fixture.setState({ staged: false, canUndo: true, canRedo: false });
-      fixture.provider.emit({ conversationId: "session", eventType: "fixture.revert", outcome: "handled", updates: [], revertLifecycle: "committed" });
-      await waitUntil(() => projection.has(secondReply.id) && projection.reconciledHistoryVisibility?.state.staged === false);
-      const subscription = await adapter.subscribe("session");
-      void (async () => { for await (const event of subscription.events) if (event.type === "conversation.status") statuses.push(event.status); })();
-      release();
-      await waitUntil(() => statuses.includes("completed"));
-      await settle.idle();
-      subscription.events.cancel();
+      h.fixture.provider.emitStatus("session", "running");
+      await waitUntil(() => h.read.gated === 1);
+      // It ends while that read runs.
+      h.fixture.provider.emitStatus("session", "completed");
+      await waitUntil(() => h.fixture.provider.eventQueue.waiting);
+      await h.commit([firstReply, secondReply], () => h.projection.has(secondReply.id));
+      h.read.release();
+      await waitUntil(() => h.statuses().includes("completed"));
+      await h.settle.idle();
       // The end still reached the turn's lifecycle...
-      expect(projection.status).toBe("completed");
+      expect(h.projection.status).toBe("completed");
       // ...but the second execution's reply is not final.
-      expect((projection.get(secondReply.id) as AssistantMessageItem & ChatTurnIdentity)[CHAT_TURN]?.completed).toBe(false);
-      expect((projection.get(firstReply.id) as AssistantMessageItem & ChatTurnIdentity)[CHAT_TURN]?.completed).toBe(true);
-    } finally { release?.(); await adapter.dispose(); await pump; }
+      expect((h.projection.get(secondReply.id) as AssistantMessageItem & ChatTurnIdentity)[CHAT_TURN]?.completed).toBe(false);
+      expect((h.projection.get(firstReply.id) as AssistantMessageItem & ChatTurnIdentity)[CHAT_TURN]?.completed).toBe(true);
+    } finally { await h.dispose(); }
+  });
+
+  test("statuses that arrive while a deferred read runs publish before a later rewrite, so no snapshot after it reads the older end", async () => {
+    // As above, and the second execution's start arrives too. Every status
+    // applies in the order it arrived, before the rewrite: a snapshot or
+    // resync read after the rewrite must see the second execution running,
+    // never the first one's end beside a reply whose execution is open
+    // (which would finalize that reply's pending image capture for good).
+    const h = await stagedRead();
+    const firstReply = { id: "part:first", type: "assistant_message", createdAt: 1, markdown: "First", ...executionEvidence(false) } as AssistantMessageItem;
+    const secondReply = { id: "part:second", type: "assistant_message", createdAt: 2, markdown: "Second, still running", ...executionEvidence(true) } as AssistantMessageItem;
+    h.read.rows = [firstReply];
+    try {
+      await h.ready();
+      h.block();
+      h.fixture.provider.emitStatus("session", "running");
+      await waitUntil(() => h.read.gated === 1);
+      h.fixture.provider.emitStatus("session", "completed");
+      h.fixture.provider.emitStatus("session", "running");
+      await waitUntil(() => h.fixture.provider.eventQueue.waiting);
+      await h.commit([firstReply, secondReply], () => h.projection.has(secondReply.id));
+      h.read.release();
+      await h.settle.idle();
+      await waitUntil(() => h.events.some(event => event.type === "resync"));
+      const rewrite = h.events.findIndex(event => event.type === "resync");
+      expect(h.statuses()).toEqual(["running", "completed", "running"]);
+      expect(h.events.slice(rewrite).filter(event => event.type === "conversation.status")).toEqual([]);
+      const snapshot = await h.adapter.history("session");
+      expect(snapshot.conversation.status).toBe("running");
+      expect(isVisualTurnLive(snapshot.conversation)).toBe(true);
+      expect((h.projection.get(secondReply.id) as AssistantMessageItem & ChatTurnIdentity)[CHAT_TURN]?.completed).toBe(false);
+    } finally { await h.dispose(); }
+  });
+
+  test("an end that arrives while a deferred read runs cannot clear a Keep queued pause a later local discard set (D14)", async () => {
+    // A held follower waits behind a switch to Steer whose admission is
+    // unknown. The turn's end arrives while a deferred flush's read runs;
+    // the user then discards the local record, which keeps the follower
+    // until a later normal idle transition, and a rewrite commits. The end
+    // arrived before the discard, so it is not that later transition.
+    const h = await stagedRead({ staged: false, steering: true });
+    const provider = h.fixture.provider;
+    const accept = provider.prompt.bind(provider);
+    try {
+      await h.ready();
+      provider.emitStatus("session", "running");
+      await h.settle.eventsApplied(provider);
+      const head = await h.adapter.prompt("session", "head", "head", undefined, undefined, undefined, undefined, "queue");
+      await h.adapter.prompt("session", "behind", "behind", undefined, undefined, undefined, undefined, "queue");
+      provider.prompt = async (sessionId, input) => { provider.prompts.push({ sessionId, ...input }); throw new OperationOutcomeUnknownError(); };
+      await expect(h.adapter.changeDelivery("session", head.messageId, "convert", "steer")).rejects.toBeInstanceOf(OperationOutcomeUnknownError);
+      provider.prompt = accept;
+      const unknown = (await h.adapter.history("session")).queued!.find(entry => entry.id === head.messageId)!;
+      // The revert is staged.
+      h.fixture.setState({ staged: true, canUndo: false, canRedo: true });
+      provider.emit({ conversationId: "session", eventType: "fixture.revert", outcome: "handled", updates: [], revertLifecycle: "staged" });
+      await waitUntil(() => h.projection.reconciledHistoryVisibility?.state.staged === true);
+      h.block();
+      // A reply's row is deferred to a covered read, which blocks; the turn ends meanwhile.
+      provider.emit({ conversationId: "session", eventType: "fixture.update", outcome: "handled", updates: [{ kind: "upsert", item: { id: "part:reply", type: "assistant_message", createdAt: 3, markdown: "Reply" } as AssistantMessageItem }] });
+      await waitUntil(() => h.read.gated === 1);
+      provider.emitStatus("session", "completed");
+      await waitUntil(() => provider.eventQueue.waiting);
+      await h.adapter.discardUnconfirmedSteer("session", head.messageId, "discard", unknown.admissionUncertaintyId!);
+      await h.commit([], () => true);
+      h.read.release();
+      await h.settle.idle();
+      await waitUntil(() => h.statuses().includes("completed"));
+      await h.settle.admissionsSettled();
+      expect(provider.prompts.map(entry => entry.text)).toEqual(["head"]);
+      expect((await h.adapter.history("session")).queued).toEqual([expect.objectContaining({ text: "behind", paused: true })]);
+      // A later normal idle transition releases it.
+      provider.emitStatus("session", "idle");
+      await h.settle.eventsApplied(provider);
+      await h.settle.admissionsSettled();
+      expect(provider.prompts.map(entry => entry.text)).toEqual(["head", "behind"]);
+    } finally { await h.dispose(); }
   });
 
   test("local and repeated lifecycle triggers converge to one rewrite and discard stale coalesced updates", async () => {

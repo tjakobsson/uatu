@@ -1,7 +1,7 @@
 import type { NormalizedProviderUpdate } from "./provider";
 import type { ConversationItem } from "./types";
 import { chatTimeout, clearChatTimeout, type ChatTaskScheduler } from "./task-scheduler";
-import { CHAT_STATUS_OVERTAKEN, withReplyFactsOf, withRetainedReplyFacts } from "./turn-liveness";
+import { withReplyFactsOf, withRetainedReplyFacts } from "./turn-liveness";
 
 export type CoalescerOptions = {
   windowMs?: number;
@@ -16,6 +16,13 @@ export type CoalescerOptions = {
   // adapter passes the projection's own merge, so the window folds exactly
   // as the projection would have applied the two frames one after another.
   mergeUpsert?: (current: ConversationItem, incoming: ConversationItem) => ConversationItem;
+  // Whether a status may go ahead of the flushes queued for a conversation,
+  // in a flush of its own. The adapter answers yes while a flush deferred to
+  // a covered history read holds the conversation's chain: the read covers
+  // the rows queued behind it, but not the turn's status, which must apply
+  // in the order it arrived, before a rewrite that commits later and before
+  // a local action taken after it, rather than wait for the read.
+  statusesAhead?: (conversationId: string) => boolean;
 };
 
 const DEFAULT_WINDOW_MS = 50;
@@ -30,10 +37,13 @@ export class ProviderUpdateCoalescer {
   private readonly windowMs: number;
   private readonly onFlush: CoalescerOptions["onFlush"];
   private readonly mergeUpsert: CoalescerOptions["mergeUpsert"];
+  private readonly statusesAhead: CoalescerOptions["statusesAhead"];
   private readonly taskScheduler: ChatTaskScheduler | undefined;
   private readonly buffers = new Map<string, NormalizedProviderUpdate[]>();
   private readonly tails = new Map<string, Promise<void>>();
   private readonly epochs = new Map<string, number>();
+  // Status flushes that went ahead of a held chain (`statusesAhead`).
+  private readonly ahead = new Set<Promise<void>>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
 
@@ -41,6 +51,7 @@ export class ProviderUpdateCoalescer {
     this.windowMs = options.windowMs ?? DEFAULT_WINDOW_MS;
     this.onFlush = options.onFlush;
     this.mergeUpsert = options.mergeUpsert;
+    this.statusesAhead = options.statusesAhead;
     this.taskScheduler = options.taskScheduler;
   }
 
@@ -73,11 +84,7 @@ export class ProviderUpdateCoalescer {
     for (const id of [...this.buffers.keys()]) this.flushConversation(id);
   }
 
-  /**
-   * Drops buffered updates made obsolete by an authoritative rewrite. A status
-   * is never obsolete: it flushes at once, and a queued flush keeps it, marked
-   * as overtaken so it seals none of the rewrite's rows.
-   */
+  /** Drops buffered updates made obsolete by an authoritative rewrite. */
   discard(conversationId: string): void {
     this.buffers.delete(conversationId);
     this.epochs.set(conversationId, (this.epochs.get(conversationId) ?? 0) + 1);
@@ -95,25 +102,30 @@ export class ProviderUpdateCoalescer {
 
   /** Resolves when every flush issued so far has been applied. */
   async settled(): Promise<void> {
-    await Promise.all([...this.tails.values()]);
+    await Promise.all([...this.tails.values(), ...this.ahead]);
   }
 
   private flushConversation(conversationId: string): void {
-    const buffer = this.buffers.get(conversationId);
+    let buffer = this.buffers.get(conversationId);
     if (!buffer || buffer.length === 0) return;
     this.buffers.delete(conversationId);
+    if (this.tails.has(conversationId) && this.statusesAhead?.(conversationId) && buffer.some(update => update.kind === "status")) {
+      const statuses = buffer.filter(update => update.kind === "status");
+      buffer = buffer.filter(update => update.kind !== "status");
+      const flush = () => this.onFlush(conversationId, statuses);
+      // Applied now, outside the chain and its rewrite epoch: these statuses
+      // arrived before any rewrite that has not committed yet.
+      const applied: Promise<void> = new Promise<void>(resolve => resolve(this.taskScheduler ? this.taskScheduler.run(`coalescer.flush:${conversationId}`, flush) : flush()))
+        .catch(() => undefined).finally(() => { this.ahead.delete(applied); });
+      this.ahead.add(applied);
+      if (!buffer.length) return;
+    }
     const epoch = this.epochs.get(conversationId) ?? 0;
     const tail = this.tails.get(conversationId) ?? Promise.resolve();
     const next = tail.then(() => {
       const flush = () => {
-        // A rewrite since this flush was queued made its rows obsolete, but
-        // not its statuses: no rewrite carries the turn's status, so a dropped
-        // end would leave the turn running for good. The rewrite's rows are
-        // newer than the statuses, though: an end it overtook must not seal a
-        // reply it installed (a later execution's), so the status is marked.
-        const updates = (this.epochs.get(conversationId) ?? 0) === epoch ? buffer
-          : buffer.flatMap(update => update.kind === "status" ? [{ ...update, [CHAT_STATUS_OVERTAKEN]: true as const }] : []);
-        if (updates.length) return this.onFlush(conversationId, updates);
+        if ((this.epochs.get(conversationId) ?? 0) !== epoch) return;
+        return this.onFlush(conversationId, buffer);
       };
       return this.taskScheduler ? this.taskScheduler.run(`coalescer.flush:${conversationId}`, flush) : flush();
     }).catch(() => undefined).then(() => {

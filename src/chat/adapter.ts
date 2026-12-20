@@ -963,6 +963,9 @@ export class ChatAdapter {
       // receipt binding; the native fold, with its provenance, is the projection's.
       mergeUpsert: (current, incoming) => this.accounting.foldUpsert(current, incoming, (current, incoming) => provenance.fold(current, incoming)),
       onFlush: (conversationId, queued) => this.flush(conversationId, queued, provenance, signal),
+      // A flush deferred to a covered read holds the chain until the read
+      // ends; a status arriving meanwhile goes ahead of it (see `flush`).
+      statusesAhead: conversationId => this.historyReader.deferring(conversationId),
     });
     this.eventCoalescer = coalescer;
     // Native V2 has no replay: subscribe before reading recovery truth, then
@@ -1087,6 +1090,9 @@ export class ChatAdapter {
     const projection = this.projection(conversationId);
     // 3. History reader: under a staged native transcript, a history read
     //    reconciles the canonical views instead of this flush publishing.
+    //    The flush holds the chain until the read ends, so the rows queued
+    //    behind it wait for the read; statuses arriving meanwhile go ahead
+    //    in flushes of their own (`statusesAhead`), in the order they arrived.
     if (this.historyReader.defersFlush(projection, screen.updates, screen.visible)) {
       await this.historyReader.reconcileDeferredFlush(conversationId, projection, screen.updates, signal, () => this.history(conversationId));
       return;

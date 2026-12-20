@@ -5,13 +5,8 @@ import { createClaudeEventMemory, normalizeClaudeMessage } from "./claude/normal
 import type { NormalizedProviderUpdate } from "./provider";
 import { ConversationProjection } from "./adapter/conversation-projection";
 import { ConversationReplay } from "./replay";
-import { CHAT_STATUS_OVERTAKEN, CHAT_TEXT_SEAL, CHAT_TURN, provisionalTurn, type ChatTextSeal, type ChatTurnIdentity } from "./turn-liveness";
+import { CHAT_TEXT_SEAL, CHAT_TURN, provisionalTurn, type ChatTextSeal, type ChatTurnIdentity } from "./turn-liveness";
 import type { AssistantMessageItem } from "./types";
-
-/** A status the coalescer kept from a flush a rewrite overtook. */
-function overtaken(status: "completed" | "idle"): NormalizedProviderUpdate {
-  return { kind: "status", status, [CHAT_STATUS_OVERTAKEN]: true } as NormalizedProviderUpdate;
-}
 
 function textUpdate(itemId: string, text: string, mode: "cumulative" | "incremental" = "incremental"): NormalizedProviderUpdate {
   return { kind: "text", itemId, identity: itemId.replace(/^part:/, ""), mode, text };
@@ -128,44 +123,63 @@ describe("ProviderUpdateCoalescer", () => {
     const coalescer = new ProviderUpdateCoalescer({ windowMs: 5_000, onFlush: sink.onFlush });
     coalescer.push("c1", [textUpdate("part:stale", "old"), { kind: "status", status: "completed" }]);
     // The urgent status queued a flush on the promise tail, but it has not run
-    // yet. A rewrite must invalidate that work as well as the visible buffer,
-    // except the status: a rewrite replaces rows, never the turn's status. The
-    // kept status is marked overtaken, so it seals none of the rewrite's rows.
+    // yet. A rewrite must invalidate that work as well as the visible buffer.
     coalescer.discard("c1");
     coalescer.push("c1", [textUpdate("part:fresh", "new")]);
     coalescer.flushAll();
     await coalescer.settled();
 
-    expect(sink.flushes).toEqual([
-      { conversationId: "c1", updates: [overtaken("completed")] },
-      { conversationId: "c1", updates: [textUpdate("part:fresh", "new")] },
-    ]);
+    expect(sink.flushes).toEqual([{
+      conversationId: "c1",
+      updates: [textUpdate("part:fresh", "new")],
+    }]);
   });
 
-  test("a rewrite during a flush keeps the statuses queued behind it, in order", async () => {
-    // The adapter's shape: a flush deferred to a covered history read is still
-    // running when the turn's reply and its end arrive; the read's replacement
-    // then discards. History pages carry rows, not the turn's status, so a
-    // dropped end leaves the turn running forever and its held queue stuck.
+  test("while a held chain lets statuses ahead, a status applies at once and the rows behind it still wait", async () => {
+    // The adapter's shape: a flush deferred to a covered history read holds
+    // the chain while the turn's reply and its end arrive, and the read's
+    // rewrite then discards. The rows wait and are dropped as the rewrite's;
+    // the end applies when it arrives, before the rewrite, never after it.
     const flushes: NormalizedProviderUpdate[][] = [];
     let release!: () => void;
     const reading = new Promise<void>(resolve => { release = resolve; });
-    const coalescer = new ProviderUpdateCoalescer({ windowMs: 5_000, onFlush: async (_, updates) => {
+    let held = false;
+    const coalescer = new ProviderUpdateCoalescer({ windowMs: 5_000, statusesAhead: () => held, onFlush: async (_, updates) => {
+      flushes.push(updates);
+      if (flushes.length === 1) { held = true; await reading; held = false; }
+    } });
+    coalescer.push("c1", [{ kind: "status", status: "running" }]);
+    await Promise.resolve();
+    coalescer.push("c1", [textUpdate("part:reply", "Answer"), { kind: "status", status: "completed" }]);
+    coalescer.push("c1", [{ kind: "status", status: "idle" }]);
+    expect(flushes).toEqual([
+      [{ kind: "status", status: "running" }],
+      [{ kind: "status", status: "completed" }],
+      [{ kind: "status", status: "idle" }],
+    ]);
+    coalescer.discard("c1");
+    release();
+    await coalescer.settled();
+    expect(flushes).toHaveLength(3);
+  });
+
+  test("without that, a status queued behind a running flush waits in order", async () => {
+    const flushes: NormalizedProviderUpdate[][] = [];
+    let release!: () => void;
+    const reading = new Promise<void>(resolve => { release = resolve; });
+    const coalescer = new ProviderUpdateCoalescer({ windowMs: 5_000, statusesAhead: () => false, onFlush: async (_, updates) => {
       flushes.push(updates);
       if (flushes.length === 1) await reading;
     } });
     coalescer.push("c1", [{ kind: "status", status: "running" }]);
     await Promise.resolve();
     coalescer.push("c1", [textUpdate("part:reply", "Answer"), { kind: "status", status: "completed" }]);
-    coalescer.push("c1", [{ kind: "status", status: "idle" }]);
-    coalescer.discard("c1");
+    expect(flushes).toHaveLength(1);
     release();
     await coalescer.settled();
-
     expect(flushes).toEqual([
       [{ kind: "status", status: "running" }],
-      [overtaken("completed")],
-      [overtaken("idle")],
+      [textUpdate("part:reply", "Answer"), { kind: "status", status: "completed" }],
     ]);
   });
 

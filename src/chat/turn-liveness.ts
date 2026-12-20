@@ -76,18 +76,10 @@ export const CHAT_STATUS_REPEAT = Symbol("chat-status-repeat");
 /** Written only by the adapter's projection, on a completed status or summary:
  * a repeat arrived while the turn was live, so that turn continues. */
 export const CHAT_REPEAT_CONTINUES = Symbol("chat-repeat-continues");
-/** Written only by the update coalescer, on a status a rewrite overtook while
- * it was queued: the status still drives the turn's lifecycle (settlement,
- * held-message delivery), but it seals no reply, because the rows it would
- * seal are now the rewrite's, which carry their own turn evidence. The
- * projection carries it onto the published status, where the live router
- * finishes no capture whose reply still has open execution evidence. */
-export const CHAT_STATUS_OVERTAKEN = Symbol("chat-status-overtaken");
 export type ChatStatusLiveness = {
   readonly [CHAT_TURN_CONTINUES]?: true;
   readonly [CHAT_STATUS_REPEAT]?: true;
   readonly [CHAT_REPEAT_CONTINUES]?: true;
-  readonly [CHAT_STATUS_OVERTAKEN]?: true;
 };
 
 /** The statuses that end a turn, unless a failure continues it or a repeat

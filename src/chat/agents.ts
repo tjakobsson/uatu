@@ -2,7 +2,7 @@ import { createAttachmentStore, type AttachmentStore, type StoredAttachment } fr
 import { VisualStore, type VisualFileReader, type StoredVisual } from "./visual-store";
 import { getChatVisuals } from "./visual-markdown";
 import { VISUAL_MAX_COUNT } from "./visual-types";
-import { CHAT_STATUS_OVERTAKEN, CHAT_STATUS_REPEAT, executionLive, isReplyLive, isTextSealed, isVisualTurnLive, type ChatStatusLiveness } from "./turn-liveness";
+import { CHAT_STATUS_REPEAT, executionLive, isReplyLive, isTextSealed, isVisualTurnLive, type ChatStatusLiveness } from "./turn-liveness";
 import { visualAdmissionIdentity, visualCaptureIdentity } from "./visual-identity";
 import { decodeReplayCursor } from "./replay";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
@@ -646,16 +646,14 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
       tracked.enrichedAt = tracked.item.markdown.length ? Date.now() : -Infinity;
       return JSON.stringify(previous.visuals) !== JSON.stringify(tracked.item.visuals);
     };
-    // `overtaken`: an end a rewrite overtook finishes no reply whose own open
-    // execution evidence (the rewrite's) says it is still running.
-    const finish = async (event: ChatEvent, overtaken = false) => {
+    const finish = async (event: ChatEvent) => {
       // A page read can be enriching a missing file when the native end is
       // queued. Enroll that read before deciding which pending slots to flush.
       while (!closed && pendingPages.size) await Promise.race([Promise.all([...pendingPages]), cancelledPages]);
       if (closed) return false;
       let changed = false;
       for (const [itemId, tracked] of items) {
-        if (!tracked.live || coveredByHistory(tracked, event) || overtaken && executionLive(tracked.item) === true) continue;
+        if (!tracked.live || coveredByHistory(tracked, event)) continue;
         tracked.live = false;
         changed = await enrich(tracked, true) || changed;
         if (tracked.historyBoundary !== undefined) items.delete(itemId);
@@ -717,8 +715,7 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
           streaming = isVisualTurnLive(event.type === "conversation.status" ? event : event.conversation);
           // Status errors, /reload refreshes and label changes are authoritative
           // events, not replaceable invalidations. Visual resync is additional.
-          const overtaken = event.type === "conversation.status" && (event as typeof event & ChatStatusLiveness)[CHAT_STATUS_OVERTAKEN] === true;
-          if (!streaming && await finish(event, overtaken)) return [event, resync];
+          if (!streaming && await finish(event)) return [event, resync];
         }
         if (event.type === "item.upsert") {
           if (event.item.type === "turn_status") {
