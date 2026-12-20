@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { createOpenCodeV2Provider } from "./provider";
 import { startOpenCodeV2Fake } from "../../../../tests/e2e/opencode-v2-fake";
+import { backgroundRecoveryGate } from "../../../../tests/background-recovery-gate";
 import { ChatAdapter } from "../../adapter";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { workerCanStop, workerExecutionClockRuns } from "../../worker-state";
@@ -4372,7 +4373,8 @@ test(`${read} observes later parent history ${change} before SSE without requiri
     if (armed && !heldOnce) { heldOnce = true; entered(); await held; }
     return tasks;
   };
-  const adapter = read === "adapter-history" ? new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 }) : undefined;
+  const recoveries = backgroundRecoveryGate();
+  const adapter = read === "adapter-history" ? new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, taskScheduler: recoveries.taskScheduler }) : undefined;
   let pending: Promise<unknown> | undefined;
   try {
     parent = (await provider.createSession("Observed parent inventory counterproof")).id;
@@ -4380,6 +4382,8 @@ test(`${read} observes later parent history ${change} before SSE without requiri
     fake.settleWorker(child, "completed", "No parent report");
     if (change === "different-child") { otherChild = fake.launchRequestWorker(parent).childId; fake.settleWorker(otherChild, "completed", "No unrelated report"); }
     if (adapter) expect((await adapter.history(parent)).items).toContainEqual(expect.objectContaining({ taskId: worker.taskId, status: "completed" }));
+    // The held handoff must be history()'s own reconcile, not a recovery cycle's.
+    await recoveries.hold();
     armed = true;
     pending = adapter ? adapter.history(parent) : provider.reconcileBackgroundTasks!(parent, { fresh: true, signal: abort.signal });
     void pending.catch(() => undefined);
@@ -4400,7 +4404,7 @@ test(`${read} observes later parent history ${change} before SSE without requiri
     expect(sources.every(source => source.isCurrent())).toBe(true);
     const quiet = await nativeRecovery(parent, { fresh: true, signal: abort.signal });
     expect(quiet.find(task => task.taskId === worker.taskId)?.status).toBe(change === "competing-launch" ? "running" : "completed");
-  } finally { release(); abort.abort(); await pending?.catch(() => undefined); if (adapter) await adapter.dispose(); else await provider.dispose!(); await fake.stop(); }
+  } finally { release(); recoveries.release(); abort.abort(); await pending?.catch(() => undefined); if (adapter) await adapter.dispose(); else await provider.dispose!(); await fake.stop(); }
 }, 10_000);
 
 for (const read of ["listMessages", "reconcileBackgroundTasks", "adapter-history"] as const)
