@@ -4707,6 +4707,46 @@ describe("reversible history coordination", () => {
     } finally { await h.dispose(); }
   });
 
+  test("an end that arrives between two deferred reads still applies before a start that arrives during the second", async () => {
+    // A row flush waits behind a deferred read. The read ends, and before
+    // the row flush starts (and defers to a read of its own), the turn's end
+    // arrives and queues behind it. The next execution's start then arrives
+    // during that second read: the end must apply before it, not after.
+    const h = await stagedRead();
+    const run = h.settle.scheduler.run.bind(h.settle.scheduler);
+    // Holds the start of the next flush of the conversation: the gap between
+    // one deferred read ending and the flush queued behind it starting.
+    const gap = { armed: false, caught: false, release: () => {} };
+    h.settle.scheduler.run = (name, work) => {
+      if (!gap.armed || name !== "coalescer.flush:session") return run(name, work);
+      gap.armed = false;
+      gap.caught = true;
+      return new Promise<void>(resolve => { gap.release = resolve; }).then(() => run(name, work));
+    };
+    try {
+      await h.ready();
+      h.block();
+      h.fixture.provider.emitStatus("session", "running");
+      await waitUntil(() => h.read.gated === 1);
+      gap.armed = true;
+      h.fixture.provider.emit({ conversationId: "session", eventType: "fixture.notice", outcome: "handled", updates: [{ kind: "upsert", item: { id: "notice:row", type: "notice", level: "info", message: "Row", createdAt: 3 } }] });
+      await waitUntil(() => h.fixture.provider.eventQueue.waiting);
+      h.read.release();
+      await waitUntil(() => gap.caught);
+      h.fixture.provider.emitStatus("session", "completed");
+      await waitUntil(() => h.fixture.provider.eventQueue.waiting);
+      h.block();
+      gap.release();
+      await waitUntil(() => h.read.gated === 2);
+      h.fixture.provider.emitStatus("session", "running");
+      await waitUntil(() => h.fixture.provider.eventQueue.waiting);
+      h.read.release();
+      await h.settle.idle();
+      expect(h.statuses()).toEqual(["running", "completed", "running"]);
+      expect(h.projection.status).toBe("running");
+    } finally { await h.dispose(); }
+  });
+
   test("an end that arrives while a deferred read runs cannot clear a Keep queued pause a later local discard set (D14)", async () => {
     // A held follower waits behind a switch to Steer whose admission is
     // unknown. The turn's end arrives while a deferred flush's read runs;

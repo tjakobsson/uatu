@@ -21,7 +21,8 @@ export type CoalescerOptions = {
   // a covered history read holds the conversation's chain: the read covers
   // the rows queued behind it, but not the turn's status, which must apply
   // in the order it arrived, before a rewrite that commits later and before
-  // a local action taken after it, rather than wait for the read.
+  // a local action taken after it, rather than wait for the read. Statuses
+  // still queued in the chain go ahead with it, first.
   statusesAhead?: (conversationId: string) => boolean;
 };
 
@@ -44,6 +45,9 @@ export class ProviderUpdateCoalescer {
   private readonly epochs = new Map<string, number>();
   // Status flushes that went ahead of a held chain (`statusesAhead`).
   private readonly ahead = new Set<Promise<void>>();
+  // Each conversation's chain flushes not yet started, in order, with the
+  // rewrite epoch each was queued in.
+  private readonly queued = new Map<string, Array<{ epoch: number; updates: NormalizedProviderUpdate[] }>>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
 
@@ -109,8 +113,19 @@ export class ProviderUpdateCoalescer {
     let buffer = this.buffers.get(conversationId);
     if (!buffer || buffer.length === 0) return;
     this.buffers.delete(conversationId);
+    const epoch = this.epochs.get(conversationId) ?? 0;
+    const queued = this.queued.get(conversationId) ?? [];
     if (this.tails.has(conversationId) && this.statusesAhead?.(conversationId) && buffer.some(update => update.kind === "status")) {
-      const statuses = buffer.filter(update => update.kind === "status");
+      // Statuses still queued in the chain (from before the hold) arrived
+      // first: they go ahead too, in order. A rewrite's stale flushes keep
+      // theirs, to be dropped with them.
+      const statuses: NormalizedProviderUpdate[] = [];
+      for (const pending of queued) {
+        if (pending.epoch !== epoch) continue;
+        statuses.push(...pending.updates.filter(update => update.kind === "status"));
+        pending.updates = pending.updates.filter(update => update.kind !== "status");
+      }
+      statuses.push(...buffer.filter(update => update.kind === "status"));
       buffer = buffer.filter(update => update.kind !== "status");
       const flush = () => this.onFlush(conversationId, statuses);
       // Applied now, outside the chain and its rewrite epoch: these statuses
@@ -120,15 +135,25 @@ export class ProviderUpdateCoalescer {
       this.ahead.add(applied);
       if (!buffer.length) return;
     }
-    const epoch = this.epochs.get(conversationId) ?? 0;
+    const pending = { epoch, updates: buffer };
+    queued.push(pending);
+    this.queued.set(conversationId, queued);
+    // Once started, a flush's statuses are its own to apply.
+    const started = () => {
+      const index = queued.indexOf(pending);
+      if (index >= 0) queued.splice(index, 1);
+      if (!queued.length && this.queued.get(conversationId) === queued) this.queued.delete(conversationId);
+    };
     const tail = this.tails.get(conversationId) ?? Promise.resolve();
     const next = tail.then(() => {
       const flush = () => {
-        if ((this.epochs.get(conversationId) ?? 0) !== epoch) return;
-        return this.onFlush(conversationId, buffer);
+        started();
+        if ((this.epochs.get(conversationId) ?? 0) !== epoch || !pending.updates.length) return;
+        return this.onFlush(conversationId, pending.updates);
       };
       return this.taskScheduler ? this.taskScheduler.run(`coalescer.flush:${conversationId}`, flush) : flush();
     }).catch(() => undefined).then(() => {
+      started();
       // Release the chain once it is the last one queued for this conversation.
       if (this.tails.get(conversationId) === next) {
         this.tails.delete(conversationId);

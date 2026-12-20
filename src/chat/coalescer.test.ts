@@ -163,6 +163,43 @@ describe("ProviderUpdateCoalescer", () => {
     expect(flushes).toHaveLength(3);
   });
 
+  test("a status going ahead carries the statuses still queued behind the chain, in order", async () => {
+    // One deferred read ends; before the row flush queued behind it starts
+    // (and defers again), the turn's end arrives and queues behind it. The
+    // next execution's start then arrives during the second read and goes
+    // ahead: the older end must not apply after it once that read ends.
+    const flushes: NormalizedProviderUpdate[][] = [];
+    const reads: Array<() => void> = [];
+    let held = false;
+    let between: (() => void) | undefined;
+    const coalescer = new ProviderUpdateCoalescer({ windowMs: 5_000, statusesAhead: () => held, onFlush: async (_, updates) => {
+      flushes.push(updates);
+      // The first two flushes (the start, then the row) defer to a read.
+      if (flushes.length > 2) return;
+      held = true;
+      await new Promise<void>(resolve => { reads.push(resolve); });
+      held = false;
+      between?.();
+      between = undefined;
+    } });
+    const row = { kind: "upsert", item: { id: "notice:1", type: "notice", level: "info", message: "Row", createdAt: 1 } } as NormalizedProviderUpdate;
+    coalescer.push("c1", [{ kind: "status", status: "running" }]);
+    await Promise.resolve();
+    coalescer.push("c1", [row]);
+    // The end arrives after the first read and before the row flush starts.
+    between = () => coalescer.push("c1", [{ kind: "status", status: "completed" }]);
+    reads[0]!();
+    for (let turn = 0; turn < 100 && reads.length < 2; turn++) await Promise.resolve();
+    expect(reads).toHaveLength(2);
+    coalescer.push("c1", [{ kind: "status", status: "running" }]);
+    reads[1]!();
+    await coalescer.settled();
+
+    expect(flushes.flatMap(updates => updates.flatMap(update => update.kind === "status" ? [update.status] : [])))
+      .toEqual(["running", "completed", "running"]);
+    expect(flushes.filter(updates => updates.length === 0)).toEqual([]);
+  });
+
   test("without that, a status queued behind a running flush waits in order", async () => {
     const flushes: NormalizedProviderUpdate[][] = [];
     let release!: () => void;
