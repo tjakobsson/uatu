@@ -10,11 +10,11 @@ const test = withEngineBrowsers(baseTest);
 const LANDSCAPE = { width: 1194, height: 834 };
 type Viewport = { width: number; height: number; offsetTop: number; offsetLeft: number; scale: number };
 
-async function boot(page: Page, request: APIRequestContext) {
+async function boot(page: Page, request: APIRequestContext, extraItems: readonly object[] = []) {
   await request.post("/__e2e/reset", { data: { extras: { "README.md": "# Viewport fixture\n\n" + "A paragraph of preview content.\n\n".repeat(100) } } });
-  const seeded = await request.post("/__e2e/chat", { data: { action: "seed", title: "iPad viewport", items: Array.from({ length: 30 }, (_, index) => ({
+  const seeded = await request.post("/__e2e/chat", { data: { action: "seed", title: "iPad viewport", items: [...Array.from({ length: 30 }, (_, index) => ({
     id: `message:${index}`, type: "user_message", createdAt: index, text: `Message ${index}: ${"content ".repeat(20)}`,
-  })) } }).then(response => response.json()) as { conversation: { id: string } };
+  })), ...extraItems] } }).then(response => response.json()) as { conversation: { id: string } };
   const credential = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string; enabled: boolean };
   await page.addInitScript(size => {
     localStorage.setItem("uatu:presentation:v1:%2F:uatu:ui-mode", "desktop");
@@ -255,6 +255,55 @@ for (const engine of ["chromium", "webkit"] as const) {
       }));
       expect(await inputInView()).toBe(true);
       await expect(page.locator("#chat-input")).toBeFocused();
+    } finally { await browser.close(); }
+  });
+
+  test(`${engine} a focused transcript control that the short desktop panel clips stays in view across viewport passes`, async ({ launchBrowser, request, baseURL }) => {
+    const browser = await launchBrowser(engine);
+    const page = await browser.newPage({ baseURL, viewport: LANDSCAPE, hasTouch: true, isMobile: true });
+    try {
+      const credential = await boot(page, request, [{ id: "part:code", type: "assistant_message", createdAt: 30, markdown: "```\nbun test\n```" }]);
+      test.skip(!credential.enabled, "terminal backend unavailable");
+      // A docked terminal and a short keyboard viewport: the header and the
+      // transcript's minimum alone outgrow the panel, so unpanned the surface
+      // clips the timeline's lower edge.
+      await page.locator("#terminal-toggle").click();
+      await expect(page.locator(".terminal-pane-host .xterm-screen").first()).toBeVisible();
+      await page.locator("#chat-input").blur();
+      await viewport(page, { height: 200, offsetTop: 40 });
+      await expect(page.locator(".app-shell")).toHaveCSS("height", "200px");
+      const timeline = page.locator("#chat-timeline");
+      const timelineInView = () => timeline.evaluate(element => {
+        const surface = document.querySelector<HTMLElement>("#chat-surface")!;
+        const clipTop = surface.getBoundingClientRect().top + surface.clientTop;
+        const box = element.getBoundingClientRect();
+        return box.top >= clipTop - 1 && box.bottom <= clipTop + surface.clientHeight + 1;
+      });
+      const viewportPass = () => page.evaluate(() => new Promise<void>(resolve => {
+        document.dispatchEvent(new Event("uatu:media-layout"));
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }));
+      expect(await timelineInView()).toBe(false);
+      // A tap on the transcript focuses its log (Safari), and the focus
+      // reveal pans the surface to it (scrolling it into view stands in for
+      // that). The surface's own focus pass and the next viewport pass (a
+      // media layout change stands in for it) must not clip it again while
+      // focus stays on it.
+      await timeline.focus();
+      await timeline.evaluate(element => element.scrollIntoView({ block: "nearest" }));
+      expect(await page.locator("#chat-surface").evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+      expect(await timelineInView()).toBe(true);
+      await viewportPass();
+      expect(await timelineInView()).toBe(true);
+      await expect(timeline).toBeFocused();
+      // A control the timeline has scrolled out of its own view shows nothing
+      // a pan could reveal: the surface goes back to unpanned, header in view.
+      await timeline.evaluate(element => { element.scrollTop = 0; });
+      const copy = page.locator("#chat-items [data-chat-copy='code']");
+      await copy.evaluate(button => (button as HTMLElement).focus({ preventScroll: true }));
+      await viewportPass();
+      expect(await page.locator("#chat-surface").evaluate(element => element.scrollTop)).toBe(0);
+      await expect(copy).toBeFocused();
     } finally { await browser.close(); }
   });
 
