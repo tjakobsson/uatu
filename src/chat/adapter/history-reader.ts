@@ -84,8 +84,10 @@ export class HistoryReader {
   // Unlike the reusable read, this set also covers paging and reversible
   // replacement. Each bounded owner retires in readCovered's finally.
   private readonly owners = new Map<string, Set<CoveredOwner>>();
-  // How many deferred flushes of each conversation await their read.
-  private readonly deferred = new Map<string, number>();
+  // Each conversation's deferred flushes awaiting their read. A replacement
+  // that commits meanwhile overtakes them: their read no longer covers what
+  // arrives after it.
+  private readonly deferred = new Map<string, Set<{ overtaken: boolean }>>();
 
   constructor(private readonly ctx: HistoryReaderContext) {}
 
@@ -191,7 +193,10 @@ export class HistoryReader {
     for (const update of updates) if (update.kind === "status") projection.apply(update);
     const generation = this.ctx.background.generation();
     const fence = projection.beginHistoryRead();
-    this.deferred.set(id, (this.deferred.get(id) ?? 0) + 1);
+    const hold = { overtaken: false };
+    let holds = this.deferred.get(id);
+    if (!holds) this.deferred.set(id, holds = new Set());
+    holds.add(hold);
     try { await read(); }
     catch {
       projection.recover(projection.items().flatMap(item => item.type === "background_task" && item.status === "running"
@@ -203,18 +208,21 @@ export class HistoryReader {
       if (this.ctx.provider.reconcileBackgroundTasks) this.ctx.background.sync(id);
     } finally {
       fence.release();
-      const remaining = this.deferred.get(id)! - 1;
-      if (remaining) this.deferred.set(id, remaining); else this.deferred.delete(id);
+      holds.delete(hold);
+      if (!holds.size && this.deferred.get(id) === holds) this.deferred.delete(id);
     }
   }
 
   /**
-   * Whether a deferred flush of `id` awaits its read, holding the
-   * conversation's flush chain. The read covers the rows queued behind it,
-   * not the turn's status: a status arriving meanwhile goes ahead.
+   * Whether a deferred flush of `id` awaits a read that still covers the rows
+   * queued behind it, holding the conversation's flush chain. The read covers
+   * those rows, not the turn's status: a status arriving meanwhile goes ahead.
+   * Once a replacement has committed, what arrives after it is not the read's,
+   * so statuses keep their arrival order behind the chain.
    */
   deferring(id: string): boolean {
-    return this.deferred.has(id);
+    for (const hold of this.deferred.get(id) ?? []) if (!hold.overtaken) return true;
+    return false;
   }
 
   private async readCovered(id: string, options: HistoryReadOptions, recovery: { dirty: boolean }, replacement?: { isCurrent?: () => boolean }): Promise<ConversationSnapshot> {
@@ -837,6 +845,7 @@ export class HistoryReader {
         // Replacement preparation/admission may fail. Do not discard buffered
         // native events until the complete replacement has actually committed.
         this.ctx.discardBufferedUpdates(id);
+        for (const hold of this.deferred.get(id) ?? []) hold.overtaken = true;
       } else {
         // Recovery is also for clients already listening when V2 reconnects.
         // Publish recovered values, not just a silent seed of the next snapshot.

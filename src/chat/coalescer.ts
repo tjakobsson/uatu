@@ -22,7 +22,8 @@ export type CoalescerOptions = {
   // the rows queued behind it, but not the turn's status, which must apply
   // in the order it arrived, before a rewrite that commits later and before
   // a local action taken after it, rather than wait for the read. Statuses
-  // still queued in the chain go ahead with it, first.
+  // still queued in the chain go ahead with it, first. Once a replacement has
+  // committed, the answer is no: the read no longer covers what arrives.
   statusesAhead?: (conversationId: string) => boolean;
 };
 

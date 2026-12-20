@@ -4766,6 +4766,40 @@ describe("reversible history coordination", () => {
     } finally { await h.dispose(); }
   });
 
+  test("once a replacement commits during a deferred read, statuses wait in arrival order behind the rows that arrived first", async () => {
+    // A deferred read runs; a second execution commits the staged revert,
+    // and its replacement shows the rows. The older read is still pending,
+    // but it no longer covers what follows: the second execution's reply,
+    // its end and a third execution's start must apply in the order they
+    // arrived, so no client sees the finished reply under the third
+    // execution's running status (which would keep that reply's image
+    // capture pending until the unrelated execution ends).
+    const h = await stagedRead();
+    const firstReply = { id: "part:first", type: "assistant_message", createdAt: 1, markdown: "First", ...executionEvidence(false) } as AssistantMessageItem;
+    const reply = { id: "part:second", type: "assistant_message", createdAt: 2, markdown: "Second" } as AssistantMessageItem;
+    h.read.rows = [firstReply];
+    try {
+      await h.ready();
+      h.block();
+      h.fixture.provider.emitStatus("session", "running");
+      await waitUntil(() => h.read.gated === 1);
+      await h.commit([firstReply], () => true);
+      // The second execution's reply streams, it ends, and a third starts.
+      h.fixture.provider.emit({ conversationId: "session", eventType: "fixture.update", outcome: "handled", updates: [{ kind: "upsert", item: reply }] });
+      h.fixture.provider.emitStatus("session", "completed");
+      h.fixture.provider.emitStatus("session", "running");
+      await waitUntil(() => h.fixture.provider.eventQueue.waiting);
+      h.read.release();
+      await h.settle.idle();
+      await waitUntil(() => h.events.some(event => event.type === "item.upsert" && event.item.id === reply.id));
+      const replied = h.events.findIndex(event => event.type === "item.upsert" && event.item.id === reply.id);
+      const ended = h.events.findLastIndex(event => event.type === "conversation.status" && event.status === "completed");
+      expect(h.statuses()).toEqual(["running", "completed", "running"]);
+      expect(replied).toBeLessThan(ended);
+      expect(h.projection.status).toBe("running");
+    } finally { await h.dispose(); }
+  });
+
   test("an end that arrives while a deferred read runs cannot clear a Keep queued pause a later local discard set (D14)", async () => {
     // A held follower waits behind a switch to Steer whose admission is
     // unknown. The turn's end arrives while a deferred flush's read runs;
