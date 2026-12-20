@@ -5,8 +5,13 @@ import { createClaudeEventMemory, normalizeClaudeMessage } from "./claude/normal
 import type { NormalizedProviderUpdate } from "./provider";
 import { ConversationProjection } from "./adapter/conversation-projection";
 import { ConversationReplay } from "./replay";
-import { CHAT_TEXT_SEAL, CHAT_TURN, provisionalTurn, type ChatTextSeal, type ChatTurnIdentity } from "./turn-liveness";
+import { CHAT_STATUS_OVERTAKEN, CHAT_TEXT_SEAL, CHAT_TURN, provisionalTurn, type ChatTextSeal, type ChatTurnIdentity } from "./turn-liveness";
 import type { AssistantMessageItem } from "./types";
+
+/** A status the coalescer kept from a flush a rewrite overtook. */
+function overtaken(status: "completed" | "idle"): NormalizedProviderUpdate {
+  return { kind: "status", status, [CHAT_STATUS_OVERTAKEN]: true } as NormalizedProviderUpdate;
+}
 
 function textUpdate(itemId: string, text: string, mode: "cumulative" | "incremental" = "incremental"): NormalizedProviderUpdate {
   return { kind: "text", itemId, identity: itemId.replace(/^part:/, ""), mode, text };
@@ -124,14 +129,15 @@ describe("ProviderUpdateCoalescer", () => {
     coalescer.push("c1", [textUpdate("part:stale", "old"), { kind: "status", status: "completed" }]);
     // The urgent status queued a flush on the promise tail, but it has not run
     // yet. A rewrite must invalidate that work as well as the visible buffer,
-    // except the status: a rewrite replaces rows, never the turn's status.
+    // except the status: a rewrite replaces rows, never the turn's status. The
+    // kept status is marked overtaken, so it seals none of the rewrite's rows.
     coalescer.discard("c1");
     coalescer.push("c1", [textUpdate("part:fresh", "new")]);
     coalescer.flushAll();
     await coalescer.settled();
 
     expect(sink.flushes).toEqual([
-      { conversationId: "c1", updates: [{ kind: "status", status: "completed" }] },
+      { conversationId: "c1", updates: [overtaken("completed")] },
       { conversationId: "c1", updates: [textUpdate("part:fresh", "new")] },
     ]);
   });
@@ -158,8 +164,8 @@ describe("ProviderUpdateCoalescer", () => {
 
     expect(flushes).toEqual([
       [{ kind: "status", status: "running" }],
-      [{ kind: "status", status: "completed" }],
-      [{ kind: "status", status: "idle" }],
+      [overtaken("completed")],
+      [overtaken("idle")],
     ]);
   });
 

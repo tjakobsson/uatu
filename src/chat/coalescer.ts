@@ -1,7 +1,7 @@
 import type { NormalizedProviderUpdate } from "./provider";
 import type { ConversationItem } from "./types";
 import { chatTimeout, clearChatTimeout, type ChatTaskScheduler } from "./task-scheduler";
-import { withReplyFactsOf, withRetainedReplyFacts } from "./turn-liveness";
+import { CHAT_STATUS_OVERTAKEN, withReplyFactsOf, withRetainedReplyFacts } from "./turn-liveness";
 
 export type CoalescerOptions = {
   windowMs?: number;
@@ -75,7 +75,8 @@ export class ProviderUpdateCoalescer {
 
   /**
    * Drops buffered updates made obsolete by an authoritative rewrite. A status
-   * is never obsolete: it flushes at once, and a queued flush keeps it.
+   * is never obsolete: it flushes at once, and a queued flush keeps it, marked
+   * as overtaken so it seals none of the rewrite's rows.
    */
   discard(conversationId: string): void {
     this.buffers.delete(conversationId);
@@ -107,8 +108,11 @@ export class ProviderUpdateCoalescer {
       const flush = () => {
         // A rewrite since this flush was queued made its rows obsolete, but
         // not its statuses: no rewrite carries the turn's status, so a dropped
-        // end would leave the turn running for good.
-        const updates = (this.epochs.get(conversationId) ?? 0) === epoch ? buffer : buffer.filter(update => update.kind === "status");
+        // end would leave the turn running for good. The rewrite's rows are
+        // newer than the statuses, though: an end it overtook must not seal a
+        // reply it installed (a later execution's), so the status is marked.
+        const updates = (this.epochs.get(conversationId) ?? 0) === epoch ? buffer
+          : buffer.flatMap(update => update.kind === "status" ? [{ ...update, [CHAT_STATUS_OVERTAKEN]: true as const }] : []);
         if (updates.length) return this.onFlush(conversationId, updates);
       };
       return this.taskScheduler ? this.taskScheduler.run(`coalescer.flush:${conversationId}`, flush) : flush();

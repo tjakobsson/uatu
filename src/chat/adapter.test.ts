@@ -36,7 +36,7 @@ import { ChatApiClient } from "./client";
 import { Composer } from "./composer";
 import { decodeReplayCursor } from "./replay";
 import { LruProjectionStore } from "./adapter/conversation-projection";
-import { CHAT_TURN, isVisualTurnLive, type ChatTurnIdentity } from "./turn-liveness";
+import { CHAT_TURN, executionEvidence, isVisualTurnLive, type ChatTurnIdentity } from "./turn-liveness";
 import { OPENCODE_AGENT } from "./opencode/descriptor";
 
 // A login this file's fake agents declare; the Hub does not manage it.
@@ -4592,6 +4592,64 @@ describe("reversible history coordination", () => {
       expect(projections.open("session").items()).toEqual([]);
       expect(fixture.provider.prompts).toEqual([]);
     } finally { release(); await adapter.dispose(); await pump; jest.useRealTimers(); }
+  });
+
+  test("a status a rewrite overtook still ends the turn, but cannot seal a live reply the rewrite installed", async () => {
+    // OpenCode 2.x under a staged revert: a flush deferred to a covered read
+    // holds the conversation's flush chain. Meanwhile the first execution ends
+    // and a second one starts (from the TUI, say), and a lifecycle event's
+    // replacement installs the second execution's live reply before the first
+    // execution's queued `completed` drains.
+    const fixture = enabled({ staged: true, canUndo: false, canRedo: true });
+    fixture.provider.undo = async () => ({ outcome: "nothing-to-undo", state: fixture.state() });
+    fixture.provider.redo = async () => ({ outcome: "nothing-to-redo", state: fixture.state() });
+    Object.assign(fixture.provider, { waitForEventStream: async () => undefined, getHistoryRevertBoundary: async () => "boundary" });
+    const firstReply = { id: "part:first", type: "assistant_message", createdAt: 1, markdown: "First", ...executionEvidence(false) } as AssistantMessageItem;
+    const secondReply = { id: "part:second", type: "assistant_message", createdAt: 2, markdown: "Second, still running", ...executionEvidence(true) } as AssistantMessageItem;
+    let rows: ConversationItem[] = [firstReply];
+    let gate: Promise<void> | undefined;
+    let release!: () => void;
+    let gated = 0;
+    fixture.provider.listMessages = async () => {
+      const waiting = gate;
+      if (waiting) { gate = undefined; gated += 1; await waiting; }
+      return { items: rows, accounting: [], timeline: rows, revertVisibility: { boundaryId: "boundary", state: fixture.state(), excludedItemIds: [] } };
+    };
+    const projections = new LruProjectionStore();
+    const settle = settlingScheduler();
+    const adapter = new ChatAdapter({ projectionStore: projections, taskScheduler: settle.scheduler, provider: fixture.provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
+    const statuses: ConversationStatus[] = [];
+    const pump = adapter.startEventPump();
+    const projection = projections.open("session");
+    try {
+      await settle.eventsApplied(fixture.provider);
+      await adapter.history("session");
+      expect(projection.reconciledHistoryVisibility?.state.staged).toBe(true);
+      gate = new Promise<void>(resolve => { release = resolve; });
+      // The first execution runs: its flush is deferred to a covered read, which blocks.
+      fixture.provider.emitStatus("session", "running");
+      await waitUntil(() => gated === 1);
+      // It ends, and its end queues behind the blocked flush.
+      fixture.provider.emitStatus("session", "completed");
+      await waitUntil(() => fixture.provider.eventQueue.waiting);
+      // The second execution has started, which commits the staged revert;
+      // the lifecycle event's replacement shows its live reply.
+      rows = [firstReply, secondReply];
+      fixture.setState({ staged: false, canUndo: true, canRedo: false });
+      fixture.provider.emit({ conversationId: "session", eventType: "fixture.revert", outcome: "handled", updates: [], revertLifecycle: "committed" });
+      await waitUntil(() => projection.has(secondReply.id) && projection.reconciledHistoryVisibility?.state.staged === false);
+      const subscription = await adapter.subscribe("session");
+      void (async () => { for await (const event of subscription.events) if (event.type === "conversation.status") statuses.push(event.status); })();
+      release();
+      await waitUntil(() => statuses.includes("completed"));
+      await settle.idle();
+      subscription.events.cancel();
+      // The end still reached the turn's lifecycle...
+      expect(projection.status).toBe("completed");
+      // ...but the second execution's reply is not final.
+      expect((projection.get(secondReply.id) as AssistantMessageItem & ChatTurnIdentity)[CHAT_TURN]?.completed).toBe(false);
+      expect((projection.get(firstReply.id) as AssistantMessageItem & ChatTurnIdentity)[CHAT_TURN]?.completed).toBe(true);
+    } finally { release?.(); await adapter.dispose(); await pump; }
   });
 
   test("local and repeated lifecycle triggers converge to one rewrite and discard stale coalesced updates", async () => {

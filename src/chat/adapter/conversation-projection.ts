@@ -11,7 +11,7 @@ import { OPENCODE_TEXT_START_FALLBACK, type OpenCodeTextStart } from "../opencod
 import type { NormalizedProviderEvent, NormalizedProviderUpdate, ProviderHistoryPage, WorkerResultFallback } from "../provider";
 import type { ConversationReplay } from "../replay";
 import { ProviderTextReconciler } from "../text-reconciler";
-import { CHAT_REPEAT_CONTINUES, CHAT_STATUS_REPEAT, CHAT_TURN, CHAT_TURN_CONTINUES, isTerminalStatus, withRetainedReplyFacts, type ChatStatusLiveness, type ChatTurnIdentity, type ChatTurnToken } from "../turn-liveness";
+import { CHAT_REPEAT_CONTINUES, CHAT_STATUS_OVERTAKEN, CHAT_STATUS_REPEAT, CHAT_TURN, CHAT_TURN_CONTINUES, isTerminalStatus, withRetainedReplyFacts, type ChatStatusLiveness, type ChatTurnIdentity, type ChatTurnToken } from "../turn-liveness";
 import { isLiveConversationStatus } from "../types";
 import type { BackgroundTaskItem, ChatEvent, ConversationItem, ConversationStatus, ConversationSummary, PermissionOutcome, PermissionRequest, QuestionOutcome, ReversibleHistoryState, ToolItem, WorkerActivity } from "../types";
 import { mergeAssistantMessage } from "../usage";
@@ -792,8 +792,9 @@ export class ConversationProjection {
     this.turnContinues = !repeat && status === "failed" && liveness?.[CHAT_TURN_CONTINUES] === true;
     // A terminal status whose turn continues is not its end, and a repeat is
     // not a boundary. Actual ordered terminal statuses seal retained replies
-    // before a later execution can reuse them, with no extra wire events.
-    if (sourceTransition && !repeat && isTerminalStatus(status) && !this.turnContinues) {
+    // before a later execution can reuse them, with no extra wire events. A
+    // status a rewrite overtook seals nothing: the rows are the rewrite's.
+    if (sourceTransition && !repeat && isTerminalStatus(status) && !this.turnContinues && liveness?.[CHAT_STATUS_OVERTAKEN] !== true) {
       for (const [id, sealed] of sealOpenTurns(this.timeline.values())) {
         this.timeline.set(id, sealed);
         this.historyChanged(id);
