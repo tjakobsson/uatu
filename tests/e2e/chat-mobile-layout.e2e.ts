@@ -1063,6 +1063,10 @@ async function bootComposer(page: Page, request: APIRequestContext, { chips = fa
   await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
   await page.locator("#touch-tab-chat").tap();
   await expect(page.locator("#chat-conversation-select")).toHaveValue(conversation.id);
+  // The chooser names the conversation before its snapshot arrives, and the
+  // input stays disabled until then: a focus() on it is silently dropped, so
+  // callers that focus or type next need the opened conversation.
+  await expect(page.locator("#chat-input")).toBeEnabled();
   await expect(page.locator("#chat-send")).toHaveText("Send");
   if (chips || fullPlan) await expect(page.locator("#chat-plan-usage-summary")).toContainText(`Session 9% · Week ${planOverride ? 25 : week ?? 25}%`);
   return conversation.id as string;
