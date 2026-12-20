@@ -1441,7 +1441,10 @@ focused button alone does not establish a temporary handoff. A focus transition
 can place several ancestor scrollports; each retires smooth catch-up only for
 its own actual reveal, with range clamps excluded; a following landing within
 the bottom padding of a shrunk bottom is a clamp unless it reveals the focused
-control the bottom would clip. The observation expires at
+control the bottom would clip. So is a landing exactly that padding short of an
+unchanged bottom the reader was at, while following or while a staged
+restoration awaits its render (WebKit moves there without any input). The
+observation expires at
 the next correction frame or newer reader input.
 Request-pill jumps retain their logical target until queued rendering finishes,
 then center the current card through the owner without a second native scroll.

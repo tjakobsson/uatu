@@ -716,9 +716,18 @@ export class CoordinatedScrollOwner {
     const previous = this.previous;
     const changed = geometry.scrollHeight !== previous.scrollHeight || geometry.clientHeight !== previous.clientHeight;
     const bottom = Math.max(0, geometry.scrollHeight - geometry.clientHeight);
-    if (!changed || bottom >= previous.scrollTop - 0.5) return false;
-    if (Math.abs(geometry.scrollTop - bottom) <= 1) return true;
-    if (!this.options.anchor.isPinned()) return false;
+    const shrunk = changed && bottom < previous.scrollTop - 0.5;
+    // WebKit can also clamp a position at the bottom by that same short amount
+    // while the extent itself reads unchanged before and after: a landing
+    // exactly the bottom padding short of an unchanged bottom.
+    const restored = !changed && Math.abs(previous.scrollTop - bottom) <= 1;
+    if (!shrunk && !restored) return false;
+    if (shrunk && Math.abs(geometry.scrollTop - bottom) <= 1) return true;
+    // Only where no input can have caused it: a following reader's own input
+    // pauses the anchor before its scroll event, and a reader's input during a
+    // staged restoration replaces the staged position (readerChose).
+    const staged = restored && this.pendingPosition?.reader === false && !this.upwardPending;
+    if (!this.options.anchor.isPinned() && !staged) return false;
     // WebKit can clamp a following reader's unreachable position short of the
     // new bottom, by the scroller's bottom padding. A landing further up is a
     // focus reveal or other navigation, not a clamp; so is a landing in that
@@ -726,6 +735,7 @@ export class CoordinatedScrollOwner {
     const style = typeof getComputedStyle === "function" ? getComputedStyle(this.scroller) : null;
     const padBottom = Number.parseFloat(style?.paddingBottom ?? "") || 0;
     if (geometry.scrollTop < bottom - padBottom - 1) return false;
+    if (restored && (padBottom <= 1 || geometry.scrollTop > bottom - padBottom + 1)) return false;
     return !(focus && this.scroller.ownerDocument.activeElement === focus
       && Math.abs(this.revealDelta(focus, undefined, bottom)) > 0.5
       && Math.abs(this.revealDelta(focus, undefined, geometry.scrollTop)) <= 0.5);

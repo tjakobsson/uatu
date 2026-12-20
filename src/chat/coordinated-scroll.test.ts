@@ -149,6 +149,28 @@ describe("coordinated scrolling", () => {
     }
   });
 
+  test("a short clamp of the outgoing bottom does not supersede pending saved restoration", () => withBottomPadding(16, () => {
+    const f = fixture();
+    f.grow(1300); f.owner.request(); f.flush(0);
+    expect(f.element.scrollTop).toBe(1000);
+    const saved = { kind: "anchor" as const, anchor: { itemId: "line", offset: -100 } };
+    f.owner.restorePosition(saved);
+    // Before the incoming transcript renders, WebKit clamps the outgoing
+    // bottom 1000 to 984 and restores the extent, with no reader input.
+    f.move(984); f.event("scroll");
+    expect(f.owner.capturePosition()).toEqual(saved);
+    f.flush(16);
+    f.shift(50); f.owner.flush(32, { rendered: true });
+    expect({ top: f.element.scrollTop, following: f.anchor.isPinned() }).toEqual({ top: 150, following: false });
+  }));
+  test("a reader's input during staging still wins where the short clamp would land", () => withBottomPadding(16, () => {
+    const f = fixture();
+    f.grow(1300); f.owner.request(); f.flush(0);
+    f.owner.restorePosition({ kind: "anchor", anchor: { itemId: "line", offset: -100 } });
+    f.event("wheel", { deltaY: -1 }); f.move(984); f.event("scroll");
+    expect(f.owner.capturePosition()).toEqual({ kind: "paused", top: 984 });
+  }));
+
   test("Latest and native downward arrival supersede pending saved restoration", () => {
     for (const input of ["latest", "native"] as const) {
       const f = fixture(() => "smooth");
@@ -1963,6 +1985,46 @@ describe("coordinated scrolling", () => {
     expect(f.anchor.isPinned()).toBe(true);
     f.flush(16);
     expect(f.element.scrollTop).toBe(882);
+  }));
+  test("a short clamp whose shrink is undone before the scroll event keeps following", () => withBottomPadding(16, () => {
+    const f = fixture();
+    f.grow(1300); f.owner.request(); f.flush(0);
+    expect(f.element.scrollTop).toBe(1000);
+    // WebKit can clamp the bottom 1000 against a layout that briefly lacks the
+    // trailing 16px and restore the extent before the scroll event: the
+    // reader lands at 984 with an unchanged extent and no input at all.
+    f.move(984); f.event("scroll");
+    expect(f.anchor.isPinned()).toBe(true);
+    f.flush(16);
+    expect(f.element.scrollTop).toBe(1000);
+  }));
+  for (const order of ["before", "after"] as const) test(`a Shift+Tab reveal landing where that clamp would is not a clamp, with focusin ${order} native placement`, () => withBottomPadding(16, () => {
+    const f = fixture();
+    stubRect(f.element, () => ({ top: 0, bottom: 300 }));
+    const button = f.document.createElement("button");
+    const next = f.document.createElement("button");
+    f.element.append(button, next);
+    let active: Element = next;
+    Object.defineProperty(f.document, "activeElement", { configurable: true, get: () => active });
+    stubRect(button, () => ({ top: 984 - f.element.scrollTop, bottom: 1014 - f.element.scrollTop }));
+    f.grow(1300); f.owner.request(); f.flush(0);
+    // The bottom 1000 clips the control's top; the browser reveals it at 984.
+    f.eventAt(next, "keydown", { key: "Tab", shiftKey: true });
+    active = button;
+    if (order === "before") f.eventAt(button, "focusin");
+    f.move(984);
+    if (order === "after") f.eventAt(button, "focusin");
+    f.event("scroll");
+    for (const time of [16, 32, 64]) f.flush(time);
+    expect({ top: button.getBoundingClientRect().top, following: f.anchor.isPinned() }).toEqual({ top: 0, following: false });
+  }));
+  // Other unexplained upward movement from the bottom is still the reader's.
+  for (const landing of [990, 900]) test(`an unchanged extent's move from the bottom to ${landing} still pauses following`, () => withBottomPadding(16, () => {
+    const f = fixture();
+    f.grow(1300); f.owner.request(); f.flush(0);
+    f.move(landing); f.event("scroll");
+    f.flush(16);
+    expect({ top: f.element.scrollTop, following: f.anchor.isPinned() }).toEqual({ top: landing, following: false });
   }));
   // Far above the new bottom 882, and just above it: inside the band where
   // WebKit's short clamp lands (the 16px bottom padding).
