@@ -219,8 +219,11 @@ export class ChatViewportController {
       // height, and the transcript minimum that height gives overflows the
       // shrunk panel; WebKit's focus reveal then pans the surface, and when
       // this pass's resize catch-up fits the content again the header stays
-      // clipped above the panel.
-      if (this.surface.scrollTop !== 0) this.surface.scrollTop = 0;
+      // clipped above the panel. A panel too short for its header, the
+      // transcript's minimum and the composer keeps a focused composer
+      // control in view instead: the least pan that shows it.
+      const pan = this.focusedComposerPan();
+      if (this.surface.scrollTop !== pan) this.surface.scrollTop = pan;
       // The desktop shell owns this rectangle, including its safe areas.
       this.surface.style.removeProperty("--chat-visual-top");
       this.surface.style.removeProperty("--chat-visual-height");
@@ -257,6 +260,23 @@ export class ChatViewportController {
     if (pannedOnly && root.hasAttribute("data-chat-editing") && !this.correctionPending) return;
     this.correctionPending = false;
     this.requestCorrection();
+  }
+
+  /**
+   * The desktop surface's pan: 0, unless focus is in the composer and the
+   * unpanned surface would clip that control. Then the least pan that brings
+   * its bottom into view, never past its top. The composer does not scroll,
+   * so its controls are where the surface's pan puts them.
+   */
+  private focusedComposerPan(): number {
+    const active = document.activeElement;
+    if (!active || !this.composer.contains(active)
+      || typeof active.getBoundingClientRect !== "function" || typeof this.surface.getBoundingClientRect !== "function") return 0;
+    const clip = this.surface.getBoundingClientRect().top + this.surface.clientTop;
+    const box = active.getBoundingClientRect();
+    const unpannedTop = box.top + this.surface.scrollTop - clip;
+    const below = unpannedTop + box.height - this.surface.clientHeight;
+    return Math.max(0, Math.ceil(Math.min(below, unpannedTop)));
   }
 
   /**

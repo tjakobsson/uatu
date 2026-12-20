@@ -219,6 +219,45 @@ for (const engine of ["chromium", "webkit"] as const) {
     } finally { await browser.close(); }
   });
 
+  test(`${engine} a focused input that the short desktop panel cannot fit stays in view across viewport passes`, async ({ launchBrowser, request, baseURL }) => {
+    const browser = await launchBrowser(engine);
+    const page = await browser.newPage({ baseURL, viewport: LANDSCAPE, hasTouch: true, isMobile: true });
+    try {
+      const credential = await boot(page, request);
+      test.skip(!credential.enabled, "terminal backend unavailable");
+      // A docked terminal, the keyboard's viewport and a multiline draft:
+      // the header, the transcript's minimum and the composer no longer fit,
+      // and unpanned the surface clips the input's lower lines.
+      await page.locator("#terminal-toggle").click();
+      await expect(page.locator(".terminal-pane-host .xterm-screen").first()).toBeVisible();
+      await page.locator("#chat-input").fill(Array.from({ length: 8 }, (_, index) => `Draft line ${index}`).join("\n"));
+      await page.locator("#chat-input").blur();
+      await viewport(page, { height: 520, offsetTop: 40 });
+      await expect(page.locator(".app-shell")).toHaveCSS("height", "520px");
+      const inputInView = () => page.evaluate(() => {
+        const surface = document.querySelector<HTMLElement>("#chat-surface")!;
+        const clip = surface.getBoundingClientRect();
+        const input = document.querySelector<HTMLElement>("#chat-input")!.getBoundingClientRect();
+        return input.top >= clip.top + surface.clientTop - 1 && input.bottom <= clip.top + surface.clientTop + surface.clientHeight + 1;
+      });
+      await expect.poll(inputInView).toBe(false);
+      // A keyboard focus reveal pans the surface to the input (WebKit's
+      // reveal scrolls the `overflow: hidden` surface; scrolling the input
+      // into view stands in for it). The next viewport pass (a media layout
+      // change stands in for it) must not clip it again while focus stays
+      // inside it.
+      await page.locator("#chat-input").focus();
+      await page.locator("#chat-input").evaluate(input => input.scrollIntoView({ block: "nearest" }));
+      expect(await inputInView()).toBe(true);
+      await page.evaluate(() => new Promise<void>(resolve => {
+        document.dispatchEvent(new Event("uatu:media-layout"));
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }));
+      expect(await inputInView()).toBe(true);
+      await expect(page.locator("#chat-input")).toBeFocused();
+    } finally { await browser.close(); }
+  });
+
   test(`${engine} a keyboard that opens and closes while the page is zoomed still resizes the iPad workspace`, async ({ launchBrowser, request, baseURL }) => {
     const browser = await launchBrowser(engine);
     const page = await browser.newPage({ baseURL, viewport: LANDSCAPE, hasTouch: true, isMobile: true });
