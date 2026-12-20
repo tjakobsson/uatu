@@ -85,8 +85,8 @@ export class HistoryReader {
   // replacement. Each bounded owner retires in readCovered's finally.
   private readonly owners = new Map<string, Set<CoveredOwner>>();
   // Each conversation's deferred flushes awaiting their read. A replacement
-  // that commits meanwhile overtakes them: their read no longer covers what
-  // arrives after it.
+  // or a commit of the unstaged view meanwhile overtakes them: their read no
+  // longer covers what arrives after it.
   private readonly deferred = new Map<string, Set<{ overtaken: boolean }>>();
 
   constructor(private readonly ctx: HistoryReaderContext) {}
@@ -217,8 +217,9 @@ export class HistoryReader {
    * Whether a deferred flush of `id` awaits a read that still covers the rows
    * queued behind it, holding the conversation's flush chain. The read covers
    * those rows, not the turn's status: a status arriving meanwhile goes ahead.
-   * Once a replacement has committed, what arrives after it is not the read's,
-   * so statuses keep their arrival order behind the chain.
+   * Once a covered read has committed a replacement or the unstaged view, what
+   * arrives after it is not the read's, so statuses keep their arrival order
+   * behind the chain.
    */
   deferring(id: string): boolean {
     for (const hold of this.deferred.get(id) ?? []) if (!hold.overtaken) return true;
@@ -845,7 +846,6 @@ export class HistoryReader {
         // Replacement preparation/admission may fail. Do not discard buffered
         // native events until the complete replacement has actually committed.
         this.ctx.discardBufferedUpdates(id);
-        for (const hold of this.deferred.get(id) ?? []) hold.overtaken = true;
       } else {
         // Recovery is also for clients already listening when V2 reconnects.
         // Publish recovered values, not just a silent seed of the next snapshot.
@@ -873,6 +873,10 @@ export class HistoryReader {
       // Publication and eligibility share the covering read's final fence.
       accountingStage.commit();
       reversibleStage.commit(projection, visibility);
+      // A replacement, or any commit of the unstaged view (flushes stop
+      // deferring), overtakes the deferred reads pending for this
+      // conversation: what arrives next is not theirs to cover.
+      if (replace || !projection.reconciledHistoryVisibility?.state.staged) for (const hold of this.deferred.get(id) ?? []) hold.overtaken = true;
     } else {
       workerStrength?.(items);
       // Preserve legacy snapshot seeding (no incremental upsert fan-out).

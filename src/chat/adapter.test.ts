@@ -38,6 +38,7 @@ import { decodeReplayCursor } from "./replay";
 import { LruProjectionStore } from "./adapter/conversation-projection";
 import { CHAT_TURN, executionEvidence, isVisualTurnLive, type ChatTurnIdentity } from "./turn-liveness";
 import { OPENCODE_AGENT } from "./opencode/descriptor";
+import { normalizePart } from "./opencode/normalization";
 
 // A login this file's fake agents declare; the Hub does not manage it.
 const TEST_LOGIN = { command: "test-agent login", hubManaged: false };
@@ -4798,6 +4799,63 @@ describe("reversible history coordination", () => {
       expect(replied).toBeLessThan(ended);
       expect(h.projection.status).toBe("running");
     } finally { await h.dispose(); }
+  });
+
+  test("once a limited covered read commits the cleared revert during a deferred read, a reply's missing image settles at its own end", async () => {
+    // As above, but no replacement commits: an ordinary history request with
+    // an explicit limit observes the cleared revert while the default read
+    // still holds the chain, and commits the unstaged view through recovery.
+    // The older read no longer covers what follows. A live OpenCode 2.x reply
+    // (text ended, no turn token) keeps a missing image pending while the
+    // conversation streams, so its end must not publish ahead of it: under a
+    // third execution's running status the capture would stay pending until
+    // that unrelated execution ended.
+    const h = await stagedRead();
+    const root = path.join(os.tmpdir(), "opencode"); await mkdir(root, { recursive: true });
+    const directory = await mkdtemp(path.join(root, "deferred-capture-"));
+    const reads: Record<string, number> = {};
+    const store = new VisualStore(process.cwd(), directory);
+    store.setReader(async source => { reads[source] = (reads[source] ?? 0) + 1; throw new VisualReadError(true); });
+    const service = { history: h.adapter.history.bind(h.adapter), subscribe: h.adapter.subscribe.bind(h.adapter), dispose: async () => {} } as unknown as WorkspaceChatService;
+    const router = new MultiAgentChatService({ workspacePath: process.cwd(), visualStore: store, agents: [{ descriptor: OPENCODE_AGENT, service }] });
+    const firstReply = { id: "part:first", type: "assistant_message", createdAt: 1, markdown: "First", ...executionEvidence(false) } as AssistantMessageItem;
+    const [replyUpdate] = normalizePart({ id: "second", type: "text", text: "![Later](later.png)", messageID: "msg-second", time: { start: 2, end: 3 } }, 2);
+    const reply = (replyUpdate as Extract<NormalizedProviderUpdate, { kind: "upsert" }>).item as AssistantMessageItem;
+    h.read.rows = [firstReply];
+    const routed: ChatEvent[] = [];
+    let attached: Awaited<ReturnType<MultiAgentChatService["subscribe"]>> | undefined;
+    try {
+      await h.ready();
+      attached = await router.subscribe(`${OPENCODE_AGENT.id}:session`);
+      const current = attached;
+      void (async () => { for await (const event of current.events) routed.push(event); })();
+      h.block();
+      h.fixture.provider.emitStatus("session", "running");
+      await waitUntil(() => h.read.gated === 1);
+      h.fixture.setState({ staged: false, canUndo: true, canRedo: false });
+      const limited = await h.adapter.history("session", { limit: 1 });
+      expect(limited.reversibleHistory?.staged).toBe(false);
+      expect(h.projection.reconciledHistoryVisibility?.state.staged).toBe(false);
+      // The second execution's reply streams, it ends, and a third starts.
+      h.fixture.provider.emit({ conversationId: "session", eventType: "fixture.update", outcome: "handled", updates: [replyUpdate!] });
+      h.fixture.provider.emitStatus("session", "completed");
+      h.fixture.provider.emitStatus("session", "running");
+      await waitUntil(() => h.fixture.provider.eventQueue.waiting);
+      h.read.release();
+      await h.settle.idle();
+      const statusCount = () => routed.filter(event => event.type === "conversation.status").length;
+      await waitUntil(() => statusCount() === 3 && routed.some(event => event.type === "item.upsert" && event.item.id === reply.id));
+      const replied = routed.findIndex(event => event.type === "item.upsert" && event.item.id === reply.id);
+      const ended = routed.findIndex(event => event.type === "conversation.status" && event.status === "completed");
+      expect(replied).toBeLessThan(ended);
+      // The reply's own end finalizes its capture: the live attempt and the
+      // completion retry, then a visual resync right after that end.
+      await waitUntil(() => (reads["later.png"] ?? 0) >= 2);
+      expect(routed[ended + 1]?.type).toBe("resync");
+      expect(reads["later.png"]).toBe(2);
+    } finally {
+      attached?.events.cancel(); await router.dispose(); await h.dispose(); await rm(directory, { recursive: true, force: true });
+    }
   });
 
   test("an end that arrives while a deferred read runs cannot clear a Keep queued pause a later local discard set (D14)", async () => {
