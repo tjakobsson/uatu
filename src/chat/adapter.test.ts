@@ -14,7 +14,7 @@ import type {
   NormalizedProviderEvent,
   NormalizedProviderUpdate,
 } from "./provider";
-import { OperationOutcomeUnknownError, UnsupportedVariantSelectionError, type SteerConfirmation } from "./provider";
+import { InterruptNotAppliedError, OperationOutcomeUnknownError, UnsupportedVariantSelectionError, type SteerConfirmation } from "./provider";
 import type { ChatEvent, ConversationItem, ConversationSnapshot, ConversationStatus, MessageDelivery, UsageReadResult, ToolItem, ReversibleHistoryState } from "./types";
 import { ConversationNotFoundError } from "./workspace";
 import { MetricsRegistry } from "../debug/metrics";
@@ -3965,6 +3965,25 @@ test("side answers preserve foreground/history, never share cached personal resp
   provider.agent.capabilities = [];
   await expect(adapter.generate("local", "other", "Why?")).rejects.toThrow("Side answers are not supported");
   await expect(adapter.prompt("local", "prompt", "/btw Why?")).rejects.toThrow("separate side-answer action");
+});
+
+test("a definite Stop refusal rolls back its pause, so the next completion releases the held message", async () => {
+  const provider = new FakeProvider();
+  provider.sessions = [fixtureSession("session")];
+  let message = 0;
+  const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), coalesceWindowMs: 0, id: () => `id-${++message}` });
+  const pump = adapter.startEventPump();
+  try {
+    expect((await adapter.prompt("session", "r1", "first")).pending).toBe(false);
+    const held = await adapter.prompt("session", "r2", "second");
+    expect(held.pending).toBe(true);
+    provider.interrupt = async () => { throw new InterruptNotAppliedError("interrupt refused"); };
+    await expect(adapter.abort("session", "stop")).rejects.toThrow("interrupt refused");
+    expect(provider.prompts).toHaveLength(1);
+    provider.emitStatus("session", "completed");
+    await waitUntil(() => provider.prompts.length === 2);
+    expect(provider.prompts[1]).toEqual(expect.objectContaining({ text: "second", id: held.messageId }));
+  } finally { await adapter.dispose(); await pump.catch(() => undefined); }
 });
 
 async function waitUntil(predicate: () => boolean, attempts = 1_000): Promise<void> {

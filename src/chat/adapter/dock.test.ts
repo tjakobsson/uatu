@@ -7,7 +7,7 @@ import { ConversationProjection, inHistory, LruProjectionStore } from "./convers
 import { Dock, type DockContext, type DockDispatchInput } from "./dock";
 import { BackgroundTasksUnsupportedError, ChatQueueFullError, InvalidModeSelectionError, InvalidModelSelectionError, CommandAttachmentsError, CommandSteeringError, InteractionConflictError, InvalidVariantSelectionError, SendNowUnavailableError, SendNowUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerRefusedError, SteerWithdrawalUnconfirmedError, UnknownAttachmentError } from "./errors";
 import { ReversibleHistory } from "./reversible-history";
-import { InterruptNotAppliedError, OperationOutcomeUnknownError, UnsupportedVariantSelectionError, type ChatProvider, type InboxDelta, type ProviderAttachment, type ProviderHistoryPage, type SteerConfirmation } from "../provider";
+import { OperationOutcomeUnknownError, UnsupportedVariantSelectionError, type ChatProvider, type InboxDelta, type ProviderAttachment, type ProviderHistoryPage, type SteerConfirmation } from "../provider";
 import { IdempotencyReceipts } from "../receipts";
 import { ConversationReplay } from "../replay";
 import { parsePromptSlashCommand } from "../slash-commands";
@@ -268,7 +268,7 @@ function harness(provider: FakeProvider, options: HarnessOptions = {}) {
           dockStop.settled();
           return { cancelled: true };
         } catch (error) {
-          dockStop.settled(error instanceof InterruptNotAppliedError && !stop.resumed);
+          dockStop.settled(false);
           throw error;
         } finally {
           if (stop.resumed) projection(conversationId);
@@ -684,13 +684,13 @@ describe("held delivery", () => {
     expect(provider.prompts).toHaveLength(1);
     await expect(fixture.removeQueued("session", held.messageId, "remove-1")).resolves.toEqual({ removed: true });
 
-    // Positive pre-application refusal rolls back only this Stop's pause;
-    // an ordinary transport rejection cannot establish that fact.
+    // A Stop settled as definitely refused rolls back only its own pause
+    // (the coordinator's mapping from InterruptNotAppliedError is covered in
+    // adapter.test.ts); one settled otherwise keeps it.
     expect((await fixture.prompt("session", "r3", "third")).pending).toBe(false);
     const fourth = await fixture.prompt("session", "r4", "fourth");
     expect(fourth.pending).toBe(true);
-    provider.interrupt = async () => { throw new InterruptNotAppliedError("interrupt refused"); };
-    await expect(fixture.abort("session", "cancel-2")).rejects.toThrow("interrupt refused");
+    fixture.dock.stopping("session").settled(true);
     fixture.status("completed");
     for (let attempt = 0; attempt < 200 && provider.prompts.length < 3; attempt += 1) await new Promise(resolve => setTimeout(resolve, 1));
     expect(provider.prompts[2]).toEqual(expect.objectContaining({ text: "fourth", id: fourth.messageId }));
