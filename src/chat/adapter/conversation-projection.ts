@@ -794,7 +794,8 @@ export class ConversationProjection {
     // not a boundary. Actual ordered terminal statuses seal retained replies
     // before a later execution can reuse them, with no extra wire events. A
     // status a rewrite overtook seals nothing: the rows are the rewrite's.
-    if (sourceTransition && !repeat && isTerminalStatus(status) && !this.turnContinues && liveness?.[CHAT_STATUS_OVERTAKEN] !== true) {
+    const overtaken = liveness?.[CHAT_STATUS_OVERTAKEN] === true;
+    if (sourceTransition && !repeat && isTerminalStatus(status) && !this.turnContinues && !overtaken) {
       for (const [id, sealed] of sealOpenTurns(this.timeline.values())) {
         this.timeline.set(id, sealed);
         this.historyChanged(id);
@@ -804,6 +805,7 @@ export class ConversationProjection {
     return this.replay.publish({ type: "conversation.status", status, message,
       ...(this.turnContinues ? { [CHAT_TURN_CONTINUES]: true as const } : {}),
       ...(repeat ? { [CHAT_STATUS_REPEAT]: true as const } : {}),
+      ...(overtaken ? { [CHAT_STATUS_OVERTAKEN]: true as const } : {}),
       ...(this.repeatContinues ? { [CHAT_REPEAT_CONTINUES]: true as const } : {}) });
   }
 
