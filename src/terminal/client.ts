@@ -643,6 +643,9 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
     if (!openDone && hasLayout()) return;
     socket.send(JSON.stringify({ type: "attach-ready", cols: term.cols, rows: term.rows }));
     attemptReadySent = true;
+    // The child sizes the PTY to this grid; later changes compare against it.
+    lastCols = term.cols;
+    lastRows = term.rows;
     onAttachReadySent?.();
   }
 
@@ -953,11 +956,15 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
         // FitAddon throws if the terminal is hidden (zero rect); benign.
         return;
       }
-      if (term.cols !== lastCols || term.rows !== lastRows) {
-        lastCols = term.cols;
-        lastRows = term.rows;
-        liveSocket()?.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
-      }
+      if (term.cols === lastCols && term.rows === lastRows) return;
+      const live = liveSocket();
+      // Between attach-ready and the reconstruction no socket carries a
+      // resize, and the PTY keeps the grid attach-ready named. Leave that
+      // grid as the last one sent: the ready path publishes this one.
+      if (!live && attemptReadySent) return;
+      lastCols = term.cols;
+      lastRows = term.rows;
+      live?.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
     };
 
     // xterm initialization is driven by ResizeObserver rather than rAF

@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures";
-import { openTerminal } from "./terminal-helpers";
+import { openTerminal, typeInTerminal, waitForShell } from "./terminal-helpers";
 
 // Coverage for fix-pane-fit-padding-clip: the rendered character grid
 // (`.xterm-screen`) must fit entirely inside its pane host's clip box at any
@@ -166,6 +166,41 @@ test.describe("terminal fit: grid never clips at pane edges", () => {
       await expectGridFitsHosts(page);
     }
   });
+});
+
+// A pane names its grid in attach-ready, and the child sizes the PTY to it.
+// A resize after that frame and before the reconstruction arrives is
+// published once the pane is attached. It used to be recorded as sent while
+// no socket could carry it, so the shell kept the attach-ready grid.
+test("a panel resized while its attach is on the way gives the shell the new grid", async ({ page, request }) => {
+  await bootWithTerminalCookie(page, request);
+  let markAttachReady!: () => void;
+  const attachReadySent = new Promise<void>(resolve => (markAttachReady = resolve));
+  let release!: () => void;
+  const released = new Promise<void>(resolve => (release = resolve));
+  // The child's frames wait until the panel has been resized, so the resize
+  // lands between attach-ready and the reconstruction.
+  await page.routeWebSocket(/\/api\/terminal\?/, ws => {
+    const server = ws.connectToServer();
+    ws.onMessage(message => {
+      if (typeof message === "string" && message.includes('"attach-ready"')) markAttachReady();
+      server.send(message);
+    });
+    server.onMessage(message => void released.then(() => ws.send(message)));
+  });
+  const rows = page.locator(".terminal-pane-host .xterm-rows > div");
+  await page.locator("#terminal-toggle").click();
+  await attachReadySent;
+  const attachedRows = await rows.count();
+  expect(attachedRows).toBeGreaterThan(0);
+  await setPanelSize(page, "height", attachedRows > 14 ? 223 : 431);
+  await expect.poll(() => rows.count()).not.toBe(attachedRows);
+  const fittedRows = await rows.count();
+  release();
+  const host = await waitForShell(page);
+  // printf builds the marker, so the echoed command line cannot match it.
+  await typeInTerminal(page, "printf 'pty-%s-rows\\n' \"$(stty size | cut -d' ' -f1)\"");
+  await expect(host).toContainText(`pty-${fittedRows}-rows`);
 });
 
 test("opening the terminal via the sidebar control focuses the shell", async ({ page, request }) => {
