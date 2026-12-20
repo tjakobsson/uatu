@@ -77,6 +77,16 @@ function withVisibleBand(band: { height: number; offsetTop: number; width?: numb
   }
 }
 
+/** The scroller's computed padding, which LinkeDOM does not compute. */
+function withBottomPadding(padding: number, run: () => void): void {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "getComputedStyle");
+  Object.defineProperty(globalThis, "getComputedStyle", { configurable: true, writable: true, value: () => ({ paddingBottom: `${padding}px` }) });
+  try { run(); } finally {
+    if (previous) Object.defineProperty(globalThis, "getComputedStyle", previous);
+    else Reflect.deleteProperty(globalThis, "getComputedStyle");
+  }
+}
+
 describe("coordinated scrolling", () => {
   test("pending position capture survives empty layout, cancellation and hide until an actual render", () => {
     const f = fixture();
@@ -1942,7 +1952,7 @@ describe("coordinated scrolling", () => {
     f.grow(700); f.owner.request(true); f.flush();
     expect(f.element.scrollTop).toBe(280);
   });
-  test("a shrink that clamps a following reader short of the new bottom keeps following", () => {
+  test("a shrink that clamps a following reader short of the new bottom keeps following", () => withBottomPadding(16, () => {
     const f = fixture();
     f.grow(1300); f.owner.request(); f.flush(0);
     expect(f.element.scrollTop).toBe(1000);
@@ -1953,7 +1963,30 @@ describe("coordinated scrolling", () => {
     expect(f.anchor.isPinned()).toBe(true);
     f.flush(16);
     expect(f.element.scrollTop).toBe(882);
-  });
+  }));
+  for (const origin of ["Shift+Tab", "accessibility"] as const) for (const order of ["before", "after"] as const) test(`a ${origin} focus reveal during a shrink is not a clamp, with focusin ${order} native placement`, () => withBottomPadding(16, () => {
+    const f = fixture();
+    stubRect(f.element, () => ({ top: 0, bottom: 300 }));
+    const button = f.document.createElement("button");
+    const next = f.document.createElement("button");
+    f.element.append(button, next);
+    let active: Element = next;
+    Object.defineProperty(f.document, "activeElement", { configurable: true, get: () => active });
+    stubRect(button, () => ({ top: 300 - f.element.scrollTop, bottom: 330 - f.element.scrollTop }));
+    f.grow(1300); f.owner.request(); f.flush(0);
+    expect(f.element.scrollTop).toBe(1000);
+    // The transcript shrinks below the end while focus moves back to a
+    // control far above the new bottom 882; the browser reveals it at 300.
+    if (origin === "Shift+Tab") f.eventAt(next, "keydown", { key: "Tab", shiftKey: true });
+    active = button;
+    f.grow(1182);
+    if (order === "before") f.eventAt(button, "focusin");
+    f.move(300);
+    if (order === "after") f.eventAt(button, "focusin");
+    f.event("scroll");
+    for (const time of [16, 32, 64]) f.flush(time);
+    expect({ top: button.getBoundingClientRect().top, following: f.anchor.isPinned() }).toEqual({ top: 0, following: false });
+  }));
   test("clamping a paused reader to bottom does not resume on delayed echoes or regrowth", () => {
     const f = fixture();
     f.owner.pause(); f.move(296); f.event("scroll");
