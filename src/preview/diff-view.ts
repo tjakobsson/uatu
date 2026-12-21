@@ -441,6 +441,10 @@ export async function renderReviewDiff<T>(
     const note = document.createElement("p");
     note.className = "uatu-diff-note pr-muted";
     note.textContent = "GitHub sends no diff for this file (binary or too large); see it on GitHub.";
+    // Chrome, not the file's lines: ⌘F counted nothing for the file before
+    // it rendered (Files changed has no stand-in text for it), and counts
+    // the same after.
+    note.setAttribute(FIND_SKIP_ATTRIBUTE, "");
     host.appendChild(note);
     return null;
   }
@@ -575,7 +579,7 @@ async function renderWithPierre<T = undefined>(
       const parsed = pierre.parsePatchFiles(payload.patch);
       const fileDiff = parsed[0]?.files[0];
       if (!fileDiff) {
-        host.appendChild(stateCard("Diff could not be parsed."));
+        host.appendChild(reviewStateCard("Diff could not be parsed.", review !== undefined));
         return null;
       }
       if (forcedLang) {
@@ -600,7 +604,7 @@ async function renderWithPierre<T = undefined>(
       : null;
   } catch (error) {
     const message = error instanceof Error ? error.message : "render error";
-    host.appendChild(stateCard(`Diff render failed: ${message}`));
+    host.appendChild(reviewStateCard(`Diff render failed: ${message}`, review !== undefined));
     return null;
   }
 }
@@ -659,6 +663,15 @@ function stateCard(text: string): HTMLElement {
   div.className = "uatu-diff-state";
   div.textContent = text;
   return div;
+}
+
+// A review diff's card (Files changed) is chrome to ⌘F, like the no-diff
+// note: it stands where the lines would be, and find's count of the file
+// must not change as it renders.
+function reviewStateCard(text: string, review: boolean): HTMLElement {
+  const card = stateCard(text);
+  if (review) card.setAttribute(FIND_SKIP_ATTRIBUTE, "");
+  return card;
 }
 
 function renderLightweightFallback(patch: string, exceedsBytes: boolean): HTMLElement {

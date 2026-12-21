@@ -514,6 +514,24 @@ test.describe("desktop", () => {
     await expect(tail.locator("[data-file-toggle]")).toBeFocused();
     await expect(reply).not.toBeFocused();
   });
+
+  test("⌘F counts the same once a file GitHub sends no diff for has rendered", async ({ page }) => {
+    await openPullRequest(page, `pr=${PR}&tab=files`);
+    const noDiff = fileSection(page, LARGE_NO_DIFF_FILE);
+    await expect(noDiff).not.toContainText("GitHub sends no diff for this file");
+    const tailCount = occurrences(LARGE_TAIL_FILE, TAIL_ADDED, false);
+    await openFind(page);
+    await page.locator("#find-regex").click();
+    const query = "binary or too large|Diff render failed|far-down\\.test\\.ts-new";
+    expect(await findTotal(page, query)).toBe(tailCount);
+    // Rendered: its note says GitHub sent no diff, and is not counted.
+    await page.locator("#pr-view-jump").click();
+    await page.locator("[data-jump-filter]").fill("tables.snap");
+    await page.keyboard.press("Enter");
+    await expect(noDiff).toContainText("GitHub sends no diff for this file");
+    await expect(page.locator("#find-status")).toHaveText(/of/);
+    expect(await findTotal(page, query)).toBe(tailCount);
+  });
 });
 
 // The demo's ordinary pull requests: each file sent as both sides (old and
