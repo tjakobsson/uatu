@@ -266,8 +266,15 @@ export async function renderDocumentDiff(
 export type DiffAnnotationSide = "deletions" | "additions";
 export type DiffReviewAnnotation<T> = { side: DiffAnnotationSide; lineNumber: number; metadata: T };
 export type DiffReviewOptions<T> = {
-  annotations: DiffReviewAnnotation<T>[];
-  renderAnnotation: (annotation: DiffReviewAnnotation<T>) => HTMLElement;
+  // Read once the render no longer waits, right before Pierre draws: what
+  // they show may change while a grammar loads.
+  annotations: () => DiffReviewAnnotation<T>[];
+  // Nothing (undefined) leaves the line without a card.
+  renderAnnotation: (annotation: DiffReviewAnnotation<T>) => HTMLElement | undefined;
+  // Whether the caller still wants this render (Files changed rebuilds its
+  // files meanwhile on a layout change): once it doesn't, the render stops
+  // without touching the host or asking for annotations.
+  current?: () => boolean;
   onStartComment: (position: { side: DiffAnnotationSide; lineNumber: number }) => void;
   // A tap on a line's code opens its composer too (touch).
   rowTap?: () => boolean;
@@ -418,6 +425,7 @@ export async function renderReviewDiff<T>(
   await ensureHighlighter()
     .then(() => (plainText || !file.languageHint ? undefined : loadLanguage(file.languageHint).then(() => warmLanguage(file.languageHint!))))
     .catch(() => undefined);
+  if (options.review.current?.() === false) return null;
   clearHost(host);
   const payload: Extract<DocumentDiffPayload, { kind: "text" }> = {
     kind: "text",
@@ -467,6 +475,7 @@ async function renderWithPierre<T = undefined>(
     if (languageHint) {
       await loadLanguage(languageHint);
     }
+    if (review?.current?.() === false) return null;
 
     const diff = new pierre.FileDiff<T>({
       ...(review ? {
@@ -502,6 +511,9 @@ async function renderWithPierre<T = undefined>(
       // expand to — i.e., the two-blob render path below.
     });
 
+    // Read now, with nothing left to wait for: Pierre draws them at once.
+    const lineAnnotations = review ? { lineAnnotations: review.annotations() as unknown as Parameters<typeof diff.setLineAnnotations>[0] } : {};
+
     // Two render paths, picked by what the server gave us:
     //
     //   - Both blobs present → feed `oldFile` + `newFile` so Pierre runs
@@ -528,7 +540,7 @@ async function renderWithPierre<T = undefined>(
         oldFile: { name: oldName, contents: payload.oldContents, ...(forcedLang ? { lang: forcedLang } : {}) },
         newFile: { name: newName, contents: payload.newContents, ...(forcedLang ? { lang: forcedLang } : {}) },
         containerWrapper: host,
-        ...(review ? { lineAnnotations: review.annotations as unknown as Parameters<typeof diff.setLineAnnotations>[0] } : {}),
+        ...lineAnnotations,
       });
     } else {
       const parsed = pierre.parsePatchFiles(payload.patch);
@@ -543,7 +555,7 @@ async function renderWithPierre<T = undefined>(
       // The review's annotations go with the patch too: a real pull
       // request's files are patches, and its threads must be there when the
       // render returns (a revealed thread is looked for then).
-      diff.render({ fileDiff, containerWrapper: host, ...(review ? { lineAnnotations: review.annotations as unknown as Parameters<typeof diff.setLineAnnotations>[0] } : {}) });
+      diff.render({ fileDiff, containerWrapper: host, ...lineAnnotations });
     }
     if (wrap) markIndentedLines(host);
     if (review) markFindChrome(host);

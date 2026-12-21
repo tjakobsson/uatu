@@ -63,16 +63,24 @@ async function expectNoDiffThreadLetsGo(page: Page): Promise<void> {
 // The first file's diff, held mid-render: the page's first zero-delay timer
 // that resolves a promise while the files are rendering and no diff is there
 // yet (the grammar warm-up, renderReviewDiff in src/preview/diff-view.ts) waits
-// until `release` runs. Set up before the page loads.
+// until `release` runs. `release` resolves once that render has gone on to
+// its end: the warm-up's second zero-delay timer, queued as the held one
+// runs, comes before the one `release` queues after it, and the render
+// after that timer waits on nothing more. Set up before the page loads.
 async function holdFirstRender(page: Page): Promise<{ held: () => Promise<void>; release: () => Promise<void> }> {
   await page.addInitScript(() => {
-    const hold = window as unknown as { __heldRender?: () => void; __releaseRender?: () => void };
+    const hold = window as unknown as { __heldRender?: () => void; __releaseRender?: () => Promise<void> };
     const native = window.setTimeout.bind(window);
     window.setTimeout = ((callback: TimerHandler, delay?: number, ...rest: unknown[]) => {
       const rendering = document.querySelector('#pr-panel-files [data-pr-files][aria-busy="true"]') && !document.querySelector("#pr-panel-files diffs-container");
       if (!hold.__heldRender && !hold.__releaseRender && rendering && !delay && typeof callback === "function" && /\[native code\]/.test(Function.prototype.toString.call(callback))) {
         hold.__heldRender = () => callback(...rest);
-        hold.__releaseRender = () => { native(() => hold.__heldRender!(), 0); };
+        hold.__releaseRender = () => new Promise<void>(done => {
+          native(() => {
+            hold.__heldRender!();
+            native(() => native(done, 0), 0);
+          }, 0);
+        });
         return 0;
       }
       return native(callback, delay, ...rest);
@@ -80,8 +88,16 @@ async function holdFirstRender(page: Page): Promise<{ held: () => Promise<void>;
   });
   return {
     held: () => expect.poll(() => page.evaluate(() => Boolean((window as unknown as { __heldRender?: () => void }).__heldRender))).toBe(true),
-    release: () => page.evaluate(() => (window as unknown as { __releaseRender: () => void }).__releaseRender()),
+    release: () => page.evaluate(() => (window as unknown as { __releaseRender: () => Promise<void> }).__releaseRender()),
   };
+}
+
+// The page's uncaught errors and console errors, as they come.
+function pageErrors(page: Page): string[] {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  return errors;
 }
 
 const param = (page: Page, name: string) => new URL(page.url()).searchParams.get(name);
@@ -353,6 +369,7 @@ test.describe("desktop", () => {
     await inlineComposer(page).locator("textarea").fill("Added while the diff renders.");
     // Reloaded with the first diff held mid-render, its draft restored.
     const render = await holdFirstRender(page);
+    const errors = pageErrors(page);
     await page.reload();
     await render.held();
     await expect(first.locator("diffs-container")).toHaveCount(0);
@@ -367,6 +384,31 @@ test.describe("desktop", () => {
     await expect(first.locator("diffs-container")).toHaveCount(1);
     await expect(first.locator(".pr-thread.is-pending")).toContainText("Added while the diff renders.");
     await expect(inlineComposer(page)).toHaveCount(0);
+    // The diff drew what was there as it rendered: no card for the composer
+    // the review took (which once failed the render, then drew it again).
+    expect(errors).toEqual([]);
+  });
+
+  test("a restored draft stays in the page when the layout changes while its diff renders", async ({ page }) => {
+    await openPullRequest(page, `pr=${PR}&tab=files`);
+    const first = files(page).locator(".pr-file").first();
+    await first.locator('diffs-container [data-line-type="context"][data-column-number]').first().click();
+    await inlineComposer(page).locator("textarea").fill("Kept through Split.");
+    // Reloaded with the first diff held mid-render, its draft restored.
+    const render = await holdFirstRender(page);
+    await page.reload();
+    await render.held();
+    await expect(first.locator("diffs-container")).toHaveCount(0);
+    // Split meanwhile: the files render again, the draft with them.
+    await files(page).getByRole("radio", { name: "Split" }).click();
+    const box = first.locator(".pr-inline-composer textarea");
+    await expect(box).toHaveValue("Kept through Split.");
+    // The render begun before Split goes on to its end, and leaves the box where it is.
+    await render.release();
+    await expect(box).toBeVisible();
+    await expect(box).toHaveValue("Kept through Split.");
+    await box.click();
+    await expect(box).toBeFocused();
   });
 
   test("a restored draft in a file rendered from GitHub's patch can move to another line", async ({ page }) => {

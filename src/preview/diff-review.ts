@@ -572,15 +572,15 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     return { annotations, changed: true };
   }
 
-  function renderAnnotation(file: PullRequestFile, annotation: DiffReviewAnnotation<AnnotationData>): HTMLElement {
+  function renderAnnotation(file: PullRequestFile, annotation: DiffReviewAnnotation<AnnotationData>): HTMLElement | undefined {
     const data = annotation.metadata;
     if (data.kind === "thread") {
       const thread = detail.threads.find(candidate => candidate.id === data.threadId);
-      return thread ? renderThread(thread) : document.createElement("div");
+      return thread ? renderThread(thread) : undefined;
     }
     if (data.kind === "pending") {
       const comment = pendingComments().find(candidate => candidate.id === data.commentId);
-      return comment ? renderPending(comment) : document.createElement("div");
+      return comment ? renderPending(comment) : undefined;
     }
     return renderInlineComposer(file, data.key);
   }
@@ -921,8 +921,10 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     refreshAnnotations();
   }
 
-  function renderInlineComposer(file: PullRequestFile, key: string): HTMLElement {
-    const position = composers.get(key)!;
+  // A composer closed meanwhile (Finish review took its text) has no card.
+  function renderInlineComposer(file: PullRequestFile, key: string): HTMLElement | undefined {
+    const position = composers.get(key);
+    if (!position) return undefined;
     const kept = composerBoxes.get(key);
     if (kept) {
       kept.box.setBlocked(blockedReason());
@@ -1275,6 +1277,11 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     observer?.unobserve(slot.section);
     const { file } = slot;
     renderedRows += diffShape(file, false).rows;
+    // The render may wait (a grammar loading) while the files are rebuilt
+    // (Unified/Split): one begun for an earlier build then stops, and never
+    // renders a card, which would take a kept composer or reply box out of
+    // the page and into its detached diff.
+    const current = () => mine === generation && slots.get(file.path) === slot;
     const handle = await renderReviewDiff<AnnotationData>(slot.diffHost, {
       path: file.path,
       oldContents: file.oldContents,
@@ -1288,18 +1295,20 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       wrap: appState.wrap || touchMode(),
       plainText: rendersPlain(file),
       review: {
-        annotations: annotationsFor(file).annotations,
-        renderAnnotation: annotation => renderAnnotation(file, annotation),
+        // What they show as the render draws: a comment added or a draft
+        // taken while it waited counts.
+        annotations: () => annotationsFor(file).annotations,
+        renderAnnotation: annotation => (current() ? renderAnnotation(file, annotation) : undefined),
+        current,
         onStartComment: position => void startComment({ path: file.path, side: toSide(position.side), line: position.lineNumber }),
         rowTap: touchMode,
       },
     });
-    if (mine !== generation) return;
+    if (!current()) return;
     if (handle) {
       handles.set(file.path, handle);
-      // The render may have waited (a grammar loading), and the annotations
-      // it was given may have changed meanwhile (a comment added, a reply
-      // opened): refreshAnnotations skipped this file then, so catch up now.
+      // The annotations may have changed since Pierre drew them, before
+      // this file had a handle (refreshAnnotations skipped it): catch up.
       const restoreFocus = captureFocus();
       refreshFileAnnotations(file.path, handle);
       restoreFocus();
