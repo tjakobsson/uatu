@@ -48,6 +48,7 @@ const E2E_BASE_PATH = normalizeBasePath(process.env.UATU_E2E_BASE_PATH ?? "/");
 const E2E_HUB_CHILD = E2E_BASE_PATH !== "/";
 const privateBootstrap = Bun.argv.includes(POLICY_BOOTSTRAP_FLAG);
 const childPolicy = privateBootstrap ? await consumeChildPolicyDescriptor() : null;
+import { __resetDocumentDiffCachesForTests } from "../../src/document/diff";
 import { safeGit } from "../../src/document/git-base-ref";
 import { normalizeBasePath, stripBasePath } from "../../src/shared/base-path";
 import { createNavigationFetchHandler, INTERNAL_SHELL_PATH, spaShellResponse } from "../../src/server/navigation";
@@ -460,6 +461,11 @@ async function handleE2EReset(request: Request): Promise<Response> {
     }
   }
 
+  // A new session in production is a new process with empty diff caches. This
+  // process outlives resets, so forget what the last workspace answered: a
+  // "no repository" for the root, cached for 30 s, would otherwise hide the
+  // Git repository a `git: true` reset just made.
+  __resetDocumentDiffCachesForTests();
   ({ session: watchSession, token: sessionToken } = await createSession({ resetWorkspace: false }));
   releaseLiveUpstreams();
   setLiveSessionRunning(true);
