@@ -5,7 +5,8 @@
 // of context, as `pulls/{n}/files` sends them) and not both sides, so Files
 // changed renders them the way it renders a real pull request. One thread
 // sits deep in a long new file, another on a context line of a file far down
-// the list. The content is deterministic: the same seed every time.
+// the list, and a third on a file whose diff GitHub doesn't send (too large).
+// The content is deterministic: the same seed every time.
 //
 // Offered only when the fake is created with `largePullRequest` (the e2e
 // reset's `githubLarge`), so the demo's lists are unchanged.
@@ -21,6 +22,9 @@ export const LARGE_DEEP_THREAD = { id: "thread-650-deep", line: 1500 } as const;
 // A modified file far down the list, and the context line its thread is on.
 export const LARGE_TAIL_FILE = "tests/zz-tail/far-down.test.ts";
 export const LARGE_TAIL_THREAD = { id: "thread-650-tail" } as const;
+// A file GitHub sends no diff for, far down the list, and a thread on it.
+export const LARGE_NO_DIFF_FILE = "tests/zz-snapshots/tables.snap.ts";
+export const LARGE_NO_DIFF_THREAD = { id: "thread-650-no-diff", line: 40 } as const;
 
 type Op = { kind: "ctx" | "del" | "add"; text: string };
 
@@ -146,6 +150,8 @@ export function largePullRequestSeed(): SeedPullRequest {
   for (let index = 1; index <= 10; index += 1) files.push(removedFile(`src/legacy/old-${String(index).padStart(2, "0")}.ts`, 100, next));
   const tail = modifiedFile(LARGE_TAIL_FILE, 200, 4, next);
   files.push(tail);
+  const { patch: _omitted, ...snapshot } = addedFile(LARGE_NO_DIFF_FILE, 400, next);
+  files.push({ ...snapshot, noDiff: true });
   return {
     number: FAKE_LARGE_PULL_REQUEST,
     title: "refactor: regenerate the module tables",
@@ -169,9 +175,9 @@ export function largePullRequestSeed(): SeedPullRequest {
       id: "review-650-maintainer",
       author: "octo-maintainer",
       state: "COMMENTED",
-      body: "Two notes, one deep in the long table and one far down the list.",
+      body: "Three notes: one deep in the long table, one far down the list, one on the snapshot.",
       hoursAgo: 4,
-      threadIds: [LARGE_DEEP_THREAD.id, LARGE_TAIL_THREAD.id],
+      threadIds: [LARGE_DEEP_THREAD.id, LARGE_TAIL_THREAD.id, LARGE_NO_DIFF_THREAD.id],
     }],
     threads: [
       {
@@ -185,6 +191,12 @@ export function largePullRequestSeed(): SeedPullRequest {
         path: LARGE_TAIL_FILE,
         line: lastContextLine(tail),
         comments: [{ author: "octo-maintainer", body: "This unchanged line, far down the list, reads the old table.", hoursAgo: 4 }],
+      },
+      {
+        id: LARGE_NO_DIFF_THREAD.id,
+        path: LARGE_NO_DIFF_FILE,
+        line: LARGE_NO_DIFF_THREAD.line,
+        comments: [{ author: "octo-maintainer", body: "The snapshot GitHub won't show a diff of: regenerate it here too?", hoursAgo: 4 }],
       },
     ],
     comments: [],

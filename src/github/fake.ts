@@ -55,7 +55,7 @@ const HOUR_MS = 3_600_000;
 const RATE_LIMIT_RESET_MS = 14 * 60_000;
 
 // The fake always has both sides of a file.
-type FakeFile = PullRequestFile & { oldContents: string; newContents: string };
+type FakeFile = PullRequestFile & { oldContents: string; newContents: string; noDiff?: true };
 
 type PullRequestRecord = {
   repository: FakeRepositorySeed;
@@ -397,6 +397,7 @@ export class FakeGithubService implements GithubService {
         oldContents: file.old,
         newContents: file.new,
         ...(file.patch ? { patch: file.patch } : {}),
+        ...(file.noDiff ? { noDiff: true as const } : {}),
       };
     });
     const threads: ReviewThread[] = seed.threads.map(thread => {
@@ -571,8 +572,9 @@ export class FakeGithubService implements GithubService {
       timeline: record.timeline.map(item => structuredClone(item)),
       threads: record.threads.map(thread => structuredClone(thread)),
       pendingReview: record.pendingReview ? structuredClone(record.pendingReview) : null,
-      // A file seeded with GitHub's patch is sent as GitHub sends it.
-      files: record.files.map(({ oldContents, newContents, ...file }) => (file.patch ? file : { ...file, oldContents, newContents })),
+      // A file seeded with GitHub's patch, or with no diff, is sent as GitHub
+      // sends it.
+      files: record.files.map(({ oldContents, newContents, noDiff, ...file }) => (file.patch || noDiff ? file : { ...file, oldContents, newContents })),
       mergeReadiness: (() => {
         const blockers = this.mergeBlockers(record);
         return {

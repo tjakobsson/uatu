@@ -1,14 +1,16 @@
 // Files changed on a large pull request: the in-memory fake's generated #650
-// (src/github/fake-large.ts: 250 files, about 33,000 changed lines, sent as
+// (src/github/fake-large.ts: 251 files, about 33,000 changed lines, sent as
 // GitHub's patches). Thread links land on the thread, wherever it is: deep
 // in a long new file that waits for Load diff, or on a context line of a file
-// far down the list, whose diff renders only when it is asked for. Opening
+// far down the list, whose diff renders only when it is asked for. A thread
+// on a file GitHub sends no diff for lands on that file and lets go of the
+// page once it is there (no card will come to wait for). Opening
 // Files changed renders only the diffs near the viewport and a bounded few
 // more, so the page stays responsive (`@perf`).
 
 import type { Page } from "@playwright/test";
 
-import { FAKE_LARGE_PULL_REQUEST, LARGE_DEEP_THREAD, LARGE_LONG_FILE, LARGE_TAIL_FILE, LARGE_TAIL_THREAD } from "../../src/github/fake-large";
+import { FAKE_LARGE_PULL_REQUEST, LARGE_DEEP_THREAD, LARGE_LONG_FILE, LARGE_NO_DIFF_FILE, LARGE_NO_DIFF_THREAD, LARGE_TAIL_FILE, LARGE_TAIL_THREAD } from "../../src/github/fake-large";
 import { saveEvidence } from "./evidence";
 import { expect, test } from "./fixtures";
 import { centreMiss, focusedElement, openPullRequest, PORTRAIT, resetGithub, resetTouchGithub, showTab } from "./pull-request-helpers";
@@ -23,6 +25,31 @@ async function expectThreadShown(page: Page, threadId: string): Promise<void> {
   await expect(card(page, threadId)).toBeInViewport();
   await expect.poll(async () => (await focusedElement(page)).inside(`[data-thread-id="${threadId}"]`)).toBe(true);
   expect(await centreMiss(card(page, threadId).locator(".pr-thread-header"))).toBeNull();
+}
+
+// A scroll the page makes (not the reader: no input event) to `y`, read back
+// a few frames later: while a reveal still holds its target in place, the
+// hold puts it back.
+async function programmaticScroll(page: Page, y: number): Promise<number> {
+  return page.evaluate(y => new Promise<number>(resolve => {
+    const shell = document.querySelector<HTMLElement>(".preview-shell")!;
+    const root = shell.scrollHeight > shell.clientHeight + 4 && getComputedStyle(shell).overflowY !== "visible" ? shell : document.scrollingElement as HTMLElement;
+    root.scrollTop = y;
+    let frames = 4;
+    const wait = () => (--frames > 0 ? requestAnimationFrame(wait) : resolve(Math.round(root.scrollTop)));
+    requestAnimationFrame(wait);
+  }), y);
+}
+
+// A thread on the file GitHub sends no diff for: the link lands on the file,
+// which says so, and once there the page is the reader's again.
+async function expectNoDiffThreadLetsGo(page: Page): Promise<void> {
+  const section = files(page).locator(`.pr-file[data-file-path="${LARGE_NO_DIFF_FILE}"]`);
+  await expect(section.locator(".pr-file-header")).toBeInViewport();
+  await expect(section).toContainText("GitHub sends no diff for this file");
+  await expect(card(page, LARGE_NO_DIFF_THREAD.id)).toHaveCount(0);
+  // A later scroll the page makes stays where it went.
+  await expect.poll(() => programmaticScroll(page, 0), { timeout: 10_000 }).toBe(0);
 }
 
 const param = (page: Page, name: string) => new URL(page.url()).searchParams.get(name);
@@ -64,6 +91,11 @@ test.describe("desktop", () => {
     // And from there, View in diff on the deep thread, further up.
     await viewInDiff(page, LARGE_DEEP_THREAD.id);
     await expectThreadShown(page, LARGE_DEEP_THREAD.id);
+  });
+
+  test("a thread link to a file GitHub sends no diff for lands on the file and then lets the page scroll", async ({ page }) => {
+    await openPullRequest(page, `pr=${PR}&tab=files&thread=${LARGE_NO_DIFF_THREAD.id}`);
+    await expectNoDiffThreadLetsGo(page);
   });
 
   test("a large diff waits for Load diff; Jump to file reaches the last file, and Load diff renders it", async ({ page }) => {
@@ -120,7 +152,7 @@ test.describe("desktop", () => {
     // The pass criterion: a deterministic count of diffs rendered before any
     // scrolling (the ones near the viewport, then the background's bounded
     // rows), against the 250 rendered at once before.
-    expect(sections).toBe(250);
+    expect(sections).toBe(251);
     expect(rendered).toBeGreaterThan(0);
     expect(rendered).toBeLessThanOrEqual(20);
     // A loose guard: no single task anywhere near the seconds it took.
@@ -142,5 +174,11 @@ test.describe("phone", () => {
 
     await viewInDiff(page, LARGE_TAIL_THREAD.id);
     await expectThreadShown(page, LARGE_TAIL_THREAD.id);
+  });
+
+  test("a thread link to a file GitHub sends no diff for lands on the file and then lets the page scroll", async ({ page }) => {
+    await page.goto(`/?pr=${PR}&tab=files&thread=${LARGE_NO_DIFF_THREAD.id}`);
+    await showTab(page, "preview");
+    await expectNoDiffThreadLetsGo(page);
   });
 });

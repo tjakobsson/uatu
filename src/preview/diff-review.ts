@@ -1285,19 +1285,20 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
   // files, and every scroll that moved it, puts it back, and the card is
   // focused the moment it exists. The reader taking over (a wheel, touch,
   // pointer or key) ends that; so does the next reveal, and the page
-  // settling: the target reached (the card, when one is expected), no diff
-  // left to render, and HOLD_QUIET_FRAMES frames without a change.
+  // settling: the target reached (the card, while one may still come), no
+  // diff left to render, and HOLD_QUIET_FRAMES frames without a change.
   let stopHolding: (() => void) | null = null;
-  function holdRevealed(find: () => { element: HTMLElement; card: boolean } | null, onCard: (card: HTMLElement) => void, expectsCard: boolean) {
+  function holdRevealed(find: () => { element: HTMLElement; card: boolean } | null, onCard: (card: HTMLElement) => void, cardMayCome: () => boolean) {
     stopHolding?.();
     let focused = false;
-    let reached = false;
+    let foundCard: boolean | null = null;
     let quiet = 0;
     let frame = 0;
     const watchSettling = () => {
       quiet = 0;
       cancelAnimationFrame(frame);
       const tick = () => {
+        const reached = foundCard === true || (foundCard === false && !cardMayCome());
         quiet = reached && !draining && queue.length === 0 ? quiet + 1 : 0;
         if (quiet >= HOLD_QUIET_FRAMES) stop();
         else frame = requestAnimationFrame(tick);
@@ -1316,7 +1317,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
         focused = true;
         onCard(found.element);
       }
-      reached = found.card || !expectsCard;
+      foundCard = found.card;
       watchSettling();
     };
     const resizes = new ResizeObserver(align);
@@ -1408,7 +1409,13 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
         card.focus({ preventScroll: true });
         card.classList.add("is-flash");
         setTimeout(() => card.classList.remove("is-flash"), 1600);
-      }, cardSelector !== null && cardExpected(threadId, pendingId));
+      // A card may come while its file's diff is still to render; once it
+      // has rendered (GitHub sent no patch, it couldn't be parsed, or it has
+      // no line for the card), none will.
+      }, () => {
+        const slot = slots.get(filePath);
+        return cardSelector !== null && cardExpected(threadId, pendingId) && slot !== undefined && slot.state !== "done";
+      });
     },
     openJump: opener => openJumpDialog(opener),
     addLineComments() {

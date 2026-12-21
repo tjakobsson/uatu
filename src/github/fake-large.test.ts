@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { FakeGithubService } from "./fake";
-import { FAKE_LARGE_PULL_REQUEST, hunksOf, LARGE_DEEP_THREAD, LARGE_LONG_FILE, LARGE_LONG_FILE_LINES, LARGE_TAIL_FILE, LARGE_TAIL_THREAD } from "./fake-large";
+import { FAKE_LARGE_PULL_REQUEST, hunksOf, LARGE_DEEP_THREAD, LARGE_LONG_FILE, LARGE_LONG_FILE_LINES, LARGE_NO_DIFF_FILE, LARGE_NO_DIFF_THREAD, LARGE_TAIL_FILE, LARGE_TAIL_THREAD } from "./fake-large";
 
 // Each hunk's header against its lines: what Pierre's patch parser counts.
 function hunkCountsHold(patch: string): boolean {
@@ -37,13 +37,17 @@ describe("the fake's generated large pull request", () => {
 
   test("sends GitHub's patches for about 250 files and 33,000 changed lines, with its threads on lines that exist", async () => {
     const detail = await new FakeGithubService({ largePullRequest: true }).pullRequest("/repo", FAKE_LARGE_PULL_REQUEST);
-    expect(detail.files).toHaveLength(250);
+    expect(detail.files).toHaveLength(251);
     expect(detail.summary.additions + detail.summary.deletions).toBeGreaterThan(30_000);
     for (const file of detail.files) {
       expect(file.oldContents).toBeUndefined();
       expect(file.newContents).toBeUndefined();
-      expect(hunkCountsHold(file.patch!)).toBe(true);
+      if (file.path === LARGE_NO_DIFF_FILE) expect(file.patch).toBeUndefined();
+      else expect(hunkCountsHold(file.patch!)).toBe(true);
     }
+    // GitHub sends no diff for one file, yet it counts its lines and has a thread.
+    expect(detail.files.find(file => file.path === LARGE_NO_DIFF_FILE)!.additions).toBe(400);
+    expect(detail.threads.find(thread => thread.id === LARGE_NO_DIFF_THREAD.id)).toMatchObject({ path: LARGE_NO_DIFF_FILE, line: LARGE_NO_DIFF_THREAD.line });
     const long = detail.files.find(file => file.path === LARGE_LONG_FILE)!;
     expect(long.additions).toBe(LARGE_LONG_FILE_LINES);
     const deep = detail.threads.find(thread => thread.id === LARGE_DEEP_THREAD.id)!;
