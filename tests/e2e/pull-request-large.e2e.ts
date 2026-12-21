@@ -260,6 +260,28 @@ test.describe("desktop", () => {
     await expect(inlineComposer(page)).toHaveCount(0);
   });
 
+  test("a restored draft in a file rendered from GitHub's patch can move to another line", async ({ page }) => {
+    await openPullRequest(page, `pr=${PR}&tab=files&thread=${LARGE_TAIL_THREAD.id}`);
+    await expectThreadShown(page, LARGE_TAIL_THREAD.id);
+    const tail = files(page).locator(`.pr-file[data-file-path="${LARGE_TAIL_FILE}"]`);
+    await tail.locator('diffs-container [data-line-type="context"][data-column-number]').first().click();
+    await inlineComposer(page).locator("textarea").fill("Belongs on another line.");
+    const lines = await inlineComposer(page).locator("[data-composer-line] option").count();
+    expect(lines).toBeGreaterThan(1);
+    await openPullRequest(page, `pr=${PR}&tab=files`);
+    await page.locator("#pr-view-jump").click();
+    await page.locator("[data-jump-filter]").fill("far-down");
+    await page.keyboard.press("Enter");
+    const picker = inlineComposer(page).locator("[data-composer-line]");
+    await expect(inlineComposer(page).locator("textarea")).toHaveValue("Belongs on another line.");
+    // The picker lists the file's lines, as it did before the reload.
+    await expect(picker.locator("option")).toHaveCount(lines);
+    const other = await picker.locator("option").nth(lines - 1).getAttribute("value");
+    await picker.selectOption(other!);
+    await expect(picker).toHaveValue(other!);
+    await expect(inlineComposer(page).locator("textarea")).toHaveValue("Belongs on another line.");
+  });
+
 });
 
 test.describe("phone", () => {

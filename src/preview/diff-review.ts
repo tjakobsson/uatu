@@ -854,25 +854,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     const select = document.createElement("select");
     select.dataset.composerLine = "";
     select.setAttribute("aria-label", "Line to comment on");
-    const lines = handles.get(file.path)?.lines() ?? [];
-    const seen = new Set<string>();
-    for (const line of lines) {
-      const value = `${toSide(line.side)}:${line.lineNumber}`;
-      if (seen.has(value)) continue;
-      seen.add(value);
-      const option = document.createElement("option");
-      option.value = value;
-      option.textContent = lineOptionText(line, line.text);
-      select.append(option);
-    }
-    const current = `${position.side}:${position.line}`;
-    if (!seen.has(current)) {
-      const option = document.createElement("option");
-      option.value = current;
-      option.textContent = lineOptionText({ side: fromSide(position.side), lineNumber: position.line }, "");
-      select.prepend(option);
-    }
-    select.value = current;
+    fillLinePicker(select, file.path, position);
     select.addEventListener("change", () => {
       const [side, line] = select.value.split(":");
       const next: ComposerTarget = { path: file.path, side: side as DiffSide, line: Number(line) };
@@ -896,6 +878,31 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     });
     heading.append(select);
     return heading;
+  }
+
+  // The file's diff lines, once its diff can give them: a composer restored
+  // from a draft renders with the diff, before its handle is there, and is
+  // filled again when it is (renderSlot).
+  function fillLinePicker(select: HTMLSelectElement, path: string, position: ComposerTarget) {
+    select.replaceChildren();
+    const seen = new Set<string>();
+    for (const line of handles.get(path)?.lines() ?? []) {
+      const value = `${toSide(line.side)}:${line.lineNumber}`;
+      if (seen.has(value)) continue;
+      seen.add(value);
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = lineOptionText(line, line.text);
+      select.append(option);
+    }
+    const current = `${position.side}:${position.line}`;
+    if (!seen.has(current)) {
+      const option = document.createElement("option");
+      option.value = current;
+      option.textContent = lineOptionText({ side: fromSide(position.side), lineNumber: position.line }, "");
+      select.prepend(option);
+    }
+    select.value = current;
   }
 
   function closeComposer(key: string) {
@@ -1272,6 +1279,11 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       const restoreFocus = captureFocus();
       refreshFileAnnotations(file.path, handle);
       restoreFocus();
+      // Its composers' line pickers were built before it could list lines.
+      for (const [key, position] of composers) {
+        const select = position.path === file.path ? composerBoxes.get(key)?.wrapper.querySelector<HTMLSelectElement>("[data-composer-line]") : null;
+        if (select) fillLinePicker(select, file.path, position);
+      }
     }
     slot.state = "done";
     slot.resolve();
