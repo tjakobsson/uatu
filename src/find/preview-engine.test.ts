@@ -3,7 +3,7 @@ import { parseHTML } from "linkedom";
 import { createPreviewEngine, insideSkipped } from "./preview-engine";
 import { DEFAULT_MATCH_OPTIONS } from "./matcher";
 import type { FindOutcome } from "./engine";
-import { setFindStandIn } from "./stand-in";
+import { markFindRedrawn, setFindStandIn } from "./stand-in";
 
 test("revealing controls before unchanged output preserves the selected match", () => {
   const { document } = parseHTML('<html><body><article><button hidden>Latest output</button><pre>needle needle</pre></article><aside></aside></body></html>');
@@ -141,4 +141,32 @@ test("a selected stand-in match stays selected when text before it changes, befo
   setFindStandIn(diff, null);
   engine.run("needle", DEFAULT_MATCH_OPTIONS, { reveal: false });
   expect(outcome).toMatchObject({ total: 5, index: 1 });
+});
+
+test("a surface's redraw inside a shadow tree re-runs an open bar, and not once it has closed", async () => {
+  const { document, Event: DomEvent } = parseHTML('<html><body><article><div class="host"></div></article><aside></aside></body></html>');
+  const root = document.querySelector("article") as unknown as HTMLElement;
+  const slot = document.querySelector("aside") as unknown as HTMLElement;
+  const host = document.querySelector(".host")!;
+  const engine = createPreviewEngine(root, root, slot, { revealMatch: () => true });
+  // The unit suite has no MutationObserver: one that sees nothing, so only
+  // the redraw can re-run the bar. Its events are linkedom's.
+  const globals = globalThis as { MutationObserver?: unknown; Event: unknown };
+  const native = { MutationObserver: globals.MutationObserver, Event: globals.Event };
+  globals.MutationObserver = class { observe() {} disconnect() {} };
+  globals.Event = DomEvent;
+  try {
+    let changes = 0;
+    engine.watch!(() => { changes += 1; });
+    markFindRedrawn(host as unknown as Element);
+    await Promise.resolve();
+    expect(changes).toBe(1);
+    engine.unwatch!();
+    markFindRedrawn(host as unknown as Element);
+    await Promise.resolve();
+    expect(changes).toBe(1);
+  } finally {
+    globals.MutationObserver = native.MutationObserver;
+    globals.Event = native.Event;
+  }
 });

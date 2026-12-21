@@ -192,6 +192,20 @@ async function viewInDiff(page: Page, threadId: string): Promise<void> {
   await expect.poll(() => param(page, "thread")).toBe(threadId);
 }
 
+// One more file in every pull request the page reads, last in tree order
+// (`zzz/`): the session's answer with `file` added, as GitHub's patch.
+async function addFile(page: Page, path: string, patchLines: string[]): Promise<void> {
+  const patch = `--- a/${path}\n+++ b/${path}\n${patchLines.join("\n")}\n`;
+  const additions = patchLines.filter(line => line.startsWith("+")).length;
+  const deletions = patchLines.filter(line => line.startsWith("-")).length;
+  await page.route("**/api/github/pull-request?*", async route => {
+    const response = await route.fetch();
+    const detail = await response.json() as { files: unknown[] };
+    detail.files.push({ path, status: "modified", additions, deletions, patch });
+    await route.fulfill({ response, json: detail });
+  });
+}
+
 test.describe("desktop", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -615,6 +629,26 @@ test.describe("desktop, files sent as both sides", () => {
       expect(before).toEqual(after);
     });
   }
+
+  test("⌘F keeps showing a match in a diff that Pierre highlights only after drawing it (a grammar not loaded yet)", async ({ page }) => {
+    await addFile(page, "zzz/settings.toml", ["@@ -1,3 +1,3 @@", " [package]", '-name = "old"', '+name = "tomlneedle"', ' version = "1.0"']);
+    // Find is open before Files changed renders: the TOML file, last in the
+    // list (every other file is in a folder before it), is drawn plain while
+    // its grammar loads, then highlighted.
+    await page.goto("/?pr=639");
+    await showTab(page, "preview");
+    await expect(page.locator("#pr-panel-conversation .pr-timeline")).toBeVisible();
+    await openFind(page);
+    await page.locator("#find-query").fill("tomlneedle");
+    await expect(page.locator("#find-status")).toHaveText(/No/);
+    await page.locator("#pr-tab-files").click();
+    const toml = fileSection(page, "zzz/settings.toml");
+    await expect(page.locator("#find-status")).toHaveText("1 of 1");
+    await expect(toml.locator('diffs-container [data-line][data-line-type="change-addition"] span[style*="--diffs-token"]').first()).toBeAttached();
+    await expect(files(page).locator("[data-pr-files]")).toHaveAttribute("aria-busy", "false");
+    await expect.poll(async () => (await currentFindMatch(page))?.text).toBe("tomlneedle");
+    await expect(page.locator("#find-status")).toHaveText("1 of 1");
+  });
 });
 
 test.describe("phone", () => {

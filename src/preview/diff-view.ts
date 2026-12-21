@@ -10,6 +10,7 @@ import type { DiffStyle, FileFacts } from "../shared/types";
 import type { DocumentDiffReview } from "../shared/github-contract";
 import { attachReviewLineKeys, type ReviewLine } from "./diff-review-lines";
 import { FIND_SKIP_ATTRIBUTE } from "../find/text-index";
+import { markFindRedrawn } from "../find/stand-in";
 import { diffRowsFindText } from "./diff-review-model";
 
 // The server's diff route attaches `fileFacts` on top of the diff variants
@@ -510,6 +511,8 @@ async function renderWithPierre<T = undefined>(
     }
     if (review?.current?.() === false) return null;
 
+    // Set once the first render has drawn: what follows is a redraw.
+    let drawn = false;
     const diff = new pierre.FileDiff<T>({
       ...(review ? {
         // The review surface draws its own per-file header.
@@ -523,6 +526,11 @@ async function renderWithPierre<T = undefined>(
         if (wrap) markIndentedLines(host);
         if (review) markFindChrome(host);
         afterRender?.();
+        // Pierre draws in its shadow root, and may draw again later (once a
+        // grammar it had to load has, the plain rows give way to
+        // highlighted ones): an open ⌘F re-reads the rows each time. The
+        // first drawing comes with the host's own changes, which find sees.
+        if (drawn) markFindRedrawn(host);
       },
       unsafeCSS: review ? COMPACT_NUMBERS_CSS + REVIEW_CSS : COMPACT_NUMBERS_CSS,
       // Dual theme + system themeType: Pierre emits both palettes and
@@ -590,6 +598,7 @@ async function renderWithPierre<T = undefined>(
       // render returns (a revealed thread is looked for then).
       diff.render({ fileDiff, containerWrapper: host, ...lineAnnotations });
     }
+    drawn = true;
     if (wrap) markIndentedLines(host);
     if (review) markFindChrome(host);
     return review

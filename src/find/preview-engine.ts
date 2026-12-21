@@ -19,7 +19,7 @@ import type { FindEngine, FindOutcome } from "./engine";
 import { previewScrollRoot } from "../shell/preview-scroll-root";
 import { revealPreviewSurface } from "../shell/tab-bar";
 import { findMatches, nearestSpan, stepIndex, type MatchOptions } from "./matcher";
-import { findStandIn, FIND_STAND_IN_ATTRIBUTE, type FindStandIn } from "./stand-in";
+import { findStandIn, FIND_REDRAW_EVENT, FIND_STAND_IN_ATTRIBUTE, type FindStandIn } from "./stand-in";
 import { buildTextIndex, FIND_SKIP_ATTRIBUTE, locateSpan, standInHolding, toRange, type TextSpan } from "./text-index";
 
 // A stand-in's text, for the index.
@@ -66,6 +66,7 @@ export function createPreviewEngine(
   let truncated = false;
   let onOutcome: ((outcome: FindOutcome) => void) | null = null;
   let observer: MutationObserver | null = null;
+  let onRedraw: (() => void) | null = null;
   let indexedTarget: HTMLElement | null = null;
 
   const revealMatch = (range: Range): void => {
@@ -249,11 +250,17 @@ export function createPreviewEngine(
         // against the real text.
         attributeFilter: ["open", "hidden", "data-chat-drilldown", FIND_STAND_IN_ATTRIBUTE],
       });
+      // A redraw inside a shadow tree, which the observer cannot see, is
+      // announced by its surface (stand-in.ts).
+      onRedraw = () => queueMicrotask(onChanged);
+      (config.watchRoot ?? previewElement).addEventListener(FIND_REDRAW_EVENT, onRedraw);
     },
 
     unwatch() {
       observer?.disconnect();
       observer = null;
+      if (onRedraw) (config.watchRoot ?? previewElement).removeEventListener(FIND_REDRAW_EVENT, onRedraw);
+      onRedraw = null;
     },
   };
 }

@@ -14,6 +14,13 @@
 // The surface owns both halves; find never reaches into it. Removing the
 // stand-in (once the content has rendered) is an attribute change the find
 // engine's observer watches, so an open bar re-runs against the real text.
+//
+// Content drawn into a shadow root is out of that observer's sight: a
+// surface that draws it again later (a diff highlighted once its grammar has
+// loaded replaces the plain rows it drew first) says so with
+// `markFindRedrawn` on a light-DOM element around it (an event the find
+// engine listens for while its bar is open), or an open bar keeps ranges into
+// rows that are gone.
 
 export const FIND_STAND_IN_ATTRIBUTE = "data-find-stand-in";
 
@@ -45,4 +52,14 @@ export function setFindStandIn(element: Element, standIn: FindStandIn | null): v
 // The stand-in `element` carries, if it is marked with one.
 export function findStandIn(element: Element): FindStandIn | null {
   return element.hasAttribute(FIND_STAND_IN_ATTRIBUTE) ? standIns.get(element) ?? null : null;
+}
+
+// The event `markFindRedrawn` sends. An event, not an attribute: an
+// attribute written into a page of hundreds of diffs invalidates style.
+export const FIND_REDRAW_EVENT = "uatu:find-redraw";
+
+// Tell an open find bar that content inside `element`'s shadow tree was
+// drawn again: it re-runs, as it does for a change it can see.
+export function markFindRedrawn(element: Element): void {
+  element.dispatchEvent(new Event(FIND_REDRAW_EVENT, { bubbles: true }));
 }
