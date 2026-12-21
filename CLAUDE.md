@@ -101,7 +101,9 @@ src/
 ├── find/           ⌘F — active-surface tracking (which surface the user is
 │                   working in, tracked from interaction, NOT from DOM focus),
 │                   the shared find bar and its pluggable engines (preview and
-│                   terminal), text indexing, matching, and highlight painting
+│                   terminal), text indexing, matching, and highlight painting;
+│                   stand-in lets a lazily rendered surface (Files changed's
+│                   diffs not drawn yet) be found before it renders
 ├── shell/          boot, events, live-channel + live (the page's one
 │                   brokered live stream and its lifecycle recovery),
 │                   history, url, connection, pwa, follow,
@@ -161,7 +163,8 @@ src/
 │                   changed with inline review, its diffs rendered lazily;
 │                   diff-review-lines its keyboard and line mapping;
 │                   diff-review-model the lazy rendering's pure rules:
-│                   placeholder heights, plain text, Load diff),
+│                   placeholder heights, plain text, Load diff, and the
+│                   diff text ⌘F reads before a diff renders),
 │                   pull-request-file (one file
 │                   at the PR head in Rendered / Source / Diff, thread
 │                   marks; pure rules in pull-request-file-model),

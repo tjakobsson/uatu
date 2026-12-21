@@ -183,8 +183,10 @@ file's diff only as you scroll near it, so the page stays responsive with
 hundreds of files. A diff of more than 400 lines shows without syntax
 highlighting, and one of more than 1,200 lines waits behind **Load diff**, as
 on GitHub. A thread link (**View in diff**, a `thread=` URL, **Show in Diff**)
-draws its file first, loading a large one, and lands on the thread. Your
-browser's find (⌘F) only finds text in the diffs drawn so far.
+draws its file first, loading a large one, and lands on the thread. Find
+(⌘F) searches every file's diff, drawn or not, including those waiting for
+**Load diff**; moving to a match draws its file and shows the match. In Files
+changed find reads the code lines only, not the line numbers.
 
 On a touch device a link to a file (`?pr=639&path=docs/terminal.md`) opens
 on the Preview tab, showing the file; a reload keeps the tab you were on. The

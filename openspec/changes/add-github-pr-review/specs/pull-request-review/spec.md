@@ -273,7 +273,7 @@ Files changed in the pull request view SHALL render GitHub's own diff of the pul
 - **THEN** their text areas are named `Comment on docs/pr-review.md:1 (old) as @octo-reviewer…` and `…:1 (new)…`, and the line picker names each line's side
 
 ### Requirement: Files changed stays responsive on a large pull request
-Files changed SHALL list every file's header at once but render a file's diff only as it nears the viewport, or when it is revealed, loaded or commented on, one diff per task. A background re-read of the pull request SHALL re-render only the files whose threads, pending comments or composers changed.
+Files changed SHALL list every file's header at once but render a file's diff only as it nears the viewport, or when it is revealed, loaded or commented on, one diff per task. A background re-read of the pull request SHALL re-render only the files whose threads, pending comments or composers changed. Find (⌘F) SHALL search every file's diff, rendered or not.
 
 #### Scenario: Opening Files changed on 250 files
 - **WHEN** the reviewer opens Files changed on a pull request of 250 files and about 33,000 changed lines (the fake's #650) on a 1440×900 desktop
@@ -283,6 +283,11 @@ Files changed SHALL list every file's header at once but render a file's diff on
 #### Scenario: A large diff waits for Load diff
 - **WHEN** a file's diff has more than 1,200 rows
 - **THEN** its body says `Large diff: n lines aren't shown until you load them.` with `Load diff`, which renders it (without syntax highlighting) and keeps focus on the file's header; a thread or pending comment revealed in it loads it
+
+#### Scenario: Find reaches diffs not rendered yet
+- **WHEN** the reviewer searches Files changed with ⌘F for text in a file far down the list whose diff has not rendered, and in one that waits for Load diff
+- **THEN** the count includes their matches in document order, reading the diff lines' content (not line numbers)
+- **AND** moving to such a match renders the file (loading a large one) and shows the match highlighted and in view, and the count stays the same once the file has rendered
 
 ### Requirement: Inline comments are offered only where the diff is the pull request's diff
 The per-document Diff view, which compares the local checkout, SHALL offer new inline comments on a file, and place review threads on its lines, only when the checkout's HEAD is the pull request's head commit, the file has no uncommitted changes, the compare target is `base`, and the diff is measured from the merge base of GitHub's base commit and the head commit. Otherwise it SHALL say why and list the file's threads above the diff.
