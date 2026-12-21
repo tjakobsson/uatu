@@ -71,6 +71,16 @@ export function placeholderHeight(shape: DiffShape): number {
   return shape.rows * DIFF_ROW_PX + shape.hunks * DIFF_SEPARATOR_PX;
 }
 
+// About how tall the Load diff card is: what a file that waits for Load diff
+// reserves while off screen, instead of its full diff's height.
+export const LOAD_CARD_PX = 120;
+
+// The height an unrendered file's body reserves: the card when it waits for
+// Load diff, else its diff's placeholder.
+export function intrinsicBodyHeight(shape: DiffShape, waits: boolean): number {
+  return waits ? LOAD_CARD_PX : placeholderHeight(shape);
+}
+
 // Whether a file's diff renders without syntax highlighting.
 export function rendersPlain(file: Pick<PullRequestFile, "patch" | "additions" | "deletions" | "oldContents" | "newContents">): boolean {
   return diffShape(file, false).rows > PLAIN_DIFF_ROWS;

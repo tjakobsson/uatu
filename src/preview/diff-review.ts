@@ -69,7 +69,7 @@ import { anchorLabel, filePathHtml, filterJumpPaths, firstCommentLine, inlineCom
 import { inTreeOrder } from "../shared/tree-order";
 import { presentationLocalStorage } from "../shell/presentation-storage";
 import { renderReviewDiff, type DiffAnnotationSide, type DiffReviewAnnotation, type DiffReviewHandle } from "./diff-view";
-import { BACKGROUND_ROWS, diffShape, placeholderHeight, rendersPlain, waitsForLoad } from "./diff-review-model";
+import { BACKGROUND_ROWS, diffShape, intrinsicBodyHeight, placeholderHeight, rendersPlain, waitsForLoad } from "./diff-review-model";
 
 type AnnotationData =
   | { kind: "thread"; threadId: string; version: number }
@@ -247,6 +247,10 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     resolve: () => void;
   };
   let slots = new Map<string, FileSlot>();
+  // Large files the reader has loaded (Load diff, a reveal, a comment on the
+  // file): they stay rendered when the files are rebuilt (Unified/Split, a
+  // resize, a mode switch). Reset when the pull request changes.
+  const loadedLarge = new Set<string>();
   const queue: FileSlot[] = [];
   let draining = false;
   // Rows of the diffs rendered so far (BACKGROUND_ROWS bounds the background).
@@ -1125,7 +1129,9 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
         <div class="pr-file-body" id="${bodyId}"><div class="uatu-diff-host pr-file-diff"><div class="pr-file-placeholder" style="height: ${placeholderHeight(shape)}px"></div></div></div>`;
       // Off screen, a file is skipped by style and layout (styles.css:
       // content-visibility), at about its height until it has shown.
-      section.style.setProperty("contain-intrinsic-block-size", `auto ${FILE_HEADER_PX + placeholderHeight(shape)}px`);
+      // A file waiting for Load diff is sized as its card, not its diff.
+      const waits = options.only === undefined && waitsForLoad(file) && !loadedLarge.has(file.path);
+      section.style.setProperty("contain-intrinsic-block-size", `auto ${FILE_HEADER_PX + intrinsicBodyHeight(shape, waits)}px`);
       filesElement.append(section);
       if (index === 0) placeLayoutControl(section);
       section.querySelector("[data-file-toggle]")!.addEventListener("click", () => setFileOpen(section, section.classList.contains("is-collapsed")));
@@ -1136,7 +1142,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       const done = new Promise<void>(settle => { resolve = settle; });
       const slot: FileSlot = { file, section, diffHost: section.querySelector<HTMLElement>(".pr-file-diff")!, state: "waiting", priority: false, done, resolve };
       slots.set(file.path, slot);
-      if (options.only === undefined && waitsForLoad(file)) showLoadDiff(slot, shape.rows);
+      if (waits) showLoadDiff(slot, shape.rows);
     }
     if (options.only !== undefined) {
       for (const slot of slots.values()) want(slot, true);
@@ -1187,6 +1193,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
   function want(slot: FileSlot, priority = false) {
     if (slot.state === "queued" && priority && !slot.priority) queue.splice(queue.indexOf(slot), 1);
     else if (slot.state !== "waiting" && !(slot.state === "large" && priority)) return;
+    if (slot.state === "large") loadedLarge.add(slot.file.path);
     slot.state = "queued";
     slot.priority = priority;
     if (priority) queue.unshift(slot);
@@ -1378,6 +1385,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
 
   const view: FilesChangedView = {
     update(next) {
+      if (next.summary.number !== detail.summary.number) loadedLarge.clear();
       detail = next;
       dropTakenComposers();
       renderBar();

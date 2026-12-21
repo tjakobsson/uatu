@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { BACKGROUND_ROWS, DIFF_ROW_PX, DIFF_SEPARATOR_PX, diffShape, LARGE_DIFF_ROWS, PLAIN_DIFF_ROWS, placeholderHeight, rendersPlain, waitsForLoad } from "./diff-review-model";
+import { BACKGROUND_ROWS, DIFF_ROW_PX, DIFF_SEPARATOR_PX, diffShape, intrinsicBodyHeight, LOAD_CARD_PX, LARGE_DIFF_ROWS, PLAIN_DIFF_ROWS, placeholderHeight, rendersPlain, waitsForLoad } from "./diff-review-model";
 
 const patch = [
   "diff --git a/a.ts b/a.ts",
@@ -48,5 +48,13 @@ describe("Files changed's lazy rendering rules", () => {
     expect(PLAIN_DIFF_ROWS).toBeLessThan(LARGE_DIFF_ROWS);
     // The background never renders a diff that waits for Load diff.
     expect(LARGE_DIFF_ROWS).toBeLessThan(BACKGROUND_ROWS);
+  });
+});
+
+describe("the height an unrendered file reserves", () => {
+  test("a file waiting for Load diff reserves the card, not its diff", () => {
+    const shape = { rows: 1600, hunks: 1 };
+    expect(intrinsicBodyHeight(shape, true)).toBe(LOAD_CARD_PX);
+    expect(intrinsicBodyHeight(shape, false)).toBe(placeholderHeight(shape));
   });
 });

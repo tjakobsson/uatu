@@ -123,6 +123,35 @@ test.describe("desktop", () => {
     await expect(tail.locator("diffs-container")).toHaveCount(1);
   });
 
+  test("a loaded large diff stays loaded, with its composer, when the layout changes", async ({ page }) => {
+    await openPullRequest(page, `pr=${PR}&tab=files`);
+    const long = files(page).locator(`.pr-file[data-file-path="${LARGE_LONG_FILE}"]`);
+    await page.locator("#pr-view-jump").click();
+    await page.locator("[data-jump-filter]").fill("long-table");
+    await page.keyboard.press("Enter");
+    await long.getByRole("button", { name: `Load diff of ${LARGE_LONG_FILE}` }).click();
+    await expect(long.locator("diffs-container")).toHaveCount(1);
+    await long.locator("[data-file-comment]").click();
+    const composer = long.locator(".pr-composer-box");
+    await expect(composer.locator("textarea")).toBeVisible();
+    await composer.locator("textarea").fill("Kept across the layout change.");
+    await files(page).getByRole("radio", { name: "Split" }).click();
+    await expect(files(page).getByRole("radio", { name: "Split" })).toHaveAttribute("aria-checked", "true");
+    await expect(long.getByRole("button", { name: `Load diff of ${LARGE_LONG_FILE}` })).toHaveCount(0);
+    await long.locator(".pr-file-header").scrollIntoViewIfNeeded();
+    await expect(long.locator("diffs-container")).toHaveCount(1);
+    await expect(long.locator(".pr-composer-box textarea")).toHaveValue("Kept across the layout change.");
+  });
+
+  test("a large file waiting for Load diff reserves about its card's height while off screen", async ({ page }) => {
+    await openPullRequest(page, `pr=${PR}&tab=files`);
+    const long = files(page).locator(`.pr-file[data-file-path="${LARGE_LONG_FILE}"]`);
+    await expect(long.getByRole("button", { name: `Load diff of ${LARGE_LONG_FILE}` })).toHaveCount(1);
+    // Never scrolled near: its section is skipped, at its reserved height.
+    const height = await long.evaluate(element => element.getBoundingClientRect().height);
+    expect(height).toBeLessThan(400);
+  });
+
   test("opening Files changed renders the diffs near the viewport and a bounded few more, never every file @perf", async ({ page }, testInfo) => {
     await page.goto("/");
     await page.addInitScript(() => {
