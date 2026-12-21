@@ -112,3 +112,33 @@ test("matches in a stand-in count in order; moving to one asks it to render, and
   expect(cancelled).toBe(1);
   expect(revealed).toBe(2);
 });
+
+test("a selected stand-in match stays selected when text before it changes, before and as it renders", () => {
+  // A hint above the diff, longer than a line of it: folding it moves every
+  // offset after it by more than the occurrences' spacing.
+  const { document } = parseHTML('<html><body><article><p id="hint">Click a line number to comment on it, then finish your review.</p><div id="diff"></div></article><aside></aside></body></html>');
+  document.createRange = () => ({ setStart() {}, setEnd() {} }) as unknown as Range;
+  const root = document.querySelector("article") as unknown as HTMLElement;
+  const slot = document.querySelector("aside") as unknown as HTMLElement;
+  const diff = document.querySelector("#diff") as unknown as HTMLElement;
+  const hint = document.querySelector("#hint") as unknown as HTMLElement;
+  setFindStandIn(diff, { text: () => "needle 1\nneedle 2\nneedle 3\nneedle 4\nneedle 5\n", reveal: () => () => undefined });
+  const engine = createPreviewEngine(root, root, slot, { revealMatch: () => true });
+  let outcome: FindOutcome | undefined;
+  engine.setOnOutcome(value => { outcome = value; });
+  engine.run("needle", DEFAULT_MATCH_OPTIONS, { reveal: false });
+  engine.step(1, "needle", DEFAULT_MATCH_OPTIONS);
+  expect(outcome).toMatchObject({ total: 5, index: 1 });
+
+  // The hint folds: still the second.
+  hint.setAttribute("hidden", "");
+  engine.run("needle", DEFAULT_MATCH_OPTIONS, { reveal: false });
+  expect(outcome).toMatchObject({ total: 5, index: 1 });
+
+  // It opens again as the diff renders the same lines: still the second.
+  hint.removeAttribute("hidden");
+  diff.innerHTML = "<div>needle 1</div><div>needle 2</div><div>needle 3</div><div>needle 4</div><div>needle 5</div>";
+  setFindStandIn(diff, null);
+  engine.run("needle", DEFAULT_MATCH_OPTIONS, { reveal: false });
+  expect(outcome).toMatchObject({ total: 5, index: 1 });
+});

@@ -325,6 +325,20 @@ describe("stand-ins for content not rendered yet", () => {
     expect(standInHolding(standing, { start: 3, end: 7 })).toBeNull();
   });
 
+  test("an anchor element's content starts at the same offset standing in and rendered", () => {
+    const standing = buildTextIndex(rootOf(`<p>head</p><div data-lines="one|two|"></div>`), { standIn, anchor: null });
+    expect(standing.anchorStart).toBeNull();
+    const standingRoot = rootOf(`<p>head</p><div data-lines="one|two|"></div>`);
+    const standingAnchor = buildTextIndex(standingRoot, { standIn, anchor: standingRoot.querySelector("[data-lines]") });
+    const renderedRoot = rootOf(`<p>head</p><div id="diff"><div>one</div><div>two</div></div>`);
+    const rendered = buildTextIndex(renderedRoot, { standIn, anchor: renderedRoot.querySelector("#diff") });
+    expect(standingAnchor.anchorStart).toBe("head\n".length);
+    expect(rendered.anchorStart).toBe(standingAnchor.anchorStart);
+    // An anchor the walk never reaches (hidden, or gone) has no start.
+    const hiddenRoot = rootOf(`<p>head</p><div hidden><p id="gone">x</p></div>`);
+    expect(buildTextIndex(hiddenRoot, { anchor: hiddenRoot.querySelector("#gone") }).anchorStart).toBeNull();
+  });
+
   test("without a stand-in hook the children are read as before", () => {
     const index = buildTextIndex(rootOf(`<div data-lines="one"><p>Load diff</p></div>`));
     expect(index.text).toBe("Load diff");

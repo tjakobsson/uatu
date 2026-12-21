@@ -515,6 +515,34 @@ test.describe("desktop", () => {
     await expect(reply).not.toBeFocused();
   });
 
+  test("⌘F keeps the match it moved to in a diff not rendered yet when the how-to above folds", async ({ page }) => {
+    // The first diff held mid-render: the diff find moves to waits behind it.
+    const render = await holdFirstRender(page);
+    await page.goto(`/?pr=${PR}&tab=files`);
+    await render.held();
+    // The how-to is open above the files: the reveal's scroll folds it.
+    await expect(files(page).locator(".pr-review-hint-text")).toBeVisible();
+    const tail = fileSection(page, LARGE_TAIL_FILE);
+    const tailCount = occurrences(LARGE_TAIL_FILE, TAIL_ADDED, false);
+    await openFind(page);
+    await page.locator("#find-query").fill(TAIL_ADDED);
+    await expect(page.locator("#find-status")).toHaveText(`1 of ${tailCount}`);
+    await expect(files(page).locator(".pr-review-hint-text")).toHaveCount(0);
+    await expect(tail.locator("diffs-container")).toHaveCount(0);
+    // Folded, the text before the match is shorter: still the same match.
+    await expect(page.locator("#find-status")).toHaveText(`1 of ${tailCount}`);
+    await render.release();
+    await expect.poll(() => currentFindMatch(page), { timeout: 10_000 }).toEqual({ text: TAIL_ADDED, path: LARGE_TAIL_FILE, shown: true });
+    // Still the first of them: the tail file's first added line.
+    await expect(page.locator("#find-status")).toHaveText(`1 of ${tailCount}`);
+    const line = await page.evaluate(() => {
+      const current = (CSS as unknown as { highlights: Map<string, Iterable<Range>> }).highlights.get("uatu-find-current");
+      return [...current!][0]!.startContainer.parentElement!.closest<HTMLElement>("[data-line]")!.dataset.line;
+    });
+    const firstAdded = await tail.locator('diffs-container [data-line][data-line-type="change-addition"]').first().getAttribute("data-line");
+    expect(line).toBe(firstAdded);
+  });
+
   test("a ⌘F regular expression never matches across two lines of a diff, rendered or not", async ({ page }) => {
     await openPullRequest(page, `pr=${PR}&tab=files`);
     await openFind(page);

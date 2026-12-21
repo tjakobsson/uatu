@@ -56,6 +56,10 @@ export type TextIndex = {
   // nodes, in document order: no entry backs it, so `locateSpan` refuses a
   // span in it, and the engine counts such a match without painting it.
   standIns: StandInSegment[];
+  // Where the content of the `anchor` element asked for begins in `text`:
+  // its stand-in's text, or what it renders, which reads the same. Null
+  // when no anchor was asked for or the walk never reached it.
+  anchorStart: number | null;
 };
 
 // Where a stand-in's text sits in the flattened string: half-open
@@ -114,14 +118,16 @@ function isSkippedElement(element: Element): boolean {
 //
 // `standIn`, when given, is asked for each element whether it stands in for
 // content not rendered yet; its text, when it does, is read in place of the
-// element's children.
+// element's children. `anchor`, when given, is an element whose content's
+// start the index reports (`anchorStart`).
 export function buildTextIndex(
   root: Node,
-  options: { includeClosedDetails?: boolean; standIn?: (element: Element) => string | null } = {},
+  options: { includeClosedDetails?: boolean; standIn?: (element: Element) => string | null; anchor?: Element | null } = {},
 ): TextIndex {
   const entries: TextIndexEntry[] = [];
   const shadowRoots: ShadowRoot[] = [];
   const standIns: StandInSegment[] = [];
+  let anchorStart: number | null = null;
   // Built as parts and joined once: asking a growing string whether it ends
   // in a newline flattens it each time, which turned indexing a large pull
   // request's diffs (megabytes of stand-in text) into seconds.
@@ -161,6 +167,9 @@ export function buildTextIndex(
       const block = BLOCK_TAGS.has(element.tagName);
       if (block) {
         boundary();
+      }
+      if (element === options.anchor) {
+        anchorStart = length;
       }
       const standIn = options.standIn?.(element) ?? null;
       if (standIn !== null) {
@@ -210,7 +219,7 @@ export function buildTextIndex(
   if (endsWithNewline) {
     text = text.slice(0, -1);
   }
-  return { text, entries, shadowRoots, standIns };
+  return { text, entries, shadowRoots, standIns, anchorStart };
 }
 
 // The stand-in segment holding all of `span`, or null when the span is not

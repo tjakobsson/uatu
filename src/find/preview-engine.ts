@@ -54,6 +54,12 @@ export function createPreviewEngine(
   // (counted, not rendered yet), whose stand-in `standIns` holds.
   let ranges: (Range | null)[] = [];
   let standIns: (FindStandIn | null)[] = [];
+  // Parallel to `spans`: for a match in a stand-in, its element and where
+  // the match starts in the element's text. Earlier text changing (a hint
+  // folding above it) moves every offset after it, and with occurrences a
+  // line apart the nearest one to the old offset can be another: a re-run
+  // finds the selected one again by its place in its element instead.
+  let standInPlaces: ({ element: Element; offset: number } | null)[] = [];
   // Ends the surface's reveal of a stand-in match once find moves on.
   let cancelStandInReveal: (() => void) | null = null;
   let currentIndex = -1;
@@ -102,6 +108,7 @@ export function createPreviewEngine(
     spans = [];
     ranges = [];
     standIns = [];
+    standInPlaces = [];
     currentIndex = -1;
     truncated = false;
   };
@@ -117,12 +124,16 @@ export function createPreviewEngine(
       indexedTarget = target;
       // Where the reader currently is, so a re-run after a live reload lands
       // near it rather than snapping to the top of the document.
-      const anchor = currentIndex >= 0 ? spans[currentIndex]?.start ?? null : null;
+      let anchor = currentIndex >= 0 ? spans[currentIndex]?.start ?? null : null;
       const selectedRange = currentIndex >= 0 ? ranges[currentIndex] : undefined;
+      const selectedPlace = currentIndex >= 0 ? standInPlaces[currentIndex] ?? null : null;
       // Indexing `#preview` covers split layouts for free: both panes are its
       // children, so their text concatenates in document order and matches
       // come out as one ordered sequence across the pair.
-      const index = buildTextIndex(target, { ...config, standIn: standInText });
+      const index = buildTextIndex(target, { ...config, standIn: standInText, anchor: selectedPlace?.element });
+      // A selected stand-in match: the same place in its element, whether it
+      // still stands in or has rendered meanwhile (the same text).
+      if (selectedPlace && index.anchorStart !== null) anchor = index.anchorStart + selectedPlace.offset;
       const result = findMatches(index.text, query, options);
 
       if (!result.ok) {
@@ -143,14 +154,16 @@ export function createPreviewEngine(
           spans.push(span);
           ranges.push(toRange(located, target.ownerDocument));
           standIns.push(null);
+          standInPlaces.push(null);
           continue;
         }
         const segment = standInHolding(index, span);
         const standIn = segment ? findStandIn(segment.element) : null;
-        if (standIn) {
+        if (segment && standIn) {
           spans.push(span);
           ranges.push(null);
           standIns.push(standIn);
+          standInPlaces.push({ element: segment.element, offset: span.start - segment.start });
         }
       }
       // Showing a control above retained output shifts flat offsets. Prefer the
