@@ -722,6 +722,9 @@ export class CoordinatedScrollOwner {
     // exactly the bottom padding short of an unchanged bottom.
     const restored = !changed && Math.abs(previous.scrollTop - bottom) <= 1;
     if (!shrunk && !restored) return false;
+    // A landing still at that bottom is the steady state while a reply
+    // streams, not a clamp; decided here, before any computed-style read.
+    if (restored && geometry.scrollTop >= bottom - 1) return false;
     if (shrunk && Math.abs(geometry.scrollTop - bottom) <= 1) return true;
     // Only where no input can have caused it: a following reader's own input
     // pauses the anchor before its scroll event, and a reader's input during a

@@ -77,11 +77,16 @@ function withVisibleBand(band: { height: number; offsetTop: number; width?: numb
   }
 }
 
-/** The scroller's computed padding, which LinkeDOM does not compute. */
-function withBottomPadding(padding: number, run: () => void): void {
+/** The scroller's computed padding, which LinkeDOM does not compute.
+ * `reads` counts the style reads. */
+function withBottomPadding(padding: number, run: (reads: { count: number }) => void): void {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "getComputedStyle");
-  Object.defineProperty(globalThis, "getComputedStyle", { configurable: true, writable: true, value: () => ({ paddingBottom: `${padding}px` }) });
-  try { run(); } finally {
+  const reads = { count: 0 };
+  Object.defineProperty(globalThis, "getComputedStyle", { configurable: true, writable: true, value: () => {
+    reads.count++;
+    return { paddingBottom: `${padding}px` };
+  } });
+  try { run(reads); } finally {
     if (previous) Object.defineProperty(globalThis, "getComputedStyle", previous);
     else Reflect.deleteProperty(globalThis, "getComputedStyle");
   }
@@ -1985,6 +1990,16 @@ describe("coordinated scrolling", () => {
     expect(f.anchor.isPinned()).toBe(true);
     f.flush(16);
     expect(f.element.scrollTop).toBe(882);
+  }));
+  // The steady state while a reply streams: scroll events at an unchanged
+  // bottom. They are on the path the @perf follow budgets measure.
+  test("scroll events at an unchanged bottom read no computed style", () => withBottomPadding(16, reads => {
+    const f = fixture();
+    f.grow(1300); f.owner.request(); f.flush(0);
+    expect(f.element.scrollTop).toBe(1000);
+    reads.count = 0;
+    for (let i = 0; i < 5; i++) f.event("scroll");
+    expect({ reads: reads.count, following: f.anchor.isPinned() }).toEqual({ reads: 0, following: true });
   }));
   test("a short clamp whose shrink is undone before the scroll event keeps following", () => withBottomPadding(16, () => {
     const f = fixture();
