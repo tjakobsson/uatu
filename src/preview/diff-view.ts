@@ -9,6 +9,7 @@ import type { SupportedLanguages } from "@pierre/diffs";
 import type { DiffStyle, FileFacts } from "../shared/types";
 import type { DocumentDiffReview } from "../shared/github-contract";
 import { attachReviewLineKeys, type ReviewLine } from "./diff-review-lines";
+import { FIND_SKIP_ATTRIBUTE } from "../find/text-index";
 
 // The server's diff route attaches `fileFacts` on top of the diff variants
 // so a diff-first load can populate the facts strip without a separate
@@ -357,6 +358,19 @@ function markIndentedLines(host: HTMLElement): void {
   }
 }
 
+// Keeps a review diff's chrome out of ⌘F: the gutter's line numbers, the
+// "N unmodified lines" separators and the no-newline marker. Find reads the
+// lines' content only, the text Files changed gives it for a diff not
+// rendered yet (diffFindText, src/preview/diff-review-model.ts), so a file's
+// matches are the same before and after it renders. Runs after each Pierre
+// render: a re-render replaces the rows.
+function markFindChrome(host: HTMLElement): void {
+  const root = host.querySelector("diffs-container")?.shadowRoot;
+  for (const element of root?.querySelectorAll("[data-gutter], [data-separator], [data-no-newline]") ?? []) {
+    element.setAttribute(FIND_SKIP_ATTRIBUTE, "");
+  }
+}
+
 // Inside Pierre's shadow root: the line-number buttons' focus ring. Custom
 // properties inherit through the shadow boundary.
 const REVIEW_CSS = `
@@ -465,6 +479,7 @@ async function renderWithPierre<T = undefined>(
       } : {}),
       onPostRender: () => {
         if (wrap) markIndentedLines(host);
+        if (review) markFindChrome(host);
         afterRender?.();
       },
       unsafeCSS: review ? COMPACT_NUMBERS_CSS + REVIEW_CSS : COMPACT_NUMBERS_CSS,
@@ -531,6 +546,7 @@ async function renderWithPierre<T = undefined>(
       diff.render({ fileDiff, containerWrapper: host, ...(review ? { lineAnnotations: review.annotations as unknown as Parameters<typeof diff.setLineAnnotations>[0] } : {}) });
     }
     if (wrap) markIndentedLines(host);
+    if (review) markFindChrome(host);
     return review
       ? {
           // setLineAnnotations only stages the data; rerender() applies it.

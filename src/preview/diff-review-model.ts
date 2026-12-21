@@ -91,3 +91,49 @@ export function rendersPlain(file: Pick<PullRequestFile, "patch" | "additions" |
 export function waitsForLoad(file: Pick<PullRequestFile, "patch" | "additions" | "deletions" | "oldContents" | "newContents">): boolean {
   return diffShape(file, false).rows > LARGE_DIFF_ROWS;
 }
+
+// The text ⌘F reads from a file's diff once Pierre has drawn it, from
+// GitHub's patch: the lines' content only (the gutter's line numbers, the
+// "N unmodified lines" separators and the no-newline marker are chrome
+// renderReviewDiff keeps out of find), each line ended by its newline as
+// Pierre's rows hold it (so an empty line still counts), which is how the
+// text index flattens them. Unified lists each run of
+// changes as its deletions, then its additions; Split draws the old side's
+// column (context and deletions) before the new side's (context and
+// additions). Find counts a file not rendered yet with this text
+// (src/find/stand-in.ts), so its matches are the same before and after.
+export function diffFindText(patch: string, split: boolean): string {
+  const unified: string[] = [];
+  const left: string[] = [];
+  const right: string[] = [];
+  let deleted: string[] = [];
+  let added: string[] = [];
+  let inHunk = false;
+  const flush = () => {
+    unified.push(...deleted, ...added);
+    left.push(...deleted);
+    right.push(...added);
+    deleted = [];
+    added = [];
+  };
+  // The patch's own last newline ends its last line; it adds no line.
+  for (const raw of (patch.endsWith("\n") ? patch.slice(0, -1) : patch).split("\n")) {
+    if (raw.startsWith("@@")) {
+      flush();
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk || raw.startsWith("\\")) continue;
+    const line = raw.endsWith("\r") ? raw.slice(1, -1) : raw.slice(1);
+    if (raw.startsWith("-")) deleted.push(line);
+    else if (raw.startsWith("+")) added.push(line);
+    else {
+      flush();
+      unified.push(line);
+      left.push(line);
+      right.push(line);
+    }
+  }
+  flush();
+  return (split ? [...left, ...right] : unified).map(line => `${line}\n`).join("");
+}

@@ -69,7 +69,8 @@ import { anchorLabel, filePathHtml, filterJumpPaths, firstCommentLine, inlineCom
 import { inTreeOrder } from "../shared/tree-order";
 import { presentationLocalStorage } from "../shell/presentation-storage";
 import { renderReviewDiff, type DiffAnnotationSide, type DiffReviewAnnotation, type DiffReviewHandle } from "./diff-view";
-import { BACKGROUND_ROWS, diffShape, intrinsicBodyHeight, placeholderHeight, rendersPlain, waitsForLoad } from "./diff-review-model";
+import { BACKGROUND_ROWS, diffFindText, diffShape, intrinsicBodyHeight, placeholderHeight, rendersPlain, waitsForLoad } from "./diff-review-model";
+import { setFindStandIn } from "../find/stand-in";
 
 type AnnotationData =
   | { kind: "thread"; threadId: string; version: number }
@@ -1168,6 +1169,16 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       const slot: FileSlot = { file, section, diffHost: section.querySelector<HTMLElement>(".pr-file-diff")!, state: "waiting", priority: false, done, resolve };
       slots.set(file.path, slot);
       if (waits) showLoadDiff(slot, shape.rows);
+      // Until it renders, ⌘F counts the diff's lines from GitHub's patch,
+      // and moving to a match in it renders it.
+      if (file.patch) {
+        const patch = file.patch;
+        let text: string | null = null;
+        setFindStandIn(slot.diffHost, {
+          text: () => (text ??= diffFindText(patch, split)),
+          reveal: locate => revealFindMatch(file.path, locate),
+        });
+      }
     }
     if (options.only !== undefined) {
       for (const slot of slots.values()) want(slot, true);
@@ -1218,7 +1229,13 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
   function want(slot: FileSlot, priority = false) {
     if (slot.state === "queued" && priority && !slot.priority) queue.splice(queue.indexOf(slot), 1);
     else if (slot.state !== "waiting" && !(slot.state === "large" && priority)) return;
-    if (slot.state === "large") loadedLarge.add(slot.file.path);
+    if (slot.state === "large") {
+      loadedLarge.add(slot.file.path);
+      // Loaded, it reserves its diff's height off screen, not its card's:
+      // what lies past it (and a find match in it) is then about where it
+      // will be once it shows.
+      slot.section.style.setProperty("contain-intrinsic-block-size", `auto ${FILE_HEADER_PX + placeholderHeight(diffShape(slot.file, effectiveStyle() === "split"))}px`);
+    }
     slot.state = "queued";
     slot.priority = priority;
     if (priority) queue.unshift(slot);
@@ -1293,6 +1310,8 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       }
     }
     slot.state = "done";
+    // Find reads the rendered lines now (the attribute change re-runs it).
+    setFindStandIn(slot.diffHost, null);
     slot.resolve();
   }
 
@@ -1306,19 +1325,20 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
   }
 
   // Scrolls the preview (vertically only: scrollIntoView would also scroll a
-  // Split column sideways) so `element` sits near the middle.
-  function scrollToElement(element: HTMLElement, block: "start" | "center") {
+  // Split column sideways) so `element` (or a find match) sits near the
+  // middle.
+  function scrollToElement(element: HTMLElement | Range, block: "start" | "center") {
     previewScrollRoot().scrollTop += scrollDelta(element, block);
   }
   // How far the preview must scroll for `element` to sit where
   // scrollToElement puts it.
-  function scrollDelta(element: HTMLElement, block: "start" | "center"): number {
+  function scrollDelta(element: HTMLElement | Range, block: "start" | "center"): number {
     const root = previewScrollRoot();
     const rootTop = root === document.scrollingElement ? 0 : root.getBoundingClientRect().top;
     const rect = element.getBoundingClientRect();
     // Never under the pinned header and review bar (pinned only while a
     // review is active), even for a card taller than half the screen.
-    const pinned = pinnedHeight(!element.classList.contains("pr-file")) + 12;
+    const pinned = pinnedHeight(element instanceof Range || !element.classList.contains("pr-file")) + 12;
     const offset = block === "center" ? Math.max(pinned, (Math.min(window.innerHeight, root.clientHeight) - rect.height) / 2) : pinned;
     return rect.top - rootTop - offset;
   }
@@ -1332,8 +1352,10 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
   // pointer or key) ends that; so does the next reveal, and the page
   // settling: the target reached (the card, while one may still come), no
   // diff left to render, and HOLD_QUIET_FRAMES frames without a change.
+  // A ⌘F match in a diff not rendered yet is held the same way, with the
+  // match as its card. Returns the stop.
   let stopHolding: (() => void) | null = null;
-  function holdRevealed(find: () => { element: HTMLElement; card: boolean } | null, onCard: (card: HTMLElement) => void, cardMayCome: () => boolean) {
+  function holdRevealed(find: () => { element: HTMLElement | Range; card: boolean } | null, onCard: (card: HTMLElement) => void, cardMayCome: () => boolean): () => void {
     stopHolding?.();
     let focused = false;
     let foundCard: boolean | null = null;
@@ -1343,6 +1365,9 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       quiet = 0;
       cancelAnimationFrame(frame);
       const tick = () => {
+        // The card came without a resize or scroll to say so (a find
+        // match's range, once find has re-run over the rendered diff).
+        if (foundCard === false && find()?.card) { align(); return; }
         const reached = foundCard === true || (foundCard === false && !cardMayCome());
         quiet = reached && !draining && queue.length === 0 ? quiet + 1 : 0;
         if (quiet >= HOLD_QUIET_FRAMES) stop();
@@ -1360,7 +1385,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       scrollToElement(found.element, found.card ? "center" : "start");
       if (found.card && !focused) {
         focused = true;
-        onCard(found.element);
+        if (found.element instanceof HTMLElement) onCard(found.element);
       }
       foundCard = found.card;
       watchSettling();
@@ -1387,6 +1412,28 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     }
     stopHolding = stop;
     align();
+    return stop;
+  }
+
+  // A ⌘F match in a file whose diff isn't rendered yet (find counts it from
+  // the file's stand-in): the diff renders now (loaded, if it is large), the
+  // file comes into view, then the match, once find has re-run over the
+  // rendered lines and `locate` has its range. Focus stays in the find bar.
+  function revealFindMatch(path: string, locate: () => Range | null): () => void {
+    const findSection = () => filesElement.querySelector<HTMLElement>(`[data-file-path="${CSS.escape(path)}"]`);
+    void ensureRendered(path);
+    return holdRevealed(() => {
+      const section = findSection();
+      if (!section) return null;
+      // While the file is off screen its content is skipped (styles.css:
+      // content-visibility) and sized by estimate, so a range in it can sit
+      // past the file's own box: the file comes into view first, and the
+      // match once the file is laid out around it.
+      const range = locate();
+      const box = section.getBoundingClientRect();
+      const rect = range?.startContainer.isConnected ? range.getBoundingClientRect() : null;
+      return rect && rect.top >= box.top && rect.bottom <= box.bottom ? { element: range!, card: true } : { element: section, card: false };
+    }, () => {}, () => slots.get(path)?.state !== "done");
   }
 
   // Text Finish review added to the review ("Add it to the review") is no

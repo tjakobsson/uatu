@@ -9,11 +9,16 @@
 // more, so the page stays responsive (`@perf`).
 // A diff rendering lazily stays true to the page: what changed while it
 // rendered shows once it is there, a restored draft's line picker lists the
-// file's lines, and a restored box never takes focus as it mounts.
+// file's lines, and a restored box never takes focus as it mounts. ⌘F
+// finds text in every file's diff, rendered or not (one waiting for Load
+// diff too): the count is the same before and after a diff renders, and
+// moving to a match in a diff not rendered yet renders it and shows the
+// match.
 
 import type { Page } from "@playwright/test";
 
-import { FAKE_LARGE_PULL_REQUEST, LARGE_DEEP_THREAD, LARGE_LONG_FILE, LARGE_NO_DIFF_FILE, LARGE_NO_DIFF_THREAD, LARGE_TAIL_FILE, LARGE_TAIL_THREAD } from "../../src/github/fake-large";
+import { FAKE_LARGE_PULL_REQUEST, LARGE_DEEP_THREAD, LARGE_LONG_FILE, LARGE_NO_DIFF_FILE, LARGE_NO_DIFF_THREAD, LARGE_TAIL_FILE, LARGE_TAIL_THREAD, largePullRequestSeed } from "../../src/github/fake-large";
+import { diffFindText } from "../../src/preview/diff-review-model";
 import { saveEvidence } from "./evidence";
 import { expect, test } from "./fixtures";
 import { centreMiss, focusedElement, inlineComposer, openPullRequest, reviewButton, reviewDialog, PORTRAIT, resetGithub, resetTouchGithub, showTab } from "./pull-request-helpers";
@@ -80,6 +85,44 @@ async function holdFirstRender(page: Page): Promise<{ held: () => Promise<void>;
 }
 
 const param = (page: Page, name: string) => new URL(page.url()).searchParams.get(name);
+
+const fileSection = (page: Page, path: string) => files(page).locator(`.pr-file[data-file-path="${path}"]`);
+// Text only in the long new file (which waits for Load diff), on line 1500,
+// and on the added lines of the file far down the list.
+const LONG_FILE_LINE = `long-table.ts", ${LARGE_DEEP_THREAD.line},`;
+const TAIL_ADDED = "far-down.test.ts-new";
+// How often `text` occurs in a file's diff lines (as find reads them).
+function occurrences(path: string, text: string, split: boolean): number {
+  const patch = largePullRequestSeed().files.find(file => file.path === path)!.patch!;
+  return diffFindText(patch, split).split(text).length - 1;
+}
+
+// ⌘F's current match: its text, its file, and whether it is on screen and
+// not under the pinned headers or the find bar (a hit test at its centre
+// lands on its diff).
+async function currentFindMatch(page: Page): Promise<{ text: string; path: string | null; shown: boolean } | null> {
+  return page.evaluate(() => {
+    const current = (CSS as unknown as { highlights: Map<string, Iterable<Range>> }).highlights.get("uatu-find-current");
+    const range = current ? [...current][0] : undefined;
+    if (!range) return null;
+    const root = range.startContainer.getRootNode();
+    const diff = root instanceof ShadowRoot ? root.host : null;
+    const rect = range.getBoundingClientRect();
+    const x = rect.left + Math.min(rect.width / 2, 8);
+    const y = rect.top + rect.height / 2;
+    const inside = rect.height > 0 && y > 0 && y < innerHeight && x > 0 && x < innerWidth;
+    return {
+      text: range.toString(),
+      path: diff?.closest<HTMLElement>(".pr-file")?.dataset.filePath ?? null,
+      shown: inside && diff !== null && document.elementFromPoint(x, y) === diff,
+    };
+  });
+}
+
+async function openFind(page: Page): Promise<void> {
+  await page.keyboard.press("ControlOrMeta+f");
+  await expect(page.locator("#find-query")).toBeVisible();
+}
 
 async function viewInDiff(page: Page, threadId: string): Promise<void> {
   await page.locator("#pr-tab-conversation").click();
@@ -237,6 +280,72 @@ test.describe("desktop", () => {
     expect(Math.max(0, ...measured.longTasks)).toBeLessThan(1500);
   });
 
+  test("⌘F counts matches in diffs not rendered yet, a Load diff one too, and renders each as find moves to it", async ({ page }) => {
+    await openPullRequest(page, `pr=${PR}&tab=files`);
+    await expect(files(page).locator("[data-pr-files]")).toHaveAttribute("aria-busy", "false", { timeout: 30_000 });
+    const long = fileSection(page, LARGE_LONG_FILE);
+    const tail = fileSection(page, LARGE_TAIL_FILE);
+    await expect(long.locator("diffs-container")).toHaveCount(0);
+    await expect(tail.locator("diffs-container")).toHaveCount(0);
+    const split = (await files(page).getByRole("radio", { name: "Split" }).getAttribute("aria-checked")) === "true";
+    // The first file's line 30 (on screen, rendered), the long file's line
+    // 1500 (waiting for Load diff) and the far file's added lines.
+    const first = await files(page).locator(".pr-file").first().getAttribute("data-file-path");
+    const firstCount = occurrences(first!, `${first}", 30,`, split);
+    const tailCount = occurrences(LARGE_TAIL_FILE, TAIL_ADDED, split);
+    expect(firstCount).toBeGreaterThan(0);
+    expect(tailCount).toBeGreaterThan(1);
+    const total = firstCount + 1 + tailCount;
+
+    await openFind(page);
+    await page.locator("#find-regex").click();
+    await page.locator("#find-query").fill(`${first!.replace(/[.]/g, "\\.")}", 30,|long-table\\.ts", 1500,|far-down\\.test\\.ts-new`);
+    const status = page.locator("#find-status");
+    await expect(status).toHaveText(`1 of ${total}`);
+    await expect.poll(async () => (await currentFindMatch(page))?.path).toBe(first);
+    // Counted, and still not rendered: find renders a diff only to move to it.
+    await expect(long.locator("diffs-container")).toHaveCount(0);
+    await expect(tail.locator("diffs-container")).toHaveCount(0);
+
+    // Down to the long file's match: its diff loads, the match shows.
+    for (let step = 1; step <= firstCount; step += 1) await page.keyboard.press("Enter");
+    await expect(status).toHaveText(`${firstCount + 1} of ${total}`);
+    await expect(long.locator("diffs-container")).toHaveCount(1);
+    await expect.poll(() => currentFindMatch(page), { timeout: 10_000 }).toEqual({ text: LONG_FILE_LINE, path: LARGE_LONG_FILE, shown: true });
+    await expect(status).toHaveText(`${firstCount + 1} of ${total}`);
+
+    // On to the far file's first added line: it renders, the match shows.
+    await page.keyboard.press("Enter");
+    await expect(status).toHaveText(`${firstCount + 2} of ${total}`);
+    await expect(tail.locator("diffs-container")).toHaveCount(1);
+    await expect.poll(() => currentFindMatch(page), { timeout: 10_000 }).toEqual({ text: TAIL_ADDED, path: LARGE_TAIL_FILE, shown: true });
+    // Rendered, the count is what it was.
+    await expect(status).toHaveText(`${firstCount + 2} of ${total}`);
+    await page.keyboard.press("Enter");
+    await expect(status).toHaveText(`${firstCount + 3} of ${total}`);
+    await expect.poll(() => currentFindMatch(page)).toEqual({ text: TAIL_ADDED, path: LARGE_TAIL_FILE, shown: true });
+  });
+
+  test("typing a ⌘F query over every file's diff keeps each task short @perf", async ({ page }, testInfo) => {
+    await openPullRequest(page, `pr=${PR}&tab=files`);
+    await expect(files(page).locator("[data-pr-files]")).toHaveAttribute("aria-busy", "false", { timeout: 30_000 });
+    await openFind(page);
+    await page.evaluate(() => {
+      const probe = window as unknown as { __findTasks: number[] };
+      probe.__findTasks = [];
+      new PerformanceObserver(list => { for (const entry of list.getEntries()) probe.__findTasks.push(Math.round(entry.duration)); })
+        .observe({ type: "longtask" });
+    });
+    // A word on about every fifth line of every file: the count reaches
+    // find's cap, the most text and ranges a query costs.
+    await page.locator("#find-query").pressSequentially("toLowerCase", { delay: 160 });
+    await expect(page.locator("#find-status")).toHaveText("1 of 2000+");
+    const tasks = await page.evaluate(() => (window as unknown as { __findTasks: number[] }).__findTasks);
+    await saveEvidence(testInfo, "files-changed-large-find.json", JSON.stringify({ longTasks: tasks, maxLongTask: Math.max(0, ...tasks) }, null, 2));
+    // A loose guard: each keystroke's run stays well short of a freeze.
+    expect(Math.max(0, ...tasks)).toBeLessThan(400);
+  });
+
   test("a pending comment added while a file's diff renders shows in that diff once it is there", async ({ page }) => {
     await openPullRequest(page, `pr=${PR}&tab=files`);
     const first = files(page).locator(".pr-file").first();
@@ -322,6 +431,35 @@ test.describe("phone", () => {
     await page.goto(`/?pr=${PR}&tab=files&thread=${LARGE_NO_DIFF_THREAD.id}`);
     await showTab(page, "preview");
     await expectNoDiffThreadLetsGo(page);
+  });
+
+  test("⌘F moves to matches in diffs not rendered yet, rendering each and showing the match", async ({ page }) => {
+    await page.goto(`/?pr=${PR}&tab=files`);
+    await showTab(page, "preview");
+    await expect(files(page).locator("[data-pr-files]")).toHaveAttribute("aria-busy", "false", { timeout: 30_000 });
+    const long = fileSection(page, LARGE_LONG_FILE);
+    const tail = fileSection(page, LARGE_TAIL_FILE);
+    await expect(long.locator("diffs-container")).toHaveCount(0);
+    await expect(tail.locator("diffs-container")).toHaveCount(0);
+
+    await openFind(page);
+    const status = page.locator("#find-status");
+    // The long file's line, waiting for Load diff: the one match, shown.
+    await page.locator("#find-query").fill(LONG_FILE_LINE);
+    await expect(status).toHaveText("1 of 1");
+    await expect(long.locator("diffs-container")).toHaveCount(1);
+    await expect.poll(() => currentFindMatch(page), { timeout: 10_000 }).toEqual({ text: LONG_FILE_LINE, path: LARGE_LONG_FILE, shown: true });
+    await expect(status).toHaveText("1 of 1");
+
+    // The far file's added lines (Unified on a phone): every one counted.
+    const tailCount = occurrences(LARGE_TAIL_FILE, TAIL_ADDED, false);
+    await page.locator("#find-query").fill(TAIL_ADDED);
+    await expect(status).toHaveText(`1 of ${tailCount}`);
+    await expect(tail.locator("diffs-container")).toHaveCount(1);
+    await expect.poll(() => currentFindMatch(page), { timeout: 10_000 }).toEqual({ text: TAIL_ADDED, path: LARGE_TAIL_FILE, shown: true });
+    await page.keyboard.press("Enter");
+    await expect(status).toHaveText(`2 of ${tailCount}`);
+    await expect.poll(() => currentFindMatch(page)).toEqual({ text: TAIL_ADDED, path: LARGE_TAIL_FILE, shown: true });
   });
 
   test("a restored reply far down the list doesn't take focus as the reader goes to it", async ({ page }) => {

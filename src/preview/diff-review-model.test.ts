@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { BACKGROUND_ROWS, DIFF_ROW_PX, DIFF_SEPARATOR_PX, diffShape, intrinsicBodyHeight, LOAD_CARD_PX, LARGE_DIFF_ROWS, PLAIN_DIFF_ROWS, placeholderHeight, rendersPlain, waitsForLoad } from "./diff-review-model";
+import { BACKGROUND_ROWS, DIFF_ROW_PX, DIFF_SEPARATOR_PX, diffFindText, diffShape, intrinsicBodyHeight, LOAD_CARD_PX, LARGE_DIFF_ROWS, PLAIN_DIFF_ROWS, placeholderHeight, rendersPlain, waitsForLoad } from "./diff-review-model";
 
 const patch = [
   "diff --git a/a.ts b/a.ts",
@@ -56,5 +56,20 @@ describe("the height an unrendered file reserves", () => {
     const shape = { rows: 1600, hunks: 1 };
     expect(intrinsicBodyHeight(shape, true)).toBe(LOAD_CARD_PX);
     expect(intrinsicBodyHeight(shape, false)).toBe(placeholderHeight(shape));
+  });
+});
+
+describe("the text ⌘F reads from a diff not rendered yet", () => {
+  test("Unified: each run of changes as its deletions, then its additions; no-newline markers and headers are not lines", () => {
+    expect(diffFindText(patch, false)).toBe("one\ntwo\nthree\nTWO\nTHREE\nFOUR\nfive\ntwenty\nold\nnew\n");
+  });
+
+  test("Split: the old side's column, then the new side's, each with the context", () => {
+    expect(diffFindText(patch, true)).toBe("one\ntwo\nthree\nfive\ntwenty\nold\none\nTWO\nTHREE\nFOUR\nfive\ntwenty\nnew\n");
+  });
+
+  test("interleaved changes group as Pierre draws them; an empty line still ends a row; the patch's own last newline adds none", () => {
+    const interleaved = "@@ -1,4 +1,4 @@\n-a\n+b\n-c\n+d\n \n \tindented\r\n";
+    expect(diffFindText(interleaved, false)).toBe("a\nc\nb\nd\n\n\tindented\n");
   });
 });
