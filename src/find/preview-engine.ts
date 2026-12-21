@@ -4,6 +4,10 @@
 // Holds no DOM references across a content swap. The preview is replaced
 // wholesale on every live reload and view-mode switch, so every run rebuilds
 // the index from scratch.
+//
+// Content a surface has not rendered yet can still be found through a
+// stand-in (`stand-in.ts`): its matches count in order with the rest but have
+// no range to paint until moving to one has the surface render it.
 
 import {
   clearHighlights,
@@ -15,7 +19,11 @@ import type { FindEngine, FindOutcome } from "./engine";
 import { previewScrollRoot } from "../shell/preview-scroll-root";
 import { revealPreviewSurface } from "../shell/tab-bar";
 import { findMatches, nearestSpan, stepIndex, type MatchOptions } from "./matcher";
-import { buildTextIndex, FIND_SKIP_ATTRIBUTE, locateSpan, toRange, type TextSpan } from "./text-index";
+import { findStandIn, FIND_STAND_IN_ATTRIBUTE, type FindStandIn } from "./stand-in";
+import { buildTextIndex, FIND_SKIP_ATTRIBUTE, locateSpan, standInHolding, toRange, type TextSpan } from "./text-index";
+
+// A stand-in's text, for the index.
+const standInText = (element: Element): string | null => findStandIn(element)?.text() ?? null;
 
 // Whether a mutated node sits inside chrome the index skips.
 export function insideSkipped(node: Node): boolean {
@@ -42,7 +50,12 @@ export function createPreviewEngine(
   } = {},
 ): FindEngine {
   let spans: TextSpan[] = [];
-  let ranges: Range[] = [];
+  // Parallel to `spans`: the painted range, or null for a match in a stand-in
+  // (counted, not rendered yet), whose stand-in `standIns` holds.
+  let ranges: (Range | null)[] = [];
+  let standIns: (FindStandIn | null)[] = [];
+  // Ends the surface's reveal of a stand-in match once find moves on.
+  let cancelStandInReveal: (() => void) | null = null;
   let currentIndex = -1;
   let truncated = false;
   let onOutcome: ((outcome: FindOutcome) => void) | null = null;
@@ -60,19 +73,35 @@ export function createPreviewEngine(
     onOutcome?.({ total: spans.length, index: currentIndex, truncated, error });
   };
 
+  // The current match's range, null while it is still in a stand-in. A
+  // re-run after the content renders keeps the same match current (same
+  // offsets, see `stand-in.ts`), and moving on cancels the reveal asking.
+  const locateCurrent = (): Range | null => (currentIndex >= 0 ? ranges[currentIndex] ?? null : null);
+
   const paint = (reveal: boolean): void => {
-    paintMatches(ranges, currentIndex);
+    const painted = ranges.filter((range): range is Range => range !== null);
+    const current = currentIndex >= 0 ? ranges[currentIndex] ?? null : null;
+    paintMatches(painted, current ? painted.indexOf(current) : -1);
     if (reveal && currentIndex >= 0) {
-      // Resolved per call rather than using the captured `shellElement`: the
-      // shell stops being the scroller in touch mode and the stacked layout,
-      // where scrolling it is a silent no-op.
-      revealMatch(ranges[currentIndex]!);
+      cancelStandInReveal?.();
+      cancelStandInReveal = null;
+      if (current) {
+        // Resolved per call rather than using the captured `shellElement`: the
+        // shell stops being the scroller in touch mode and the stacked layout,
+        // where scrolling it is a silent no-op.
+        revealMatch(current);
+      } else {
+        // Not rendered yet: the surface renders it and brings it into view
+        // once the re-run that follows has its range.
+        cancelStandInReveal = standIns[currentIndex]?.reveal(locateCurrent) ?? null;
+      }
     }
   };
 
   const reset = (): void => {
     spans = [];
     ranges = [];
+    standIns = [];
     currentIndex = -1;
     truncated = false;
   };
@@ -93,7 +122,7 @@ export function createPreviewEngine(
       // Indexing `#preview` covers split layouts for free: both panes are its
       // children, so their text concatenates in document order and matches
       // come out as one ordered sequence across the pair.
-      const index = buildTextIndex(target, config);
+      const index = buildTextIndex(target, { ...config, standIn: standInText });
       const result = findMatches(index.text, query, options);
 
       if (!result.ok) {
@@ -113,11 +142,20 @@ export function createPreviewEngine(
         if (located) {
           spans.push(span);
           ranges.push(toRange(located, target.ownerDocument));
+          standIns.push(null);
+          continue;
+        }
+        const segment = standInHolding(index, span);
+        const standIn = segment ? findStandIn(segment.element) : null;
+        if (standIn) {
+          spans.push(span);
+          ranges.push(null);
+          standIns.push(standIn);
         }
       }
       // Showing a control above retained output shifts flat offsets. Prefer the
       // same text range so revealing a match cannot move Find to another one.
-      const retainedIndex = selectedRange ? ranges.findIndex(range => range.startContainer === selectedRange.startContainer
+      const retainedIndex = selectedRange ? ranges.findIndex(range => range !== null && range.startContainer === selectedRange.startContainer
         && range.startOffset === selectedRange.startOffset && range.endContainer === selectedRange.endContainer
         && range.endOffset === selectedRange.endOffset) : -1;
       currentIndex = retainedIndex >= 0 ? retainedIndex : spans.length === 0 ? -1 : nearestSpan(spans, anchor ?? 0);
@@ -135,6 +173,8 @@ export function createPreviewEngine(
     },
 
     clear() {
+      cancelStandInReveal?.();
+      cancelStandInReveal = null;
       reset();
       clearHighlights();
     },
@@ -192,7 +232,9 @@ export function createPreviewEngine(
         characterData: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ["open", "hidden", "data-chat-drilldown"],
+        // A stand-in removed: its content has rendered, so the run repeats
+        // against the real text.
+        attributeFilter: ["open", "hidden", "data-chat-drilldown", FIND_STAND_IN_ATTRIBUTE],
       });
     },
 

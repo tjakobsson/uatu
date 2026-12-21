@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
-import { buildTextIndex, locateSpan, type TextIndex } from "./text-index";
+import { buildTextIndex, locateSpan, standInHolding, type TextIndex } from "./text-index";
 
 function rootOf(html: string): HTMLElement {
   const { document } = parseHTML(`<!doctype html><html><body>${html}</body></html>`);
@@ -271,5 +271,49 @@ describe("collapsed disclosures", () => {
     );
     expect(index.text).not.toContain("secret");
     expect(index.text).toContain("after");
+  });
+});
+
+describe("stand-ins for content not rendered yet", () => {
+  // Files changed stands in for a diff it has not drawn yet with the text
+  // the diff will show; the index reads it in place of the placeholder.
+  const standIn = (element: Element) => (element.hasAttribute("data-lines") ? element.getAttribute("data-lines")!.replaceAll("|", "\n") : null);
+
+  test("a stand-in's text is read in order, in place of the element's children", () => {
+    const index = buildTextIndex(
+      rootOf(`<p>before</p><div data-lines="one|two"><p>Load diff</p></div><p>after</p>`),
+      { standIn },
+    );
+    expect(index.text).toBe("before\none\ntwo\nafter");
+    expect(index.standIns).toHaveLength(1);
+    const [segment] = index.standIns;
+    expect(index.text.slice(segment!.start, segment!.end)).toBe("one\ntwo");
+  });
+
+  test("its text has no node behind it: a match in it is held by the stand-in, never located", () => {
+    const index = buildTextIndex(rootOf(`<p>two</p><div data-lines="one|two"></div>`), { standIn });
+    const inStandIn = { start: index.text.lastIndexOf("two"), end: index.text.lastIndexOf("two") + 3 };
+    expect(locateSpan(index, inStandIn)).toBeNull();
+    expect(standInHolding(index, inStandIn)?.element.getAttribute("data-lines")).toBe("one|two");
+    // The rendered occurrence is a node's, not the stand-in's.
+    expect(standInHolding(index, { start: 0, end: 3 })).toBeNull();
+    expect(locateSpan(index, { start: 0, end: 3 })).not.toBeNull();
+  });
+
+  test("a span reaching out of a stand-in belongs to none", () => {
+    const index = buildTextIndex(rootOf(`<div data-lines="one"></div><p>after</p>`), { standIn });
+    expect(standInHolding(index, { start: 1, end: 6 })).toBeNull();
+  });
+
+  test("the stand-in reads the same as the rendered rows it stands in for", () => {
+    const rendered = buildTextIndex(rootOf(`<p>head</p><div><div>one</div><div>two</div></div><p>tail</p>`));
+    const standing = buildTextIndex(rootOf(`<p>head</p><div data-lines="one|two|"></div><p>tail</p>`), { standIn });
+    expect(standing.text).toBe(rendered.text);
+  });
+
+  test("without a stand-in hook the children are read as before", () => {
+    const index = buildTextIndex(rootOf(`<div data-lines="one"><p>Load diff</p></div>`));
+    expect(index.text).toBe("Load diff");
+    expect(index.standIns).toEqual([]);
   });
 });

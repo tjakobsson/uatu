@@ -3,6 +3,7 @@ import { parseHTML } from "linkedom";
 import { createPreviewEngine, insideSkipped } from "./preview-engine";
 import { DEFAULT_MATCH_OPTIONS } from "./matcher";
 import type { FindOutcome } from "./engine";
+import { setFindStandIn } from "./stand-in";
 
 test("revealing controls before unchanged output preserves the selected match", () => {
   const { document } = parseHTML('<html><body><article><button hidden>Latest output</button><pre>needle needle</pre></article><aside></aside></body></html>');
@@ -68,4 +69,46 @@ test("a mutation inside skipped chrome is recognised as not changing the matches
   expect(insideSkipped(time as unknown as Node)).toBe(true);
   expect(insideSkipped(time.firstChild as unknown as Node)).toBe(true);
   expect(insideSkipped(document.querySelector("p")!.firstChild as unknown as Node)).toBe(false);
+});
+
+test("matches in a stand-in count in order; moving to one asks it to render, and the rendered match stays current", () => {
+  const { document } = parseHTML('<html><body><article><p>needle</p><div id="diff"></div><p>needle</p></article><aside></aside></body></html>');
+  document.createRange = () => ({ setStart() {}, setEnd() {} }) as unknown as Range;
+  const root = document.querySelector("article") as unknown as HTMLElement;
+  const slot = document.querySelector("aside") as unknown as HTMLElement;
+  const diff = document.querySelector("#diff") as unknown as HTMLElement;
+  let located: (() => Range | null) | null = null;
+  let cancelled = 0;
+  setFindStandIn(diff, {
+    text: () => "a needle\nneedle\n",
+    reveal: locate => { located = locate; return () => { cancelled += 1; }; },
+  });
+  let revealed = 0;
+  const engine = createPreviewEngine(root, root, slot, { revealMatch: () => { revealed += 1; return true; } });
+  let outcome: FindOutcome | undefined;
+  engine.setOnOutcome(value => { outcome = value; });
+  engine.run("needle", DEFAULT_MATCH_OPTIONS, { reveal: true });
+  // The rendered first match, the stand-in's two, the rendered last one.
+  expect(outcome).toMatchObject({ total: 4, index: 0 });
+  expect(revealed).toBe(1);
+
+  engine.step(1, "needle", DEFAULT_MATCH_OPTIONS);
+  expect(outcome).toMatchObject({ total: 4, index: 1 });
+  expect(revealed).toBe(1);
+  expect(located).not.toBeNull();
+  expect(located!()).toBeNull();
+
+  // The diff renders the same lines and drops its stand-in; the re-run that
+  // follows finds the same match, now with a range for the reveal to hold.
+  diff.innerHTML = "<div>a needle</div><div>needle</div>";
+  setFindStandIn(diff, null);
+  engine.run("needle", DEFAULT_MATCH_OPTIONS, { reveal: false });
+  expect(outcome).toMatchObject({ total: 4, index: 1 });
+  expect(located!()).not.toBeNull();
+  expect(cancelled).toBe(0);
+
+  // Moving on ends the reveal.
+  engine.step(1, "needle", DEFAULT_MATCH_OPTIONS);
+  expect(cancelled).toBe(1);
+  expect(revealed).toBe(2);
 });
