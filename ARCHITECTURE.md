@@ -1349,7 +1349,10 @@ is settled, so a refusal before the receipt, or one read from history when
 the conversation is shown again, still restores the draft. It also remembers
 each request whose row it has seen, so a confirmed steer stays settled
 whether its row comes before or after the receipt, and when a reopen's newest
-page no longer holds that row. Nothing is ever resent. The provider reports the turn's end once, after the steered
+page no longer holds that row. Nothing is ever resent. Removing the
+conversation (deleted, or out of the workspace) retires its steers: one not
+yet handed to the agent is never sent and answers 404 `conversation not
+found`, and an outcome arriving later settles nothing. The provider reports the turn's end once, after the steered
 part, so held messages still wait for the carried turn.
 
 Paused held messages reflect dormancy/revert. Pending steers stay paused after

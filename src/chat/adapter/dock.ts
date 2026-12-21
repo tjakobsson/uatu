@@ -33,6 +33,7 @@ import { boundedSet } from "../../shared/bounded-map";
 import { hasVerifiedBlockingWork } from "../blocking-work";
 import { OperationOutcomeUnknownError, type ChatProvider, type InboxDelta, type NormalizedProviderUpdate, type ProviderAttachment, type ProviderSession, type SteerConfirmation } from "../provider";
 import { parsePromptSlashCommand } from "../slash-commands";
+import { ConversationNotFoundError } from "../workspace";
 import { isLiveConversationStatus, steerRefusedNotice, steerRefusedRequestId } from "../types";
 import type { AutomaticBackgroundFeedback, AutomaticBackgroundOutcome, BackgroundTaskItem, ChatActionContext, ConversationConfiguration, ConversationItem, ConversationStatus, ConversationSummary, MessageAttachment, MessageDelivery, ModelSelection, NoticeItem, QueueChangeKind, QueuedMessage } from "../types";
 import { unverifyWorkerTask } from "../worker-state";
@@ -1288,10 +1289,20 @@ export class Dock {
    * uses, which the provider's own row and replay share.
    */
   private async dispatchImmediateSteer(conversationId: string, projection: ConversationProjection, input: { messageId: string; text: string; requestId: string; attachments: MessageAttachment[] }): Promise<{ messageId: string; awaitingConfirmation?: true }> {
-    const providerAttachments = await this.ctx.locateAttachments(input.attachments);
+    // Registered before the first await, so a removal while the attachments
+    // are located retires it; a retired steer never goes out, and its caller
+    // hears the conversation is gone, as any request for it would.
     const steer = { retired: false };
     const unsettled = this.unsettledImmediateSteers.get(conversationId) ?? new Set();
     this.unsettledImmediateSteers.set(conversationId, unsettled.add(steer));
+    let providerAttachments: ProviderAttachment[];
+    try {
+      providerAttachments = await this.ctx.locateAttachments(input.attachments);
+    } catch (error) {
+      this.endImmediateSteer(conversationId, steer);
+      throw error;
+    }
+    if (steer.retired) throw new ConversationNotFoundError();
     const admission = Promise.resolve().then(() => this.ctx.provider.prompt(conversationId, {
       id: input.messageId, text: input.text, delivery: "steer",
       ...(providerAttachments.length ? { attachments: providerAttachments } : {}),

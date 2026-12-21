@@ -42,6 +42,8 @@ type HarnessOptions = {
   id?: () => string;
   maxProjections?: number;
   resolveAttachment?: (id: string) => Promise<{ id: string; mimeType: string; absolutePath: string } | null>;
+  /** Awaited before the Dock's attachments are located, to hold that step. */
+  locating?: () => Promise<void>;
 };
 
 /**
@@ -102,6 +104,7 @@ function harness(provider: FakeProvider, options: HarnessOptions = {}) {
     return next;
   };
   const locateAttachments = async (attachments?: MessageAttachment[]): Promise<ProviderAttachment[]> => {
+    await options.locating?.();
     const located: ProviderAttachment[] = [];
     for (const attachment of attachments ?? []) {
       const stored = attachment.id && resolveAttachment ? await resolveAttachment(attachment.id) : null;
@@ -3827,6 +3830,28 @@ describe("design decisions (opencode-v2-steering, add-antigravity-chat D9)", () 
         await Bun.sleep(0);
         expect(fixture.projection("session").items()).toEqual([]);
         expect((await fixture.history("session")).items).toEqual([]);
+      } finally { await fixture.dispose(); }
+    });
+
+    test("a steer whose conversation is removed before it goes out is never sent, and its caller hears the conversation is gone", async () => {
+      // The Dock awaits locating the steer's attachments before handing it to
+      // the agent; the conversation is deleted in that gap.
+      let located: (() => void) | undefined;
+      const { provider, fixture } = immediateAgent({ locating: () => new Promise<void>(resolve => { located = resolve; }) });
+      try {
+        fixture.status("running");
+        let calls = 0;
+        provider.prompt = async () => { calls++; return { messageId: "provisional", createdAt: 5, confirmation: Promise.resolve<SteerConfirmation>({ outcome: "refused", reason: "not taken" }) }; };
+        const steered = fixture.prompt("session", "r-gone-first", "sent after removal", undefined, undefined, undefined, undefined, "steer");
+        await waitUntil(() => located !== undefined);
+        // Deleted (agy's listing dropped it) before the steer went out.
+        fixture.dock.forget("session");
+        located!();
+        const answer = await steered.then(() => undefined, (error: unknown) => error);
+        await Bun.sleep(0);
+        expect(calls).toBe(0);
+        expect(fixture.projection("session").items()).toEqual([]);
+        expect(answer).toBeInstanceOf(ConversationNotFoundError);
       } finally { await fixture.dispose(); }
     });
 
