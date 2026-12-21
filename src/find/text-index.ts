@@ -214,7 +214,13 @@ export function buildTextIndex(
 }
 
 // The stand-in segment holding all of `span`, or null when the span is not
-// wholly inside one. Segments are in document order and never overlap.
+// wholly inside one, or crosses one of its line breaks. Segments are in
+// document order and never overlap.
+//
+// A stand-in's lines are separate blocks once rendered (a diff's rows), and
+// `locateSpan` refuses a span across the newline between two blocks: the same
+// rule holds here, or a regular expression like `foo\s+bar` would count a
+// match across two lines only until they render.
 export function standInHolding(index: TextIndex, span: TextSpan): StandInSegment | null {
   let low = 0;
   let high = index.standIns.length - 1;
@@ -226,7 +232,7 @@ export function standInHolding(index: TextIndex, span: TextSpan): StandInSegment
     } else if (span.start >= segment.end) {
       low = mid + 1;
     } else {
-      return span.end <= segment.end ? segment : null;
+      return span.end <= segment.end && !index.text.slice(span.start, span.end).includes("\n") ? segment : null;
     }
   }
   return null;

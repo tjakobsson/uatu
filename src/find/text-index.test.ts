@@ -311,6 +311,20 @@ describe("stand-ins for content not rendered yet", () => {
     expect(standing.text).toBe(rendered.text);
   });
 
+  test("a span across one of its line breaks belongs to none, as it would rendered", () => {
+    const html = `<div data-lines="foo|bar|"></div>`;
+    const standing = buildTextIndex(rootOf(html), { standIn });
+    const rendered = buildTextIndex(rootOf(`<div><div>foo</div><div>bar</div></div>`));
+    const across = { start: 0, end: "foo\nbar".length };
+    expect(standInHolding(standing, across)).toBeNull();
+    expect(locateSpan(rendered, across)).toBeNull();
+    // Ending at the line break, not past it: still one line.
+    expect(standInHolding(standing, { start: 0, end: 3 })?.element.getAttribute("data-lines")).toBe("foo|bar|");
+    expect(standInHolding(standing, { start: 4, end: 7 })).not.toBeNull();
+    // Starting on it: the newline is no line's text.
+    expect(standInHolding(standing, { start: 3, end: 7 })).toBeNull();
+  });
+
   test("without a stand-in hook the children are read as before", () => {
     const index = buildTextIndex(rootOf(`<div data-lines="one"><p>Load diff</p></div>`));
     expect(index.text).toBe("Load diff");

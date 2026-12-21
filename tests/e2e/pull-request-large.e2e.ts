@@ -515,6 +515,16 @@ test.describe("desktop", () => {
     await expect(reply).not.toBeFocused();
   });
 
+  test("a ⌘F regular expression never matches across two lines of a diff, rendered or not", async ({ page }) => {
+    await openPullRequest(page, `pr=${PR}&tab=files`);
+    await openFind(page);
+    await page.locator("#find-regex").click();
+    // The end of one line and the start of the next: never one match.
+    expect(await findTotal(page, "\\}\\);\\s+export const")).toBe(0);
+    // Within a line it is found, in rendered diffs and others alike.
+    expect(await findTotal(page, "scale: [\\d.]+ \\}\\);")).toBeGreaterThan(0);
+  });
+
   test("⌘F counts the same once a file GitHub sends no diff for has rendered", async ({ page }) => {
     await openPullRequest(page, `pr=${PR}&tab=files`);
     const noDiff = fileSection(page, LARGE_NO_DIFF_FILE);
