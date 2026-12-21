@@ -960,8 +960,11 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
       const live = liveSocket();
       // Between attach-ready and the reconstruction no socket carries a
       // resize, and the PTY keeps the grid attach-ready named. Leave that
-      // grid as the last one sent: the ready path publishes this one.
-      if (!live && attemptReadySent) return;
+      // grid as the last one sent: the ready path publishes this one. Only
+      // while that attempt is open: between attempts the measured grid is
+      // what a remounted pane is built with and attaches at.
+      const awaitingReconstruction = attemptReadySent && socket?.readyState === WebSocket.OPEN;
+      if (!live && awaitingReconstruction) return;
       lastCols = term.cols;
       lastRows = term.rows;
       live?.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
