@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { createOpenCodeV2Provider } from "./provider";
 import { startOpenCodeV2Fake } from "../../../../tests/e2e/opencode-v2-fake";
+import { backgroundRecoveryGate } from "../../../../tests/background-recovery-gate";
 import { ChatAdapter } from "../../adapter";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { workerCanStop, workerExecutionClockRuns } from "../../worker-state";
@@ -4446,7 +4447,8 @@ test(`${read} fences ${change} in the consumed parent launch inventory (cached t
     yield event;
   } };
   const abort = new AbortController();
-  const adapter = read === "adapter-history" ? new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 }) : undefined;
+  const recoveries = backgroundRecoveryGate();
+  const adapter = read === "adapter-history" ? new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, taskScheduler: recoveries.taskScheduler }) : undefined;
   let pump: Promise<void> | undefined;
   let recovery: Promise<import("../../provider").ProviderHistoryPage | import("../../types").ConversationSnapshot | import("../../types").BackgroundTaskItem[]> | undefined;
   try {
@@ -4461,6 +4463,10 @@ test(`${read} fences ${change} in the consumed parent launch inventory (cached t
       pump = (async () => { for await (const _event of provider.events(abort.signal)) {} })();
       await provider.waitForEventStream!(abort.signal);
     }
+    // history() reconciles alone. A recovery cycle the child update schedules
+    // could share a parent read from before the competing launch, whose own
+    // projection withholds the outcome and hides a lost page denial.
+    await recoveries.hold();
     // A native ordinary update expires only transport reuse, not outcome proof.
     frame("session.message.content.updated", { sessionID: child, messageID: "later-assistant", content: [{ type: "text", text: "Output" }] });
     frame("diagnostic.parent-change-applied", {}); await observed;
@@ -4493,7 +4499,7 @@ test(`${read} fences ${change} in the consumed parent launch inventory (cached t
     expect(fresh).toHaveLength(changed ? 2 : 1);
     expect(fresh.find(task => task.taskId === worker.taskId)?.status).toBe(changed && !parentReport ? "running" : "completed");
     if (changed) expect(fresh).toContainEqual(expect.objectContaining(competingTask));
-  } finally { release(); abort.abort(); await pump; await recovery?.catch(() => undefined); if (adapter) await adapter.dispose(); else await provider.dispose!(); await fake.stop(); }
+  } finally { release(); recoveries.release(); abort.abort(); await pump; await recovery?.catch(() => undefined); if (adapter) await adapter.dispose(); else await provider.dispose!(); await fake.stop(); }
 }, 10_000);
 
 for (const change of ["finished", "append"] as const)

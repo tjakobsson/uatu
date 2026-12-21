@@ -1738,7 +1738,11 @@ export class ChatAdapter {
         // Inventory already selects this row, even when the display slice
         // doesn't contain its covered launcher. Keep only the private witness.
         if (witness?.activity?.launchRef) recoveryLaunchWitnesses.set(task.id, witness);
-        if (index < 0) items.push(task); else items[index] = task;
+        // The inventory row replaces this read's page row, not its denial: a
+        // page that withheld this execution's inference keeps it withheld when
+        // a later inventory read restates the execution as running.
+        if (index < 0) items.push(task);
+        else items[index] = items[index] === task ? task : withWorkerOutcomeVeto(items[index], task);
       }
       for (const source of recoverySources) for (const relation of source.workerResultFallbacks) {
         if (!items.some(item => item.id === relation.fallback.id) && !items.some(item => workerRepresentsFallback(item, relation)
