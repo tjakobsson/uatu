@@ -411,6 +411,25 @@ test.describe("desktop", () => {
     await expect(box).toBeFocused();
   });
 
+  test("Load diff leaves focus where the reader moved it while the diff waited", async ({ page }) => {
+    // The first diff held mid-render: a large file's Load diff waits behind it.
+    const render = await holdFirstRender(page);
+    await page.goto(`/?pr=${PR}&tab=files`);
+    await render.held();
+    const long = fileSection(page, LARGE_LONG_FILE);
+    await page.locator("#pr-view-jump").click();
+    await page.locator("[data-jump-filter]").fill("long-table");
+    await page.keyboard.press("Enter");
+    await long.getByRole("button", { name: `Load diff of ${LARGE_LONG_FILE}` }).click();
+    // The reader goes on to find something meanwhile.
+    await openFind(page);
+    await expect(page.locator("#find-query")).toBeFocused();
+    await render.release();
+    await expect(long.locator("diffs-container")).toHaveCount(1);
+    await expect(files(page).locator("[data-pr-files]")).toHaveAttribute("aria-busy", "false");
+    await expect(page.locator("#find-query")).toBeFocused();
+  });
+
   test("a restored draft in a file rendered from GitHub's patch can move to another line", async ({ page }) => {
     await openPullRequest(page, `pr=${PR}&tab=files&thread=${LARGE_TAIL_THREAD.id}`);
     await expectThreadShown(page, LARGE_TAIL_THREAD.id);

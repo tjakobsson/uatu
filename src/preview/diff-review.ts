@@ -1194,10 +1194,15 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
   function showLoadDiff(slot: FileSlot, rows: number) {
     slot.state = "large";
     slot.diffHost.innerHTML = `<div class="pr-file-load"><p>Large diff: ${rows.toLocaleString("en-US")} lines aren't shown until you load them.</p><button type="button" class="gh-button" data-file-load aria-label="Load diff of ${escapeHtmlAttribute(slot.file.path)}">Load diff</button></div>`;
-    slot.diffHost.querySelector("[data-file-load]")!.addEventListener("click", () => {
+    const button = slot.diffHost.querySelector<HTMLElement>("[data-file-load]")!;
+    button.addEventListener("click", () => {
       const mine = generation;
       void ensureRendered(slot.file.path).then(() => {
-        if (mine === generation && !slot.section.contains(document.activeElement)) slot.section.querySelector<HTMLElement>("[data-file-toggle]")?.focus({ preventScroll: true });
+        // Focus went with the button the diff replaced: the file's header
+        // takes it. Focus the reader moved elsewhere meanwhile stays there.
+        const active = document.activeElement;
+        const lost = active === null || active === document.body || active === button;
+        if (mine === generation && lost) slot.section.querySelector<HTMLElement>("[data-file-toggle]")?.focus({ preventScroll: true });
       });
     });
   }
