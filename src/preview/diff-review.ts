@@ -1110,6 +1110,25 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
   // diff's height); the diffs render as they near the viewport (lazily,
   // through the observer), a large one only on Load diff, and the file
   // view's one file at once.
+  // A rebuild drops the boxes, so the one holding focus is marked to take it
+  // again when it is created (possibly later, as its file renders). Focus
+  // moving anywhere else first cancels that.
+  function keepFocusAcrossRebuild() {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement) || !host.contains(active)) return;
+    const marked: Array<() => void> = [];
+    for (const [id, box] of replyBoxes) if (box.element.contains(active)) { focusOnCreate.add(id); marked.push(() => focusOnCreate.delete(id)); }
+    for (const [id, box] of editBoxes) if (box.element.contains(active)) { focusOnCreate.add(id); marked.push(() => focusOnCreate.delete(id)); }
+    for (const [key, { wrapper }] of composerBoxes) {
+      if (!wrapper.contains(active)) continue;
+      const mark = { key, kind: active instanceof HTMLSelectElement ? "line" as const : "text" as const };
+      composerFocus = mark;
+      marked.push(() => { if (composerFocus === mark) composerFocus = null; });
+    }
+    if (marked.length === 0) return;
+    document.addEventListener("focusin", () => { for (const unmark of marked) unmark(); }, { once: true });
+  }
+
   function renderFiles() {
     generation += 1;
     for (const slot of slots.values()) slot.resolve();
@@ -1117,6 +1136,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     observer = null;
     handles.clear();
     annotationCache.clear();
+    keepFocusAcrossRebuild();
     for (const [key, { box }] of composerBoxes) unrenderedText.set(key, box.value());
     for (const [threadId, box] of replyBoxes) unrenderedText.set(threadId, box.value());
     composerBoxes.clear();

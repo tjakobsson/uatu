@@ -467,6 +467,40 @@ test.describe("inline review", () => {
     await expect(page.locator("#pr-view-review [data-review-finish]")).toHaveCount(0);
   });
 
+  test("a reply or edit box that holds focus keeps it, with its text, when a narrow window rebuilds the files; one that does not hold focus stays unfocused", async ({ page }) => {
+    await page.goto("/");
+    await addPendingComment(page, 642, "docs/pr-review.md", 9, "RIGHT", "A comment to edit.");
+    await openPullRequest(page, "pr=642&tab=files");
+    const split = page.locator("#pr-panel-files").getByRole("radio", { name: "Split" });
+    await split.click();
+    await expect(split).toHaveAttribute("aria-checked", "true");
+    const thread = page.locator('#pr-panel-files [data-thread-id="thread-checks-source"]');
+    await thread.locator("[data-thread-reply-open]").click();
+    await expect(thread.locator("textarea")).toBeFocused();
+    await page.keyboard.type("Typed before the resize.");
+    // Narrow: Split is no longer offered, so the files are rebuilt Unified.
+    await page.setViewportSize({ width: 480, height: 900 });
+    await expect(split).toBeHidden();
+    await expect(thread.locator("textarea")).toHaveValue("Typed before the resize.");
+    await expect(thread.locator("textarea")).toBeFocused();
+
+    // Focus elsewhere: the rebuilt box stays as it was, unfocused.
+    await thread.locator("[data-composer-cancel], button", { hasText: "Cancel" }).first().focus();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(split).toBeVisible();
+    await expect(thread.locator("textarea")).toHaveValue("Typed before the resize.");
+    await expect(thread.locator("textarea")).not.toBeFocused();
+
+    const card = page.locator(".pr-thread.is-pending");
+    await card.locator("[data-pending-edit]").click();
+    await expect(card.locator("textarea")).toBeFocused();
+    await page.keyboard.type(" More.");
+    await page.setViewportSize({ width: 480, height: 900 });
+    await expect(split).toBeHidden();
+    await expect(card.locator("textarea")).toHaveValue("A comment to edit. More.");
+    await expect(card.locator("textarea")).toBeFocused();
+  });
+
   test("deleting a pending comment asks first; keeping it changes nothing", async ({ page }) => {
     await page.goto("/");
     await addPendingComment(page, 642, "docs/pr-review.md", 9, "RIGHT", "A comment to delete.");
