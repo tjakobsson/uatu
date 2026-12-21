@@ -1291,9 +1291,9 @@ export class Dock {
    * uses, which the provider's own row and replay share.
    */
   private async dispatchImmediateSteer(conversationId: string, projection: ConversationProjection, input: { messageId: string; text: string; requestId: string; attachments: MessageAttachment[] }): Promise<{ messageId: string; awaitingConfirmation?: true }> {
-    // Registered before the first await, so a removal while the attachments
-    // are located retires it; a retired steer never goes out, and its caller
-    // hears the conversation is gone, as any request for it would.
+    // Registered before the first await, so a removal before the steer is
+    // handed to the agent retires it; a retired steer never goes out, and its
+    // caller hears the conversation is gone, as any request for it would.
     const steer = { retired: false };
     const unsettled = this.unsettledImmediateSteers.get(conversationId) ?? new Set();
     this.unsettledImmediateSteers.set(conversationId, unsettled.add(steer));
@@ -1304,11 +1304,13 @@ export class Dock {
       this.endImmediateSteer(conversationId, steer);
       throw error;
     }
-    if (steer.retired) throw new ConversationNotFoundError();
-    const admission = Promise.resolve().then(() => this.ctx.provider.prompt(conversationId, {
-      id: input.messageId, text: input.text, delivery: "steer",
-      ...(providerAttachments.length ? { attachments: providerAttachments } : {}),
-    }));
+    const admission = Promise.resolve().then(() => {
+      if (steer.retired) throw new ConversationNotFoundError();
+      return this.ctx.provider.prompt(conversationId, {
+        id: input.messageId, text: input.text, delivery: "steer",
+        ...(providerAttachments.length ? { attachments: providerAttachments } : {}),
+      });
+    });
     let accepted: { messageId: string; createdAt?: number; confirmation?: Promise<SteerConfirmation> };
     this.immediateSteers.set(conversationId, (this.immediateSteers.get(conversationId) ?? 0) + 1);
     try {
@@ -1331,6 +1333,8 @@ export class Dock {
         throw error;
       }
       this.endImmediateSteer(conversationId, steer);
+      // Never sent: not the agent's refusal.
+      if (error instanceof ConversationNotFoundError && steer.retired) throw error;
       throw new SteerRefusedError(errorMessage(error));
     }
     if (accepted.confirmation) {

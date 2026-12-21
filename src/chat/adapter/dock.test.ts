@@ -3879,6 +3879,34 @@ describe("design decisions (opencode-v2-steering, add-antigravity-chat D9)", () 
       }
     });
 
+    test("a steer whose conversation is removed after its attachments are located but before it goes out is never sent, and its caller hears the conversation is gone", async () => {
+      let located: (() => void) | undefined;
+      const { provider, fixture } = immediateAgent({ locating: () => new Promise<void>(resolve => { located = resolve; }) });
+      try {
+        fixture.status("running");
+        let calls = 0;
+        provider.prompt = async () => { calls++; return { messageId: "provisional", createdAt: 5, confirmation: Promise.resolve<SteerConfirmation>({ outcome: "refused", reason: "not taken" }) }; };
+        const steered = fixture.prompt("session", "r-gone-late", "sent after removal", undefined, undefined, undefined, undefined, "steer");
+        await waitUntil(() => located !== undefined);
+        // Microtasks queued before the Dock resumes from the lookup: the first
+        // to see the steer in flight runs after that resumption and before
+        // the step that hands the steer to the agent, and removes the
+        // conversation there.
+        const removeOnceInFlight = () => {
+          if (fixture.dock.immediateSteerInFlight("session")) fixture.dock.forget("session");
+          else queueMicrotask(removeOnceInFlight);
+        };
+        located!();
+        queueMicrotask(removeOnceInFlight);
+        const answer = await steered.then(() => undefined, (error: unknown) => error);
+        await Bun.sleep(0);
+        expect(calls).toBe(0);
+        expect(fixture.projection("session").items()).toEqual([]);
+        expect(answer).toBeInstanceOf(ConversationNotFoundError);
+        expect(fixture.dock.immediateSteerInFlight("session")).toBe(false);
+      } finally { await fixture.dispose(); }
+    });
+
     test("D16: a refusal the agent gives after the projection was evicted still reaches the conversation's snapshot", async () => {
       const { provider, fixture, steer } = immediateAgent();
       try {
