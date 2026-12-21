@@ -1076,13 +1076,14 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
 
   function refreshAnnotations() {
     const restoreFocus = captureFocus();
-    for (const [path, handle] of handles) {
-      const { annotations, changed } = annotationsFor(slots.get(path)!.file);
-      if (!changed) continue;
-      handle.setAnnotations(annotations);
-      if (![...composers.values()].some(position => position.path === path)) handle.clearSelection();
-    }
+    for (const [path, handle] of handles) refreshFileAnnotations(path, handle);
     restoreFocus();
+  }
+  function refreshFileAnnotations(path: string, handle: DiffReviewHandle<AnnotationData>) {
+    const { annotations, changed } = annotationsFor(slots.get(path)!.file);
+    if (!changed) return;
+    handle.setAnnotations(annotations);
+    if (![...composers.values()].some(position => position.path === path)) handle.clearSelection();
   }
 
   // Builds every file's section (header and a placeholder of about its
@@ -1263,7 +1264,15 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       },
     });
     if (mine !== generation) return;
-    if (handle) handles.set(file.path, handle);
+    if (handle) {
+      handles.set(file.path, handle);
+      // The render may have waited (a grammar loading), and the annotations
+      // it was given may have changed meanwhile (a comment added, a reply
+      // opened): refreshAnnotations skipped this file then, so catch up now.
+      const restoreFocus = captureFocus();
+      refreshFileAnnotations(file.path, handle);
+      restoreFocus();
+    }
     slot.state = "done";
     slot.resolve();
   }

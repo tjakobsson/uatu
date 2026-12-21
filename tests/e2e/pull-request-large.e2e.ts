@@ -7,6 +7,9 @@
 // page once it is there (no card will come to wait for). Opening
 // Files changed renders only the diffs near the viewport and a bounded few
 // more, so the page stays responsive (`@perf`).
+// A diff rendering lazily stays true to the page: what changed while it
+// rendered shows once it is there, a restored draft's line picker lists the
+// file's lines, and a restored box never takes focus as it mounts.
 
 import type { Page } from "@playwright/test";
 
@@ -50,6 +53,30 @@ async function expectNoDiffThreadLetsGo(page: Page): Promise<void> {
   await expect(card(page, LARGE_NO_DIFF_THREAD.id)).toHaveCount(0);
   // A later scroll the page makes stays where it went.
   await expect.poll(() => programmaticScroll(page, 0), { timeout: 10_000 }).toBe(0);
+}
+
+// The first file's diff, held mid-render: the page's first zero-delay timer
+// that resolves a promise while the files are rendering and no diff is there
+// yet (the grammar warm-up, renderReviewDiff in src/preview/diff-view.ts) waits
+// until `release` runs. Set up before the page loads.
+async function holdFirstRender(page: Page): Promise<{ held: () => Promise<void>; release: () => Promise<void> }> {
+  await page.addInitScript(() => {
+    const hold = window as unknown as { __heldRender?: () => void; __releaseRender?: () => void };
+    const native = window.setTimeout.bind(window);
+    window.setTimeout = ((callback: TimerHandler, delay?: number, ...rest: unknown[]) => {
+      const rendering = document.querySelector('#pr-panel-files [data-pr-files][aria-busy="true"]') && !document.querySelector("#pr-panel-files diffs-container");
+      if (!hold.__heldRender && !hold.__releaseRender && rendering && !delay && typeof callback === "function" && /\[native code\]/.test(Function.prototype.toString.call(callback))) {
+        hold.__heldRender = () => callback(...rest);
+        hold.__releaseRender = () => { native(() => hold.__heldRender!(), 0); };
+        return 0;
+      }
+      return native(callback, delay, ...rest);
+    }) as typeof window.setTimeout;
+  });
+  return {
+    held: () => expect.poll(() => page.evaluate(() => Boolean((window as unknown as { __heldRender?: () => void }).__heldRender))).toBe(true),
+    release: () => page.evaluate(() => (window as unknown as { __releaseRender: () => void }).__releaseRender()),
+  };
 }
 
 const param = (page: Page, name: string) => new URL(page.url()).searchParams.get(name);
@@ -209,6 +236,30 @@ test.describe("desktop", () => {
     // A loose guard: no single task anywhere near the seconds it took.
     expect(Math.max(0, ...measured.longTasks)).toBeLessThan(1500);
   });
+
+  test("a pending comment added while a file's diff renders shows in that diff once it is there", async ({ page }) => {
+    await openPullRequest(page, `pr=${PR}&tab=files`);
+    const first = files(page).locator(".pr-file").first();
+    await first.locator('diffs-container [data-line-type="context"][data-column-number]').first().click();
+    await inlineComposer(page).locator("textarea").fill("Added while the diff renders.");
+    // Reloaded with the first diff held mid-render, its draft restored.
+    const render = await holdFirstRender(page);
+    await page.reload();
+    await render.held();
+    await expect(first.locator("diffs-container")).toHaveCount(0);
+    // Finish review adds the draft to the review meanwhile.
+    await reviewButton(page).click();
+    const dialog = reviewDialog(page);
+    await dialog.locator("[data-unsent-add]").click();
+    await expect(dialog.locator(".gh-pending-list")).toContainText("Added while the diff renders.");
+    await page.keyboard.press("Escape");
+    await expect(first.locator("[data-file-badges]")).toContainText("1");
+    await render.release();
+    await expect(first.locator("diffs-container")).toHaveCount(1);
+    await expect(first.locator(".pr-thread.is-pending")).toContainText("Added while the diff renders.");
+    await expect(inlineComposer(page)).toHaveCount(0);
+  });
+
 });
 
 test.describe("phone", () => {
@@ -232,4 +283,5 @@ test.describe("phone", () => {
     await showTab(page, "preview");
     await expectNoDiffThreadLetsGo(page);
   });
+
 });
