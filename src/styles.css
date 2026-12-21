@@ -12801,8 +12801,9 @@ html[data-ui-mode="touch"] .chat-composer-actions .chat-plan-usage > .chat-plan-
   background: var(--surface);
 }
 html[data-ui-mode="touch"] .chat-composer-actions .chat-plan-usage-summary::before { font-size: 11px; }
-/* With the keyboard open it is hidden, except while a rate limit stands. */
-html[data-ui-mode="touch"][data-chat-keyboard] .chat-composer-chips:not(:has(> .chat-plan-usage[data-standing])) { display: none; }
+/* With the keyboard open it is hidden, rate limit or not: the band belongs to
+   the draft. */
+html[data-ui-mode="touch"][data-chat-keyboard] .chat-composer-chips { display: none; }
 /* The readout hangs below the header line in the header (its containing
    block), or above the composer from there; either way it may use only the
    visible band, scrolling inside beyond that. */
