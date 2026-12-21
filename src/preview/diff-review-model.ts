@@ -92,27 +92,40 @@ export function waitsForLoad(file: Pick<PullRequestFile, "patch" | "additions" |
   return diffShape(file, false).rows > LARGE_DIFF_ROWS;
 }
 
-// The text ⌘F reads from a file's diff once Pierre has drawn it, from
-// GitHub's patch: the lines' content only (the gutter's line numbers, the
-// "N unmodified lines" separators and the no-newline marker are chrome
-// renderReviewDiff keeps out of find), each line ended by its newline as
-// Pierre's rows hold it (so an empty line still counts), which is how the
-// text index flattens them. Unified lists each run of
-// changes as its deletions, then its additions; Split draws the old side's
-// column (context and deletions) before the new side's (context and
-// additions). Find counts a file not rendered yet with this text
+// One row Pierre draws in Unified: a context line (both sides), a deleted
+// line (old) or an added line (new), in the order Unified lists them.
+export type DiffRowText = { old?: string; new?: string };
+
+// The text ⌘F reads from a file's diff once Pierre has drawn it: the lines'
+// content only (the gutter's line numbers, the "N unmodified lines"
+// separators and the no-newline marker are chrome renderReviewDiff keeps out
+// of find), each line ended by its newline as Pierre's rows hold it (so an
+// empty line still counts), which is how the text index flattens them.
+// Unified lists the rows as they come; Split draws the old side's column
+// (context and deletions) before the new side's (context and additions),
+// each in the same order. Find counts a file not rendered yet with this text
 // (src/find/stand-in.ts), so its matches are the same before and after.
-export function diffFindText(patch: string, split: boolean): string {
+export function diffRowsFindText(rows: Iterable<DiffRowText>, split: boolean): string {
   const unified: string[] = [];
   const left: string[] = [];
   const right: string[] = [];
-  let deleted: string[] = [];
-  let added: string[] = [];
+  for (const row of rows) {
+    unified.push((row.new ?? row.old)!);
+    if (row.old !== undefined) left.push(row.old);
+    if (row.new !== undefined) right.push(row.new);
+  }
+  return (split ? [...left, ...right] : unified).map(line => `${line}\n`).join("");
+}
+
+// The rows of GitHub's patch: each run of changes as its deletions, then its
+// additions, as Unified draws them.
+function patchRows(patch: string): DiffRowText[] {
+  const rows: DiffRowText[] = [];
+  let deleted: DiffRowText[] = [];
+  let added: DiffRowText[] = [];
   let inHunk = false;
   const flush = () => {
-    unified.push(...deleted, ...added);
-    left.push(...deleted);
-    right.push(...added);
+    rows.push(...deleted, ...added);
     deleted = [];
     added = [];
   };
@@ -125,15 +138,18 @@ export function diffFindText(patch: string, split: boolean): string {
     }
     if (!inHunk || raw.startsWith("\\")) continue;
     const line = raw.endsWith("\r") ? raw.slice(1, -1) : raw.slice(1);
-    if (raw.startsWith("-")) deleted.push(line);
-    else if (raw.startsWith("+")) added.push(line);
+    if (raw.startsWith("-")) deleted.push({ old: line });
+    else if (raw.startsWith("+")) added.push({ new: line });
     else {
       flush();
-      unified.push(line);
-      left.push(line);
-      right.push(line);
+      rows.push({ old: line, new: line });
     }
   }
   flush();
-  return (split ? [...left, ...right] : unified).map(line => `${line}\n`).join("");
+  return rows;
+}
+
+// ⌘F's text for a diff given as GitHub's patch.
+export function diffFindText(patch: string, split: boolean): string {
+  return diffRowsFindText(patchRows(patch), split);
 }

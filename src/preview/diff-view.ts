@@ -10,6 +10,7 @@ import type { DiffStyle, FileFacts } from "../shared/types";
 import type { DocumentDiffReview } from "../shared/github-contract";
 import { attachReviewLineKeys, type ReviewLine } from "./diff-review-lines";
 import { FIND_SKIP_ATTRIBUTE } from "../find/text-index";
+import { diffRowsFindText } from "./diff-review-model";
 
 // The server's diff route attaches `fileFacts` on top of the diff variants
 // so a diff-first load can populate the facts strip without a separate
@@ -376,6 +377,34 @@ function markFindChrome(host: HTMLElement): void {
   for (const element of root?.querySelectorAll("[data-gutter], [data-separator], [data-no-newline]") ?? []) {
     element.setAttribute(FIND_SKIP_ATTRIBUTE, "");
   }
+}
+
+// ⌘F's text for a review diff given as both sides (the fake's files), before
+// it renders (diffRowsFindText, src/preview/diff-review-model.ts): Pierre
+// diffs the sides here as its render will, and its row cursor lists the rows
+// the render draws, an unchanged run short enough to show whole included.
+// Resolves once Pierre has loaded; the function it gives is synchronous.
+export function loadSidesFindText(): Promise<(oldContents: string, newContents: string, split: boolean) => string> {
+  return getPierre().then(pierre => (oldContents, newContents, split) => {
+    let diff: ReturnType<typeof pierre.parseDiffFromFile>;
+    try {
+      diff = pierre.parseDiffFromFile({ name: "old", contents: oldContents }, { name: "new", contents: newContents });
+    } catch {
+      // Sides Pierre can't diff (the same text) render no lines either.
+      return "";
+    }
+    const cursor = new pierre.DiffRowCursor({ diff, diffStyle: "unified", collapsedContextThreshold: pierre.DEFAULT_COLLAPSED_CONTEXT_THRESHOLD });
+    const line = (text: string | undefined) => (text ?? "").replace(/\r?\n$/, "");
+    function* rows() {
+      while (cursor.next()) {
+        yield {
+          ...(cursor.hasDeletion ? { old: line(diff.deletionLines[cursor.deletionLineIndex]) } : {}),
+          ...(cursor.hasAddition ? { new: line(diff.additionLines[cursor.additionLineIndex]) } : {}),
+        };
+      }
+    }
+    return diffRowsFindText(rows(), split);
+  });
 }
 
 // Inside Pierre's shadow root: the line-number buttons' focus ring. Custom

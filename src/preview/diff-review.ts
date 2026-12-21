@@ -68,7 +68,7 @@ import { confirmDiscardPendingComment, confirmDiscardReview, discardReviewLabel,
 import { anchorLabel, filePathHtml, filterJumpPaths, firstCommentLine, inlineComposerPrompt, lineOptionText, moveLineIndex } from "./diff-review-lines";
 import { inTreeOrder } from "../shared/tree-order";
 import { presentationLocalStorage } from "../shell/presentation-storage";
-import { renderReviewDiff, type DiffAnnotationSide, type DiffReviewAnnotation, type DiffReviewHandle } from "./diff-view";
+import { loadSidesFindText, renderReviewDiff, type DiffAnnotationSide, type DiffReviewAnnotation, type DiffReviewHandle } from "./diff-view";
 import { BACKGROUND_ROWS, diffFindText, diffShape, intrinsicBodyHeight, placeholderHeight, rendersPlain, waitsForLoad } from "./diff-review-model";
 import { setFindStandIn } from "../find/stand-in";
 
@@ -1171,14 +1171,20 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       const slot: FileSlot = { file, section, diffHost: section.querySelector<HTMLElement>(".pr-file-diff")!, state: "waiting", priority: false, done, resolve };
       slots.set(file.path, slot);
       if (waits) showLoadDiff(slot, shape.rows);
-      // Until it renders, ⌘F counts the diff's lines from GitHub's patch,
-      // and moving to a match in it renders it.
-      if (file.patch) {
-        const patch = file.patch;
+      // Until it renders, ⌘F counts the diff's lines (from GitHub's patch,
+      // or from both sides once Pierre has loaded to diff them, as the
+      // render will), and moving to a match in it renders it. The text is
+      // made on find's first read.
+      const standIn = (make: () => string) => {
         let text: string | null = null;
-        setFindStandIn(slot.diffHost, {
-          text: () => (text ??= diffFindText(patch, split)),
-          reveal: locate => revealFindMatch(file.path, locate),
+        setFindStandIn(slot.diffHost, { text: () => (text ??= make()), reveal: locate => revealFindMatch(file.path, locate) });
+      };
+      const { patch, oldContents, newContents } = file;
+      if (patch) standIn(() => diffFindText(patch, split));
+      else if (oldContents !== undefined && newContents !== undefined) {
+        void loadSidesFindText().then(sidesText => {
+          // Rendered meanwhile, or the files rebuilt: nothing to stand in for.
+          if (slots.get(file.path) === slot && slot.state !== "done") standIn(() => sidesText(oldContents, newContents, split));
         });
       }
     }

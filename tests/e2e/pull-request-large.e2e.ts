@@ -8,10 +8,12 @@
 // Files changed renders only the diffs near the viewport and a bounded few
 // more, so the page stays responsive (`@perf`).
 // A diff rendering lazily stays true to the page: what changed while it
-// rendered shows once it is there, a restored draft's line picker lists the
-// file's lines, and a restored box never takes focus as it mounts. ⌘F
-// finds text in every file's diff, rendered or not (one waiting for Load
-// diff too): the count is the same before and after a diff renders, and
+// rendered shows once it is there, a render the layout overtook leaves the
+// page alone, a restored draft's line picker lists the file's lines, a
+// restored box never takes focus as it mounts, and Load diff takes focus
+// only from its own button. ⌘F finds text in every file's diff, rendered or
+// not (one waiting for Load diff too, and the demo's files sent as both
+// sides): the count is the same before and after a diff renders, and
 // moving to a match in a diff not rendered yet renders it and shows the
 // match.
 
@@ -98,6 +100,48 @@ function pageErrors(page: Page): string[] {
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
   return errors;
+}
+
+// The demo's pull request with every file sent as both sides (two of them
+// with unchanged runs folded away), and find queries over its diffs' lines
+// (regular expressions): every non-empty line, and words on changed and
+// unchanged lines.
+const TWO_SIDED_PR = 642;
+const TWO_SIDED_QUERIES = ["[^\\n]+", "the", "export", "pull request", "##"];
+
+// How many matches find counts for `query`, once it has run over the page.
+async function findTotal(page: Page, query: string): Promise<number> {
+  const input = page.locator("#find-query");
+  const status = page.locator("#find-status");
+  await input.fill("");
+  await expect(status).not.toHaveText(/of/);
+  await input.fill(query);
+  await expect(status).toHaveText(/of|No/);
+  const match = /of (\d+)/.exec((await status.textContent()) ?? "");
+  return match ? Number(match[1]) : 0;
+}
+
+// The next diff to render, held: from now, the page's first zero-delay timer
+// that resolves a promise while the files are rendering (renderSlot's turn
+// between two diffs, or a grammar warm-up) waits until `release` runs.
+async function holdNextRender(page: Page): Promise<{ held: () => Promise<void>; release: () => Promise<void> }> {
+  await page.evaluate(() => {
+    const hold = window as unknown as { __heldNext?: () => void };
+    const native = window.setTimeout.bind(window);
+    window.setTimeout = ((callback: TimerHandler, delay?: number, ...rest: unknown[]) => {
+      const rendering = document.querySelector('#pr-panel-files [data-pr-files][aria-busy="true"]');
+      if (!hold.__heldNext && rendering && !delay && typeof callback === "function" && /\[native code\]/.test(Function.prototype.toString.call(callback))) {
+        hold.__heldNext = () => { native(() => callback(...rest), 0); };
+        window.setTimeout = native as typeof window.setTimeout;
+        return 0;
+      }
+      return native(callback, delay, ...rest);
+    }) as typeof window.setTimeout;
+  });
+  return {
+    held: () => expect.poll(() => page.evaluate(() => Boolean((window as unknown as { __heldNext?: () => void }).__heldNext))).toBe(true),
+    release: () => page.evaluate(() => (window as unknown as { __heldNext: () => void }).__heldNext()),
+  };
 }
 
 const param = (page: Page, name: string) => new URL(page.url()).searchParams.get(name);
@@ -470,6 +514,51 @@ test.describe("desktop", () => {
     await expect(tail.locator("[data-file-toggle]")).toBeFocused();
     await expect(reply).not.toBeFocused();
   });
+});
+
+// The demo's ordinary pull requests: each file sent as both sides (old and
+// new contents, no patch), which Pierre diffs as it renders.
+test.describe("desktop, files sent as both sides", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test.beforeEach(async ({ page, request }) => {
+    await resetGithub(page, request, true);
+  });
+
+  for (const layout of ["Unified", "Split"] as const) {
+    test(`⌘F counts the same matches in two-sided diffs before and after they render (${layout})`, async ({ page }) => {
+      await openPullRequest(page, `pr=${TWO_SIDED_PR}&tab=files`);
+      const sections = await files(page).locator(".pr-file").count();
+      const allRendered = async () => {
+        await expect(files(page).locator("diffs-container")).toHaveCount(sections);
+        await expect(files(page).locator("[data-pr-files]")).toHaveAttribute("aria-busy", "false");
+      };
+      await allRendered();
+      // The how-to folds as the page first scrolls: folded now, it is not
+      // among what find counts before and after.
+      await files(page).getByRole("button", { name: "Hide how to comment" }).click();
+      await expect(files(page).locator(".pr-review-hint-text")).toHaveCount(0);
+      const other = files(page).getByRole("radio", { name: layout === "Split" ? "Unified" : "Split" });
+      if ((await other.getAttribute("aria-checked")) !== "true") {
+        await other.click();
+        await allRendered();
+      }
+      // The files render again in the layout, held after the first.
+      const render = await holdNextRender(page);
+      await files(page).getByRole("radio", { name: layout }).click();
+      await render.held();
+      await expect(files(page).locator("diffs-container")).toHaveCount(1);
+      await openFind(page);
+      await page.locator("#find-regex").click();
+      const before: Record<string, number> = {};
+      for (const query of TWO_SIDED_QUERIES) before[query] = await findTotal(page, query);
+      await render.release();
+      await allRendered();
+      const after: Record<string, number> = {};
+      for (const query of TWO_SIDED_QUERIES) after[query] = await findTotal(page, query);
+      expect(before).toEqual(after);
+    });
+  }
 });
 
 test.describe("phone", () => {

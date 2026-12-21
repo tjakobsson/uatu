@@ -10,6 +10,7 @@ import {
   __resetDiffViewCachesForTests,
   diffRenderTier,
   leadingColumns,
+  loadSidesFindText,
   prepareDiffRender,
   prewarmDiffView,
   renderDocumentDiff,
@@ -276,5 +277,29 @@ describe("leadingColumns", () => {
     expect(leadingColumns(" \t foo", 8)).toBe(9);
     expect(leadingColumns("foo  ")).toBe(0);
     expect(leadingColumns("")).toBe(0);
+  });
+});
+
+describe("loadSidesFindText", () => {
+  // Lines 1–13, line 6 changed and line 14 added: the hunks' context leaves
+  // line 1 out, one line, which Pierre shows rather than fold.
+  const old = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m"].map(line => `${line}\n`).join("");
+  const next = old.replace("f\n", "F\n") + "n\n";
+
+  test("lists the rows Pierre draws from both sides: Unified in order, Split old column then new", async () => {
+    const sidesText = await loadSidesFindText();
+    expect(sidesText(old, next, false)).toBe("a\nb\nc\nd\ne\nf\nF\ng\nh\ni\nj\nk\nl\nm\nn\n");
+    expect(sidesText(old, next, true)).toBe("a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\na\nb\nc\nd\ne\nF\ng\nh\ni\nj\nk\nl\nm\nn\n");
+  });
+
+  test("an unchanged run longer than a line stays folded; CRLF endings are not text", async () => {
+    const sidesText = await loadSidesFindText();
+    const long = Array.from({ length: 30 }, (_, index) => `line ${index + 1}\r\n`).join("");
+    expect(sidesText(long, long.replace("line 30\r\n", "last\r\n"), false)).toBe("line 26\nline 27\nline 28\nline 29\nline 30\nlast\n");
+  });
+
+  test("identical sides have no rows", async () => {
+    const sidesText = await loadSidesFindText();
+    expect(sidesText("same\n", "same\n", false)).toBe("");
   });
 });
