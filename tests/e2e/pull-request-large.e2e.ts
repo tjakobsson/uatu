@@ -13,9 +13,13 @@
 // restored box never takes focus as it mounts, and Load diff takes focus
 // only from its own button. ⌘F finds text in every file's diff, rendered or
 // not (one waiting for Load diff too, and the demo's files sent as both
-// sides): the count is the same before and after a diff renders, and
+// sides): the count is the same before and after a diff renders (a match
+// stays within one line, and a note in place of a diff is not counted), and
 // moving to a match in a diff not rendered yet renders it and shows the
-// match.
+// match, sideways too when Wrap is off, and keeps it current while the text
+// above it changes; a diff Pierre highlights only after drawing it keeps its
+// match highlighted. Back from the file view in a layout changed meanwhile,
+// diffs still render only as they near the viewport.
 
 import type { Page } from "@playwright/test";
 

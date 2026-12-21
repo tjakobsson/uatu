@@ -286,8 +286,8 @@ Files changed SHALL list every file's header at once but render a file's diff on
 
 #### Scenario: Find reaches diffs not rendered yet
 - **WHEN** the reviewer searches Files changed with ⌘F for text in a file far down the list whose diff has not rendered, and in one that waits for Load diff
-- **THEN** the count includes their matches in document order, reading the diff lines' content (not line numbers)
-- **AND** moving to such a match renders the file (loading a large one) and shows the match highlighted and in view, and the count stays the same once the file has rendered
+- **THEN** the count includes their matches in document order, reading the diff lines' content (not line numbers, nor the note shown in place of a diff), each match within one line
+- **AND** moving to such a match renders the file (loading a large one) and shows the match highlighted and in view (with Wrap off, scrolled sideways within its column), and the count and the current match stay the same once the file has rendered
 
 ### Requirement: Inline comments are offered only where the diff is the pull request's diff
 The per-document Diff view, which compares the local checkout, SHALL offer new inline comments on a file, and place review threads on its lines, only when the checkout's HEAD is the pull request's head commit, the file has no uncommitted changes, the compare target is `base`, and the diff is measured from the merge base of GitHub's base commit and the head commit. Otherwise it SHALL say why and list the file's threads above the diff.
