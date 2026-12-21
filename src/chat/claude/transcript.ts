@@ -415,8 +415,10 @@ const prefixOf = (bytes: Buffer): Prefix => {
   const head = bytes.subarray(0, PREFIX_BYTES);
   return { prefixLength: head.length, prefixHash: Number(Bun.hash(head)) };
 };
-/** The prefix of a file nothing was read from yet (an empty file). */
-const EMPTY_PREFIX: Prefix = prefixOf(Buffer.alloc(0));
+/** The prefix of a file nothing was read from yet (an empty file), which
+ * `prefixHolds` always accepts. A literal, not `prefixOf`, so loading this
+ * module never calls a Bun-only API (Playwright imports it under Node). */
+const EMPTY_PREFIX: Prefix = { prefixLength: 0, prefixHash: 0 };
 /** Whether `file` still begins with the bytes `entry` was built from. */
 async function prefixHolds(file: string, entry: Prefix): Promise<boolean> {
   if (entry.prefixLength === 0) return true;
