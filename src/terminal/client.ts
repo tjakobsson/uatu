@@ -458,8 +458,13 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
   let takeoverArmed = options.takeover === true;
   // xterm open bookkeeping, per Terminal instance.
   let openDone = false;
+  // The grid the current socket's PTY was last given (attach-ready or a
+  // resize). Only a frame on that socket changes it.
   let lastCols = 0;
   let lastRows = 0;
+  // The grid the disposed Terminal had: what the next one is built with.
+  let measuredCols = 0;
+  let measuredRows = 0;
   // Whether the terminal has shown a reconstruction; the next attempt's
   // snapshot then starts from a reset screen rather than appending.
   let termWritten = false;
@@ -732,7 +737,7 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
       // with when the pane has no layout (else xterm's default), and what a
       // reconstruction written before open() lays out for. fit() corrects it
       // once there is layout.
-      ...(lastCols > 0 && lastRows > 0 ? { cols: lastCols, rows: lastRows } : {}),
+      ...(measuredCols > 0 && measuredRows > 0 ? { cols: measuredCols, rows: measuredRows } : {}),
     });
     // Windows-Terminal-parity clipboard shortcuts. Attached BEFORE open()
     // because xterm.js consults this handler from its keydown listener; the
@@ -957,17 +962,14 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
         return;
       }
       if (term.cols === lastCols && term.rows === lastRows) return;
+      // With no live socket nothing carries a resize and the PTY keeps the
+      // grid it was given. Between attach-ready and the reconstruction the
+      // ready path publishes this one; a later attach-ready names it.
       const live = liveSocket();
-      // Between attach-ready and the reconstruction no socket carries a
-      // resize, and the PTY keeps the grid attach-ready named. Leave that
-      // grid as the last one sent: the ready path publishes this one. Only
-      // while that attempt is open: between attempts the measured grid is
-      // what a remounted pane is built with and attaches at.
-      const awaitingReconstruction = attemptReadySent && socket?.readyState === WebSocket.OPEN;
-      if (!live && awaitingReconstruction) return;
+      if (!live) return;
       lastCols = term.cols;
       lastRows = term.rows;
-      live?.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+      live.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
     };
 
     // xterm initialization is driven by ResizeObserver rather than rAF
@@ -1290,6 +1292,10 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
       // Already disconnected.
     }
     resizeObserver = null;
+    if (term) {
+      measuredCols = term.cols;
+      measuredRows = term.rows;
+    }
     try {
       term?.dispose();
     } catch {

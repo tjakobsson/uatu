@@ -257,6 +257,48 @@ test("a panel resized between attempts attaches the remounted pane at the new gr
   expect(attachReadyRows.at(-1)).toBe(fittedRows);
 });
 
+// A fit between attach-ready and the reconstruction is the grid the pane has,
+// even though the PTY keeps attach-ready's grid until the ready path. A pane
+// suspended in that window and remounted collapsed names the measured grid,
+// not the one the abandoned attempt sent.
+test("a panel resized while its attach awaits reconstruction remounts at the new grid", async ({ page, request }) => {
+  await bootWithTerminalCookie(page, request);
+  const attachReadyRows: number[] = [];
+  let connections = 0;
+  await page.routeWebSocket(/\/api\/terminal\?/, ws => {
+    // The first attempt's reconstruction never reaches the page.
+    const hold = ++connections === 1;
+    const server = ws.connectToServer();
+    ws.onMessage(message => {
+      if (typeof message === "string" && message.includes('"attach-ready"')) {
+        attachReadyRows.push((JSON.parse(message) as { rows: number }).rows);
+      }
+      server.send(message);
+    });
+    server.onMessage(message => {
+      if (!hold) ws.send(message);
+    });
+  });
+  const rows = page.locator(".terminal-pane-host .xterm-rows > div");
+  await page.locator("#terminal-toggle").click();
+  await expect.poll(() => attachReadyRows.length).toBe(1);
+  const attachedRows = await rows.count();
+  expect(attachedRows).toBeGreaterThan(0);
+
+  await setPanelSize(page, "height", attachedRows > 14 ? 223 : 431);
+  await expect.poll(() => rows.count()).not.toBe(attachedRows);
+  const fittedRows = await rows.count();
+
+  await page.locator("#terminal-minimize").click();
+  await expect(page.locator("#terminal-panes")).toBeHidden();
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+  await expect(page.locator(".terminal-pane[data-state=\"suspended\"]")).toHaveCount(1);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  await expect(page.locator(".terminal-pane[data-state=\"ready\"]")).toHaveCount(1);
+  expect(attachReadyRows.length).toBe(2);
+  expect(attachReadyRows.at(-1)).toBe(fittedRows);
+});
+
 test("opening the terminal via the sidebar control focuses the shell", async ({ page, request }) => {
   await bootWithTerminalCookie(page, request);
   await openTerminal(page, { shell: false });
