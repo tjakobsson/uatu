@@ -13,7 +13,7 @@ import type { Page } from "@playwright/test";
 import { FAKE_LARGE_PULL_REQUEST, LARGE_DEEP_THREAD, LARGE_LONG_FILE, LARGE_NO_DIFF_FILE, LARGE_NO_DIFF_THREAD, LARGE_TAIL_FILE, LARGE_TAIL_THREAD } from "../../src/github/fake-large";
 import { saveEvidence } from "./evidence";
 import { expect, test } from "./fixtures";
-import { centreMiss, focusedElement, openPullRequest, PORTRAIT, resetGithub, resetTouchGithub, showTab } from "./pull-request-helpers";
+import { centreMiss, focusedElement, inlineComposer, openPullRequest, reviewButton, reviewDialog, PORTRAIT, resetGithub, resetTouchGithub, showTab } from "./pull-request-helpers";
 
 const PR = FAKE_LARGE_PULL_REQUEST;
 const files = (page: Page) => page.locator("#pr-panel-files");
@@ -141,6 +141,28 @@ test.describe("desktop", () => {
     await long.locator(".pr-file-header").scrollIntoViewIfNeeded();
     await expect(long.locator("diffs-container")).toHaveCount(1);
     await expect(long.locator(".pr-composer-box textarea")).toHaveValue("Kept across the layout change.");
+  });
+
+  test("Finish review's Add it to the review takes a draft in a file whose diff is not rendered, leaving no empty composer", async ({ page }) => {
+    await openPullRequest(page, `pr=${PR}&tab=files&thread=${LARGE_TAIL_THREAD.id}`);
+    await expectThreadShown(page, LARGE_TAIL_THREAD.id);
+    const tail = files(page).locator(`.pr-file[data-file-path="${LARGE_TAIL_FILE}"]`);
+    await tail.locator('diffs-container [data-line-type="context"][data-column-number]').first().click();
+    await inlineComposer(page).locator("textarea").fill("A draft far down the list.");
+    // Reloaded: the draft is restored, the page is at the top and the tail diff is not rendered.
+    await openPullRequest(page, `pr=${PR}&tab=files`);
+    await expect(tail.locator("diffs-container")).toHaveCount(0);
+    await reviewButton(page).click();
+    const dialog = reviewDialog(page);
+    await dialog.locator("[data-unsent-add]").click();
+    await expect(dialog.locator(".gh-pending-list")).toContainText("A draft far down the list.");
+    await page.keyboard.press("Escape");
+    await page.locator("#pr-view-jump").click();
+    await page.locator("[data-jump-filter]").fill("far-down");
+    await page.keyboard.press("Enter");
+    await expect(tail.locator("diffs-container")).toHaveCount(1);
+    await expect(tail.locator(".pr-thread.is-pending")).toContainText("A draft far down the list.");
+    await expect(inlineComposer(page)).toHaveCount(0);
   });
 
   test("a large file waiting for Load diff reserves about its card's height while off screen", async ({ page }) => {

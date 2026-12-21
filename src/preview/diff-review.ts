@@ -211,6 +211,10 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
   // Threads whose reply box is open, and their composers.
   const openReplies = new Set<string>();
   const replyBoxes = new Map<string, Composer>();
+  // What an open composer or reply holds while it has no box (its file's diff
+  // is not rendered, or a rebuild dropped it): its text as the box last had
+  // it, by composerKey or thread id. Read only when there is no box.
+  const unrenderedText = new Map<string, string>();
   // Pending comments being edited in place, and their composers.
   const openEdits = new Set<string>();
   const editBoxes = new Map<string, Composer>();
@@ -276,10 +280,12 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     if (location.kind !== "inline" || !initial.files.some(file => file.path === location.path)) continue;
     const position = { path: location.path, side: location.side, line: location.line };
     composers.set(composerKey(position), position);
+    unrenderedText.set(composerKey(position), entry.draft.text);
   }
   for (const entry of unsent("reply")) {
     if (entry.location.kind === "reply" && initial.threads.some(thread => thread.id === (entry.location as { threadId: string }).threadId)) {
       openReplies.add(entry.location.threadId);
+      unrenderedText.set(entry.location.threadId, entry.draft.text);
     }
   }
   for (const entry of unsent("edit")) if (entry.location.kind === "edit") openEdits.add(entry.location.commentId);
@@ -632,6 +638,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
   function closeReply(threadId: string) {
     openReplies.delete(threadId);
     replyBoxes.delete(threadId);
+    unrenderedText.delete(threadId);
     refreshAnnotations();
   }
 
@@ -895,6 +902,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     composers.delete(key);
     composerBoxes.delete(key);
     composerOpeners.delete(key);
+    unrenderedText.delete(key);
     refreshAnnotations();
   }
 
@@ -1088,6 +1096,8 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     observer = null;
     handles.clear();
     annotationCache.clear();
+    for (const [key, { box }] of composerBoxes) unrenderedText.set(key, box.value());
+    for (const [threadId, box] of replyBoxes) unrenderedText.set(threadId, box.value());
     composerBoxes.clear();
     replyBoxes.clear();
     editBoxes.clear();
@@ -1357,7 +1367,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
   function dropTakenComposers() {
     for (const [key, position] of composers) {
       const location = { kind: "inline" as const, ...position };
-      const text = composerBoxes.get(key)?.box.value() ?? "";
+      const text = composerBoxes.get(key)?.box.value() ?? unrenderedText.get(key) ?? "";
       if (text.trim() !== "" && prDrafts.text(draftTarget, location) === "" && matchingComments(location, text, detail).length > 0) {
         composers.delete(key);
         composerBoxes.delete(key);
@@ -1365,7 +1375,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     }
     for (const threadId of [...openReplies]) {
       const location = { kind: "reply" as const, threadId };
-      const text = replyBoxes.get(threadId)?.value() ?? "";
+      const text = replyBoxes.get(threadId)?.value() ?? unrenderedText.get(threadId) ?? "";
       if (text.trim() !== "" && prDrafts.text(draftTarget, location) === "" && matchingComments(location, text, detail).length > 0) {
         openReplies.delete(threadId);
         replyBoxes.delete(threadId);
