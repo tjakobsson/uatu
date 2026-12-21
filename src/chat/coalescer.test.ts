@@ -200,6 +200,31 @@ describe("ProviderUpdateCoalescer", () => {
     expect(flushes.filter(updates => updates.length === 0)).toEqual([]);
   });
 
+  test("a status queued before a flush starts its deferred read goes ahead once it does, so a rewrite's discard cannot drop it", async () => {
+    // A row flush is queued; the turn's end arrives before it starts, while
+    // nothing holds the chain yet, and queues behind it. The row flush then
+    // defers to a read, and a revert lifecycle discards before the read
+    // ends. The end arrived before the rewrite: it must still apply.
+    const flushes: NormalizedProviderUpdate[][] = [];
+    let release!: () => void;
+    const reading = new Promise<void>(resolve => { release = resolve; });
+    let held = false;
+    const coalescer = new ProviderUpdateCoalescer({ windowMs: 5_000, statusesAhead: () => held, onFlush: async (_, updates) => {
+      flushes.push(updates);
+      if (flushes.length === 1) { held = true; await reading; held = false; }
+    } });
+    const row = { kind: "upsert", item: { id: "notice:1", type: "notice", level: "info", message: "Row", createdAt: 1 } } as NormalizedProviderUpdate;
+    coalescer.push("c1", [row]);
+    coalescer.push("c1", [{ kind: "status", status: "completed" }]);
+    expect(flushes).toEqual([]);
+    for (let turn = 0; turn < 100 && !held; turn++) await Promise.resolve();
+    expect(held).toBe(true);
+    coalescer.discard("c1");
+    release();
+    await coalescer.settled();
+    expect(flushes).toEqual([[row], [{ kind: "status", status: "completed" }]]);
+  });
+
   test("without that, a status queued behind a running flush waits in order", async () => {
     const flushes: NormalizedProviderUpdate[][] = [];
     let release!: () => void;

@@ -4858,6 +4858,53 @@ describe("reversible history coordination", () => {
     }
   });
 
+  test("an end queued before a row flush starts its deferred read survives a revert lifecycle that discards during the read", async () => {
+    // A row flush is queued, and the turn's end arrives before it starts,
+    // while no read holds the chain, so it queues behind it. The row flush
+    // then defers to a read, and a revert lifecycle discards before the read
+    // ends. History pages carry rows, not the turn's status: the end must not
+    // be dropped with the rows, or the turn stays running and the held
+    // message never goes out.
+    const h = await stagedRead({ staged: false, steering: true });
+    const provider = h.fixture.provider;
+    const run = h.settle.scheduler.run.bind(h.settle.scheduler);
+    // Holds the start of the next flush of the conversation.
+    const gap = { armed: false, caught: false, release: () => {} };
+    h.settle.scheduler.run = (name, work) => {
+      if (!gap.armed || name !== "coalescer.flush:session") return run(name, work);
+      gap.armed = false;
+      gap.caught = true;
+      return new Promise<void>(resolve => { gap.release = resolve; }).then(() => run(name, work));
+    };
+    try {
+      await h.ready();
+      provider.emitStatus("session", "running");
+      await h.settle.eventsApplied(provider);
+      await h.adapter.prompt("session", "held", "Held work", undefined, undefined, undefined, undefined, "queue");
+      await h.settle.admissionsSettled();
+      expect(provider.prompts.map(entry => entry.text)).toEqual([]);
+      // The revert is staged.
+      h.fixture.setState({ staged: true, canUndo: false, canRedo: true });
+      provider.emit({ conversationId: "session", eventType: "fixture.revert", outcome: "handled", updates: [], revertLifecycle: "staged" });
+      await waitUntil(() => h.projection.reconciledHistoryVisibility?.state.staged === true);
+      gap.armed = true;
+      provider.emit({ conversationId: "session", eventType: "fixture.notice", outcome: "handled", updates: [{ kind: "upsert", item: { id: "notice:row", type: "notice", level: "info", message: "Row", createdAt: 3 } }] });
+      await waitUntil(() => gap.caught);
+      provider.emitStatus("session", "completed");
+      await waitUntil(() => provider.eventQueue.waiting);
+      h.block();
+      gap.release();
+      await waitUntil(() => h.read.gated === 1);
+      await h.commit([], () => true);
+      h.read.release();
+      await h.settle.idle();
+      await h.settle.admissionsSettled();
+      // The end applied, and the Dock delivered the held message after it.
+      expect(h.statuses().slice(0, 2)).toEqual(["running", "completed"]);
+      expect(provider.prompts.map(entry => entry.text)).toEqual(["Held work"]);
+    } finally { await h.dispose(); }
+  });
+
   test("an end that arrives while a deferred read runs cannot clear a Keep queued pause a later local discard set (D14)", async () => {
     // A held follower waits behind a switch to Steer whose admission is
     // unknown. The turn's end arrives while a deferred flush's read runs;

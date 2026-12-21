@@ -216,7 +216,8 @@ export class HistoryReader {
   /**
    * Whether a deferred flush of `id` awaits a read that still covers the rows
    * queued behind it, holding the conversation's flush chain. The read covers
-   * those rows, not the turn's status: a status arriving meanwhile goes ahead.
+   * those rows, not the turn's status: a status queued behind the flush or
+   * arriving meanwhile goes ahead.
    * Once a covered read has committed a replacement or the unstaged view, what
    * arrives after it is not the read's, so statuses keep their arrival order
    * behind the chain.

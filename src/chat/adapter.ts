@@ -1091,8 +1091,9 @@ export class ChatAdapter {
     // 3. History reader: under a staged native transcript, a history read
     //    reconciles the canonical views instead of this flush publishing.
     //    The flush holds the chain until the read ends, so the rows queued
-    //    behind it wait for the read; statuses arriving meanwhile go ahead
-    //    in flushes of their own (`statusesAhead`), in the order they arrived.
+    //    behind it wait for the read; statuses queued behind it or arriving
+    //    meanwhile go ahead in flushes of their own (`statusesAhead`), in the
+    //    order they arrived.
     if (this.historyReader.defersFlush(projection, screen.updates, screen.visible)) {
       await this.historyReader.reconcileDeferredFlush(conversationId, projection, screen.updates, signal, () => this.history(conversationId));
       return;
