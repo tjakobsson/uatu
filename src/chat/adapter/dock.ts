@@ -544,8 +544,10 @@ export class Dock {
   }
 
   /** What the Dock retains across conversations, for its bounds. */
-  retained(): { settlements: number; admissions: number; inboxReads: number; withdrawals: number } {
-    return { settlements: this.settledTurns.size, admissions: this.admittingSteers.size, inboxReads: this.inboxReads.size, withdrawals: this.steerSettlements.size };
+  retained(): { settlements: number; admissions: number; inboxReads: number; withdrawals: number; immediateSteers: number } {
+    let immediateSteers = 0;
+    for (const unsettled of this.unsettledImmediateSteers.values()) immediateSteers += unsettled.size;
+    return { settlements: this.settledTurns.size, admissions: this.admittingSteers.size, inboxReads: this.inboxReads.size, withdrawals: this.steerSettlements.size, immediateSteers };
   }
 
   dispose(): void {
@@ -1354,13 +1356,19 @@ export class Dock {
   // The one settlement for a steer's outcome, timely or late: a row for an
   // acceptance, a `steer-refused` notice naming the request for a refusal,
   // and a confirmation still to come is awaited first, so a "sent" never
-  // records a row that the agent later refuses. Once the conversation is
-  // removed nothing settles: a returning id must not show what was kept for
-  // the old one.
+  // records a row that the agent later refuses; one that fails is unknown.
+  // Once the conversation is removed nothing settles: a returning id must
+  // not show what was kept for the old one.
   private settleImmediateSteer(conversationId: string, steer: { retired: boolean }, outcome: { messageId: string; createdAt?: number; confirmation?: Promise<SteerConfirmation> } | SteerConfirmation, input: { text: string; requestId: string; attachments: MessageAttachment[] }): void {
     if (this.disposed || steer.retired) return;
     if ("confirmation" in outcome && outcome.confirmation) {
-      void outcome.confirmation.then(confirmation => this.settleImmediateSteer(conversationId, steer, confirmation, input));
+      // A confirmation that fails (a transport failure, say) is no answer
+      // from the agent, which may have taken the steer: an unknown outcome,
+      // never a refusal that would return the draft for a resend.
+      void outcome.confirmation.then(
+        confirmation => this.settleImmediateSteer(conversationId, steer, confirmation, input),
+        () => this.settleImmediateSteer(conversationId, steer, { outcome: "unknown" }, input),
+      );
       return;
     }
     this.endImmediateSteer(conversationId, steer);

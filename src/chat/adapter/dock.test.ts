@@ -3855,6 +3855,30 @@ describe("design decisions (opencode-v2-steering, add-antigravity-chat D9)", () 
       } finally { await fixture.dispose(); }
     });
 
+    test("a confirmation that fails is an unknown outcome: the steer ends, nothing is published, and the failure is handled", async () => {
+      const { provider, fixture, steer } = immediateAgent();
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        fixture.status("running");
+        let fail!: (error: Error) => void;
+        provider.prompt = async () => ({ messageId: "provisional", createdAt: 5, confirmation: new Promise<SteerConfirmation>((_, reject) => { fail = reject; }) });
+        expect(await steer("r-lost", "confirmation lost")).toEqual(expect.objectContaining({ awaitingConfirmation: true }));
+        expect(fixture.dock.retained().immediateSteers).toBe(1);
+        fail(new Error("connection reset"));
+        await waitUntil(() => fixture.dock.retained().immediateSteers === 0);
+        await Bun.sleep(0);
+        expect(unhandled).toEqual([]);
+        // Unknown, not refused: no notice returns the draft for a resend the
+        // agent may already have taken, and no row claims it was taken.
+        expect(fixture.projection("session").items()).toEqual([]);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+        await fixture.dispose();
+      }
+    });
+
     test("D16: a refusal the agent gives after the projection was evicted still reaches the conversation's snapshot", async () => {
       const { provider, fixture, steer } = immediateAgent();
       try {
