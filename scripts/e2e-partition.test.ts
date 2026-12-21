@@ -35,18 +35,17 @@ function list(project?: string, leg?: string): Map<string, string[]> {
   return projects;
 }
 
-test("CI legs preserve every functional test once and stay balanced; perf stays separate", () => {
+// CI's leg count (.github/workflows/ci.yml). Balance by measured time is
+// covered by scripts/e2e-legs.test.ts; this checks Playwright's own listing.
+const LEGS = 4;
+
+test("CI legs preserve every functional test once; perf stays separate", () => {
   const full = list();
   expect([...full.keys()].sort()).toEqual(["e2e", "perf"]);
-  const first = list("e2e", "1").get("e2e")!;
-  const second = list("e2e", "2").get("e2e")!;
-  const functional = [...first, ...second];
+  const legs = Array.from({ length: LEGS }, (_, i) => list("e2e", `${i + 1}/${LEGS}`).get("e2e") ?? []);
+  for (const leg of legs) expect(leg.length).toBeGreaterThan(0);
+  const functional = legs.flat();
   expect(new Set(functional).size).toBe(functional.length);
   expect(functional.sort()).toEqual(full.get("e2e")!.sort());
-  expect(list("perf", "1").get("perf")!.sort()).toEqual(full.get("perf")!.sort());
-  expect(first.length).toBeGreaterThan(0);
-  expect(second.length).toBeGreaterThan(0);
-  // Counts are a drift guard, not a substitute for CI's measured worker time.
-  // In run 39258146264, 408 versus 873 let the larger leg hit its 25m limit.
-  expect(Math.max(first.length, second.length) / Math.min(first.length, second.length)).toBeLessThanOrEqual(1.25);
-}, 30_000);
+  expect(list("perf", `1/${LEGS}`).get("perf")!.sort()).toEqual(full.get("perf")!.sort());
+}, 60_000);
