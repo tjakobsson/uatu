@@ -206,6 +206,22 @@ async function addFile(page: Page, path: string, patchLines: string[]): Promise<
   });
 }
 
+// Whether ⌘F's current match shows within its diff's code column, not
+// scrolled past either side of it (nor under the column's pinned line
+// numbers).
+async function currentMatchInColumn(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const current = (CSS as unknown as { highlights: Map<string, Iterable<Range>> }).highlights.get("uatu-find-current");
+    const range = current ? [...current][0] : undefined;
+    const column = range?.startContainer.parentElement?.closest<HTMLElement>("[data-code]");
+    if (!range || !column) return false;
+    const box = column.getBoundingClientRect();
+    const gutter = column.querySelector<HTMLElement>(":scope > [data-gutter]")?.getBoundingClientRect().width ?? 0;
+    const rect = range.getBoundingClientRect();
+    return rect.width > 0 && rect.left >= box.left + gutter - 1 && rect.right <= box.left + column.clientWidth + 1;
+  });
+}
+
 test.describe("desktop", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -549,6 +565,29 @@ test.describe("desktop", () => {
     await page.keyboard.press("Enter");
     await expect(fileSection(page, LARGE_TAIL_FILE).locator("diffs-container")).toHaveCount(1);
   });
+
+  for (const layout of ["Unified", "Split"] as const) {
+    test(`⌘F shows a match past the right edge of a long line in a diff not rendered yet, Wrap off (${layout})`, async ({ page }) => {
+      await addFile(page, "zzz/long-line.ts", [
+        "@@ -1,2 +1,2 @@",
+        " // A line wider than its column.",
+        `-export const wide = "${"x".repeat(40)}";`,
+        `+export const wide = "${"x".repeat(320)} wideneedle";`,
+      ]);
+      await openPullRequest(page, `pr=${PR}&tab=files`);
+      const radio = files(page).getByRole("radio", { name: layout });
+      if ((await radio.getAttribute("aria-checked")) !== "true") await radio.click();
+      await expect(radio).toHaveAttribute("aria-checked", "true");
+      const wide = fileSection(page, "zzz/long-line.ts");
+      await expect(wide.locator("diffs-container")).toHaveCount(0);
+      await openFind(page);
+      await page.locator("#find-query").fill("wideneedle");
+      await expect(page.locator("#find-status")).toHaveText("1 of 1");
+      await expect(wide.locator("diffs-container")).toHaveCount(1);
+      await expect.poll(() => currentFindMatch(page), { timeout: 10_000 }).toEqual({ text: "wideneedle", path: "zzz/long-line.ts", shown: true });
+      await expect.poll(() => currentMatchInColumn(page)).toBe(true);
+    });
+  }
 
   test("⌘F keeps the match it moved to in a diff not rendered yet when the how-to above folds", async ({ page }) => {
     // The first diff held mid-render: the diff find moves to waits behind it.

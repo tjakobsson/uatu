@@ -380,6 +380,26 @@ function markFindChrome(host: HTMLElement): void {
   }
 }
 
+// Scrolls the code column holding `range` sideways so the range shows in
+// it, clear of the column's pinned line numbers: with Wrap off a long line
+// scrolls within its column (Unified's one, or Split's side), and a match
+// past the column's edge is clipped however the page scrolls. A range in no
+// such column, or already showing, moves nothing.
+export function revealRangeInColumn(range: Range): void {
+  const column = range.startContainer.parentElement?.closest<HTMLElement>("[data-code]");
+  if (!column || column.scrollWidth <= column.clientWidth) return;
+  const box = column.getBoundingClientRect();
+  const numbers = column.querySelector<HTMLElement>(":scope > [data-gutter]")?.getBoundingClientRect().width ?? 0;
+  const margin = 16;
+  const left = box.left + numbers + margin;
+  const right = box.left + column.clientWidth - margin;
+  const rect = range.getBoundingClientRect();
+  let delta = rect.right > right ? rect.right - right : 0;
+  // Wider than the room: its start shows.
+  if (rect.left - delta < left) delta = rect.left - left;
+  if (Math.abs(delta) >= 1) column.scrollLeft += delta;
+}
+
 // ⌘F's text for a review diff given as both sides (the fake's files), before
 // it renders (diffRowsFindText, src/preview/diff-review-model.ts): Pierre
 // diffs the sides here as its render will, and its row cursor lists the rows

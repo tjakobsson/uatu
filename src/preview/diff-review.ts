@@ -68,7 +68,7 @@ import { confirmDiscardPendingComment, confirmDiscardReview, discardReviewLabel,
 import { anchorLabel, filePathHtml, filterJumpPaths, firstCommentLine, inlineComposerPrompt, lineOptionText, moveLineIndex } from "./diff-review-lines";
 import { inTreeOrder } from "../shared/tree-order";
 import { presentationLocalStorage } from "../shell/presentation-storage";
-import { loadSidesFindText, renderReviewDiff, type DiffAnnotationSide, type DiffReviewAnnotation, type DiffReviewHandle } from "./diff-view";
+import { loadSidesFindText, renderReviewDiff, revealRangeInColumn, type DiffAnnotationSide, type DiffReviewAnnotation, type DiffReviewHandle } from "./diff-view";
 import { BACKGROUND_ROWS, diffFindText, diffShape, intrinsicBodyHeight, placeholderHeight, rendersPlain, waitsForLoad } from "./diff-review-model";
 import { setFindStandIn } from "../find/stand-in";
 
@@ -1406,6 +1406,8 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       const found = find();
       if (!found) return;
       scrollToElement(found.element, found.card ? "center" : "start");
+      // A find match also sideways, within its code column (Wrap off).
+      if (found.card && found.element instanceof Range) revealRangeInColumn(found.element);
       if (found.card && !focused) {
         focused = true;
         if (found.element instanceof HTMLElement) onCard(found.element);
