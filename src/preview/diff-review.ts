@@ -91,6 +91,10 @@ export type FilesChangedView = {
   addLineComments: () => void;
   // Jump to file: the list of every file, the one being read marked.
   openJump: (opener: HTMLElement) => void;
+  // Back in the page after the file view set it aside: it listens to the
+  // window again and catches up with what changed meanwhile (the mode, and
+  // the preview's scroller, which the observer's root must be).
+  shown: () => void;
 };
 
 // How many quiet frames end a reveal's hold once it has reached its target
@@ -1008,14 +1012,13 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
   // and its actions above the touch tab bar.
   let resizeFrame = 0;
   const onResize = () => {
-    if (!host.isConnected) { window.removeEventListener("resize", onResize); return; }
+    if (!host.isConnected) { stopListening(); return; }
     cancelAnimationFrame(resizeFrame);
     resizeFrame = requestAnimationFrame(() => {
       if (options.only === undefined) observeFiles();
       for (const [key, { wrapper }] of composerBoxes) if (wrapper.contains(document.activeElement)) keepComposerInView(key, 20);
     });
   };
-  window.addEventListener("resize", onResize);
 
   // The line being commented on stays visible above the composer (about two
   // lines of room under the pinned header and review bar), and the
@@ -1531,6 +1534,12 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       });
     },
     openJump: opener => openJumpDialog(opener),
+    shown() {
+      if (!host.isConnected) return;
+      listen();
+      onUiMode();
+      if (options.only === undefined) observeFiles();
+    },
     addLineComments() {
       const first = orderedFiles()[0];
       if (!first) return;
@@ -1568,14 +1577,32 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
   // the review bar's place follows the mode: a switch re-renders what
   // changed, without a reload.
   let wasTouch = touchMode();
-  const stopUiMode = onUiModeChange(() => {
-    if (!host.isConnected) { stopUiMode(); return; }
+  function onUiMode() {
+    if (!host.isConnected) { stopListening(); return; }
     renderBar();
     renderSummary();
     if (touchMode() === wasTouch) return;
     wasTouch = touchMode();
     renderFiles();
-  });
+  }
+
+  // The window's resizes and mode switches reach the view while it is in the
+  // page. Set aside (the file view takes the preview, pull-request-view.ts),
+  // it stops listening at the next one, and `shown` starts it again.
+  let listening = false;
+  let stopUiMode = () => {};
+  function listen() {
+    if (listening) return;
+    listening = true;
+    window.addEventListener("resize", onResize);
+    stopUiMode = onUiModeChange(onUiMode);
+  }
+  function stopListening() {
+    listening = false;
+    window.removeEventListener("resize", onResize);
+    stopUiMode();
+  }
+  listen();
 
   renderBar();
   renderSummary();

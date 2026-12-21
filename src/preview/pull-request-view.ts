@@ -556,6 +556,8 @@ function viewFile(path: string): void {
 function leaveFile(view: Mounted): void {
   closePullRequestFile();
   previewElement.replaceChildren(view.root);
+  // The window may have changed while Files changed was set aside.
+  view.files?.shown();
   document.dispatchEvent(new CustomEvent("uatu:pull-request-file-open", { detail: { path: null } }));
 }
 

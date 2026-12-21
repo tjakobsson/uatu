@@ -529,6 +529,27 @@ test.describe("desktop", () => {
     await expect(reply).not.toBeFocused();
   });
 
+  test("back from the file view in a layout changed meanwhile, Files changed still renders only the diffs near the viewport", async ({ page }) => {
+    await openPullRequest(page, `pr=${PR}&tab=files`);
+    const first = await files(page).locator(".pr-file").first().getAttribute("data-file-path");
+    await files(page).locator(".pr-file").first().locator("[data-file-view]").click();
+    await expect.poll(() => param(page, "path")).toBe(first);
+    await expect(page.locator("#pr-tab-file")).toBeVisible();
+    // Narrowed to the stacked layout (the page scrolls, not the preview)
+    // while the file view is open, then back.
+    await page.setViewportSize({ width: 800, height: 900 });
+    await page.locator("#pr-tab-files").click();
+    await expect(files(page).locator(".pr-file").first()).toBeVisible();
+    // The rest render in the background, a bounded few, not every file.
+    await expect(files(page).locator("[data-pr-files]")).toHaveAttribute("aria-busy", "false", { timeout: 60_000 });
+    expect(await files(page).locator("diffs-container").count()).toBeLessThanOrEqual(30);
+    // Further down, the diffs there render as they come near.
+    await page.locator("#pr-view-jump").click();
+    await page.locator("[data-jump-filter]").fill("far-down");
+    await page.keyboard.press("Enter");
+    await expect(fileSection(page, LARGE_TAIL_FILE).locator("diffs-container")).toHaveCount(1);
+  });
+
   test("⌘F keeps the match it moved to in a diff not rendered yet when the how-to above folds", async ({ page }) => {
     // The first diff held mid-render: the diff find moves to waits behind it.
     const render = await holdFirstRender(page);
