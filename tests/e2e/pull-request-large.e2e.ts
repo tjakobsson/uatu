@@ -282,6 +282,24 @@ test.describe("desktop", () => {
     await expect(inlineComposer(page).locator("textarea")).toHaveValue("Belongs on another line.");
   });
 
+  test("a restored reply far down the list doesn't take focus as its diff renders", async ({ page }) => {
+    await openPullRequest(page, `pr=${PR}&tab=files&thread=${LARGE_TAIL_THREAD.id}`);
+    await expectThreadShown(page, LARGE_TAIL_THREAD.id);
+    await card(page, LARGE_TAIL_THREAD.id).locator("[data-thread-reply-open]").click();
+    const reply = card(page, LARGE_TAIL_THREAD.id).locator("textarea");
+    // Reply… is the reader's: its box takes focus.
+    await expect(reply).toBeFocused();
+    await reply.fill("A reply restored far down.");
+    await openPullRequest(page, `pr=${PR}&tab=files`);
+    await page.locator("#pr-view-jump").click();
+    await page.locator("[data-jump-filter]").fill("far-down");
+    await page.keyboard.press("Enter");
+    const tail = files(page).locator(`.pr-file[data-file-path="${LARGE_TAIL_FILE}"]`);
+    await expect(reply).toHaveValue("A reply restored far down.");
+    // Focus stays where Jump to file put it.
+    await expect(tail.locator("[data-file-toggle]")).toBeFocused();
+    await expect(reply).not.toBeFocused();
+  });
 });
 
 test.describe("phone", () => {
@@ -306,4 +324,24 @@ test.describe("phone", () => {
     await expectNoDiffThreadLetsGo(page);
   });
 
+  test("a restored reply far down the list doesn't take focus as the reader goes to it", async ({ page }) => {
+    await page.goto(`/?pr=${PR}&tab=files&thread=${LARGE_TAIL_THREAD.id}`);
+    await showTab(page, "preview");
+    await expectThreadShown(page, LARGE_TAIL_THREAD.id);
+    await card(page, LARGE_TAIL_THREAD.id).locator("[data-thread-reply-open]").click();
+    const reply = card(page, LARGE_TAIL_THREAD.id).locator("textarea");
+    await expect(reply).toBeFocused();
+    await reply.fill("A reply restored far down.");
+    await page.goto(`/?pr=${PR}&tab=files`);
+    await showTab(page, "preview");
+    await expect(files(page).locator("diffs-container").first()).toBeVisible();
+    await expect(reply).toHaveCount(0);
+    // The reader goes down to it.
+    await page.locator("#pr-view-jump").click();
+    await page.locator("[data-jump-filter]").fill("far-down");
+    await page.keyboard.press("Enter");
+    await expect(reply).toHaveValue("A reply restored far down.");
+    await expect(reply).not.toBeFocused();
+    expect((await focusedElement(page)).tag).not.toBe("textarea");
+  });
 });

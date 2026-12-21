@@ -218,6 +218,10 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
   // Pending comments being edited in place, and their composers.
   const openEdits = new Set<string>();
   const editBoxes = new Map<string, Composer>();
+  // Reply and edit boxes the reader just opened (Reply…, Edit), by thread or
+  // comment id: only those take focus when created. One restored from a
+  // draft, or rebuilt as its diff renders on scrolling near, never does.
+  const focusOnCreate = new Set<string>();
   const expandedResolved = new Set<string>();
   // Threads being resolved or unresolved: shown in their new state at once,
   // while GitHub takes the write.
@@ -616,7 +620,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       draft: { target: draftTarget, location: { kind: "reply", threadId: thread.id } },
       sentAgainst: () => detail,
       blockedReason: blockedReason(),
-      autofocus: true,
+      autofocus: focusOnCreate.delete(thread.id),
       rows: 2,
       onCancel: () => {
         closeReply(thread.id);
@@ -693,6 +697,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
         replySlot.innerHTML = `<button type="button" class="pr-thread-reply-placeholder" data-thread-reply-open aria-label="Reply to the thread on ${escapeHtmlAttribute(where)}…"${detail.summary.state === "OPEN" ? "" : " disabled"}>Reply…</button>`;
         replySlot.querySelector("[data-thread-reply-open]")!.addEventListener("click", () => {
           openReplies.add(thread.id);
+          focusOnCreate.add(thread.id);
           refreshAnnotations();
         });
       }
@@ -709,6 +714,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       }
       slot.querySelector("[data-pending-edit]")?.addEventListener("click", () => {
         openEdits.add(reply.id);
+        focusOnCreate.add(reply.id);
         refreshAnnotations();
       });
       slot.querySelector("[data-pending-discard]")?.addEventListener("click", async () => {
@@ -794,6 +800,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     }
     element.querySelector("[data-pending-edit]")?.addEventListener("click", () => {
       openEdits.add(comment.id);
+      focusOnCreate.add(comment.id);
       refreshAnnotations();
     });
     element.querySelector("[data-pending-discard]")?.addEventListener("click", async () => {
@@ -828,7 +835,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       sentAgainst: () => detail,
       initialText: comment.body,
       blockedReason: blockedReason(),
-      autofocus: true,
+      autofocus: focusOnCreate.delete(comment.id),
       rows: 3,
       onCancel: close,
       send: async body => {
