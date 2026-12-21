@@ -408,6 +408,77 @@ describe("PullRequestStore repository choice", () => {
     }
   });
 
+  // Each read waits until the test answers it, numbered from 1.
+  async function controlledReads(): Promise<{ store: PullRequestStore; started: () => number; answer: (read: number) => void; restore: () => void }> {
+    const { githubApi } = await import("./client");
+    const original = { summary: githubApi.summary, pullRequest: githubApi.pullRequest };
+    githubApi.summary = async () => summary("octo-org", "uatu");
+    const answers: Array<() => void> = [];
+    githubApi.pullRequest = target => new Promise(resolve => {
+      const read = answers.length + 1;
+      answers.push(() => resolve({ summary: { number: target.number, title: `read ${read}` } } as unknown as PullRequestDetail));
+    });
+    const store = new PullRequestStore();
+    const summarized = new Promise<void>(resolve => {
+      const stop = store.subscribe(() => { if (store.state.summary) { stop(); resolve(); } });
+    });
+    store.syncRepositories([snapshot("/uatu", "uatu", "main")]);
+    await summarized;
+    return { store, started: () => answers.length, answer: read => answers[read - 1]!(), restore: () => Object.assign(githubApi, original) };
+  }
+
+  test("a fresh ask while a read is under way gets the answer of one read that starts after it", async () => {
+    const reads = await controlledReads();
+    try {
+      // Arrival: the view and the pane share one read.
+      const view = reads.store.loadDetail(7);
+      const pane = reads.store.loadDetail(7);
+      expect(reads.started()).toBe(1);
+      // A newer summary, then focus: both need data newer than read 1, and
+      // share the one follow-up read.
+      const changed = reads.store.loadDetail(7, undefined, { fresh: true });
+      const focus = reads.store.loadDetail(7, undefined, { fresh: true });
+      expect(reads.started()).toBe(1);
+      reads.answer(1);
+      expect((await view).summary.title).toBe("read 1");
+      expect(await pane).toBe(await view);
+      await Bun.sleep(0);
+      expect(reads.started()).toBe(2);
+      reads.answer(2);
+      expect((await changed).summary.title).toBe("read 2");
+      expect(await focus).toBe(await changed);
+      expect(reads.store.detail(7)?.summary.title).toBe("read 2");
+      // With nothing under way, a fresh ask reads at once.
+      const again = reads.store.loadDetail(7, undefined, { fresh: true });
+      expect(reads.started()).toBe(3);
+      reads.answer(3);
+      expect((await again).summary.title).toBe("read 3");
+    } finally {
+      reads.restore();
+    }
+  });
+
+  test("a read that began before a write answered does not replace it; one that began after does", async () => {
+    const reads = await controlledReads();
+    try {
+      // A read under way when the reviewer's own write answers.
+      const before = reads.store.loadDetail(7);
+      reads.store.applyDetail({ summary: { number: 7, title: "written" } } as unknown as PullRequestDetail);
+      reads.answer(1);
+      // Its caller gets the newer detail; the store keeps it.
+      expect((await before).summary.title).toBe("written");
+      expect(reads.store.detail(7)?.summary.title).toBe("written");
+
+      // A read that starts after the write is kept.
+      const after = reads.store.loadDetail(7, undefined, { fresh: true });
+      reads.answer(2);
+      expect((await after).summary.title).toBe("read 2");
+      expect(reads.store.detail(7)?.summary.title).toBe("read 2");
+    } finally {
+      reads.restore();
+    }
+  });
+
   test("a session with no Git repository asks once whether it serves GitHub, and off turns the pull request surfaces off", async () => {
     const { githubApi } = await import("./client");
     const original = githubApi.availability;

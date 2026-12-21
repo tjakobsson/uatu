@@ -247,14 +247,15 @@ async function runScenario(input: Parameters<typeof githubApi.setScenario>[0]): 
   scenarioBusy = true;
   try {
     await githubApi.setScenario(input);
-    detailKey = "";
+    // Not empty: the next summary's read must start after the scenario changed.
+    detailKey = "scenario";
     if (input.reset) resetGeneration += 1;
     await pullRequestStore.refresh(true);
     const mode = appState.previewMode;
     // Reload an open PR preview against the new scenario (the view follows
     // the store). Not a navigation: that would count the shown pull request
     // as viewed once the branch has none.
-    if (mode.kind === "pull-request") await pullRequestStore.loadDetail(mode.number, mode.repositoryId).catch(() => undefined);
+    if (mode.kind === "pull-request") await pullRequestStore.loadDetail(mode.number, mode.repositoryId, { fresh: true }).catch(() => undefined);
     // The file view and the Files pane's All files read contents again (a
     // head may no longer be local).
     document.dispatchEvent(new CustomEvent("uatu:github-scenario"));
@@ -715,8 +716,12 @@ function syncDetail(): void {
   const detail = pullRequestStore.detail(pr.number);
   if (detail) ensureTreeView().setReviewMarks(reviewMarksByPath(detail), `#${pr.number}`);
   if (key === detailKey) return;
+  // A pull request's first key shares a read already under way (the view's,
+  // on arrival); a changed one (or a scenario switch) needs a read that
+  // starts after the change.
+  const fresh = detailKey === "scenario" || detailKey.startsWith(`${pr.number}\n`);
   detailKey = key;
-  pullRequestStore.loadDetail(pr.number).then(() => setMetaError(null), error => setMetaError(errorMessage(error)));
+  pullRequestStore.loadDetail(pr.number, undefined, { fresh }).then(() => setMetaError(null), error => setMetaError(errorMessage(error)));
 }
 
 function syncScopedDetail(): void {

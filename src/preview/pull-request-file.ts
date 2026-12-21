@@ -537,7 +537,7 @@ function onBarClick(event: Event): void {
   }
   if (target.closest("[data-pr-file-reload]")) {
     state.notice = null;
-    void pullRequestStore.loadDetail(state.context.number, state.context.repositoryId).then(() => { if (state) void render(state, { force: true }); }, () => undefined);
+    void pullRequestStore.loadDetail(state.context.number, state.context.repositoryId, { fresh: true }).then(() => { if (state) void render(state, { force: true }); }, () => undefined);
     return;
   }
   const open = target.closest<HTMLButtonElement>("[data-pr-file-open-local]");

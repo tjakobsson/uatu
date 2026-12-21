@@ -1629,7 +1629,7 @@ export function renderReviewBar(bar: HTMLElement, detail: PullRequestDetail, rep
       if (!bar.contains(document.activeElement)) options.fallbackFocus?.()?.focus({ preventScroll: true });
     }, error => {
       alertError(error);
-      if (error instanceof GithubRequestError && error.state === PENDING_CHANGED_STATE) void pullRequestStore.loadDetail(pr.number, repositoryId).catch(() => undefined);
+      if (error instanceof GithubRequestError && error.state === PENDING_CHANGED_STATE) void pullRequestStore.loadDetail(pr.number, repositoryId, { fresh: true }).catch(() => undefined);
     });
   });
   // After the dialog: the bar's review button (Review, or Finish while

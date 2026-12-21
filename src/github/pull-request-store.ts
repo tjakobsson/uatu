@@ -220,6 +220,7 @@ export class PullRequestStore {
     if (repositoryChanged) {
       // Numbers repeat across repositories: nothing read for one stands for another.
       this.details.clear();
+      this.detailStamps.clear();
       this.detailFailures.clear();
       this.knownPending.clear();
       // The first snapshot keeps a pick the URL made during boot.
@@ -373,19 +374,40 @@ export class PullRequestStore {
   // passes its own, which may arrive before repository snapshots do.
   // One read per pull request at a time: callers asking while one is on its
   // way (the view and the pane, on arrival) share its answer, so a large pull
-  // request is read, and laid out, once.
-  private readonly detailReads = new Map<string, Promise<PullRequestDetail>>();
-  loadDetail(number: number, repositoryId = this.state.repositoryId): Promise<PullRequestDetail> {
+  // request is read, and laid out, once. A caller asking because something
+  // changed after that read began (a newer summary, focus, Retry, a refused
+  // write) passes `fresh`: it gets the answer of a read that starts after the
+  // current one, which every fresh caller meanwhile shares.
+  private readonly detailReads = new Map<string, { current: Promise<PullRequestDetail>; next: Promise<PullRequestDetail> | null }>();
+  loadDetail(number: number, repositoryId = this.state.repositoryId, options: { fresh?: boolean } = {}): Promise<PullRequestDetail> {
     const key = `${repositoryId}\n${number}`;
     const reading = this.detailReads.get(key);
-    if (reading) return reading;
-    const read = this.readDetail(number, repositoryId).finally(() => this.detailReads.delete(key));
-    this.detailReads.set(key, read);
+    if (!reading) return this.startDetailRead(key, number, repositoryId);
+    if (!options.fresh) return reading.current;
+    reading.next ??= reading.current.then(() => undefined, () => undefined)
+      .then(() => this.startDetailRead(key, number, repositoryId));
+    return reading.next;
+  }
+
+  private startDetailRead(key: string, number: number, repositoryId: string | null): Promise<PullRequestDetail> {
+    const read: Promise<PullRequestDetail> = this.readDetail(number, repositoryId).finally(() => {
+      // A follow-up read waiting on this one takes its place.
+      const entry = this.detailReads.get(key);
+      if (entry?.current === read && !entry.next) this.detailReads.delete(key);
+    });
+    this.detailReads.set(key, { current: read, next: null });
     return read;
   }
 
+  // When each kept detail was read or written, on one clock: a read that
+  // started before the kept detail arrived (an older read, or one under way
+  // when a write answered) answers older data and is not kept.
+  private detailClock = 0;
+  private readonly detailStamps = new Map<number, number>();
+
   private async readDetail(number: number, repositoryId: string | null): Promise<PullRequestDetail> {
     if (!repositoryId) throw new GithubRequestError(404, "No repository is loaded yet.");
+    const started = ++this.detailClock;
     // Asking again: the next answer replaces the last failure.
     this.detailFailures.delete(number);
     let detail: PullRequestDetail;
@@ -398,10 +420,13 @@ export class PullRequestStore {
       }
       throw error;
     }
-    if (this.holds(repositoryId)) {
-      this.details.set(number, detail);
-      this.emit();
-    }
+    if (!this.holds(repositoryId)) return detail;
+    const kept = this.details.get(number);
+    // Something newer is kept: its caller gets that instead.
+    if (kept && (this.detailStamps.get(number) ?? 0) > started) return kept;
+    this.details.set(number, detail);
+    this.detailStamps.set(number, started);
+    this.emit();
     return detail;
   }
 
@@ -421,6 +446,7 @@ export class PullRequestStore {
   applyDetail(detail: PullRequestDetail, repositoryId?: string): void {
     if (repositoryId !== undefined && !this.holds(repositoryId)) return;
     this.details.set(detail.summary.number, detail);
+    this.detailStamps.set(detail.summary.number, ++this.detailClock);
     this.knownPending.set(detail.summary.number, detail.pendingReview?.comments.length ?? 0);
     if (this.state.summary?.pullRequest?.number === detail.summary.number) {
       this.state = { ...this.state, summary: { ...this.state.summary, pullRequest: detail.summary } };
@@ -430,7 +456,7 @@ export class PullRequestStore {
 
   private async reloadWatched(): Promise<void> {
     const numbers = [...new Set(this.watched.values())];
-    await Promise.all(numbers.map(number => this.loadDetail(number).catch(() => undefined)));
+    await Promise.all(numbers.map(number => this.loadDetail(number, this.state.repositoryId, { fresh: true }).catch(() => undefined)));
   }
 
   // Coming back to the page (window focus, the tab visible again) re-reads

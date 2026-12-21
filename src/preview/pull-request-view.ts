@@ -341,7 +341,7 @@ pullRequestStore.subscribe(() => {
   if (detail && summary && summary.number === mounted.number && !mounted.loading
     && (summary.updatedAt !== detail.summary.updatedAt || summary.headRefOid !== detail.summary.headRefOid
       || summary.reviewDecision !== detail.summary.reviewDecision || summary.checks.pending !== detail.summary.checks.pending)) {
-    void load(mounted);
+    void load(mounted, { fresh: true });
     return;
   }
   if (detail && detail !== mounted.detail) present(mounted, detail);
@@ -470,10 +470,12 @@ document.addEventListener("uatu:pull-request-anchor", event => {
   mounted.revealedAnchor = anchorKey(anchor);
 });
 
-async function load(view: Mounted): Promise<void> {
+// `fresh`: asked because something changed after any read under way began
+// (a newer summary, Retry); arrival shares the pane's read.
+async function load(view: Mounted, options: { fresh?: boolean } = {}): Promise<void> {
   view.loading = true;
   try {
-    const detail = await pullRequestStore.loadDetail(view.number, view.repositoryId);
+    const detail = await pullRequestStore.loadDetail(view.number, view.repositoryId, options);
     view.loading = false;
     if (mounted === view) present(view, detail);
   } catch (error) {
@@ -993,7 +995,7 @@ function renderUnavailable(view: Mounted, error: unknown): void {
       <p>${escapeHtml(errorMessage(error))}</p>
       <p class="pr-fetch-actions">${missing ? "" : `<button type="button" class="gh-button" data-pr-retry>Retry</button>`}<button type="button" class="gh-button" data-pr-browse>Browse pull requests…</button></p>
     </div>`;
-    panel.querySelector("[data-pr-retry]")?.addEventListener("click", () => void load(view));
+    panel.querySelector("[data-pr-retry]")?.addEventListener("click", () => void load(view, { fresh: true }));
     const browse = panel.querySelector<HTMLButtonElement>("[data-pr-browse]");
     browse?.addEventListener("click", () => openSwitcher({ opener: browse, section: "pull-requests" }));
   }
