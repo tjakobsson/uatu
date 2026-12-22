@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures";
-import { openTerminal } from "./terminal-helpers";
+import { openTerminal, typeInTerminal, waitForShell } from "./terminal-helpers";
 
 // Coverage for fix-pane-fit-padding-clip: the rendered character grid
 // (`.xterm-screen`) must fit entirely inside its pane host's clip box at any
@@ -166,6 +166,137 @@ test.describe("terminal fit: grid never clips at pane edges", () => {
       await expectGridFitsHosts(page);
     }
   });
+});
+
+// A pane names its grid in attach-ready, and the child sizes the PTY to it.
+// A resize after that frame and before the reconstruction arrives is
+// published once the pane is attached. It used to be recorded as sent while
+// no socket could carry it, so the shell kept the attach-ready grid.
+test("a panel resized while its attach is on the way gives the shell the new grid", async ({ page, request }) => {
+  await bootWithTerminalCookie(page, request);
+  let markAttachReady!: () => void;
+  const attachReadySent = new Promise<void>(resolve => (markAttachReady = resolve));
+  let release!: () => void;
+  const released = new Promise<void>(resolve => (release = resolve));
+  // The child's frames wait until the panel has been resized, so the resize
+  // lands between attach-ready and the reconstruction.
+  await page.routeWebSocket(/\/api\/terminal\?/, ws => {
+    const server = ws.connectToServer();
+    ws.onMessage(message => {
+      if (typeof message === "string" && message.includes('"attach-ready"')) markAttachReady();
+      server.send(message);
+    });
+    server.onMessage(message => void released.then(() => ws.send(message)));
+  });
+  const rows = page.locator(".terminal-pane-host .xterm-rows > div");
+  await page.locator("#terminal-toggle").click();
+  await attachReadySent;
+  const attachedRows = await rows.count();
+  expect(attachedRows).toBeGreaterThan(0);
+  await setPanelSize(page, "height", attachedRows > 14 ? 223 : 431);
+  await expect.poll(() => rows.count()).not.toBe(attachedRows);
+  const fittedRows = await rows.count();
+  release();
+  const host = await waitForShell(page);
+  // printf builds the marker, so the echoed command line cannot match it.
+  await typeInTerminal(page, "printf 'pty-%s-rows\\n' \"$(stty size | cut -d' ' -f1)\"");
+  await expect(host).toContainText(`pty-${fittedRows}-rows`);
+});
+
+// Between a lost connection and the next attempt no socket is open, and a
+// fit there is the grid the pane has. A pane remounted collapsed (a page
+// suspend while minimized) names that grid in attach-ready. It used to keep
+// the closed attempt's grid, so the PTY got a size the user had left.
+test("a panel resized between attempts attaches the remounted pane at the new grid", async ({ page, request }) => {
+  await bootWithTerminalCookie(page, request);
+  const attachReadyRows: number[] = [];
+  let pageSide: import("@playwright/test").WebSocketRoute | null = null;
+  let connections = 0;
+  await page.routeWebSocket(/\/api\/terminal\?/, ws => {
+    pageSide = ws;
+    // The recovery's direct attempt sends attach-ready and is refused, so
+    // the pane goes on to read the inventory with no attempt open.
+    const refuse = ++connections === 2;
+    const server = ws.connectToServer();
+    ws.onMessage(message => {
+      if (typeof message === "string" && message.includes('"attach-ready"')) {
+        attachReadyRows.push((JSON.parse(message) as { rows: number }).rows);
+        if (refuse) {
+          void ws.close({ code: 4000, reason: "refused" });
+          return;
+        }
+      }
+      server.send(message);
+    });
+  });
+  const rows = page.locator(".terminal-pane-host .xterm-rows > div");
+  await page.locator("#terminal-toggle").click();
+  await waitForShell(page);
+  const attachedRows = await rows.count();
+
+  // Hold the recovery's inventory read, so the pane stays between attempts.
+  const heldRead = async () => (await (await request.get("/__e2e/terminal-sessions-delay")).json()).pending as boolean;
+  await request.post("/__e2e/terminal-sessions-delay", { data: {} });
+  await pageSide!.close({ code: 4000, reason: "transport lost" });
+  await expect.poll(() => connections).toBe(2);
+  await expect.poll(heldRead, { message: "the recovery's inventory read must be the held one" }).toBe(true);
+
+  await setPanelSize(page, "height", attachedRows > 14 ? 223 : 431);
+  await expect.poll(() => rows.count()).not.toBe(attachedRows);
+  const fittedRows = await rows.count();
+
+  await page.locator("#terminal-minimize").click();
+  await expect(page.locator("#terminal-panes")).toBeHidden();
+  const before = attachReadyRows.length;
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+  await expect(page.locator(".terminal-pane[data-state=\"suspended\"]")).toHaveCount(1);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  await expect(page.locator(".terminal-pane[data-state=\"ready\"]")).toHaveCount(1);
+  await request.post("/__e2e/terminal-sessions-delay", { data: { release: true } });
+  expect(attachReadyRows.length).toBeGreaterThan(before);
+  expect(attachReadyRows.at(-1)).toBe(fittedRows);
+});
+
+// A fit between attach-ready and the reconstruction is the grid the pane has,
+// even though the PTY keeps attach-ready's grid until the ready path. A pane
+// suspended in that window and remounted collapsed names the measured grid,
+// not the one the abandoned attempt sent.
+test("a panel resized while its attach awaits reconstruction remounts at the new grid", async ({ page, request }) => {
+  await bootWithTerminalCookie(page, request);
+  const attachReadyRows: number[] = [];
+  let connections = 0;
+  await page.routeWebSocket(/\/api\/terminal\?/, ws => {
+    // The first attempt's reconstruction never reaches the page.
+    const hold = ++connections === 1;
+    const server = ws.connectToServer();
+    ws.onMessage(message => {
+      if (typeof message === "string" && message.includes('"attach-ready"')) {
+        attachReadyRows.push((JSON.parse(message) as { rows: number }).rows);
+      }
+      server.send(message);
+    });
+    server.onMessage(message => {
+      if (!hold) ws.send(message);
+    });
+  });
+  const rows = page.locator(".terminal-pane-host .xterm-rows > div");
+  await page.locator("#terminal-toggle").click();
+  await expect.poll(() => attachReadyRows.length).toBe(1);
+  const attachedRows = await rows.count();
+  expect(attachedRows).toBeGreaterThan(0);
+
+  await setPanelSize(page, "height", attachedRows > 14 ? 223 : 431);
+  await expect.poll(() => rows.count()).not.toBe(attachedRows);
+  const fittedRows = await rows.count();
+
+  await page.locator("#terminal-minimize").click();
+  await expect(page.locator("#terminal-panes")).toBeHidden();
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+  await expect(page.locator(".terminal-pane[data-state=\"suspended\"]")).toHaveCount(1);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  await expect(page.locator(".terminal-pane[data-state=\"ready\"]")).toHaveCount(1);
+  expect(attachReadyRows.length).toBe(2);
+  expect(attachReadyRows.at(-1)).toBe(fittedRows);
 });
 
 test("opening the terminal via the sidebar control focuses the shell", async ({ page, request }) => {
