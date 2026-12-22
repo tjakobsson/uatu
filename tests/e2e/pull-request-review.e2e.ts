@@ -88,11 +88,20 @@ test("without a GitHub credential, the pull request view says how to connect", a
   await captureScreenshot(page, testInfo, "pr-no-credential");
 });
 
-test("without the reset's GitHub fake, the GitHub routes answer 404", async ({ page, request }) => {
+test("a Git workspace whose session has no GitHub: the page asks, is told so without a console error, and shows no pull request pane", async ({ page, request }) => {
   await request.post("/__e2e/reset", { data: { git: true } });
+  const errors: string[] = [];
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  const summary = page.waitForResponse(response => new URL(response.url()).pathname === "/api/github/summary");
   await page.goto("/");
-  const status = await page.evaluate(async () => (await fetch("/api/github/summary?repository=x")).status);
-  expect(status).toBe(404);
+  const answer = await summary;
+  expect(answer.status()).toBe(200);
+  expect(await answer.json()).toEqual({ enabled: false });
+  await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+  await expect(page.locator("#pull-request-refresh")).toBeHidden();
+  expect(errors).toEqual([]);
+  // Nothing else is served.
+  expect((await request.get("/api/github/pull-requests?repository=x")).status()).toBe(404);
 });
 
 // The real service and parsers over GitHub-shaped JSON (the transport-level
