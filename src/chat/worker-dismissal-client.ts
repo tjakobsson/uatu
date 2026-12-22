@@ -158,6 +158,17 @@ export class WorkerViewDismissals {
   reset(): void { this.cleared.clear(); this.painted = []; }
 }
 
+/** The newest revision whose dismissed state an activity fence supersedes.
+ * Dismissal saves without advancing the revision, so a mark read as dismissed
+ * at a revision this page last read undismissed is a newer explicit dismissal:
+ * a page whose projection still showed the worker active when it read the
+ * revision its unavailability produced must not refuse it. Unread state stays
+ * fenced at revision 0.
+ */
+function supersededRevision(entry: Entry | undefined): number {
+  return entry ? entry.revision - (entry.dismissed ? 0 : 1) : 0;
+}
+
 export function visibleWorkers(workers: readonly CompactWorker[], dismissed: ReadonlySet<string>): CompactWorker[] {
   return workers.filter(worker => !workerDismissible(worker) || !workerExecutionIds(worker).some(id => dismissed.has(id)));
 }
@@ -364,7 +375,7 @@ export class WorkerDismissalClient {
         }
         // Retain the durable revision this recovery superseded. A later
         // explicit dismissal on another device can supersede it in turn.
-        if (active) this.retired.set(id, Math.max(this.retired.get(id) ?? 0, this.entries.get(id)?.revision ?? 0));
+        if (active) this.retired.set(id, Math.max(this.retired.get(id) ?? -1, supersededRevision(this.entries.get(id))));
         else if (!this.retired.has(id)) this.retired.set(id, Math.max(0, ...ids.map(alias => this.retired.get(alias) ?? 0)));
         if (!this.entries.get(id)?.dismissed) continue;
         const revision = this.entries.get(id)!.revision;
@@ -396,7 +407,7 @@ export class WorkerDismissalClient {
       const retiredRevision = this.retired.get(entry.executionId);
       if (retiredRevision === undefined) continue;
       if (!entry.dismissed && this.activeIdentities.has(entry.executionId)) {
-        this.retired.set(entry.executionId, Math.max(retiredRevision, entry.revision));
+        this.retired.set(entry.executionId, Math.max(retiredRevision, supersededRevision(entry)));
         continue;
       }
       if (!entry.dismissed) continue;

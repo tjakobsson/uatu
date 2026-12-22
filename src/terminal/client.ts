@@ -458,8 +458,13 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
   let takeoverArmed = options.takeover === true;
   // xterm open bookkeeping, per Terminal instance.
   let openDone = false;
+  // The grid the current socket's PTY was last given (attach-ready or a
+  // resize). Only a frame on that socket changes it.
   let lastCols = 0;
   let lastRows = 0;
+  // The grid the disposed Terminal had: what the next one is built with.
+  let measuredCols = 0;
+  let measuredRows = 0;
   // Whether the terminal has shown a reconstruction; the next attempt's
   // snapshot then starts from a reset screen rather than appending.
   let termWritten = false;
@@ -643,6 +648,9 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
     if (!openDone && hasLayout()) return;
     socket.send(JSON.stringify({ type: "attach-ready", cols: term.cols, rows: term.rows }));
     attemptReadySent = true;
+    // The child sizes the PTY to this grid; later changes compare against it.
+    lastCols = term.cols;
+    lastRows = term.rows;
     onAttachReadySent?.();
   }
 
@@ -729,7 +737,7 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
       // with when the pane has no layout (else xterm's default), and what a
       // reconstruction written before open() lays out for. fit() corrects it
       // once there is layout.
-      ...(lastCols > 0 && lastRows > 0 ? { cols: lastCols, rows: lastRows } : {}),
+      ...(measuredCols > 0 && measuredRows > 0 ? { cols: measuredCols, rows: measuredRows } : {}),
     });
     // Windows-Terminal-parity clipboard shortcuts. Attached BEFORE open()
     // because xterm.js consults this handler from its keydown listener; the
@@ -953,11 +961,15 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
         // FitAddon throws if the terminal is hidden (zero rect); benign.
         return;
       }
-      if (term.cols !== lastCols || term.rows !== lastRows) {
-        lastCols = term.cols;
-        lastRows = term.rows;
-        liveSocket()?.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
-      }
+      if (term.cols === lastCols && term.rows === lastRows) return;
+      // With no live socket nothing carries a resize and the PTY keeps the
+      // grid it was given. Between attach-ready and the reconstruction the
+      // ready path publishes this one; a later attach-ready names it.
+      const live = liveSocket();
+      if (!live) return;
+      lastCols = term.cols;
+      lastRows = term.rows;
+      live.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
     };
 
     // xterm initialization is driven by ResizeObserver rather than rAF
@@ -1280,6 +1292,10 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
       // Already disconnected.
     }
     resizeObserver = null;
+    if (term) {
+      measuredCols = term.cols;
+      measuredRows = term.rows;
+    }
     try {
       term?.dispose();
     } catch {

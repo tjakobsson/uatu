@@ -6,7 +6,9 @@ import type { ChatAgent, ReversibleHistoryResult } from "./types";
 // What `provider()` below declares — the ready state carries it once the
 // adapter exists, so every ready assertion names it.
 const FAKE_AGENT: ChatAgent = { id: "opencode", name: "OpenCode", capabilities: ["models", "commands", "permissions"] };
-import { ChatAdapter, InteractionConflictError, ReversibleHistoryUnsupportedError, SteeringUnsupportedError } from "./adapter";
+import { ChatAdapter } from "./adapter";
+import { InteractionConflictError, ReversibleHistoryUnsupportedError, SteeringUnsupportedError } from "./adapter/errors";
+import { LruProjectionStore } from "./adapter/conversation-projection";
 import { OpenCodeService, type SpawnedOpenCode } from "./opencode/opencode-service";
 import { ChatUnavailableError, LazyChatService, type AgentRuntime } from "./service";
 import { openCodeAgentRuntime, resolveProviderFactories, type OpenCodeAgentRuntimeOptions } from "./opencode/agent-runtime";
@@ -685,14 +687,14 @@ describe("describe-time availability messages", () => {
 describe("workspace activity", () => {
   test("reads the current adapter without starting the runtime, and ticks as the adapter comes and goes", async () => {
     let providerCalls = 0;
-    const built: ChatAdapter[] = [];
+    const built: LruProjectionStore[] = [];
     const service = openCodeChat({
       service: fixtureRuntime(),
       createProvider: () => { providerCalls += 1; return provider(); },
       createAdapter: options => {
-        const adapter = new ChatAdapter({ ...options, generation: "test" });
-        built.push(adapter);
-        return adapter;
+        const projectionStore = new LruProjectionStore();
+        built.push(projectionStore);
+        return new ChatAdapter({ ...options, generation: "test", projectionStore });
       },
     });
     const changes = await service.subscribeActivity();
@@ -705,7 +707,7 @@ describe("workspace activity", () => {
 
     await service.listConversations();
     expect((await changes.next()).done).toBe(false);
-    built.at(-1)!.projectionForTests("conversation").apply({ kind: "status", status: "running" });
+    built.at(-1)!.open("conversation").apply({ kind: "status", status: "running" });
     expect((await changes.next()).done).toBe(false);
     expect(await service.activity()).toEqual({ working: true, awaiting: false, unresolved: false });
 
