@@ -16,6 +16,7 @@ async function control(request: APIRequestContext, body: Record<string, unknown>
 
 async function submit(page: Page, text: string, queue = false): Promise<any> {
   await page.locator("#chat-input").fill(text);
+  await expect(page.locator("#chat-send")).toBeEnabled();
   const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
   if (queue) await page.locator("#chat-input").press("Alt+Enter");
   else await page.locator("#chat-send").click();

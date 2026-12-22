@@ -113,6 +113,7 @@ test("desktop documentation gallery", async ({ page, request }, info) => {
   for (let i = 3; i < 20; i++) await control(request, { action: "opencode", op: "launchWorker", conversationId });
   for (let i = 1; i < 20; i++) {
     await page.locator("#chat-input").fill(`Review follow-up ${i + 1}: preserve keyboard focus and saved tasks`);
+    await expect(page.locator("#chat-send")).toBeEnabled();
     await page.locator("#chat-input").press("Alt+Enter");
     await expect(page.locator(".chat-queued-message")).toHaveCount(i + 1);
   }
