@@ -43,6 +43,9 @@
 //                                policy from its parent, exactly as the real
 //                                Hub's stored resolver does, so the state
 //                                API's credentialRestartRequired flag is real
+//   UATU_E2E_HUB_SECOND_USER     "1" adds a second Hub user (`otherUser` in
+//                                the readiness line), as the chat-policy and
+//                                worker-dismissal modes also do
 //
 // Readiness is one stdout line, `uatu-e2e-hub <json>`, describing the hub
 // origin, the user, and every workspace with its id, folder, session URL,
@@ -66,6 +69,8 @@ import { hashPassword, HubSessionStore } from "../../src/hub/auth";
 import type { RunningSession, SessionBackend } from "../../src/hub/backend";
 import { LocalProcessBackend } from "../../src/hub/backend";
 import type { HubConfig } from "../../src/hub/config";
+import { createSessionLink } from "../../src/session-contract/link";
+import { createReadyLineScanner } from "../../src/session-contract/spawn";
 import {
   EMPTY_CREDENTIAL_CONTEXT_RESOLVER,
   EMPTY_RESOLVED_CREDENTIAL_CONTEXT,
@@ -145,16 +150,17 @@ const PUSH = process.env.UATU_E2E_HUB_PUSH === "1";
 const AGENT_ACCOUNTS = process.env.UATU_E2E_HUB_AGENT_ACCOUNTS === "1";
 const CHAT_POLICY = process.env.UATU_E2E_HUB_CHAT_POLICY === "1";
 const WORKER_DISMISSALS = process.env.UATU_E2E_HUB_WORKER_DISMISSALS === "1";
+const SECOND_USER = CHAT_POLICY || WORKER_DISMISSALS || process.env.UATU_E2E_HUB_SECOND_USER === "1";
 const EXIT_ON_STDIN_CLOSE = process.env.UATU_E2E_EXIT_ON_STDIN_CLOSE === "1";
 const PRESENCE_GRACE_MS = Number.parseInt(process.env.UATU_E2E_HUB_PRESENCE_GRACE_MS ?? "1500", 10);
 
 const tempRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "uatu-hub-e2e-")));
 
-// One harness process per workspace. The hub's own LocalProcessBackend
-// contract is kept where it matters — a RunningSession with a loopback
-// endpoint, the child's workspace credential as `token` (so brokered child
-// requests authenticate), and `exited`/`stop` — but the child is the e2e
-// harness, told its port, folder, and hub-shaped base path through env.
+// One harness process per workspace. The session contract is kept where it
+// matters — a RunningSession whose session link holds the loopback endpoint
+// and the harness's session token (so brokered requests authenticate), plus
+// `exited`/`stop` — but the workspace session is the e2e harness, told its
+// port, folder, and hub-shaped base path through env.
 class HarnessBackend implements SessionBackend {
   private nextPort = CHILD_BASE_PORT;
   // A workspace keeps its port across restarts, so the `childOrigin` the
@@ -187,7 +193,7 @@ class HarnessBackend implements SessionBackend {
         },
       });
       const session = await backend.start(workspace, basePath, credentials);
-      if (session.policyTrust !== "ready") { await session.stop(); throw new Error("trusted E2E child did not establish private policy trust"); }
+      if (session.link.policyTrust !== "ready") { await session.stop(); throw new Error("trusted E2E child did not establish private policy trust"); }
       this.trustedChildren.add(session);
       const stop = session.stop;
       session.stop = async () => { await stop(); this.trustedChildren.delete(session); };
@@ -213,11 +219,20 @@ class HarnessBackend implements SessionBackend {
         () => reject(new Error(`harness child for '${workspace.id}' did not announce within ${CHILD_START_TIMEOUT_MS / 1000}s`)),
         CHILD_START_TIMEOUT_MS,
       );
+      // The harness announces with the contract's ready line, here without
+      // a token (see below). The listener keeps draining stdout for the
+      // child's whole life, but scans only until the ready line: after it,
+      // the scanner no longer trims its buffer.
+      const scanner = createReadyLineScanner();
+      let announced = false;
       child.stdout!.on("data", (chunk: Buffer) => {
-        if (chunk.toString().includes(`127.0.0.1:${port}`)) {
-          clearTimeout(timeout);
-          resolve();
-        }
+        if (announced) return;
+        const ready = scanner.push(chunk.toString());
+        if (!ready) return;
+        announced = true;
+        clearTimeout(timeout);
+        if (ready.endpoint.port === port) resolve();
+        else reject(new Error(`harness child for '${workspace.id}' announced ${ready.text}, expected port ${port}`));
       });
       child.on("error", reject);
       child.on("exit", code => {
@@ -226,8 +241,8 @@ class HarnessBackend implements SessionBackend {
       });
     });
 
-    // The harness does not print its credential the way cli.ts does; its
-    // e2e-only route exposes it.
+    // In this mode the harness does not print its session token the way
+    // cli.ts does; its e2e-only route exposes it.
     const tokenResponse = await fetch(`http://127.0.0.1:${port}${basePath}__e2e/terminal-token`);
     if (!tokenResponse.ok) {
       throw new Error(`harness child for '${workspace.id}' refused its token probe (${tokenResponse.status})`);
@@ -238,11 +253,15 @@ class HarnessBackend implements SessionBackend {
       child.on("exit", code => resolve(code));
     });
     return {
-      workspaceId: workspace.id,
-      instanceId: crypto.randomUUID(), policyTrust: "unavailable",
-      basePath,
-      endpoint: { hostname: "127.0.0.1", port },
-      token,
+      // No policy authority: this mode models a session that never
+      // established policy trust.
+      link: createSessionLink({
+        workspaceId: workspace.id,
+        instanceId: crypto.randomUUID(),
+        basePath,
+        endpoint: { hostname: "127.0.0.1", port },
+        token,
+      }),
       exited,
       stop: async () => {
         this.children.delete(workspace.id);
@@ -284,7 +303,7 @@ const config: HubConfig = {
   tls: null,
   users: [
     { name: HUB_E2E_USER.name, passwordHash: await hashPassword(HUB_E2E_USER.password) },
-    ...(CHAT_POLICY || WORKER_DISMISSALS ? [{ name: POLICY_OTHER_USER.name, passwordHash: await hashPassword(POLICY_OTHER_USER.password) }] : []),
+    ...(SECOND_USER ? [{ name: POLICY_OTHER_USER.name, passwordHash: await hashPassword(POLICY_OTHER_USER.password) }] : []),
   ],
   stateDir: path.join(tempRoot, "state"),
 };
@@ -400,7 +419,7 @@ for (const name of WORKSPACE_NAMES) {
 }
 for (const workspace of workspaces) {
   const running = await sessions.start(workspace.id);
-  workspace.childOrigin = `http://${running.endpoint.hostname}:${running.endpoint.port}`;
+  workspace.childOrigin = running.link.origin;
 }
 
 const notificationStorePath = path.join(tempRoot, "notifications.json");
@@ -470,7 +489,7 @@ if (PUSH) notifications.start();
 const info: HubE2EInfo = {
   origin,
   user: HUB_E2E_USER,
-  ...(CHAT_POLICY || WORKER_DISMISSALS ? { otherUser: POLICY_OTHER_USER } : {}),
+  ...(SECOND_USER ? { otherUser: POLICY_OTHER_USER } : {}),
   workspaces,
   ...(PUSH ? { pushLog, notificationStore: notificationStorePath } : {}),
   ...(accountsControl ? { agentAccountsControl: `http://127.0.0.1:${accountsControl.port}/` } : {}),

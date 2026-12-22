@@ -24,7 +24,9 @@
 //              the control route after `hello` — the same attach, from the
 //              same cursor.
 //   reconnect  "1" when this stream replaces one the client lost
-//              (diagnostics only — never changes behaviour).
+//              (also retained for lifecycle diagnostics). Opening conversation
+//              attachments reconcile possibly lost same-cursor visual resyncs.
+//              Later control adds do not inherit this stream-level intent.
 //
 // Response frames, in order:
 //   `: open`                          written immediately, so headers and
@@ -56,6 +58,13 @@
 //   cursor) — the resync path: snapshot, then `add` with the snapshot
 //   cursor. Removal is prompt: no envelope for a removed key is written
 //   after the POST answers. Within one request removals apply before adds.
+//   A conversation add may carry boolean `reconnect`: true preserves transport
+//   recovery when the opening URL budget deferred that retained subscription.
+//   It requires a nonempty bounded cursor; omitted/false control adds are fresh,
+//   even on a recovering stream. Opening subscriptions may override the GET's
+//   reconnect default with this same validated per-subscription boolean.
+//   An older Hub may ignore this optional field: deferred visual repair needs
+//   an updated Hub; new-client/old-Hub repair is not guaranteed.
 //
 // --- Topics and cursors ----------------------------------------------------
 //
@@ -110,25 +119,10 @@ export const LIVE_KEEPALIVE_MS = 15_000;
 export const LIVE_OPEN_FRAME = ": open\n\n";
 export const LIVE_KEEPALIVE_FRAME = ": keepalive\n\n";
 
-// The child-side internal routes the hub subscribes to (hub-to-child
-// protocol; never proxied to browsers). Paths are relative to the child's
-// base path.
-export const CHILD_DOCUMENT_EVENTS_PATH = "/api/events";
-export const CHILD_INVENTORY_EVENTS_PATH = "/api/chat/conversations/events";
-export function childConversationEventsPath(conversationId: string): string {
-  return `/api/chat/conversations/${encodeURIComponent(conversationId)}/events`;
-}
-// Workspace activity summary stream (task 1.1): opening comment, then
-// `event: activity` with internal data {working, awaiting, unresolved} on every change (the first
-// one immediately), 15 s keepalives.
-export const CHILD_ACTIVITY_PATH = "/api/activity";
-export const CHILD_NOTIFICATIONS_PATH = "/api/chat/notifications/events";
-export const CHILD_ACTIVITY_EVENT = "activity";
-// The child's conversation stream opens with this event, whose data names
-// the cursor its live events follow: `{ "cursor": "<replay cursor>" }`. A
-// subscriber that asked for no cursor — the hub's broker opening a shared
-// stream — learns where the stream begins from it.
-export const CHILD_CONVERSATION_OPEN_EVENT = "open";
+// The internal session routes the Hub's broker subscribes to, their event
+// names and the replay-resync header are private to the Hub and the workspace
+// session; they are declared in src/session-contract/, which the browser
+// never imports.
 
 export function liveSubscriptionsPath(streamId: string): string {
   return `${LIVE_STREAM_PATH}/${encodeURIComponent(streamId)}/subscriptions`;
@@ -149,7 +143,7 @@ export const LIVE_MAX_CURSOR_BYTES = 1024;
 export const LIVE_MAX_WORKSPACE_ID_BYTES = 256;
 
 export type LiveSubscriptionKey = { topic: LiveSubscribableTopic; key?: string };
-export type LiveSubscription = LiveSubscriptionKey & { cursor?: string };
+export type LiveSubscription = LiveSubscriptionKey & { cursor?: string; reconnect?: boolean };
 export type LiveSubscriptionChange = { add?: LiveSubscription[]; remove?: LiveSubscriptionKey[] };
 
 // Four facts per workspace. `running` is the hub's own; `working` and
@@ -242,15 +236,22 @@ function parseSubscriptionKey(value: unknown): LiveSubscriptionKey | string {
 function parseSubscription(value: unknown): LiveSubscription | string {
   const key = parseSubscriptionKey(value);
   if (typeof key === "string") return key;
+  const record = value as Record<string, unknown>;
+  const hasReconnect = "reconnect" in record;
+  const reconnect = record.reconnect;
+  if (hasReconnect && (key.topic !== "conversation" || typeof reconnect !== "boolean")) return "reconnect must be a boolean on a conversation subscription";
   // The worktrees topic has no replay cursor. A presented one is dropped
   // rather than refused, so a client that retained one from an older build
   // still attaches — and still receives the fresh invalidation.
   if (key.topic === "worktrees" || key.topic === "personal") return key;
-  const cursor = (value as Record<string, unknown>).cursor;
-  if (cursor === undefined || cursor === null || cursor === "") return key;
+  const cursor = record.cursor;
+  if (cursor === undefined || cursor === null || cursor === "") {
+    if (reconnect === true) return "reconnecting conversation subscription needs a cursor";
+    return hasReconnect ? { ...key, reconnect: false } : key;
+  }
   if (typeof cursor !== "string") return "subscription cursor must be a string";
   if (byteLength(cursor) > LIVE_MAX_CURSOR_BYTES) return "subscription cursor is too large";
-  return { ...key, cursor };
+  return { ...key, cursor, ...(hasReconnect ? { reconnect: reconnect as boolean } : {}) };
 }
 
 function parseList<T>(value: unknown, parse: (entry: unknown) => T | string): T[] | string {

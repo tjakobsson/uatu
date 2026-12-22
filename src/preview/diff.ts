@@ -9,7 +9,7 @@ import { contextualAppUrl } from "../shell/watch-context";
 import { findDocumentById } from "../shell/storage";
 import { prepareDiffRender, renderDocumentDiff, type DocumentDiffPayload } from "./diff-view";
 import { createLoadingSignal, type LoadingSignal } from "./loading-signal";
-import { closeMermaidViewer } from "./mermaid-viewer";
+import { releasePreviewZoom } from "./media-zoom";
 import { writeDiffStylePreference, type DiffStyle, type DocumentMeta } from "../shared/types";
 import { appState, safeLocalStorage } from "../shell/state";
 import {
@@ -22,6 +22,7 @@ import { syncFileFactsStrip } from "./file-facts-strip";
 import { mountLayoutToolbar, syncLayoutChooser } from "./layout";
 import { documentDiffCache, type RenderedDocument } from "./mount";
 import { refreshOutline } from "./outline";
+import { setReloadNotice } from "./presented-render";
 import { extensionToLanguage, syncViewToggle } from "./view-mode";
 import { getSelectionGeneration, setPreviewMode } from "../shell/selection";
 
@@ -102,6 +103,10 @@ export function cancelDiffPresentation(): void {
 }
 
 export async function applyDiffForActiveDocument(documentId: string): Promise<void> {
+  // A failed reload's notice belongs to the Rendered or Source view the reader
+  // has left: its retry no longer runs and its Retry button would do nothing.
+  // It goes now, not when the diff mounts, which may be late or never.
+  setReloadNotice("hidden");
   requestedDiffKeys.set(documentId, currentDiffInputKey(documentId));
   const selectionGeneration = getSelectionGeneration();
   const generation = ++diffLoadGeneration;
@@ -219,7 +224,7 @@ export async function renderDiffIntoPreview(
   });
   previewElement.classList.remove("empty", "is-split", "is-split-h", "is-split-v");
   previewElement.removeAttribute("data-auto-stack");
-  closeMermaidViewer();
+  releasePreviewZoom();
   // Diff view brings its own inline toolbar (Unified / Split) from the
   // document-diff-view module; the markdown/asciidoc layout toolbar must
   // not bleed across from a previous render of the same document.

@@ -1,6 +1,7 @@
 import { expect, test } from "./fixtures";
 import { openChatPanel, openChatPending, openChatWorkers } from "./chat-helpers";
 import { captureScreenshot, saveEvidence } from "./evidence";
+import { expectWorkLayoutReady } from "./work-panel-assertions";
 
 test("legacy Queue default cannot change Enter or Alt+Enter, including after reload", async ({ page, request }) => {
   await page.addInitScript(() => localStorage.setItem("uatu:presentation:v1:%2F:chat-delivery", "queue"));
@@ -13,6 +14,7 @@ test("legacy Queue default cannot change Enter or Alt+Enter, including after rel
   await expect(page.locator("#chat-state")).toContainText("Started new conversation");
   const submit = async (text: string, key: string, delivery: string) => {
     await page.locator("#chat-input").fill(text);
+    await expect(page.locator("#chat-send")).toBeEnabled();
     const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
     await page.locator("#chat-input").press(key);
     const response = await accepted;
@@ -56,10 +58,13 @@ for (const fraction of [0.4, 0.8]) test(`desktop density follows pane width (${f
   await expect(page.locator("#chat-compact-workers [data-worker-id]")).toHaveCount(12);
   await openChatWorkers(page);
   for (let i = 0; i < 8; i++) {
-    await input.fill(`Queued review ${i}`); await input.press("Alt+Enter");
+    await input.fill(`Queued review ${i}`);
+    await expect(page.locator("#chat-send")).toBeEnabled();
+    await input.press("Alt+Enter");
     await expect(page.locator(".chat-queued-message")).toHaveCount(i + 1);
   }
   await openChatPending(page);
+  await expectWorkLayoutReady(page);
   await expect(page.locator("#chat-keyboard-hint")).toHaveText("Enter: steer · Alt+Enter: queue");
   for (const selector of ["#chat-send", "#chat-stop", "#chat-attach", "#chat-configuration-trigger"]) {
     expect((await page.locator(selector).boundingBox())!.height).toBe(32);
@@ -71,9 +76,17 @@ for (const fraction of [0.4, 0.8]) test(`desktop density follows pane width (${f
   if (fraction > 0.5) expect(paneWidth).toBeGreaterThanOrEqual(640);
   expect(row.height, `actual dock width ${paneWidth}`).toBe(paneWidth >= 640 ? 28 : 44);
   if (fraction > 0.5) {
-    const reading = await page.locator(".chat-transcript-area").evaluate(node => node.getBoundingClientRect().height);
-    expect(reading).toBeGreaterThanOrEqual(200);
-    expect(reading).toBeLessThanOrEqual(281);
+    const layout = await page.evaluate(() => ({
+      reading: document.querySelector(".chat-transcript-area")!.getBoundingClientRect().height,
+      work: document.querySelector(".chat-work-dock")!.getBoundingClientRect().height,
+      reserved: document.querySelector<HTMLElement>("#chat-surface")!.style.getPropertyValue("--chat-expanded-reading"),
+    }));
+    await saveEvidence(info, "expanded-desktop-geometry.json", JSON.stringify(layout, null, 2));
+    // This tall fixture fits both work panes without reducing the preferred
+    // half-height reading band. The former 280px ceiling is no longer policy.
+    expect(layout.reading).toBeGreaterThanOrEqual(200);
+    expect(layout.reading).toBeLessThanOrEqual(421);
+    expect(Math.abs(layout.reading - layout.work), "expanded work and reading share the available height").toBeLessThanOrEqual(2);
   }
   expect(await page.locator("#chat-composer").evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
   expect(await page.locator(".chat-work-dock").evaluate(node => getComputedStyle(node).overflowY)).not.toBe("auto");
@@ -102,15 +115,18 @@ for (const fraction of [0.4, 0.8]) test(`desktop density follows pane width (${f
   await page.evaluate(() => localStorage.setItem("uatu:presentation:v1:%2F:chat-delivery", "queue"));
   await input.fill("Ignore the retired keyboard preference");
   await expect(page.locator("#chat-keyboard-hint")).toHaveText("Enter: steer · Alt+Enter: queue");
+  await expect(page.locator("#chat-send")).toBeEnabled();
   await input.press("Enter");
   await expect(page.locator('.chat-queued-message[data-delivery="steer"]')).toHaveCount(1);
   await input.fill("Use the one-time keyboard override");
+  await expect(page.locator("#chat-send")).toBeEnabled();
   await input.press("Alt+Enter");
   await expect(page.locator('.chat-queued-message[data-delivery="queue"]')).toHaveCount(9);
   await page.reload();
   await openChatPanel(page);
   await expect(page.locator("#chat-keyboard-hint")).toHaveText("Enter: steer · Alt+Enter: queue");
   await input.fill("Still steer after reload");
+  await expect(page.locator("#chat-send")).toBeEnabled();
   const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
   await input.press("Enter");
   expect(await (await accepted).json()).toMatchObject({ pending: true, delivery: "steer" });

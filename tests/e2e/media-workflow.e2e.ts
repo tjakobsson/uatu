@@ -4,6 +4,7 @@ import { test as base, expect } from "./fixtures";
 import { withEngineBrowsers, attachPageDiagnosticsOnFailure } from "./page-diagnostics";
 import { workspacePath } from "./config";
 import { wavFixture, mp4Fixture } from "./media-fixtures";
+import { fillFilesQuery } from "./tree-helpers";
 import { captureScreenshot, saveEvidence } from "./evidence";
 import { afterAnimationFrames } from "./sync-helpers";
 
@@ -34,7 +35,7 @@ async function playingPath(page: Page, path: string): Promise<void> {
 for (const engine of ["chromium", "webkit"] as const) {
   test(`${engine}: ignored generated media workflow remains responsive across Files, Preview, Chat and explicit Reload`, async ({ launchBrowser, request, serverPort }, info) => {
     test.setTimeout(90_000);
-    await request.post("/__e2e/reset", { data: { git: true, follow: false, uatuConfig: { ignore: { include: ["build/renders"] } }, extras: { ".gitignore": "build/\n" } } });
+    await request.post("/__e2e/reset", { data: { git: true, follow: false, extras: { ".gitignore": "build/\n" } } });
     await request.post("/__e2e/chat", { data: { action: "seed", title: "Media workflow", items: [] } });
     const browser = await launchBrowser(engine);
     const page = await browser.newPage({ baseURL: `http://127.0.0.1:${serverPort}`, viewport: { width: 390, height: 844 }, hasTouch: true });
@@ -70,7 +71,7 @@ for (const engine of ["chromium", "webkit"] as const) {
       await page.evaluate(() => { document.documentElement.dataset.uiMode = "touch"; });
       await page.locator('[data-tab="files"]').click();
       await page.locator("#files-pane-filter-recent").click();
-      await page.locator("#files-query").fill("render-");
+      await fillFilesQuery(page, "render-");
       const beforeListing = requests.length;
       await fs.mkdir(workspacePath("build", "renders"), { recursive: true });
       const written = Date.now() + 3000;

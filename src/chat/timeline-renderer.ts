@@ -4,10 +4,12 @@ import { activeInteractionRequests } from "./interaction-order";
 import { workerExecutionClockRuns, workerState, workerStateLabel } from "./worker-state";
 import type { BackgroundTaskItem } from "./types";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
+import { ATTACHMENT_VIEW_SELECTOR, attachmentViewAttributes, clearAttachmentView } from "./attachment-view";
 import { loginActionMarkup, type LoginAction } from "./login-action";
 import { renderTerminalText, tailStart, terminalLinesToHtml, terminalTextToHtml } from "./ansi";
 import { appState } from "../shell/state";
 import { renderChatMarkdown } from "./markdown";
+import { decorateChatVisuals, reconcileChatVisuals, releaseChatVisuals } from "./visual-ui";
 import { retainShellSelection, ShellOutputController, type ShellMutationHooks, type ShellOutputMetadata, type ShellPresentation } from "./shell-output";
 import { measureChatWork } from "./performance";
 import { resolveWorkspaceFileReference } from "./file-references";
@@ -191,7 +193,7 @@ export class TimelineRenderer {
       // load), and the card must fill in when it does.
       const linkedTool = item.type === "permission" ? linkedToolRow(item, toolRows) : undefined;
       const worker = workers.get(item.id);
-      const variant = [JSON.stringify(worker ?? null), todo?.label ?? "", todo?.task ?? "", duration === undefined ? "" : String(duration), origin?.conversationId ?? "", origin?.label ?? "", String(allowSubagents), String(allowRevert), String(completedAssistant), this.permissionScopeNote ?? "", String(confirming), linkedTool?.id ?? "", linkedTool?.input ?? "", this.loginAction ? `${this.loginAction.agentName}\u0002${this.loginAction.href ?? ""}` : ""].join("\u0001");
+      const variant = [JSON.stringify(worker ?? null), todo?.label ?? "", todo?.task ?? "", duration === undefined ? "" : String(duration), origin?.conversationId ?? "", origin?.label ?? "", String(allowSubagents), String(allowRevert), String(completedAssistant), this.permissionScopeNote ?? "", String(confirming), linkedTool?.id ?? "", linkedTool?.input ?? "", this.loginAction ? `${this.loginAction.agentName}\u0002${this.loginAction.href ?? ""}\u0002${this.loginAction.command}` : ""].join("\u0001");
       if (entry?.shellVariant !== undefined && entry.item === item && entry.active === active && entry.variant === variant
         && entry.shellVariant === this.shellVariant(entry.node, item.id)) {
         nodes.set(item.id, entry.node);
@@ -255,11 +257,14 @@ export class TimelineRenderer {
           deferredBodies.delete(node);
           decorateFileLinks(node);
           decorateAttachmentImages(node);
+          decorateChatVisuals(node);
         };
         deferredBodies.set(node, materialize);
         node.addEventListener("toggle", () => { if (node.hasAttribute("open")) materialize(); });
       }
       if (completedAssistant) decorateAssistantCopyActions(node);
+      // The entry rebuilt: its old node is discarded, with its visuals' zoom.
+      if (entry) releaseChatVisuals(entry.node);
       entry?.node.remove();
       this.entries.set(item.id, { node, item, active, variant });
       nodes.set(item.id, node);
@@ -359,7 +364,9 @@ export class TimelineRenderer {
 
     for (const draft of projection.acceptedDrafts) {
       const entry = this.draftEntries.get(draft.requestId);
-      if (entry && entry.draft.messageId === draft.messageId && entry.draft.text === draft.text) {
+      // Its state is part of what it shows (sending, unconfirmed, awaiting confirmation).
+      if (entry && entry.draft.messageId === draft.messageId && entry.draft.text === draft.text
+        && entry.draft.unconfirmed === draft.unconfirmed && entry.draft.awaiting === draft.awaiting) {
         place(entry.node, renderNow);
         continue;
       }
@@ -371,13 +378,16 @@ export class TimelineRenderer {
     }
     if (awaitingNode) ordered.push(awaitingNode);
 
-    const liveIds = new Set(projection.items.map(item => item.id));
+    // Keep only nodes that still have a visible row. A remove and an empty
+    // upsert can both arrive between paints; the id is still in the projection
+    // then, but its old DOM node would be left after the ordered rows.
     for (const [id, entry] of this.entries) {
-      if (!liveIds.has(id)) {
+      if (!nodes.has(id)) {
         this.shellPresentations.get(this.conversationId!)?.delete(id);
         this.shells.get(id)?.dispose();
         this.shells.delete(id);
         deferredBodies.delete(entry.node);
+        releaseChatVisuals(entry.node);
         entry.node.remove();
         this.entries.delete(id);
       }
@@ -423,6 +433,7 @@ export class TimelineRenderer {
     for (const node of dirty) {
       const shell = this.shells.get(node.dataset.chatItemId ?? "");
       if (shell) shell.attach(node);
+      decorateChatVisuals(node);
     }
     return dirty;
   }
@@ -544,7 +555,11 @@ export class TimelineRenderer {
     } else if (!retainShellPresentation) this.shellPresentations.clear();
     for (const shell of this.shells.values()) shell.dispose();
     this.shells.clear();
-    for (const entry of this.entries.values()) deferredBodies.delete(entry.node);
+    for (const entry of this.entries.values()) {
+      deferredBodies.delete(entry.node);
+      // The timeline is cleared: no entry's visual will be reused.
+      releaseChatVisuals(entry.node);
+    }
     this.entries.clear();
     this.draftEntries.clear();
     this.groupEntries.clear();
@@ -1008,7 +1023,15 @@ function patchInPlace(entry: RenderedEntry, item: ConversationItem, completedAss
   if (item.type === "assistant_message" && current.type === "assistant_message") {
     const content = entry.node.querySelector<HTMLElement>(".chat-assistant-content");
     if (!content) return false;
-    if (current.markdown !== item.markdown) content.innerHTML = renderChatMarkdown(item.markdown);
+    if (current.markdown !== item.markdown || current.visuals !== item.visuals || entry.node.dataset.complete !== String(completedAssistant)) {
+      const next = document.createElement("div");
+      next.innerHTML = renderChatMarkdown(item.markdown, { streaming: !completedAssistant, visuals: item.visuals });
+      const focused = reconcileChatVisuals(content, next);
+      content.replaceChildren(...Array.from(next.childNodes));
+      // Moving/replacing a visual through the staging tree blurs its control.
+      // Restore only the matched occurrence/control, never autofocus or scroll.
+      if (focused && content.contains(focused)) focused.focus({ preventScroll: true });
+    }
     entry.node.dataset.complete = String(completedAssistant);
     if (completedAssistant) decorateAssistantCopyActions(entry.node);
     else entry.node.querySelectorAll("[data-chat-copy]").forEach(control => control.remove());
@@ -1062,9 +1085,10 @@ function renderMessageAttachments(attachments: readonly MessageAttachment[] | un
     if (!attachment.id) {
       return `<span class="chat-message-attachment is-missing" role="listitem"><span class="chat-attachment-missing" aria-hidden="true">?</span><span class="chat-attachment-name">${name}</span></span>`;
     }
-    const src = escapeHtmlAttribute(appUrl(`/api/chat/attachments/${encodeURIComponent(attachment.id)}`));
+    const source = appUrl(`/api/chat/attachments/${encodeURIComponent(attachment.id)}`);
+    const src = escapeHtmlAttribute(source);
     const label = escapeHtmlAttribute(`View ${attachment.name} full size`);
-    return `<span class="chat-message-attachment" role="listitem"><button type="button" class="chat-attachment-view" data-attachment-view="${src}" data-attachment-view-name="${escapeHtmlAttribute(attachment.name)}" aria-label="${label}"><img class="chat-message-attachment-thumb" src="${src}" alt="${escapeHtmlAttribute(attachment.name)}" loading="lazy"></button><span class="chat-attachment-name">${name}</span></span>`;
+    return `<span class="chat-message-attachment" role="listitem"><button type="button" class="chat-attachment-view" ${attachmentViewAttributes({ source, name: attachment.name, type: attachment.mimeType })} aria-label="${label}"><img class="chat-message-attachment-thumb" src="${src}" alt="${escapeHtmlAttribute(attachment.name)}" loading="lazy"></button><span class="chat-attachment-name">${name}</span></span>`;
   });
   return `<div class="chat-message-attachments" role="list" aria-label="Attached images">${entries.join("")}</div>`;
 }
@@ -1081,10 +1105,10 @@ export function decorateAttachmentImages(root: HTMLElement): void {
       placeholder.textContent = "?";
       image.closest(".chat-message-attachment")?.classList.add("is-missing");
       // Bytes are gone; a viewer opening on this reference has nothing to show.
-      const view = image.closest<HTMLButtonElement>("[data-attachment-view]");
+      const view = image.closest<HTMLButtonElement>(ATTACHMENT_VIEW_SELECTOR);
       if (view) {
         view.disabled = true;
-        view.removeAttribute("data-attachment-view");
+        clearAttachmentView(view);
       }
       image.replaceWith(placeholder);
     }, { once: true });
@@ -1092,7 +1116,7 @@ export function decorateAttachmentImages(root: HTMLElement): void {
 }
 
 function renderDraft(draft: AcceptedDraft): string {
-  const label = draft.unconfirmed ? "Acceptance unconfirmed — do not repeat" : draft.messageId.startsWith("pending:") ? "Sending…" : "Delivered, waiting for agent history";
+  const label = draft.awaiting ? "Sent — waiting for the agent to confirm" : draft.unconfirmed ? "Acceptance unconfirmed — do not repeat" : draft.messageId.startsWith("pending:") ? "Sending…" : "Delivered, waiting for agent history";
   return `<article class="chat-item chat-user-message is-pending" data-chat-item-id="draft-${escapeHtmlAttribute(draft.requestId)}">${renderMessageAttachments(draft.attachments)}${draft.text ? `<p>${escapeHtml(draft.text)}</p>` : ""}<small>${label}</small></article>`;
 }
 
@@ -1546,7 +1570,7 @@ export function renderItem(item: ConversationItem, open: boolean, activeRequest:
       : "";
     return `<article class="chat-item chat-user-message" data-chat-item-id="${id}"${stamp}>${renderMessageAttachments(item.attachments)}${item.text ? `<div>${escapeHtml(item.text)}</div>` : ""}${action}</article>`;
   }
-  if (item.type === "assistant_message") return `<article class="chat-item chat-assistant-message" data-chat-item-id="${id}" data-complete="${completedAssistant}"${stamp}><div class="chat-assistant-content markdown-body">${renderChatMarkdown(item.markdown)}</div></article>`;
+  if (item.type === "assistant_message") return `<article class="chat-item chat-assistant-message" data-chat-item-id="${id}" data-complete="${completedAssistant}"${stamp}><div class="chat-assistant-content markdown-body">${renderChatMarkdown(item.markdown, { streaming: !completedAssistant, visuals: item.visuals })}</div></article>`;
   if (item.type === "turn_status") {
     const worked = durationMs === undefined ? "" : formatWorked(durationMs);
     return `<footer class="chat-item chat-turn-status is-${item.status}" data-chat-item-id="${id}"${stamp} role="status">${escapeHtml(statusLabel(item.status))}${item.message ? `: ${escapeHtml(item.message)}` : ""}${worked ? ` <span class="chat-turn-worked">· worked ${worked}</span>` : ""}</footer>`;
@@ -1637,6 +1661,7 @@ export function decorateAssistantCopyActions(container: HTMLElement): void {
   const content = article.querySelector<HTMLElement>(".chat-assistant-content");
   if (!content) return;
   for (const pre of content.querySelectorAll<HTMLPreElement>("pre")) {
+    if (pre.closest(".chat-visual")) continue;
     if (!pre.querySelector(":scope > code") || pre.querySelector(":scope > [data-chat-copy='code']")) continue;
     const copy = document.createElement("button");
     copy.type = "button";

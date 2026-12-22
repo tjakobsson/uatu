@@ -4,6 +4,7 @@ import type { ConversationItem } from "../../src/chat/types";
 import { chooseChatModel, installClipboardMock, openChatConfiguration, openChatPanel, readClipboardMock } from "./chat-helpers";
 import { captureScreenshot } from "./evidence";
 import { expect, test } from "./fixtures";
+import { checkerboardPng, expectShortViewerInvariants, expectViewerOpen, SHORT_VIEWS } from "./media-viewer-helpers";
 
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
@@ -1144,7 +1145,7 @@ test("completed code copy stays reachable without hover or reflow", async ({ pag
   // The copied state is set once the clipboard write has resolved, and it
   // clears again after a moment: assert it first, then read the clipboard.
   await expect(code).toHaveAttribute("data-state", "copied");
-  expect(await readClipboardMock(page)).toBe("const touch = true;\n");
+  expect(await readClipboardMock(page)).toBe("const touch = true;");
   const after = await message.boundingBox();
   expect(after?.width).toBeCloseTo(before?.width ?? 0, 1);
   expect(after?.height).toBeCloseTo(before?.height ?? 0, 1);
@@ -1323,4 +1324,19 @@ test("day separators and wrapped slash-command descriptions fit the touch layout
   expect(overflowing.horizontal).toBeLessThanOrEqual(1);
   expect(overflowing.lines).toBeGreaterThanOrEqual(2);
   expect(overflowing.text).toBe(overlong);
+});
+
+test.describe("the attachment viewer's chrome across short views, with a caption", () => {
+  for (const { rootFont, inset, height } of SHORT_VIEWS) {
+    test(`320×${height}, ${inset}px inset, ${rootFont}px root font`, async ({ page, request }) => {
+      await boot(page, request);
+      const uploaded = page.waitForResponse(response => response.url().includes("/attachments") && response.request().method() === "POST");
+      await page.locator("#chat-attach-input").setInputFiles({ name: "a long screenshot name.png", mimeType: "image/png", buffer: checkerboardPng(400, 300) });
+      expect((await uploaded).status()).toBe(201);
+      await page.locator("#chat-attachments .chat-attachment-view").click();
+      await expectViewerOpen(page);
+      await expect(page.locator(".media-viewer-caption")).toBeVisible();
+      await expectShortViewerInvariants(page, { rootFont, inset, height });
+    });
+  }
 });

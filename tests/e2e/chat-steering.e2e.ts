@@ -55,6 +55,7 @@ async function submit(page: Page, text: string, key: "Enter" | "Alt+Enter" = "En
     await expect(page.locator("#chat-command-menu")).toBeVisible();
     await input.press("Enter");
   }
+  await expect(page.locator("#chat-send")).toBeEnabled();
   const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
   await input.press(key === "Enter" && await page.locator("html").getAttribute("data-ui-mode") === "touch" ? "Control+Enter" : key);
   const response = await accepted;
@@ -144,6 +145,38 @@ test.describe("steering an OpenCode 2.x turn", () => {
     await expect(page.locator("#chat-compact-workers")).toContainText("Inspect safe fixture");
     expect(await announcements()).toEqual([]);
     expect(deletes).toBe(2);
+  });
+
+  test("an uncertain steer's status check survives live worker events that supersede its snapshot", async ({ page, request }) => {
+    const conversationId = await startTurn(page, request);
+    await page.route("**/prompts", async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), automaticBackground: "unknown" } });
+    });
+    // Hold the status check's snapshot response: the server answers before
+    // the worker launches, the page receives the answer after it.
+    let answered!: () => void, release!: () => void;
+    const fetched = new Promise<void>(resolve => { answered = resolve; });
+    const released = new Promise<void>(resolve => { release = resolve; });
+    let held = false;
+    await page.route(url => /\/api\/chat\/conversations\/[^/]+$/.test(url.pathname) && !url.searchParams.has("cursor"), async route => {
+      if (held || route.request().method() !== "GET") { await route.fallback(); return; }
+      held = true;
+      const response = await route.fetch();
+      answered();
+      await released;
+      await route.fulfill({ response });
+    });
+    await submit(page, "Uncertain steer");
+    await fetched;
+    await control(request, { action: "opencode", op: "launchWorker", conversationId });
+    await expect(page.locator("#chat-compact-workers")).toContainText("Inspect safe fixture");
+    release();
+    const feedback = page.locator("#chat-action-feedback");
+    await expect(feedback).toContainText("Status checked; automatic backgrounding still unconfirmed");
+    await expect(feedback).toContainText("Uncertain steer");
+    await expect(feedback).not.toContainText("Status check unavailable");
+    await expect(page.locator("#chat-compact-workers")).toContainText("Inspect safe fixture");
   });
 
   for (const mode of ["desktop", "touch"] as const) for (const theme of ["light", "dark"] as const) test(`audited dock targets, sticky counts and overflow on ${mode} ${theme}`, async ({ page, request }, testInfo) => {
@@ -278,6 +311,7 @@ test.describe("steering an OpenCode 2.x turn", () => {
     await expect(input).toBeFocused();
     expect(mutations).toEqual([]);
     await captureScreenshot(page, testInfo, "steering-separated-actions-desktop");
+    await expect(page.locator("#chat-send")).toBeEnabled();
     const queued = page.waitForResponse(response => response.url().endsWith("/prompts"));
     await input.press("Alt+Enter");
     expect(await (await queued).json()).toMatchObject({ pending: true, delivery: "queue" });
@@ -771,6 +805,7 @@ for (const browserName of ["chromium", "webkit"] as const) test.describe(`steeri
     await expect(page.locator("#chat-stop")).toBeEnabled();
     const sendChoice = async (text: string, delivery: "steer" | "queue") => {
       await input.fill(text);
+      await expect(page.locator("#chat-send")).toBeEnabled();
       const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
       if (delivery === "queue") {
         await input.press("Alt+Enter");
@@ -1216,6 +1251,7 @@ for (const browserName of ["chromium", "webkit"] as const) test.describe(`steeri
     await page.mouse.up();
     await expect(held(page).filter({ hasText: "Later, please" })).toHaveCount(1);
     await input.fill("Also later");
+    await expect(page.locator("#chat-send")).toBeEnabled();
     const again = page.waitForResponse(response => response.url().endsWith("/prompts"));
     await input.press("Alt+Enter");
     expect(await (await again).json()).toMatchObject({ pending: true, delivery: "queue" });

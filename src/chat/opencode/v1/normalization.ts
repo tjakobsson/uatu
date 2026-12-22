@@ -8,6 +8,8 @@ import {
   type RecordValue,
   answeredPrompt,
   array,
+  classicCompactionNotice,
+  classicCompactionNoticeId,
   messageAgent,
   messageModel,
   messageModelSelection,
@@ -26,6 +28,8 @@ import {
   usageUpsert,
 } from "../normalization";
 import type { TokenUsage } from "../../types";
+import { CHAT_STATUS_REPEAT } from "../../turn-liveness";
+import { OPENCODE_COMPLETION_ALIAS, type OpenCodeCompletionAlias } from "../normalization-types";
 
 // The OpenCode 1.x mapper over the shared normalization core: 1.18's
 // `session.next.*` generation is the canonical vocabulary minus a `next.`
@@ -70,6 +74,7 @@ const RENAMED: Record<string, string> = {
   "session.next.retried": "session.retry.scheduled",
   "session.next.agent.switched": "session.agent.selected",
   "session.next.model.switched": "session.model.selected",
+  "session.compacted": "session.compaction.ended",
   "permission.v2.asked": "permission.asked",
   "permission.v2.replied": "permission.replied",
   // A text delta under the compatibility name carries the same fields.
@@ -93,6 +98,9 @@ function own(event: RecordValue, data: RecordValue, context: EventContext, memor
     case "session.next.prompt.admitted": {
       const prompt = record(data.prompt);
       const messageId = optionalString(data.messageID) ?? optionalString(data.id) ?? eventId;
+      // Admission can queue a steer behind a running step. Only delivery
+      // changes which prompt the subagent is answering.
+      if (event.type === "session.next.prompted" && conversationId && memory) remember(memory.prompts, conversationId, messageId);
       return {
         conversationId,
         updates: [{ kind: "upsert", item: {
@@ -146,12 +154,24 @@ function own(event: RecordValue, data: RecordValue, context: EventContext, memor
           : { kind: "answered", answers: array(data.answers).map(stringArray) },
       } }] };
     }
+    case "session.compacted": {
+      if (!conversationId) return undefined;
+      const item = memory?.classicCompactions?.get(conversationId);
+      if (!item) return undefined; // Joined mid-stream: use the canonical event.
+      memory?.classicCompactions?.delete(conversationId);
+      return { conversationId, updates: [{ kind: "upsert", item }] };
+    }
     case "message.updated": {
       const info = record(data.info ?? data.message);
       const messageId = optionalString(info.id);
       const role = optionalString(info.role) ?? optionalString(info.type);
       if (messageId && role && memory) remember(memory.roles, messageId, role);
       const sessionId = conversationId ?? optionalString(info.sessionID);
+      if (sessionId && memory && messageId && info.summary === true) {
+        const notice = classicCompactionNotice(info);
+        if (notice) remember(memory.classicCompactions ??= new Map(), sessionId, notice);
+        else memory.classicCompactions?.delete(sessionId);
+      }
       if (messageId && role === "user" && sessionId && memory) remember(memory.prompts, sessionId, messageId);
       // Named by the event where it can be (classic `parentID`); otherwise the
       // newest prompt this session was seen to receive.
@@ -189,11 +209,16 @@ function own(event: RecordValue, data: RecordValue, context: EventContext, memor
       const messageId = optionalString(data.messageID) ?? optionalString(data.messageId);
       if (!messageId) return { conversationId, updates: [] };
       memory?.roles.delete(messageId);
+      const noticeId = classicCompactionNoticeId(messageId);
+      if (conversationId && memory?.classicCompactions?.get(conversationId)?.id === noticeId) {
+        memory.classicCompactions.delete(conversationId);
+      }
       return {
         conversationId,
         updates: [
           { kind: "remove", itemId: `message:${messageId}` },
           { kind: "remove", itemId: `usage:${messageId}` },
+          { kind: "remove", itemId: noticeId },
         ],
         removedMessageId: messageId,
       };
@@ -236,5 +261,8 @@ export const openCodeV1Mapper: GenerationMapper = { own, toCanonical, ignored: I
 // outcome rather than an exception, so one malformed payload costs one event
 // instead of the pump.
 export function normalizeProviderEvent(value: unknown, memory?: ProviderEventMemory): NormalizedProviderEvent {
-  return normalizeEventWith(value, openCodeV1Mapper, memory);
+  const normalized = normalizeEventWith(value, openCodeV1Mapper, memory);
+  if ((value as OpenCodeCompletionAlias | null)?.[OPENCODE_COMPLETION_ALIAS] !== true) return normalized;
+  return { ...normalized, updates: normalized.updates.map(update => update.kind === "status"
+    ? { ...update, [CHAT_STATUS_REPEAT]: true as const } : update) };
 }

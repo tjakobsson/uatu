@@ -1,6 +1,7 @@
 import { test, expect } from "./fixtures";
 import { expectWorkControlVisible, expectWorkLayoutReady } from "./work-panel-assertions";
 import { saveEvidence } from "./evidence";
+import { focusOnNewShape } from "./keyboard-helpers";
 
 for (const geometry of [
   { mode: "desktop", width: 1100, height: 700, band: 700 },
@@ -33,6 +34,7 @@ for (const geometry of [
     }
     for (let i = 0; i < 20; i++) {
       await page.locator("#chat-input").fill(`Pending ${i}`);
+      await expect(page.locator("#chat-send")).toBeEnabled();
       const accepted = page.waitForResponse(r => r.url().endsWith("/prompts") && r.request().method() === "POST");
       await page.locator("#chat-input").press("Alt+Enter"); await accepted;
     }
@@ -44,6 +46,8 @@ for (const geometry of [
     await expect(page.locator("#chat-compact-workers")).toHaveAttribute("open");
     await expect(page.locator("[data-pending-toggle]")).toHaveAttribute("aria-expanded", "true");
     await page.setViewportSize({ width: geometry.width, height: geometry.height });
+    // The band below is a keyboard's, which came up for the composer on this shape.
+    if (geometry.mode === "touch") await focusOnNewShape(page);
     await page.evaluate(g => {
       document.documentElement.style.fontSize = "200%";
       Object.assign(window.visualViewport!, { width: g.width, height: g.band });
@@ -122,7 +126,7 @@ for (const geometry of [
         for (let resize = 0; resize < 2; resize++) {
           await page.evaluate(() => window.visualViewport!.dispatchEvent(new Event("resize")));
           await page.clock.runFor(300);
-          await expectWorkLayoutReady(page);
+              await expectWorkLayoutReady(page);
           await expect(page.locator(`#${id}`)).toBeFocused();
           await expectWorkControlVisible(page.locator(`#${id}`));
           expect(await surface.evaluate(n => n.scrollTop)).toBe(offset);

@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
-import type { ChatProjection } from "./projection";
+import { applyChatEvent, type ChatProjection } from "./projection";
 import { RATE_LIMIT_ITEM_ID, type BackgroundTaskItem, type ConversationItem, type TokenUsage, type ToolItem } from "./types";
 
 const dom = parseHTML("<!doctype html><html><body><div id=\"items\"></div></body></html>");
@@ -71,6 +71,36 @@ function projectionWith(items: ConversationItem[], overrides: Partial<ChatProjec
     ...overrides,
   };
 }
+
+test("an empty stream row recreated between paints does not leave its old text after later replies", () => {
+  const host = dom.document.createElement("div") as unknown as HTMLElement;
+  const renderer = new TimelineRenderer();
+  const partial = { id: "message:stream:api:0", type: "assistant_message", createdAt: 1, markdown: "I'll check what I need" } as const;
+  const complete = { ...partial, id: "message:answer", createdAt: 2, markdown: "I'll check what I need to do.", completedAt: 2 };
+  const later = { ...complete, id: "message:later", createdAt: 4, completedAt: 4, markdown: "The check is done." };
+  const ids = () => [...host.querySelectorAll("[data-chat-item-id]")].map(node => node.getAttribute("data-chat-item-id"));
+  try {
+    let projection = projectionWith([partial]);
+    renderer.render(host, projection, new Set());
+    expect(ids()).toEqual([partial.id]);
+    const envelope = { conversationId: projection.conversationId, generation: projection.generation };
+    // The animation frame comes after the removal and the late empty upsert.
+    for (const event of [
+      { type: "item.remove", sequence: 2, itemId: partial.id },
+      { type: "item.upsert", sequence: 3, item: complete },
+      { type: "item.upsert", sequence: 4, item: { ...partial, markdown: "", completedAt: 3 } },
+      { type: "item.upsert", sequence: 5, item: later },
+    ] as const) projection = applyChatEvent(projection, { ...envelope, ...event }).projection;
+    expect(projection.items.map(item => item.id)).toEqual([partial.id, complete.id, later.id]);
+    renderer.render(host, projection, new Set());
+    const liveOrder = ids();
+    // Switching conversations rebuilds the timeline with no cached DOM nodes.
+    renderer.render(host, projectionWith([], { conversationId: "other" }), new Set());
+    renderer.render(host, projection, new Set());
+    expect(ids()).toEqual([complete.id, later.id]);
+    expect(liveOrder).toEqual(ids());
+  } finally { renderer.reset(); }
+});
 
 test("launcher shows independently verified Working when private Stop control is unavailable", () => {
   const host = dom.document.createElement("div") as unknown as HTMLElement;
@@ -181,6 +211,101 @@ for (const name of ["subagent", "shell"]) test(`${name} result follows its launc
   const ids = Array.from(host.querySelectorAll("[data-chat-item-id]")).map(node => node.getAttribute("data-chat-item-id"));
   expect(ids.indexOf("tool:launch")).toBeLessThan(ids.indexOf("task:worker"));
   expect(host.textContent!.match(/Canonical report/g)).toHaveLength(1);
+});
+
+test("unfinished SVG preserves Source while each delta refreshes exact inert source and status", () => {
+  const renderer = new TimelineRenderer();
+  const target = dom.document.createElement("div") as unknown as HTMLElement;
+  const source = '<svg>\r\n<text>&amp; &lt;tag&gt;';
+  const item: Extract<ConversationItem, { type: "assistant_message" }> = { id: "growing-svg", type: "assistant_message", createdAt: 1, markdown: `\`\`\`svg\r\n${source}`, visuals: [{ index: 0, status: "pending" }] };
+  try {
+    renderer.render(target, projectionWith([item]), new Set());
+    target.querySelector('[data-visual-tab="source"]')!.dispatchEvent(new dom.window.Event("click", { bubbles: true }));
+    for (const suffix of [" updated", " updated</text>\r\n</svg>\r\n"]) {
+      renderer.render(target, projectionWith([{ ...item, markdown: item.markdown + suffix }]), new Set());
+      const visual = target.querySelector<HTMLElement>(".chat-visual")!;
+      expect(visual.querySelector<HTMLElement>(".chat-visual-source")!.hidden).toBe(false);
+      expect(visual.querySelector('[data-visual-tab="source"]')!.getAttribute("aria-pressed")).toBe("true");
+      expect(visual.querySelector("code")!.textContent).toBe(source + suffix);
+      expect(visual.querySelector(".chat-visual-preview")!.textContent).toContain("Generating image…");
+      expect(visual.querySelector("[data-visual-copy]")!.hasAttribute("disabled")).toBe(false);
+      expect(visual.querySelector("img, svg, code.hljs")).toBeNull();
+    }
+    renderer.render(target, projectionWith([{ ...item, markdown: item.markdown + " final", visuals: [{ index: 0, status: "unavailable", message: "Capture refused." }], completedAt: 2 }]), new Set());
+    expect(target.querySelector<HTMLElement>(".chat-visual-source")!.hidden).toBe(false);
+    expect(target.querySelector(".chat-visual-preview")!.textContent).toContain("SVG block is unfinished.");
+    expect(target.querySelector(".chat-visual-source code")!.textContent).toBe(source + " final");
+  } finally { renderer.reset(); }
+});
+
+test("late references shift visual indices without moving Source to a different logical occurrence or bubble", () => {
+  const renderer = new TimelineRenderer();
+  const target = dom.document.createElement("div") as unknown as HTMLElement;
+  const markdown = "![Late][ref]\n\n```svg\n<svg/>\n```\n";
+  const item: Extract<ConversationItem, { type: "assistant_message" }> = { id: "reference-svg", type: "assistant_message", createdAt: 1, markdown, visuals: [{ index: 0, status: "pending" }] };
+  const sibling = { ...item, id: "other-native-bubble", createdAt: 2 };
+  const own = () => target.querySelector<HTMLElement>('[data-chat-item-id="reference-svg"]')!;
+  try {
+    renderer.render(target, projectionWith([item, sibling]), new Set());
+    own().querySelector('[data-visual-tab="source"]')!.dispatchEvent(new dom.window.Event("click", { bubbles: true }));
+    const updated = { ...item, markdown: markdown + "\n[ref]: ./missing.png\n", visuals: [{ index: 0, status: "unavailable" as const }, { index: 1, status: "pending" as const }] };
+    renderer.render(target, projectionWith([updated, { ...sibling, markdown: markdown + "\nMore prose." }]), new Set());
+    expect(own().querySelector(".is-svg")!.getAttribute("data-visual-index")).toBe("1");
+    expect(own().querySelector<HTMLElement>(".is-svg .chat-visual-source")!.hidden).toBe(false);
+    expect(target.querySelector<HTMLElement>('[data-chat-item-id="other-native-bubble"] .chat-visual-source')!.hidden).toBe(true);
+    renderer.render(target, projectionWith([{ ...updated, markdown: "Different offset.\n\n" + updated.markdown }, sibling]), new Set());
+    expect(own().querySelector<HTMLElement>(".chat-visual-source")!.hidden).toBe(true);
+  } finally { renderer.reset(); }
+});
+
+test("an unadmitted SVG keeps its own Source view without becoming admitted as source grows", () => {
+  const renderer = new TimelineRenderer();
+  const target = dom.document.createElement("div") as unknown as HTMLElement;
+  const item: Extract<ConversationItem, { type: "assistant_message" }> = { id: "refused-svg", type: "assistant_message", createdAt: 1, markdown: "```svg\n<svg>prefix", visuals: [] };
+  try {
+    renderer.render(target, projectionWith([item]), new Set());
+    target.querySelector('[data-visual-tab="source"]')!.dispatchEvent(new dom.window.Event("click", { bubbles: true }));
+    renderer.render(target, projectionWith([{ ...item, markdown: item.markdown + " updated</svg>\n```\n" }]), new Set());
+    expect(target.querySelector<HTMLElement>(".chat-visual-source")!.hidden).toBe(false);
+    expect(target.querySelector(".chat-visual-source code")!.textContent).toBe("<svg>prefix updated</svg>\n");
+    expect(target.querySelector(".chat-visual-preview")!.textContent).toContain("At most 8 images");
+    expect(target.querySelector("img, svg, [data-visual-key]")).toBeNull();
+  } finally { renderer.reset(); }
+});
+
+test("identical captured bytes in separate occurrences retain separate nodes and tab state", () => {
+  const renderer = new TimelineRenderer();
+  const target = dom.document.createElement("div") as unknown as HTMLElement;
+  const item: Extract<ConversationItem, { type: "assistant_message" }> = { id: "repeated-snapshot", type: "assistant_message", createdAt: 1, markdown: "```svg\n<svg/>\n```\n\n```svg\n<svg/>\n```\n", visuals: [0, 1].map(index => ({ index, status: "ready" as const, id: "a".repeat(64), mimeType: "image/svg+xml" })) };
+  try {
+    renderer.render(target, projectionWith([item]), new Set());
+    const visuals = Array.from(target.querySelectorAll<HTMLElement>(".chat-visual"));
+    for (const visual of visuals) visual.dataset.visualSourceLoaded = "true";
+    visuals[0]!.querySelector('[data-visual-tab="source"]')!.dispatchEvent(new dom.window.Event("click", { bubbles: true }));
+    const images = Array.from(target.querySelectorAll("img"));
+    renderer.render(target, projectionWith([{ ...item, markdown: item.markdown + "\nMore explanation." }]), new Set());
+    expect(Array.from(target.querySelectorAll(".chat-visual"))).toEqual(visuals);
+    expect(Array.from(target.querySelectorAll("img"))).toEqual(images);
+    expect(visuals[0]!.querySelector<HTMLElement>(".chat-visual-source")!.hidden).toBe(false);
+    expect(visuals[1]!.querySelector<HTMLElement>(".chat-visual-source")!.hidden).toBe(true);
+  } finally { renderer.reset(); }
+});
+
+test("streaming prose retains a captured visual and its selected source view", () => {
+  const renderer = new TimelineRenderer();
+  const target = dom.document.createElement("div") as unknown as HTMLElement;
+  const item: ConversationItem = { id: "visual-answer", type: "assistant_message", createdAt: 1, markdown: "![Diagram](./diagram.svg)", visuals: [{ index: 0, status: "ready", id: "a".repeat(64), mimeType: "image/svg+xml" }] };
+  renderer.render(target, projectionWith([item]), new Set());
+  const visual = target.querySelector<HTMLElement>(".chat-visual")!;
+  const code = visual.querySelector("code")!;
+  code.textContent = "<svg>frozen source</svg>";
+  visual.dataset.visualSourceLoaded = "true";
+  visual.querySelector('[data-visual-tab="source"]')!.dispatchEvent(new dom.window.Event("click", { bubbles: true }));
+  renderer.render(target, projectionWith([{ ...item, markdown: `${item.markdown}\n\nMore explanation.` }]), new Set());
+  expect(target.querySelector(".chat-visual")).toBe(visual);
+  expect(visual.querySelector<HTMLElement>(".chat-visual-source")!.hidden).toBe(false);
+  expect(code.textContent).toBe("<svg>frozen source</svg>");
+  renderer.reset();
 });
 
 describe("persistent shell rendering", () => {
@@ -1375,6 +1500,8 @@ describe("presentation details", () => {
       const entry = queued({ id: "image", text: "Before", attachments: [{ id: "image/id", name: '<unsafe>.png', mimeType: "image/png" }] });
       dock.render(host, [entry], steering);
       const view = host.querySelector<HTMLButtonElement>("[data-attachment-view]")!;
+      // The recorded type travels with the thumbnail, for the viewer to read.
+      expect(view.getAttribute("data-attachment-view-type")).toBe("image/png");
       const image = host.querySelector("img")!;
       image.dispatchEvent(new dom.window.Event("error"));
       expect(view.disabled).toBe(true);
@@ -2140,6 +2267,18 @@ describe("recalled memory rows and coded notices", () => {
     renderer.render(host, projectionWith([failure]), new Set());
     expect(host.querySelector(".chat-login-failed a")).toBeNull();
     expect(host.querySelector(".chat-login-command code")?.textContent).toBe("claude auth login");
+  });
+
+  test("a login failure is repainted when only the declared command changes", () => {
+    const renderer = new TimelineRenderer();
+    const host = target();
+    const failure: ConversationItem = { id: "notice:login:1", type: "notice", createdAt: 1, level: "error", code: "login-failed", message: "Not logged in" };
+    renderer.loginAction = { agentName: "Stub Agent", href: null, command: "stub-agent login" };
+    renderer.render(host, projectionWith([failure]), new Set());
+    expect(host.querySelector(".chat-login-command code")?.textContent).toBe("stub-agent login");
+    renderer.loginAction = { agentName: "Stub Agent", href: null, command: "stub-agent login --device" };
+    renderer.render(host, projectionWith([failure]), new Set());
+    expect(host.querySelector(".chat-login-command code")?.textContent).toBe("stub-agent login --device");
   });
 
   test("a rate-limit standing is data for the composer, never a row", () => {

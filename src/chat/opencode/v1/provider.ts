@@ -6,10 +6,13 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { boundedSet } from "../../../shared/bounded-map";
+import { OPENCODE_COMPLETION_ALIAS } from "../normalization-types";
 import { OpenCodeNotificationLifecycle } from "../notification-lifecycle";
 import { McpServerNames, annotateMcpPermission, looksLikeMcpPermission, mcpToolFromAction } from "../mcp-tools";
 import { measureChatWork } from "../../performance";
-import { HistoryReuse, historyPageCursor, historyPageEnd, historyVersion } from "../../history-reuse";
+import { HistoryReuse } from "../../history-reuse";
+import { TimelinePositions, messageRowsIdentity } from "../../history-position";
+import { historyFacts } from "../../provider";
 import { ReversibleHistoryTargetError, UnsupportedVariantSelectionError } from "../../provider";
 import type {
   NormalizedProviderEvent,
@@ -88,6 +91,7 @@ export function quietCancellation(fetch: FetchLike): typeof globalThis.fetch {
 
 export { OPENCODE_PERMISSION_SCOPE_NOTE } from "../permission-scope";
 import { OPENCODE_PERMISSION_SCOPE_NOTE } from "../permission-scope";
+import { catalogContextWindow, type OpenCodeCatalogLimit } from "../context-window";
 
 export class OpenCodeV1Provider implements ChatProvider {
   private readonly compatibilitySessions = new Set<string>();
@@ -132,7 +136,7 @@ export class OpenCodeV1Provider implements ChatProvider {
     return {
       id: "opencode",
       name: "OpenCode",
-      capabilities: ["modes", "models", "commands", "questions", "permissions", "subagents", "variants", "context", "conversation-rename", "attachments", "reversible-history"],
+      capabilities: ["modes", "models", "commands", "questions", "permissions", "subagents", "variants", "context", "context-total", "conversation-rename", "attachments", "reversible-history"],
       permissionScopeNote: OPENCODE_PERMISSION_SCOPE_NOTE,
     };
   }
@@ -175,7 +179,8 @@ export class OpenCodeV1Provider implements ChatProvider {
           provider: provider.name,
           name: model.name,
           ...(variants.length ? { variants } : {}),
-          ...(model.limit?.context ? { contextLimit: model.limit.context, contextWindow: { source: "catalog" as const, freshness: "current" as const } } : {}),
+          // The 1.x SDK type omits `limit.input`, but 1.x servers send it.
+          ...catalogContextWindow(model.limit as OpenCodeCatalogLimit | undefined),
           ...(imageInput ? { imageInput } : {}),
         };
       }))
@@ -339,7 +344,7 @@ export class OpenCodeV1Provider implements ChatProvider {
    * one shows an empty transcript for half the user's conversations, so both
    * are merged, deduplicated by message id, and paged locally.
   */
-  async listMessages(sessionId: string, options: { cursor?: string; limit: number }): Promise<ProviderHistoryPage> {
+  async listMessages(sessionId: string, options: { cursor?: string; limit: number; timeline?: boolean }): Promise<ProviderHistoryPage> {
     const complete = await this.allMessages(sessionId);
     const session = await this.lookupSession(sessionId);
     const boundaryId = stringValue(asRecord(asRecord(session?.raw).revert).messageID);
@@ -348,10 +353,17 @@ export class OpenCodeV1Provider implements ChatProvider {
     // session still names a boundary absent from that response, the returned
     // messages are the only visible history we can preserve safely.
     const visible = boundaryIndex >= 0 ? complete.slice(0, boundaryIndex) : complete;
-    const version = historyVersion([visible, boundaryId]);
-    const end = historyPageEnd(options.cursor, version, visible.length);
+    // Pages count messages, so a history position counts messages too, but
+    // fingerprints the timeline rows they yield: a cursor survives appended
+    // messages and edited rows, not a removed or replaced earlier row.
+    const rows = visible.map(message => normalizeProviderMessage(message));
+    const positions = TimelinePositions.of(visible.map((message, index) => messageRowsIdentity(messageIdentity(message), rows[index]!)));
+    const end = positions.resolve(options.cursor);
     const start = Math.max(0, end - Math.max(1, options.limit));
-    const page = visible.slice(start, end);
+    // Neither 1.x store persists an execution id/end marker. Classic parentID
+    // names a user message, not an execution (a steer can change that parent).
+    // Do not infer capture liveness from the newest user or finish:tool-calls;
+    // these unannotated rows deliberately retain the completion fallback.
     // Each assistant message is paired with the prompt it answers. The classic
     // record names it; the v2 record does not, so the newest user message
     // before it in the transcript stands in — walked from the start, because
@@ -366,12 +378,12 @@ export class OpenCodeV1Provider implements ChatProvider {
       if (reported) accounting.push(reported.promptId === undefined && newestPrompt !== undefined ? { ...reported, promptId: newestPrompt } : reported);
     }
     return {
-      items: page.flatMap(message => normalizeProviderMessage(message)),
+      items: rows.slice(start, end).flat(),
       accounting,
-      // Paged locally over a fully refetched merge (see allMessages), so the
-      // complete transcript is free here — walkers use it instead of paging.
-      completeItems: visible.flatMap(message => normalizeProviderMessage(message)),
-      nextCursor: historyPageCursor(start, version),
+      // Paged locally over a fully refetched merge (see allMessages): the
+      // facts come from the whole timeline, which crosses only on request.
+      ...historyFacts(rows.flat(), options.timeline),
+      ...(positions.cursor(start) ? { nextCursor: positions.cursor(start) } : {}),
     };
   }
 
@@ -997,6 +1009,15 @@ async function* mergeProviderEvents(streams: AsyncIterable<unknown>[], signal: A
   const notify = () => { wake?.(); wake = null; };
   for (const stream of streams) {
     void (async () => {
+      // 1.19.5 SessionStatus.set publishes Status(idle), then Idle, and the
+      // bridge retains the event id on each stream's copy. Observe the source
+      // lifecycle BEFORE dedup: its preceding idle status may be a dropped
+      // mirror. Only a source whose latest status is idle supplies proof. A
+      // newer busy/retry status retires it, not a credit for a later turn.
+      // Unknown/mid-pair sources keep the idle-first fallback; an idle after
+      // a same-source busy has no ownership evidence and is not labelled.
+      // https://github.com/anomalyco/opencode/blob/v1.19.5/packages/opencode/src/session/status.ts
+      const idleStatuses = new Map<string, true>();
       // Id-less events dedupe by payload, which would also swallow a
       // legitimate repeat from the same stream (two identical " " deltas).
       // Numbering occurrences per stream keeps cross-stream duplicates
@@ -1005,7 +1026,16 @@ async function* mergeProviderEvents(streams: AsyncIterable<unknown>[], signal: A
       const occurrences = new Map<string, number>();
       try {
         for await (const value of stream) {
-          const event = value as ProviderEvent;
+          let event = value as ProviderEvent;
+          const data = asRecord(event.data ?? event.properties);
+          const sessionId = stringValue(data.sessionID ?? data.sessionId);
+          if (sessionId && event.type === "session.status") {
+            const status = stringValue(asRecord(data.status).type) ?? stringValue(data.status);
+            if (status === "idle") boundedSet(idleStatuses, sessionId, true, 2_048);
+            else idleStatuses.delete(sessionId);
+          } else if (sessionId && event.type === "session.idle" && idleStatuses.has(sessionId)) {
+            event = { ...event, [OPENCODE_COMPLETION_ALIAS]: true };
+          }
           let identity = providerEventIdentity(event);
           if (typeof event.id !== "string") {
             const occurrence = (occurrences.get(identity) ?? 0) + 1;

@@ -35,20 +35,21 @@ cognitive debt.
 ## Features
 
 - Markdown / AsciiDoc rendering with unified metadata cards for frontmatter and AsciiDoc header attributes
-- Mermaid diagrams (fenced and `[source,mermaid]`) with a fullscreen pan/zoom viewer
+- Mermaid diagrams (fenced and `[source,mermaid]`)
+- Zoom and pan for images, SVGs, Mermaid diagrams and chat visuals: inline within the media's own box (toolbar and drag on desktop, pinch on touch), or in one shared fullscreen viewer; chat attachment thumbnails open that viewer directly, with no inline zoom
 - Syntax highlighting for source files, plus per-file copy-to-clipboard on every code block
 - Cross-document `.md`/`.adoc` link navigation; live reload over one server-sent-events stream per tab, however many panes are open
 - **Rendered / Source / Diff** view chooser per document; Diff renders only the active file's changes against the resolved compare base via [`@pierre/diffs`](https://diffs.com/)
 - **Follow switch** for the agent-collab workflow — on = auto-jump to the latest changed file, off = stay on the file you're reading (it still reloads in place when it changes on disk)
 - Side-by-side / stacked split layouts for Source + Rendered
-- Whole-repo browsing with personal Gitignored-file visibility, explicit `.uatu.json ignore.exclude` exposure rules, and narrow generated-output includes
+- Whole-repo browsing that follows VS Code: Gitignored files and folders show muted, big ignored folders such as `node_modules/` and `build/` are read when expanded, and `.uatu.json ignore.exclude` hides anything else
 - Sidebar with Change Overview, Files, and Git Log — toggle individual panes from the per-pane menu
 - [All / Recent / Changed Files views](./docs/FILES.md), with disk-write ordering, filename/path filtering, and a saved per-workspace view
 - [Audio/video previews and quick auditioning](./docs/FILES.md#audio-and-video), with one persistent player, captured Previous/Next order, current-clip Loop, and explicit Reload for new renders
 - Git-aware workspaces: adding a folder outside a repository offers `git init`
-- [Git worktree workspaces](./docs/WORKTREES.md): create and switch branch checkouts from the workspace picker, with independent terminals and conversations, parent credential policy and guarded cleanup
+- [Git worktree workspaces](./docs/WORKTREES.md): create and switch branch checkouts from the workspace switcher, with independent terminals and conversations, parent credential policy and guarded cleanup
 - Embedded terminal panel (real PTY via Bun) toggled with `Ctrl+`` — dark theme, Nerd Font detection, dock to bottom or right, split for two concurrent PTYs
-- Workspace-scoped [Chat](./docs/CHAT.md) with your own OpenCode and Claude Code — resumable history, streamed Markdown and tool activity, permissions, questions, plan approvals, task progress, cancellation, and safe file navigation
+- Workspace-scoped [Chat](./docs/CHAT.md) with your own OpenCode and Claude Code — resumable history, streamed Markdown and inline images/SVG, tool activity, permissions, questions, plan approvals, task progress, cancellation, and safe file navigation
 - Subagent rows show the latest execution-reported reasoning effort and cumulative child-session USD cost when available; a labeled dash means not reported, never an estimated price or inherited parent selection.
 - Installable as a PWA so TUI editor shortcuts (`Cmd+W`, `Cmd+T`, `Cmd+L`, `Cmd+R`) reach the embedded terminal
 
@@ -197,8 +198,8 @@ instead.
 ## Web notifications
 
 The hub can send Web Push notifications when an agent asks a question, requests
-permission, or successfully finishes a turn. Open **Notifications** in the hub
-navigation or workspace sidebar to choose workspaces and event categories for
+permission, or successfully finishes a turn. Open **Notifications** in the hub's
+Settings (a workspace reaches it from its workspace switcher) to choose workspaces and event categories for
 that browser or installed app. Tick **All workspaces** to cover every workspace
 on the hub, including ones registered later, or pick workspaces one by one;
 turning All workspaces off brings back the workspaces you had picked.
@@ -212,7 +213,8 @@ restart the hub:
 ```
 
 On iPhone and iPad, use HTTPS, add Uatu to the Home Screen, and enable
-notifications from the installed app. Supported desktop browsers can enroll
+notifications from the installed app, under **Notifications** in the hub's
+Settings (a workspace reaches Settings from its workspace switcher). Supported desktop browsers can enroll
 without installation. Plain HTTP to a remote LAN address does not support push.
 The hub needs outbound access to the browser's push service; no Apple developer
 account or Uatu-hosted relay is needed.
@@ -250,22 +252,26 @@ Change Overview rather than aborting the watch session.
 ```json
 {
   "ignore": {
-    "exclude": ["bun.lock", "*.log", "!debug.log"],
-    "include": ["build/renders", "dist/previews"],
+    "exclude": ["bun.lock", "*.log", "!debug.log", ".env*"],
     "respectGitignore": true
   }
 }
 ```
 
-Gitignored files now show by default. **Files options → Show ignored files** is
-a personal browsing preference; direct authenticated access remains available
-for permitted hidden files. Explicit `respectGitignore` is a legacy initial
-visibility default, and a saved personal choice wins. Without a saved choice
-or `--no-gitignore`, any watched root's explicit `true` initially hides ignored
-files, regardless of root order. Use `ignore.exclude` to
-prevent indexing and delivery. `ignore.include` opens only the named build/dist
-output subtrees, subject to those exclusions and mandatory denied paths. See
-[Files](./docs/FILES.md) for migration and examples.
+Uatu hides what VS Code's `files.exclude` hides by default: `.git`, `.svn`,
+`.hg`, `.jj`, `.DS_Store` and `Thumbs.db`. Everything else, including
+`node_modules/`, `build/`, `dist/`, `.venv/` and secret-like files such as
+`.env`, is listed unless `ignore.exclude` names it. `ignore.exclude` plays the
+role of VS Code's `files.exclude`: excluded paths are not indexed, followed or
+served.
+
+Files Git ignores show muted, and **Files options → Show ignored files** hides
+them for this browser. A folder Git ignores as a whole is read only when you
+expand it, one level at a time, and files written inside it while the session
+runs appear in Recent straight away. Follow never jumps to an ignored file.
+Explicit `respectGitignore` is a legacy initial visibility default, and a saved
+personal choice wins. `ignore.include` no longer has an effect. See
+[Files](./docs/FILES.md) for details.
 
 Every monospace surface in the app — rendered Markdown code blocks,
 AsciiDoc code blocks, the source view, the diff view, the terminal —
@@ -330,12 +336,16 @@ offers **Retry read**, which preserves the draft and issues only read requests.
 Conversation selection cancels obsolete reads. History can load while optional
 model, mode, and command catalogs are still pending.
 
-History reuse stays in memory, with an estimated 32 MiB and eight-conversation
-limit per provider. Claude verifies native file identity, timestamps, size, and
-normalization inputs before reusing parsed history. OpenCode's current API has
-no revision covering both history stores, so it shares concurrent reads and
-reconciles later reads against both stores. Changed older-page cursors require
-a fresh snapshot. No cache files are written to the workspace.
+Claude Code history is read incrementally: uatu keeps an in-memory index of
+each transcript it read (at most 128 MiB of transcript and 256 transcripts per
+workspace, least recently read dropped first) and later reads parse only what
+was appended. A replaced, shortened or rewritten transcript, a staged revert, or
+changed model attribution rebuilds the index. OpenCode history reuse stays in
+memory, with an estimated 32 MiB and eight-conversation limit; OpenCode's
+current API has no revision covering both history stores, so it shares
+concurrent reads and reconciles later reads against both stores. Older-page
+cursors survive new messages; only a change to the earlier history requires a
+fresh snapshot. No cache files are written to the workspace.
 
 Chat starts OpenCode lazily, waits for it to answer at all, then waits a
 shorter slice for it to report healthy. A cold OpenCode start on a slow

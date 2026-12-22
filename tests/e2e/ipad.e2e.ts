@@ -4,12 +4,16 @@
 // Desktop escape flipping the device to the full desktop rendering and the
 // desktop chrome's touch-mode return flipping back, both persisted per
 // device. A fine-pointer guard describe pins that desktop browsers never
-// see any of this chrome.
+// see any of this chrome, and a narrow fine-pointer window over a preview is
+// offered touch layout.
 
-import { expect, test } from "./fixtures";
+import { expect, standardBeforeEach, test } from "./fixtures";
 import { openTreeFile, treeRow } from "./tree-helpers";
-import { expectStageTransform, readStageTransform } from "./transform-helpers";
+import { expectStageTransform, readStageScale, readStageTransform } from "./transform-helpers";
 import { afterAnimationFrames } from "./sync-helpers";
+import { diffNumberColumn } from "./diff-helpers";
+import { centreMiss } from "./touch-target-helpers";
+import { tapDiagramOpen, touchPointer, touchSequence, viewerControlsGeometry } from "./media-viewer-helpers";
 
 function readStoredValue(page: import("@playwright/test").Page, suffix: string): Promise<string | null> {
   return page.evaluate(s => {
@@ -57,8 +61,15 @@ test.describe("iPad touch mode", () => {
     await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
     // The bar carries only the four surface tabs; the mode switch lives
     // in the sidebar header, i.e. the Files tab's surface.
-    await expect(page.locator("#touch-tab-bar button")).toHaveCount(4);
-    // One surface at a time applies on iPad exactly as on phones.
+    await expect(page.locator("#touch-tab-bar [role=tab]")).toHaveCount(4);
+    // Beside them an iPad has the split control (split-view.e2e.ts). The
+    // workspace switcher's button is offered only in a Hub; this harness is
+    // not one.
+    await expect(page.locator("#touch-tab-bar button:visible")).toHaveCount(5);
+    await expect(page.locator("#split-toggle")).toBeVisible();
+    await expect(page.locator("#switcher-button")).toBeHidden();
+    // The Preview tab shows Preview alone, on iPad as on phones.
+    await expect(page.locator("html")).toHaveAttribute("data-split", "off");
     await expect(page.locator(".sidebar")).toBeHidden();
     await expect(page.locator(".preview-shell")).toBeVisible();
     await page.locator("#touch-tab-files").click();
@@ -93,6 +104,36 @@ test.describe("iPad touch mode", () => {
     await expect.poll(() => readStoredValue(page, "uatu:ui-mode")).toBe("touch");
   });
 
+  test("a diff in touch mode has the compact line-number column at tablet width, and desktop mode restores Pierre's", async ({ page, request }) => {
+    await request.post("/__e2e/reset", {
+      data: { git: true, dirty: { "feature.md": "# Feature\n\nCommitted branch change.\n\nAdded review-time edit.\n" } },
+    });
+    await page.goto("/feature.md");
+    await expect(page.locator("#preview-path")).toHaveText("feature.md");
+    await page.locator("#view-diff").tap();
+    await expect(page.locator(".uatu-diff-host")).toBeVisible();
+
+    // Touch mode at 1024px, wider than any phone: still the compact column
+    // (a 0.7rem number in a box as wide as its digits, 0.7ch and 0.5ch
+    // around it, a 2px change bar).
+    const touch = await diffNumberColumn(page);
+    expect(touch.fontPx).toBeCloseTo(11.2, 1);
+    expect(touch.boxCh).toBeLessThanOrEqual(touch.digits + 0.1);
+    expect(touch.padStartCh).toBeCloseTo(0.7, 1);
+    expect(touch.padEndCh).toBeCloseTo(0.5, 1);
+    expect(touch.barPx).toBe(2);
+
+    // The same width in desktop mode keeps Pierre's own sizes.
+    await page.locator("#touch-tab-files").tap();
+    await page.locator("#ui-mode-toggle").tap();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    await expect.poll(async () => (await diffNumberColumn(page)).fontPx).toBe(13);
+    const desktop = await diffNumberColumn(page);
+    expect(desktop.padStartCh).toBeCloseTo(2, 1);
+    expect(desktop.barPx).toBe(4);
+    expect(touch.cellPx).toBeLessThan(desktop.cellPx * 0.6);
+  });
+
   test("desktop mode is never a trap: the toggle survives rotation and sidebar collapse", async ({ page }) => {
     await page.locator("#touch-tab-files").click();
     await page.locator("#ui-mode-toggle").click();
@@ -113,6 +154,64 @@ test.describe("iPad touch mode", () => {
     await page.locator("#rail-ui-mode-toggle").click();
     await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
     await expect(page.locator("#touch-tab-bar")).toBeVisible();
+  });
+
+  test("in desktop mode on a coarse pointer, dragging a collapsed pane header does not resize it while double-tap still expands it, and narrow desktop header drags resize visibly", async ({ page, request }) => {
+    await request.post("/__e2e/reset", { data: { git: true } });
+    await page.goto("/");
+    await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+    await page.locator("#touch-tab-files").click();
+    await page.locator("#ui-mode-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+
+    // Show Git Log beneath Files, then collapse it.
+    await page.locator("#panels-toggle").click();
+    const gitLogToggle = page.locator('#panels-menu input[value="git-log"]');
+    if (!(await gitLogToggle.isChecked())) await gitLogToggle.check();
+    await page.locator("#panels-toggle").click();
+    const gitLog = page.locator('[data-pane-id="git-log"]');
+    const files = page.locator('[data-pane-id="files"]');
+    await expect(gitLog).toBeVisible();
+    await gitLog.locator("[data-pane-collapse]").click();
+    await expect(gitLog).toHaveClass(/is-collapsed/);
+
+    const filesBefore = (await files.boundingBox())!.height;
+    const header = gitLog.locator(".pane-header");
+    const box = (await header.boundingBox())!;
+    const cx = Math.round(box.x + box.width / 2);
+    const cy = Math.round(box.y + box.height / 2);
+
+    // Real browser touch drag on the collapsed header upward by 120px: it must
+    // stay collapsed with no inline flex basis and must not shrink Files.
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: cx, y: cy }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: cx, y: cy - 60 }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: cx, y: cy - 120 }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect(gitLog).toHaveClass(/is-collapsed/);
+    expect(await gitLog.evaluate(el => (el as HTMLElement).style.flex)).toBe("");
+    expect(Math.abs((await files.boundingBox())!.height - filesBefore)).toBeLessThanOrEqual(2);
+
+    // Real browser double-tap on the collapsed header still expands the pane.
+    await page.touchscreen.tap(cx, cy);
+    await page.touchscreen.tap(cx, cy);
+    await expect(gitLog).not.toHaveClass(/is-collapsed/);
+
+    // Portrait tablet (narrow desktop, <= 900px): dragging an expanded pane's
+    // header visibly moves the boundary instead of being overridden by CSS.
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await afterAnimationFrames(page);
+    const portraitFilesBefore = (await files.boundingBox())!.height;
+    const portraitGitLogBefore = (await gitLog.boundingBox())!.height;
+    const portraitHeader = (await header.boundingBox())!;
+    const px = Math.round(portraitHeader.x + portraitHeader.width / 2);
+    const py = Math.round(portraitHeader.y + portraitHeader.height / 2);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: px, y: py }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: px, y: py - 50 }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: px, y: py - 100 }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect.poll(async () => (await gitLog.boundingBox())!.height).toBeGreaterThan(portraitGitLogBefore + 40);
+    expect((await files.boundingBox())!.height).toBeLessThan(portraitFilesBefore - 40);
   });
 
   test("mode flips restore the terminal's stored dock and display", async ({ page, request }) => {
@@ -178,55 +277,126 @@ test.describe("desktop guards", () => {
   });
 });
 
+test.describe("narrow fine-pointer window", () => {
+  // A desktop browser window showing a document, narrowed to a phone's width
+  // without switching layout (shell/narrow-layout-offer.ts).
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  const offer = (page: import("@playwright/test").Page) => page.getByRole("region", { name: "Layout suggestion" });
+
+  // Narrow (or widen) the window and wait until the page has handled the
+  // phone-width media change: the change event is dispatched in the frame's
+  // rendering update, before that frame's animation callbacks.
+  async function resizeTo(page: import("@playwright/test").Page, width: number, height: number): Promise<void> {
+    await page.setViewportSize({ width, height });
+    await expect.poll(() => page.evaluate(() => innerWidth)).toBe(width);
+    await afterAnimationFrames(page);
+  }
+
+  test.beforeEach(async ({ page, request }) => {
+    await bootClean(page, request);
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    await expect(page.locator("#preview-path")).toHaveText("README.md");
+    await expect(offer(page)).toHaveCount(0);
+  });
+
+  test("narrowing over a preview keeps the preview in view and offers touch layout; Switch takes it", async ({ page }) => {
+    await resizeTo(page, 390, 844);
+    await expect(offer(page)).toBeVisible();
+    await expect(offer(page)).toContainText("Narrow window: switch to touch layout?");
+    // The stacked layout puts the sidebar (about 730px here) first; the page
+    // scrolls the preview's top to the viewport's top (no fixed chrome sits
+    // above it here), and the preview ends above the offer bar.
+    await expect.poll(() => page.evaluate(() => Math.abs(document.querySelector(".preview-shell")!.getBoundingClientRect().top))).toBeLessThanOrEqual(1);
+    const bar = (await offer(page).boundingBox())!;
+    const shell = (await page.locator(".preview-shell").boundingBox())!;
+    expect(shell.y + shell.height, "the preview ends above the offer bar").toBeLessThanOrEqual(bar.y + 1);
+    // A bar pinned to the bottom, not a dialog: the preview stays reachable.
+    expect(bar.y + bar.height).toBeGreaterThan(844 - 24);
+    expect(bar.x).toBeGreaterThanOrEqual(0);
+    expect(bar.x + bar.width).toBeLessThanOrEqual(390);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(await centreMiss(page.locator("#preview-path"))).toBeNull();
+
+    await offer(page).getByRole("button", { name: "Switch" }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
+    await expect(page.locator("#touch-tab-bar")).toBeVisible();
+    await expect(offer(page)).toHaveCount(0);
+  });
+
+  test("Switch lasts while the window is narrow: nothing is stored, widening returns to desktop, and so does a reload", async ({ page }) => {
+    await resizeTo(page, 390, 844);
+    await offer(page).getByRole("button", { name: "Switch" }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
+    expect(await readStoredValue(page, "uatu:ui-mode"), "accepting the offer stores no layout choice").toBeNull();
+
+    // Wider than phone width again: back to desktop, with no tab bar.
+    await resizeTo(page, 1440, 900);
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    await expect(page.locator("#touch-tab-bar")).toBeHidden();
+    expect(await readStoredValue(page, "uatu:ui-mode")).toBeNull();
+
+    // Narrowed again, the offer comes back; taken, then reloaded while still
+    // narrow: the page lays out the device's own (desktop) mode.
+    await resizeTo(page, 390, 844);
+    await expect(offer(page)).toBeVisible();
+    await offer(page).getByRole("button", { name: "Switch" }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
+    await page.reload();
+    await expect(page.locator("#preview-path")).toHaveText("README.md");
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    expect(await readStoredValue(page, "uatu:ui-mode")).toBeNull();
+  });
+
+  test("Not now holds for the page, and a stored desktop choice is never offered touch layout", async ({ page }) => {
+    await resizeTo(page, 390, 844);
+    await offer(page).getByRole("button", { name: "Not now" }).click();
+    await expect(offer(page)).toHaveCount(0);
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    // Not now stores nothing; it only holds for this page.
+    expect(await readStoredValue(page, "uatu:ui-mode")).toBeNull();
+    await resizeTo(page, 1440, 900);
+    await resizeTo(page, 390, 844);
+    await expect(offer(page)).toHaveCount(0);
+
+    // A fresh page offers again, until desktop is chosen with the mode toggle.
+    await page.reload();
+    await expect(page.locator("#preview-path")).toHaveText("README.md");
+    await resizeTo(page, 1440, 900);
+    await resizeTo(page, 390, 844);
+    await expect(offer(page)).toBeVisible();
+    await offer(page).getByRole("button", { name: "Switch" }).click();
+    await page.locator("#touch-tab-files").click();
+    await page.locator("#ui-mode-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    await expect.poll(() => readStoredValue(page, "uatu:ui-mode")).toBe("desktop");
+    await resizeTo(page, 1440, 900);
+    await resizeTo(page, 390, 844);
+    await expect(offer(page)).toHaveCount(0);
+  });
+});
+
 test.describe("iPad mermaid viewer", () => {
   // Coarse pointer AND wide. The viewer's touch affordances key on the
   // pointer type, not on the persisted UI mode, so they must be present in
   // both — an iPad in desktop mode still has fingers.
   test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: true });
 
-  async function openDiagramViewer(page: import("@playwright/test").Page): Promise<void> {
-    const trigger = page.locator("#preview .mermaid-trigger");
-    await expect(trigger).toBeVisible();
-    await trigger.tap();
-    await expect(page.locator("dialog.mermaid-viewer")).toHaveAttribute("open", "");
-    // The viewer fits on the frame after it opens; let that frame run.
-    await afterAnimationFrames(page);
-  }
+  test.beforeEach(async ({ page, request }) => {
+    await standardBeforeEach(page, request);
+  });
 
-  async function toolbarGeometry(page: import("@playwright/test").Page) {
-    return page.evaluate(() => {
-      const toolbar = document.querySelector<HTMLElement>(".mermaid-viewer-toolbar");
-      const dialog = document.querySelector<HTMLElement>("dialog.mermaid-viewer");
-      if (!toolbar || !dialog) return null;
-      const buttons = Array.from(
-        document.querySelectorAll<HTMLElement>(".mermaid-viewer-button"),
-      ).map(button => {
-        const rect = button.getBoundingClientRect();
-        return { width: rect.width, height: rect.height, top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right };
-      });
-      const rect = toolbar.getBoundingClientRect();
-      return {
-        toolbar: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right },
-        buttons,
-        dialogHeight: dialog.getBoundingClientRect().height,
-        visualHeight: window.visualViewport?.height ?? window.innerHeight,
-        visualWidth: window.visualViewport?.width ?? window.innerWidth,
-      };
-    });
-  }
-
-  test("in touch mode the toolbar is reachable with 44px targets", async ({ page, request }) => {
-    await bootClean(page, request);
+  test("in touch mode the toolbar is reachable with 44px targets", async ({ page }) => {
     await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
     await page.locator("#touch-tab-files").click();
     await openTreeFile(page, "diagram.md");
     await page.locator("#touch-tab-preview").click();
-    await openDiagramViewer(page);
+    await tapDiagramOpen(page);
 
-    const geometry = await toolbarGeometry(page);
+    const geometry = await viewerControlsGeometry(page);
     expect(geometry).not.toBeNull();
-    expect(geometry!.buttons.length).toBe(4);
-    for (const button of geometry!.buttons) {
+    expect(geometry!.controls.length).toBe(4);
+    for (const button of geometry!.controls) {
       expect(button.height).toBeGreaterThanOrEqual(44);
       expect(button.width).toBeGreaterThanOrEqual(44);
       // Every control inside the visible viewport, in both axes.
@@ -238,104 +408,51 @@ test.describe("iPad mermaid viewer", () => {
     expect(geometry!.dialogHeight).toBeLessThanOrEqual(geometry!.visualHeight + 1);
   });
 
-  test("the touch targets survive the flip to desktop mode", async ({ page, request }) => {
+  test("the touch targets survive the flip to desktop mode", async ({ page }) => {
     // The affordance follows the input device, not the persisted mode. An
     // iPad in desktop mode gets the desktop layout but keeps 44px controls.
-    await bootClean(page, request);
     await page.locator("#touch-tab-files").click();
     await page.locator("#ui-mode-toggle").click();
     await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
 
     await openTreeFile(page, "diagram.md");
-    await openDiagramViewer(page);
+    await tapDiagramOpen(page);
 
-    const geometry = await toolbarGeometry(page);
+    const geometry = await viewerControlsGeometry(page);
     expect(geometry).not.toBeNull();
-    for (const button of geometry!.buttons) {
+    for (const button of geometry!.controls) {
       expect(button.height).toBeGreaterThanOrEqual(44);
       expect(button.width).toBeGreaterThanOrEqual(44);
     }
   });
 
-  test("pinch zoom and double-tap fit work on iPad", async ({ page, request }) => {
-    await bootClean(page, request);
+  test("pinch zoom and double-tap fit work on iPad", async ({ page }) => {
     await page.locator("#touch-tab-files").click();
     await openTreeFile(page, "diagram.md");
     await page.locator("#touch-tab-preview").click();
-    await openDiagramViewer(page);
-
-    const send = async (
-      type: "pointerdown" | "pointermove" | "pointerup",
-      pointerId: number,
-      x: number,
-      y: number,
-    ) => {
-      await page.evaluate(
-        ({ type, pointerId, x, y }) => {
-          document.querySelector<HTMLElement>(".mermaid-viewer-viewport")!.dispatchEvent(
-            new PointerEvent(type, {
-              pointerId,
-              pointerType: "touch",
-              isPrimary: pointerId === 1,
-              clientX: x,
-              clientY: y,
-              button: 0,
-              buttons: type === "pointerup" ? 0 : 1,
-              bubbles: true,
-              cancelable: true,
-            }),
-          );
-        },
-        { type, pointerId, x, y },
-      );
-    };
-    const scale = () =>
-      page.evaluate(() => {
-        const match = document
-          .querySelector<HTMLElement>(".mermaid-viewer-stage")!
-          .style.transform.match(/scale\(([\d.]+)\)/);
-        return match ? Number.parseFloat(match[1]!) : Number.NaN;
-      });
-    const transform = () =>
-      page.locator(".mermaid-viewer-stage").evaluate(el => (el as HTMLElement).style.transform);
+    await tapDiagramOpen(page);
 
     const fitted = (await readStageTransform(page))!;
-    const before = await scale();
+    const before = await readStageScale(page);
 
-    await send("pointerdown", 1, 470, 380);
-    await send("pointerdown", 2, 530, 380);
-    await send("pointermove", 1, 380, 380);
-    await send("pointermove", 2, 620, 380);
-    expect(await scale()).toBeGreaterThan(before * 2);
-    await send("pointerup", 1, 380, 380);
-    await send("pointerup", 2, 620, 380);
+    await touchPointer(page, "pointerdown", 1, 470, 380);
+    await touchPointer(page, "pointerdown", 2, 530, 380);
+    await touchPointer(page, "pointermove", 1, 380, 380);
+    await touchPointer(page, "pointermove", 2, 620, 380);
+    expect(await readStageScale(page)).toBeGreaterThan(before * 2);
+    await touchPointer(page, "pointerup", 1, 380, 380);
+    await touchPointer(page, "pointerup", 2, 620, 380);
 
     // Double-tap returns to the fitted view. Both taps go in ONE page.evaluate:
     // the pairing window is 300ms of `event.timeStamp`, so dispatching them as
     // separate round-trips would measure harness latency rather than the
     // viewer, and stop pairing on a loaded runner.
-    await page.evaluate(() => {
-      const viewport = document.querySelector<HTMLElement>(".mermaid-viewer-viewport")!;
-      for (const [type, pointerId] of [
-        ["pointerdown", 3],
-        ["pointerup", 3],
-        ["pointerdown", 4],
-        ["pointerup", 4],
-      ] as Array<[string, number]>) {
-        viewport.dispatchEvent(
-          new PointerEvent(type, {
-            pointerId,
-            pointerType: "touch",
-            clientX: 500,
-            clientY: 380,
-            button: 0,
-            buttons: type === "pointerup" ? 0 : 1,
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
-      }
-    });
+    await touchSequence(page, [
+      ["pointerdown", 3, 500, 380],
+      ["pointerup", 3, 500, 380],
+      ["pointerdown", 4, 500, 380],
+      ["pointerup", 4, 500, 380],
+    ]);
     await expectStageTransform(page, fitted);
   });
 });

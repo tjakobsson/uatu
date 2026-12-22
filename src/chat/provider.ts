@@ -1,4 +1,5 @@
-import type { AgentUsageReport, BackgroundTaskOutput, BackgroundTaskUsage, ChatAccountChange, ChatAgent, ChatLoginState, ChatMode, ChatCommand, ChatModel, ConversationConfiguration, ConversationItem, ConversationStatus, MessageAttachment, MessageDelivery, ModelSelection, PermissionChoice, ReversibleHistoryResult, ReversibleHistoryState, ScheduledWakeupItem, StructuredQuestion, TokenUsage, UsageReadMode, UsageReadResult } from "./types";
+import type { AgentUsageReport, BackgroundTaskItem, BackgroundTaskOutput, BackgroundTaskUsage, ChatAccountChange, ChatAgent, ChatLoginState, ChatMode, ChatCommand, ChatModel, ConversationConfiguration, ConversationItem, ConversationStatus, MessageAttachment, MessageDelivery, ModelSelection, NoticeItem, PermissionChoice, ReversibleHistoryResult, ReversibleHistoryState, ScheduledWakeupItem, StructuredQuestion, TokenUsage, UsageReadMode, UsageReadResult } from "./types";
+import { CONTEXT_COMPACTED_NOTICE_CODE } from "./types";
 
 // One user entry pending in the agent's own inbox — a steer the agent holds
 // until its running turn's next step boundary (opencode-v2-steering D3). The
@@ -193,7 +194,13 @@ export type WorkerOrigin = { messageId: string; toolUseId?: string; childConvers
 // Internal evidence lease, independent of the message transport deadline.
 // Retention must happen while the previous owner is current; every successor
 // has its own bounded signal and releases without retiring sibling readers.
-export type WorkerSourceGuard = { isCurrent: () => boolean; retain: (signal: AbortSignal) => WorkerSourceGuard };
+export type WorkerSourceGuard = {
+  isCurrent: () => boolean;
+  retain: (signal: AbortSignal) => WorkerSourceGuard;
+  // Recheck report-free inferred outcomes at final publication. A mismatch
+  // withholds only that outcome; it does not invalidate or retry the source.
+  projectInferredOutcome?: (item: BackgroundTaskItem) => BackgroundTaskItem;
+};
 // Invalidation-only watch for retained associations, registered before I/O.
 // A snapshot contains only scoped counterproof, never ownership admission.
 // Successive snapshots belong to the same bounded owner, so a failed transport
@@ -221,6 +228,28 @@ export type WorkerResultFallback = {
 // text callbacks grant no ownership, inventory completeness or Stop authority.
 export type WorkerRecoverySource = { workerSource: WorkerSourceGuard; workerAssociationContradictions: string[]; workerResultFallbacks: WorkerResultFallback[] };
 
+/** What an ordinary history page needs to know about the rest of the conversation. */
+export type ConversationHistoryFacts = {
+  // Tool rows that launched a child conversation, in timeline order. A
+  // subagent's spend lives on its launcher, and attribution needs every
+  // launcher of a child, not just the page's.
+  launchers: ConversationItem[];
+  // Hidden usage carriers that carry a price, for the conversation's cost.
+  pricedCarriers: ConversationItem[];
+  // Completed-compaction notices (`context-compacted`), in timeline order, so
+  // the latest page can keep the meter from reaching back past a compaction
+  // that precedes an out-of-page price. Absent when the agent marks none.
+  compactions?: NoticeItem[];
+  // Background-task rows anywhere in the conversation, in timeline order, so
+  // the latest page can surface an off-page worker whose final guard withholds
+  // or reopens it without receiving the whole timeline.
+  backgroundTasks?: BackgroundTaskItem[];
+  // The visible row with this id anywhere in the conversation, if any: a
+  // lookup, not a walk. Answers from this read's state or, for a provider
+  // that reads incrementally, a later state of the same timeline.
+  item(id: string): ConversationItem | undefined;
+};
+
 export type ProviderHistoryPage = {
   // Complete visible raw parent-origin inventory from this same confined
   // transcript/boundary read, independent of optional worker enrichment.
@@ -244,10 +273,15 @@ export type ProviderHistoryPage = {
   items: ConversationItem[];
   // Accounting for the stored messages underlying this page's items.
   accounting: StoredMessageAccounting[];
-  // Providers that page locally over a fully loaded transcript can expose the
-  // complete visible normalized items, so a walker that needs the whole
-  // conversation (title derivation) avoids refetching it once per page.
-  completeItems?: ConversationItem[];
+  // Conversation-wide facts from the same read as this page, so the first
+  // page can carry what lies outside it without the whole conversation.
+  facts?: ConversationHistoryFacts;
+  // The complete visible timeline from the same read, in timeline order.
+  // Present only when the read asked for it (`timeline: true`). Only reads
+  // that must see every row ask: worker evidence, covered replacement or a
+  // changed revert visibility, background reconciliation, title repair and
+  // accounting reconstruction.
+  timeline?: ConversationItem[];
   // Native revert authority from the SAME complete transcript and boundary
   // read as this page, never inferred from omitted page rows. Exclusions name
   // exact normalized identities in the hidden suffix; live-only rows and inbox
@@ -255,7 +289,7 @@ export type ProviderHistoryPage = {
   revertVisibility?: { boundaryId: string | null; state: ReversibleHistoryState; excludedItemIds: string[] };
   // Internal evidence for inbox withdrawal, not a timeline/wire field. When
   // visibility filtering can hide delivered inputs (for example a revert),
-  // absence from even completeItems cannot establish cancellation. Positive
+  // absence from even the timeline cannot establish cancellation. Positive
   // visible delivery evidence and explicit inbox settlements remain valid.
   deliveryHistoryIncomplete?: true;
   // Internal accounting evidence: visible descendant links may be omitted by
@@ -298,6 +332,18 @@ export class BackgroundTaskUnavailableError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "BackgroundTaskUnavailableError";
+  }
+}
+
+/**
+ * The agent refused the operation because it has no usable login (Antigravity:
+ * agy's -32000). Its message says how to log in; the route answers it as a
+ * conflict the client recognizes, and the agent's login state reads missing.
+ */
+export class AgentLoginRequiredError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AgentLoginRequiredError";
   }
 }
 
@@ -355,6 +401,12 @@ export class ReversibleHistoryTargetError extends Error {
 
 export type ProviderPermissionReply = "once" | "always" | "reject";
 
+/** How an immediate steer sent before its confirmation settled (add-antigravity-chat D9). */
+export type SteerConfirmation =
+  | { outcome: "accepted"; messageId: string; createdAt?: number }
+  | { outcome: "refused"; reason: string }
+  | { outcome: "unknown" };
+
 // Provider-neutral by contract: identity, display name, mime, and where the
 // stored bytes live on disk. How an attachment reaches the agent (file: URL,
 // inline base64, multipart, ...) is each provider's own concern — nothing
@@ -390,7 +442,13 @@ export interface ChatProvider {
   createSession(id: string, configuration?: ConversationConfiguration): Promise<ProviderSession>;
   getSession(id: string): Promise<ProviderSession | null>;
   getConversationConfiguration(sessionId: string): Promise<ConversationConfiguration>;
-  listMessages(sessionId: string, options: { cursor?: string; limit: number; signal?: AbortSignal }): Promise<ProviderHistoryPage>;
+  /**
+   * The page of at most `limit` timeline rows ending at `cursor` (a history
+   * position, see history-position.ts), newest page without one. A cursor
+   * survives appends; HistoryChangedError means the history before it was
+   * rewritten. `timeline: true` also asks for the complete visible timeline.
+   */
+  listMessages(sessionId: string, options: { cursor?: string; limit: number; signal?: AbortSignal; timeline?: boolean }): Promise<ProviderHistoryPage>;
   // Revalidates the exact native marker (including non-user/unknown targets)
   // before covered recovery commits a page's revertVisibility evidence. A
   // changed expected marker also invalidates any provider transcript reuse:
@@ -420,9 +478,21 @@ export interface ChatProvider {
    * `steer` hands the message to a running turn for its next step boundary
    * (opencode-v2-steering D1): only an agent declaring `steering` is asked,
    * and a steer carries no model or mode to the session — a mid-turn switch
-   * would retarget the turn being steered (D6).
+   * would retarget the turn being steered (D6). An agent declaring
+   * `immediate-steering` is asked too, only while its turn runs: it takes the
+   * steer into that turn at once, resolves only on the agent's evidence that
+   * it took it, and reports the turn's end once, after the steered part
+   * (add-antigravity-chat D9). Its steer rejects with
+   * OperationOutcomeUnknownError when the steer may have reached the agent;
+   * any other rejection is a definite refusal.
+   * `createdAt`, when given, is the accepted message's timeline position.
+   * An immediate steer may instead resolve as soon as it is sent, with a
+   * `confirmation` that settles from the agent's answer to it: the adapter
+   * then frees the conversation at once and settles the steer later; a
+   * `confirmation` that rejects settles as `unknown`. Its `messageId` is
+   * then provisional; an acceptance names the row's own.
    */
-  prompt(sessionId: string, input: { id: string; text: string; delivery: MessageDelivery; attachments?: ProviderAttachment[]; model?: ModelSelection; mode?: string; variant?: string }): Promise<{ messageId: string }>;
+  prompt(sessionId: string, input: { id: string; text: string; delivery: MessageDelivery; attachments?: ProviderAttachment[]; model?: ModelSelection; mode?: string; variant?: string }): Promise<{ messageId: string; createdAt?: number; confirmation?: Promise<SteerConfirmation> }>;
   /** Native identity known before dispatch, for read-only unknown recovery. */
   promptIdentity?(identity: string): string;
   /**
@@ -559,4 +629,23 @@ export interface ChatProvider {
    * touches a running turn.
    */
   accountsChanged?(change: ChatAccountChange): Promise<void>;
+}
+
+/**
+ * The facts and optional timeline of a provider that holds the whole visible
+ * timeline anyway: the facts are derived from it, and the timeline itself
+ * crosses the seam only when the read asked for it.
+ */
+export function historyFacts(timeline: ConversationItem[], requested: boolean | undefined): { timeline?: ConversationItem[]; facts: ConversationHistoryFacts } {
+  let byId: Map<string, ConversationItem> | undefined;
+  return {
+    ...(requested ? { timeline } : {}),
+    facts: {
+      launchers: timeline.filter(item => item.type === "tool" && item.childConversationId !== undefined),
+      pricedCarriers: timeline.filter(item => item.type === "assistant_message" && item.markdown === "" && item.usage?.costUsd !== undefined),
+      compactions: timeline.filter((item): item is NoticeItem => item.type === "notice" && item.code === CONTEXT_COMPACTED_NOTICE_CODE),
+      backgroundTasks: timeline.filter((item): item is BackgroundTaskItem => item.type === "background_task"),
+      item: id => (byId ??= new Map(timeline.map(item => [item.id, item]))).get(id),
+    },
+  };
 }

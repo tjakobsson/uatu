@@ -11,8 +11,11 @@ test("worker session metadata validates nullable effort/cost without replacing u
 });
 
 import {
+  parseAgentChatStatuses,
   parseAgentUsageReport,
   parseBackgroundTaskOutput,
+  parseChatAgent,
+  parseChatAgentDescriptor,
   parseChatAvailability,
   parseChatCommand,
   parseChatEvent,
@@ -101,8 +104,49 @@ const summary = {
   createdAt: 1,
   updatedAt: 2,
   status: "running",
-  agent: { id: "opencode", name: "OpenCode" },
+  agent: { id: "opencode", name: "OpenCode", login: { command: "opencode auth login", hubManaged: true } },
 } as const;
+
+describe("agent descriptor", () => {
+  const descriptor = { id: "stub", name: "Stub Agent", login: { command: "stub login", hubManaged: false } };
+
+  test("carries the agent's declared login in every availability state and on summaries", () => {
+    expect(parseChatAgentDescriptor(descriptor)).toEqual(descriptor);
+    for (const availability of [{ state: "idle" }, { state: "starting" }, { state: "ready", version: "1" }, { state: "unavailable", reason: "not-installed", message: "Stub Agent is not installed." }]) {
+      expect(parseAgentChatStatuses({ agents: [{ agent: descriptor, availability }] })[0]!.agent).toEqual(descriptor);
+    }
+    expect(parseConversationSummary({ ...summary, agent: descriptor }).agent).toEqual(descriptor);
+  });
+
+  test("limits the login command to 512 code points, as the contract does", () => {
+    // A supplementary character is two UTF-16 code units but one code point.
+    const command = "\u{1D7D8}".repeat(512);
+    expect(command.length).toBe(1024);
+    expect(parseChatAgentDescriptor({ ...descriptor, login: { command, hubManaged: false } }).login.command).toBe(command);
+  });
+
+  test("requires a well-formed login", () => {
+    const { login: _login, ...withoutLogin } = descriptor;
+    for (const malformed of [
+      withoutLogin,
+      { ...descriptor, login: null },
+      { ...descriptor, login: "stub login" },
+      { ...descriptor, login: { command: "stub login" } },
+      { ...descriptor, login: { hubManaged: true } },
+      { ...descriptor, login: { command: "", hubManaged: false } },
+      { ...descriptor, login: { command: "x".repeat(513), hubManaged: false } },
+      { ...descriptor, login: { command: "\u{1D7D8}".repeat(513), hubManaged: false } },
+      { ...descriptor, login: { command: 1, hubManaged: false } },
+      { ...descriptor, login: { command: "stub login", hubManaged: "yes" } },
+      { ...descriptor, login: { command: "stub login", hubManaged: false, url: "https://example.test" } },
+      { ...descriptor, login: { command: "stub login", hubManaged: false, "": 0 } },
+    ]) {
+      expect(() => parseChatAgentDescriptor(malformed), JSON.stringify(malformed)).toThrow();
+      expect(() => parseAgentChatStatuses({ agents: [{ agent: malformed, availability: { state: "idle" } }] })).toThrow();
+      expect(() => parseConversationSummary({ ...summary, agent: malformed })).toThrow();
+    }
+  });
+});
 
 const items = [
   { id: "user-1", type: "user_message", createdAt: 1, text: "Build it", requestId: "request-1" },
@@ -213,6 +257,18 @@ describe("chat domain validation", () => {
     })).toThrow();
   });
 
+  test("model input and output limits are independently optional positive safe integers", () => {
+    const base = { selection: { providerId: "anthropic", modelId: "claude-sonnet" }, provider: "Anthropic", name: "Claude Sonnet" };
+    const limits = { inputLimit: 200_000, outputLimit: 8_192 };
+    expect(parseChatModel({ ...base, ...limits })).toMatchObject(limits);
+    for (const key of ["inputLimit", "outputLimit"]) {
+      expect(parseChatModel({ ...base, [key]: 1 })).toMatchObject({ [key]: 1 });
+      for (const invalid of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "8192", null]) {
+        expect(() => parseChatModel({ ...base, ...limits, [key]: invalid })).toThrow(`model ${key}`);
+      }
+    }
+  });
+
   test("declared-default model and mode metadata round-trips; malformed values are rejected", () => {
     const base = { selection: { providerId: "anthropic", modelId: "default" }, provider: "Anthropic", name: "Default (recommended)" };
     expect(parseChatModel({
@@ -265,6 +321,12 @@ describe("chat domain validation", () => {
     const historyStart = { id: "part:first-in-source-page", createdAt: 100 };
     // A subsequently removed page-boundary row need not survive in items.
     expect(parseConversationSnapshot({ ...snapshot, historyStart }).historyStart).toEqual(historyStart);
+    expect(parseConversationSnapshot({ ...snapshot, replayFloor: 42 }).replayFloor).toBe(42);
+    expect(parseConversationSnapshot({ ...snapshot, readThrough: 7 }).readThrough).toBe(7);
+    for (const invalid of [-1, 1.5, Infinity, "42", null]) {
+      expect(() => parseConversationSnapshot({ ...snapshot, replayFloor: invalid })).toThrow();
+      expect(() => parseConversationSnapshot({ ...snapshot, readThrough: invalid })).toThrow();
+    }
     for (const invalid of [null, {}, { id: "", createdAt: 100 }, { id: "part:x", createdAt: -1 },
       { id: "part:x", createdAt: Infinity }, { id: "part:x", createdAt: "100" },
       { ...historyStart, privateSource: "not-a-wire-field" }]) {
@@ -317,6 +379,9 @@ describe("chat domain validation", () => {
     });
     expect(() => parseConversationInventoryEvent({ type: "conversation.created" })).toThrow(/type/);
     expect(() => parseConversationInventoryEvent({ type: "conversation.inventory", conversationId: "c1" })).toThrow(/unknown/);
+    // A closed object refuses an unknown key by its presence: the empty key too.
+    expect(() => parseConversationInventoryEvent({ type: "conversation.inventory", "": "c1" })).toThrow(/unknown/);
+    expect(() => parseChatCommand({ name: "review", description: "", argumentHint: "", kind: "command", "": undefined })).toThrow(/unknown/);
     expect(() => parseConversationInventoryEvent(null)).toThrow(/object/);
   });
 
@@ -593,4 +658,9 @@ describe("chat domain validation", () => {
       providerPayload: {},
     })).toThrow(/unknown/);
   });
+});
+
+test("an agent declaration accepts immediate-steering and a name this client does not know", () => {
+  const agent = { id: "antigravity", name: "Antigravity", capabilities: ["immediate-steering", "send-now", "a-future-capability"] };
+  expect(parseChatAgent(agent) as unknown).toEqual(agent);
 });

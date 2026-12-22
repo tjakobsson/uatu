@@ -5,11 +5,12 @@ import {
   __drainMermaidQueueForTests,
   __resetMermaidStateForTests,
   normalizeMermaidSvg,
-  normalizeRenderedDiagram,
+  onMermaidDiagramRendered,
   renderMermaidDiagrams,
   reobserveMermaidDiagrams,
   replaceMermaidCodeBlocks,
   rerenderMermaidDiagrams,
+  setMermaidSkipViewportDeferral,
 } from "./preview";
 
 // renderMermaidDiagrams resolves when lazy rendering is INSTALLED, not when
@@ -76,30 +77,42 @@ describe("rendered diagram normalization", () => {
     expect(svg.getAttribute("width")).toBe("100%");
   });
 
-  test("normalizeRenderedDiagram wraps the SVG in a button trigger with badge", () => {
+  test("sizing a rendered diagram's SVG leaves its controls to the preview", () => {
     const div = doc.createElement("div");
     div.className = "mermaid";
     div.innerHTML =
       '<svg style="max-width: 412px;" width="412" height="240" viewBox="0 0 412 240"></svg>';
 
-    normalizeRenderedDiagram(div as unknown as HTMLElement);
+    normalizeMermaidSvg(div.querySelector("svg") as unknown as SVGElement);
 
-    const trigger = div.querySelector("button.mermaid-trigger");
-    expect(trigger).not.toBeNull();
-    expect(trigger?.getAttribute("type")).toBe("button");
-    expect(trigger?.querySelector("svg")).not.toBeNull();
-    expect(trigger?.querySelector(".mermaid-trigger-badge")).not.toBeNull();
+    // No viewer trigger and no zoom markup here: the preview adds both, and
+    // only for a diagram of the body it presents.
+    expect(div.querySelector(":scope > svg")).not.toBeNull();
+    expect(div.querySelector("button, .media-zoom-frame, .mermaid-trigger-badge")).toBeNull();
   });
 
-  test("normalizeRenderedDiagram is idempotent", () => {
+  test("sizing a Mermaid syntax-error drawing adds no viewer trigger", () => {
+    const div = doc.createElement("div");
+    div.className = "mermaid";
+    div.innerHTML = '<svg aria-roledescription="error" viewBox="0 0 400 200"><text class="error-text">Syntax error</text></svg>';
+    normalizeMermaidSvg(div.querySelector("svg") as unknown as SVGElement);
+    expect(div.querySelector("button")).toBeNull();
+    expect(div.querySelector(":scope > svg")).not.toBeNull();
+  });
+
+  test("sizing a diagram's SVG is idempotent", () => {
     const div = doc.createElement("div");
     div.className = "mermaid";
     div.innerHTML = '<svg viewBox="0 0 100 100"></svg>';
 
-    normalizeRenderedDiagram(div as unknown as HTMLElement);
-    normalizeRenderedDiagram(div as unknown as HTMLElement);
+    const svg = div.querySelector("svg") as unknown as SVGElement;
+    normalizeMermaidSvg(svg);
+    const once = svg.outerHTML;
+    normalizeMermaidSvg(svg);
 
-    expect(div.querySelectorAll("button.mermaid-trigger").length).toBe(1);
+    expect(svg.outerHTML).toBe(once);
+    expect(div.querySelectorAll(":scope > svg").length).toBe(1);
+    expect(div.querySelector("button")).toBeNull();
   });
 });
 
@@ -221,7 +234,7 @@ describe("lazy mermaid render queue", () => {
 
   // Records each rendered node's source at invocation time — the node's
   // textContent is replaced by the rendered SVG, so asserting on it later
-  // reads the badge glyph instead of the diagram source.
+  // would not read the diagram source.
   let renderedSources: string[] = [];
   const okRun = () =>
     mock(async (options: { nodes: HTMLElement[] }) => {
@@ -266,6 +279,69 @@ describe("lazy mermaid render queue", () => {
     expect(renderedSources).toEqual(["graph A", "graph B", "graph C"]);
   });
 
+  test("a valid diagram whose author classes are named error-text or error-icon is a drawing, not an error", async () => {
+    // A flowchart with `classDef error-text …` and `class A error-text`:
+    // Mermaid puts the class on the node's group, deep in the drawing.
+    const run = mock(async (options: { nodes: HTMLElement[] }) => {
+      for (const node of options.nodes) {
+        node.innerHTML =
+          '<svg aria-roledescription="flowchart-v2" viewBox="0 0 10 10"><g><g class="root"><g class="nodes">' +
+          '<g class="node default error-text"><text class="error-icon">A</text></g></g></g></g></svg>';
+      }
+    });
+    (globalThis as { mermaid?: unknown }).mermaid = { initialize: mock(() => undefined), run };
+    const heard: string[] = [];
+    onMermaidDiagramRendered((_, { outcome }) => heard.push(outcome));
+    try {
+      await installAndDrain(containerWith("graph TD; A; classDef error-text fill:#f00; class A error-text"));
+      expect(heard).toEqual(["drawing"]);
+    } finally {
+      onMermaidDiagramRendered(null);
+    }
+  });
+
+  test("the rendered-diagram listener hears each render's outcome: a drawing, an error drawing, or nothing", async () => {
+    const run = mock(async (options: { nodes: HTMLElement[] }) => {
+      for (const node of options.nodes) {
+        const source = (node.textContent ?? "").trim();
+        if (source.includes("NOTHING")) throw new Error("bad front matter");
+        node.innerHTML = source.includes("BROKEN")
+          ? '<svg aria-roledescription="error" viewBox="0 0 10 10"></svg>'
+          : '<svg viewBox="0 0 10 10"></svg>';
+      }
+    });
+    (globalThis as { mermaid?: unknown }).mermaid = { initialize: mock(() => undefined), run };
+    const heard: [string, string][] = [];
+    onMermaidDiagramRendered((node, { outcome }) => heard.push([(node.dataset.mermaidSource ?? "").trim(), outcome]));
+    try {
+      await installAndDrain(containerWith("graph OUTCOME", "graph BROKEN", "graph NOTHING"));
+      expect(heard.sort()).toEqual([["graph BROKEN", "error"], ["graph NOTHING", "none"], ["graph OUTCOME", "drawing"]]);
+    } finally {
+      onMermaidDiagramRendered(null);
+    }
+  });
+
+  test("the rendered-diagram listener hears each rendered diagram, fresh and from the cache", async () => {
+    const run = okRun();
+    (globalThis as { mermaid?: unknown }).mermaid = { initialize: mock(() => undefined), run };
+    const heard: HTMLElement[] = [];
+    onMermaidDiagramRendered(node => heard.push(node));
+    try {
+      const fresh = containerWith("graph HOOK");
+      await installAndDrain(fresh);
+      const cached = containerWith("graph HOOK");
+      await installAndDrain(cached);
+
+      expect(run.mock.calls.length).toBe(1);
+      expect(heard).toEqual([fresh.querySelector(".mermaid")!, cached.querySelector(".mermaid")!]);
+      for (const node of heard) {
+        expect(node.querySelector(":scope > svg")).not.toBeNull();
+      }
+    } finally {
+      onMermaidDiagramRendered(null);
+    }
+  });
+
   test("a new install abandons the previous install's pending queue entries", async () => {
     const run = okRun();
     (globalThis as { mermaid?: unknown }).mermaid = { initialize: mock(() => undefined), run };
@@ -300,10 +376,10 @@ describe("lazy mermaid render queue", () => {
     await installAndDrain(revisit as unknown as ParentNode, { theme: "default" });
 
     // Cache hit: no second mermaid invocation, but the SVG is present and
-    // wrapped in the fullscreen-viewer trigger like a fresh render.
+    // normalized like a fresh render (the preview adds its controls).
     expect(run.mock.calls.length).toBe(1);
     const node = revisit.querySelector(".mermaid");
-    expect(node?.querySelector("button.mermaid-trigger svg")).not.toBeNull();
+    expect(node?.querySelector(":scope > svg")).not.toBeNull();
     expect(node?.classList.contains("mermaid-pending")).toBe(false);
   });
 
@@ -436,6 +512,47 @@ describe("lazy mermaid render queue", () => {
     expect(nodes[0]?.querySelector("svg")).not.toBeNull();
     expect(nodes[1]?.querySelector("svg")).toBeNull();
     expect(nodes[1]?.classList.contains("mermaid-pending")).toBe(true);
+  });
+});
+
+describe("prioritized mermaid diagrams", () => {
+  afterEach(() => {
+    setMermaidSkipViewportDeferral(null);
+    delete (globalThis as { mermaid?: unknown }).mermaid;
+    delete (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver;
+  });
+
+  test("a diagram the priority picks renders without approaching the viewport; the rest wait", async () => {
+    __resetMermaidStateForTests();
+    const doc = parseHTML("<!doctype html><html><body></body></html>").document as unknown as Document;
+    const run = mock(async (options: { nodes: HTMLElement[] }) => {
+      for (const node of options.nodes) node.innerHTML = '<svg viewBox="0 0 10 10"></svg>';
+    });
+    (globalThis as { mermaid?: unknown }).mermaid = { initialize: mock(() => undefined), run };
+    // An observer that never reports an intersection: everything is off-screen.
+    const observed: Element[] = [];
+    class FakeObserver {
+      observe(target: Element): void {
+        observed.push(target);
+      }
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = FakeObserver;
+    const container = doc.createElement("div");
+    container.innerHTML = '<div class="mermaid">graph A</div><div class="mermaid">graph SHOWN</div>';
+    const nodes = Array.from(container.querySelectorAll<HTMLElement>(".mermaid"));
+    setMermaidSkipViewportDeferral(node => node === nodes[1]);
+
+    await renderMermaidDiagrams(container as unknown as ParentNode);
+    await __drainMermaidQueueForTests();
+
+    expect(run.mock.calls.length).toBe(1);
+    expect(nodes[1]!.querySelector("svg")).not.toBeNull();
+    expect(nodes[0]!.querySelector("svg")).toBeNull();
+    expect(nodes[0]!.classList.contains("mermaid-pending")).toBe(true);
+    // It is not observed, so an intersection cannot queue it a second time.
+    expect(observed).toEqual([nodes[0]!]);
   });
 });
 

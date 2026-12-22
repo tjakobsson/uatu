@@ -4,6 +4,7 @@ import type { ConversationItem } from "../../src/chat/types";
 import { chooseChatModel, installClipboardMock, openChatConfiguration, openChatPanel, readClipboardMock } from "./chat-helpers";
 import { captureScreenshot } from "./evidence";
 import { expect, test } from "./fixtures";
+import { settleScroll } from "./chat-shell-helpers";
 
 async function bootChat(page: Page, request: APIRequestContext): Promise<void> {
   await request.post("/__e2e/reset");
@@ -252,7 +253,10 @@ test.describe("desktop OpenCode chat", () => {
     const send = async (text: string) => {
       await input.fill(text);
       // A slash text opens the palette, whose Enter would choose rather than send.
-      if (await page.locator("#chat-command-menu").isVisible()) await page.keyboard.press("Escape");
+      if (text.startsWith("/")) {
+        await expect(page.locator("#chat-command-menu")).toBeVisible();
+        await page.keyboard.press("Escape");
+      }
       const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
       await input.press("Enter");
       await accepted;
@@ -281,7 +285,10 @@ test.describe("desktop OpenCode chat", () => {
     const input = page.locator("#chat-input");
     const send = async (text: string) => {
       await input.fill(text);
-      if (await page.locator("#chat-command-menu").isVisible()) await page.keyboard.press("Escape");
+      if (text.startsWith("/")) {
+        await expect(page.locator("#chat-command-menu")).toBeVisible();
+        await page.keyboard.press("Escape");
+      }
       const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
       await input.press("Enter");
       await accepted;
@@ -315,6 +322,52 @@ test.describe("desktop OpenCode chat", () => {
     const read = page.waitForRequest(request => request.url().includes("/chat/commands"), { timeout: 5_000 });
     await input.pressSequentially("/");
     await read;
+  });
+
+  test("a slash menu dismissed with Escape stays closed when the command list it started lands, and Enter sends", async ({ page }) => {
+    await page.getByRole("button", { name: "New conversation" }).click();
+    await expect(page.locator("#chat-conversation-select")).not.toHaveValue("");
+    const input = page.locator("#chat-input");
+    const menu = page.locator("#chat-command-menu");
+    // Counts the held command lists the page has parsed. The UI applies a
+    // list in the same task, so a later evaluation that sees the count sees
+    // it applied. A read already in flight before the hold is not counted.
+    await page.evaluate(() => {
+      const fetchOriginal = window.fetch.bind(window);
+      (window as any).__commandListsParsed = 0;
+      window.fetch = async (resource, init) => {
+        const response = await fetchOriginal(resource, init);
+        if (response.headers.get("x-e2e-held") !== "1") return response;
+        const json = response.json.bind(response);
+        response.json = () => json().finally(() => { (window as any).__commandListsParsed++; });
+        return response;
+      };
+    });
+    // Hold the read the query starts until the menu has been dismissed.
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let held = 0;
+    await page.route(url => url.pathname.includes("/chat/commands"), async route => {
+      held++;
+      await gate;
+      const response = await route.fetch();
+      await route.fulfill({ response, headers: { ...response.headers(), "x-e2e-held": "1" } });
+    });
+    const requested = page.waitForRequest(request => request.url().includes("/chat/commands"));
+    await input.fill("/review");
+    await requested;
+    await expect(menu).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+    const landed = page.waitForResponse(response => response.headers()["x-e2e-held"] === "1");
+    release();
+    await (await landed).finished();
+    await expect.poll(() => page.evaluate(() => (window as any).__commandListsParsed)).toBe(held);
+    await expect(menu).toBeHidden();
+    const sent = page.waitForRequest(request => request.url().endsWith("/prompts"), { timeout: 5_000 });
+    await input.press("Enter");
+    await expect(input).toHaveValue("");
+    expect((await sent).postDataJSON()).toMatchObject({ text: "/review" });
   });
 
   test("a page left open picks up catalogs changed elsewhere when the palette or picker opens", async ({ page, request }) => {
@@ -587,7 +640,7 @@ test.describe("desktop OpenCode chat", () => {
     // The copied state is set once the clipboard write has resolved, and it
     // clears again after a moment: assert it first, then read the clipboard.
     await expect(assistantNode.locator("[data-chat-copy='code']")).toHaveAttribute("data-state", "copied");
-    expect(await readClipboardMock(page)).toBe("const value = 1;\n");
+    expect(await readClipboardMock(page)).toBe("const value = 1;");
     const afterCopy = await assistantNode.boundingBox();
     expect(afterCopy?.width).toBeCloseTo(beforeCopy?.width ?? 0, 1);
     expect(afterCopy?.height).toBeCloseTo(beforeCopy?.height ?? 0, 1);
@@ -893,7 +946,7 @@ test.describe("timeline reading position", () => {
     return seeded.conversation.id;
   };
 
-  test("a small upward wheel scroll during streaming is not pulled back to the end", async ({ page, request }) => {
+  test("a small upward wheel scroll during streaming is not pulled back to the end", async ({ page, request }, testInfo) => {
     const id = await seedLong(page, request);
     const timeline = page.locator("#chat-timeline");
     await timeline.evaluate(el => { el.scrollTop = el.scrollHeight; });
@@ -902,7 +955,21 @@ test.describe("timeline reading position", () => {
     await expect(page.locator("#chat-items")).toContainText("Streaming");
     await timeline.evaluate(el => {
       (window as any).__scrollTops = [] as number[];
-      el.addEventListener("scroll", () => (window as any).__scrollTops.push(el.scrollTop));
+      (window as any).__scrollIntentTrace = [];
+      (window as any).__upwardWheelSeen = false;
+      el.addEventListener("wheel", event => {
+        (window as any).__scrollIntentTrace.push({ kind: "wheel", top: el.scrollTop, time: performance.now(), deltaY: event.deltaY, trusted: event.isTrusted });
+        if (event.isTrusted && event.deltaY < 0 && !(window as any).__upwardWheelSeen) {
+          (window as any).__upwardWheelSeen = true;
+          // Pending smooth follow before reader intent is legitimate. From
+          // this capture-phase baseline onward, every positive move counts.
+          (window as any).__scrollTops.push(el.scrollTop);
+        }
+      }, { capture: true, passive: true });
+      el.addEventListener("scroll", () => {
+        if ((window as any).__upwardWheelSeen) (window as any).__scrollTops.push(el.scrollTop);
+        (window as any).__scrollIntentTrace.push({ kind: "scroll", top: el.scrollTop, time: performance.now() });
+      });
     });
     await timeline.hover();
     // Trackpad-sized steps, each well inside the 48px near-end threshold,
@@ -918,22 +985,29 @@ test.describe("timeline reading position", () => {
       await page.waitForTimeout(30);
     }
     await streaming;
+    await expect(page.locator("#chat-items")).toContainText("word29");
+    await settleScroll(timeline);
     const tops = await page.evaluate(() => (window as any).__scrollTops as number[]);
+    await testInfo.attach("scroll-intent-ordering.json", { contentType: "application/json", body: JSON.stringify(await page.evaluate(() => (window as any).__scrollIntentTrace)) });
+    expect(await page.evaluate(() => (window as any).__upwardWheelSeen)).toBe(true);
+    expect(tops.length).toBeGreaterThan(1);
     const pulledBack = tops.filter((top, index) => index > 0 && top > tops[index - 1]! + 1);
     expect(pulledBack).toEqual([]);
     expect(await timeline.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeGreaterThan(150);
     await expect(page.locator("#chat-latest")).toBeVisible();
   });
 
-  test("sending a message returns the reader to the end", async ({ page, request }) => {
+  test("sending a message preserves a paused reading position", async ({ page, request }) => {
     await seedLong(page, request);
     const timeline = page.locator("#chat-timeline");
     await timeline.evaluate(el => { el.scrollTop = el.scrollHeight - el.clientHeight - 150; el.dispatchEvent(new Event("scroll")); });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const readingTop = await timeline.evaluate(el => el.scrollTop);
     await page.locator("#chat-input").fill("hello there");
     await page.locator("#chat-input").press("Enter");
     await expect(page.locator("#chat-items")).toContainText("hello there");
-    await expect.poll(() => timeline.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
-    await expect(page.locator("#chat-latest")).toBeHidden();
+    await expect(page.locator("#chat-latest")).toBeVisible();
+    await expect.poll(() => timeline.evaluate((el, top) => Math.abs(el.scrollTop - top), readingTop)).toBeLessThan(2);
   });
 
   test("a reading position saved just above the end survives a reload and the next update", async ({ page, request }) => {

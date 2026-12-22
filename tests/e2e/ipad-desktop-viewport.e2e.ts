@@ -3,17 +3,18 @@ import { expect, test as baseTest } from "./fixtures";
 import { attachPageDiagnosticsOnFailure, withEngineBrowsers } from "./page-diagnostics";
 import { openChatPanel } from "./chat-helpers";
 import { captureScreenshot, saveEvidence } from "./evidence";
+import { focusOnNewShape } from "./keyboard-helpers";
 
 const test = withEngineBrowsers(baseTest);
 
 const LANDSCAPE = { width: 1194, height: 834 };
 type Viewport = { width: number; height: number; offsetTop: number; offsetLeft: number; scale: number };
 
-async function boot(page: Page, request: APIRequestContext) {
+async function boot(page: Page, request: APIRequestContext, extraItems: readonly object[] = []) {
   await request.post("/__e2e/reset", { data: { extras: { "README.md": "# Viewport fixture\n\n" + "A paragraph of preview content.\n\n".repeat(100) } } });
-  const seeded = await request.post("/__e2e/chat", { data: { action: "seed", title: "iPad viewport", items: Array.from({ length: 30 }, (_, index) => ({
+  const seeded = await request.post("/__e2e/chat", { data: { action: "seed", title: "iPad viewport", items: [...Array.from({ length: 30 }, (_, index) => ({
     id: `message:${index}`, type: "user_message", createdAt: index, text: `Message ${index}: ${"content ".repeat(20)}`,
-  })) } }).then(response => response.json()) as { conversation: { id: string } };
+  })), ...extraItems] } }).then(response => response.json()) as { conversation: { id: string } };
   const credential = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string; enabled: boolean };
   await page.addInitScript(size => {
     localStorage.setItem("uatu:presentation:v1:%2F:uatu:ui-mode", "desktop");
@@ -131,11 +132,17 @@ for (const engine of ["chromium", "webkit"] as const) {
       await page.locator("#rail-ui-mode-toggle").click();
       await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
       expect(await page.locator("html").evaluate(element => element.style.getPropertyValue("--desktop-visual-height"))).toBe("");
-      await expect(page.locator(".app-shell")).toHaveCSS("padding-top", "0px");
+      // Desktop geometry is gone. What is left is touch mode's own padding:
+      // Preview clears the device's status area, 24 px here.
+      await expect(page.locator(".app-shell")).toHaveCSS("padding-top", "24px");
       await page.locator("#touch-tab-chat").click();
       await expect(page.locator("#chat-input")).toHaveValue("Keep this iPad draft");
+      // A keyboard needs a field: the display changed shape, so one is
+      // believed only while something that takes text has focus.
+      await focusOnNewShape(page);
       await viewport(page, { height: 650, offsetTop: 30 });
       await expect(page.locator("#chat-surface")).toHaveCSS("--chat-visual-height", "650px");
+      await page.locator("#chat-input").blur();
       await page.setViewportSize(LANDSCAPE);
       await viewport(page, { ...LANDSCAPE, offsetTop: 0 });
       await page.locator("#touch-tab-files").click();
@@ -180,6 +187,161 @@ for (const engine of ["chromium", "webkit"] as const) {
       await assertTerminal();
       await viewport(page, { ...LANDSCAPE, offsetTop: 0 });
       await page.locator("#terminal-close").click();
+    } finally { await browser.close(); }
+  });
+
+  test(`${engine} a focus reveal that runs before Chat measures the keyboard's viewport leaves the chat header in view`, async ({ launchBrowser, request, baseURL }) => {
+    const browser = await launchBrowser(engine);
+    const page = await browser.newPage({ baseURL, viewport: LANDSCAPE, hasTouch: true, isMobile: true });
+    try {
+      const credential = await boot(page, request);
+      test.skip(!credential.enabled, "terminal backend unavailable");
+      // The docked terminal leaves Chat too short for its header, the
+      // transcript's minimum and the composer: the surface's content
+      // overflows its clip, so it can be panned.
+      await page.locator("#terminal-toggle").click();
+      await expect(page.locator(".terminal-pane-host .xterm-screen").first()).toBeVisible();
+      // A tap focuses the input and the keyboard opens in the same moment. On
+      // a loaded machine a Chat pass that was already owed (a media layout
+      // change stands in for it) runs in the frame where the shell adopts
+      // the keyboard's viewport, before it, and measures the old panel
+      // height. WebKit's focus reveal then runs against the transcript
+      // minimum that height gives and pans the surface to the input.
+      await page.evaluate(() => {
+        document.querySelector<HTMLElement>("#chat-input")!.focus();
+        document.dispatchEvent(new Event("uatu:media-layout"));
+        Object.assign(window.visualViewport!, { height: 520, offsetTop: 40 });
+        window.visualViewport!.dispatchEvent(new Event("resize"));
+        window.visualViewport!.dispatchEvent(new Event("scroll"));
+      });
+      await expectChromeFits(page);
+      expect(await page.locator("#chat-surface").evaluate(element => element.scrollTop)).toBe(0);
+    } finally { await browser.close(); }
+  });
+
+  test(`${engine} a focused input that the short desktop panel cannot fit stays in view across viewport passes`, async ({ launchBrowser, request, baseURL }) => {
+    const browser = await launchBrowser(engine);
+    const page = await browser.newPage({ baseURL, viewport: LANDSCAPE, hasTouch: true, isMobile: true });
+    try {
+      const credential = await boot(page, request);
+      test.skip(!credential.enabled, "terminal backend unavailable");
+      // A docked terminal, the keyboard's viewport and a multiline draft:
+      // the header, the transcript's minimum and the composer no longer fit,
+      // and unpanned the surface clips the input's lower lines.
+      await page.locator("#terminal-toggle").click();
+      await expect(page.locator(".terminal-pane-host .xterm-screen").first()).toBeVisible();
+      await page.locator("#chat-input").fill(Array.from({ length: 8 }, (_, index) => `Draft line ${index}`).join("\n"));
+      await page.locator("#chat-input").blur();
+      await viewport(page, { height: 520, offsetTop: 40 });
+      await expect(page.locator(".app-shell")).toHaveCSS("height", "520px");
+      const inputInView = () => page.evaluate(() => {
+        const surface = document.querySelector<HTMLElement>("#chat-surface")!;
+        const clip = surface.getBoundingClientRect();
+        const input = document.querySelector<HTMLElement>("#chat-input")!.getBoundingClientRect();
+        return input.top >= clip.top + surface.clientTop - 1 && input.bottom <= clip.top + surface.clientTop + surface.clientHeight + 1;
+      });
+      await expect.poll(inputInView).toBe(false);
+      // A keyboard focus reveal pans the surface to the input (WebKit's
+      // reveal scrolls the `overflow: hidden` surface; scrolling the input
+      // into view stands in for it). The next viewport pass (a media layout
+      // change stands in for it) must not clip it again while focus stays
+      // inside it.
+      await page.locator("#chat-input").focus();
+      await page.locator("#chat-input").evaluate(input => input.scrollIntoView({ block: "nearest" }));
+      expect(await inputInView()).toBe(true);
+      await page.evaluate(() => new Promise<void>(resolve => {
+        document.dispatchEvent(new Event("uatu:media-layout"));
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }));
+      expect(await inputInView()).toBe(true);
+      await expect(page.locator("#chat-input")).toBeFocused();
+    } finally { await browser.close(); }
+  });
+
+  test(`${engine} a focused transcript control that the short desktop panel clips stays in view across viewport passes`, async ({ launchBrowser, request, baseURL }) => {
+    const browser = await launchBrowser(engine);
+    const page = await browser.newPage({ baseURL, viewport: LANDSCAPE, hasTouch: true, isMobile: true });
+    try {
+      const credential = await boot(page, request, [{ id: "part:code", type: "assistant_message", createdAt: 30, markdown: "```\nbun test\n```" }]);
+      test.skip(!credential.enabled, "terminal backend unavailable");
+      // A docked terminal and a short keyboard viewport: the header and the
+      // transcript's minimum alone outgrow the panel, so unpanned the surface
+      // clips the timeline's lower edge.
+      await page.locator("#terminal-toggle").click();
+      await expect(page.locator(".terminal-pane-host .xterm-screen").first()).toBeVisible();
+      await page.locator("#chat-input").blur();
+      await viewport(page, { height: 200, offsetTop: 40 });
+      await expect(page.locator(".app-shell")).toHaveCSS("height", "200px");
+      const timeline = page.locator("#chat-timeline");
+      const timelineInView = () => timeline.evaluate(element => {
+        const surface = document.querySelector<HTMLElement>("#chat-surface")!;
+        const clipTop = surface.getBoundingClientRect().top + surface.clientTop;
+        const box = element.getBoundingClientRect();
+        return box.top >= clipTop - 1 && box.bottom <= clipTop + surface.clientHeight + 1;
+      });
+      const viewportPass = () => page.evaluate(() => new Promise<void>(resolve => {
+        document.dispatchEvent(new Event("uatu:media-layout"));
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }));
+      expect(await timelineInView()).toBe(false);
+      // A tap on the transcript focuses its log (Safari), and the focus
+      // reveal pans the surface to it (scrolling it into view stands in for
+      // that). The surface's own focus pass and the next viewport pass (a
+      // media layout change stands in for it) must not clip it again while
+      // focus stays on it.
+      await timeline.focus();
+      await timeline.evaluate(element => element.scrollIntoView({ block: "nearest" }));
+      expect(await page.locator("#chat-surface").evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+      expect(await timelineInView()).toBe(true);
+      await viewportPass();
+      expect(await timelineInView()).toBe(true);
+      await expect(timeline).toBeFocused();
+      // A control the timeline has scrolled out of its own view shows nothing
+      // a pan could reveal: the surface goes back to unpanned, header in view.
+      await timeline.evaluate(element => { element.scrollTop = 0; });
+      const copy = page.locator("#chat-items [data-chat-copy='code']");
+      await copy.evaluate(button => (button as HTMLElement).focus({ preventScroll: true }));
+      await viewportPass();
+      expect(await page.locator("#chat-surface").evaluate(element => element.scrollTop)).toBe(0);
+      await expect(copy).toBeFocused();
+    } finally { await browser.close(); }
+  });
+
+  test(`${engine} a keyboard that opens and closes while the page is zoomed still resizes the iPad workspace`, async ({ launchBrowser, request, baseURL }) => {
+    const browser = await launchBrowser(engine);
+    const page = await browser.newPage({ baseURL, viewport: LANDSCAPE, hasTouch: true, isMobile: true });
+    try {
+      await boot(page, request);
+      const shell = page.locator(".app-shell");
+      const boxOf = async (selector: string) => (await geometry(page))[selector as "shell" | "composer" | "send" | "chat"];
+      // The reference: a 390px keyboard at normal zoom.
+      await page.locator("#chat-input").focus();
+      await viewport(page, { height: LANDSCAPE.height - 390 });
+      await expect(shell).toHaveCSS("height", `${LANDSCAPE.height - 390}px`);
+      await expect(page.locator("html")).toHaveAttribute("data-desktop-occluded", "");
+      const reference = { shell: await boxOf("shell"), composer: await boxOf("composer"), send: await boxOf("send") };
+      await viewport(page, { height: LANDSCAPE.height });
+      await expect(shell).toHaveCSS("height", `${LANDSCAPE.height}px`);
+      const rest = { shell: await boxOf("shell"), composer: await boxOf("composer"), send: await boxOf("send") };
+
+      // Zoomed to 2x with no keyboard, panned: the workspace it had.
+      await viewport(page, { height: LANDSCAPE.height / 2, width: LANDSCAPE.width / 2, offsetTop: 120, offsetLeft: 60, scale: 2 });
+      await expect(shell).toHaveCSS("height", `${LANDSCAPE.height}px`);
+      await expect(page.locator("html")).not.toHaveAttribute("data-desktop-occluded", "");
+      expect({ shell: await boxOf("shell"), composer: await boxOf("composer"), send: await boxOf("send") }).toEqual(rest);
+
+      // The keyboard opens under the zoomed page: the workspace ends above it.
+      await viewport(page, { height: (LANDSCAPE.height - 390) / 2, width: LANDSCAPE.width / 2, offsetTop: 200, offsetLeft: 0, scale: 2 });
+      await expect(shell).toHaveCSS("height", `${LANDSCAPE.height - 390}px`);
+      await expect(page.locator("html")).toHaveAttribute("data-desktop-occluded", "");
+      expect({ shell: await boxOf("shell"), composer: await boxOf("composer"), send: await boxOf("send") }).toEqual(reference);
+
+      // It closes and the zoom stays: the full workspace returns.
+      await viewport(page, { height: LANDSCAPE.height / 2, width: LANDSCAPE.width / 2, offsetTop: 200, offsetLeft: 0, scale: 2 });
+      await expect(shell).toHaveCSS("height", `${LANDSCAPE.height}px`);
+      await expect(page.locator("html")).not.toHaveAttribute("data-desktop-occluded", "");
+      expect({ shell: await boxOf("shell"), composer: await boxOf("composer"), send: await boxOf("send") }).toEqual(rest);
+      await expect(page.locator("#chat-input")).toHaveValue("Keep this iPad draft");
     } finally { await browser.close(); }
   });
 

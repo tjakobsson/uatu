@@ -1,8 +1,8 @@
 import { boundedSet } from "../shared/bounded-map";
-import { Composer, type PendingQueueAction } from "./composer";
+import { Composer, steersWhileBusy, type HistoryResync, type PendingQueueAction } from "./composer";
 import { escapeHtml } from "../shared/html";
+import { screenViewport } from "../shared/visual-viewport";
 import { createLoadingSignal } from "../preview/loading-signal";
-import { measureChatWork } from "./performance";
 import { appState } from "../shell/state";
 import { presentationLocalStorage } from "../shell/presentation-storage";
 import { onUiModeChange } from "../shell/ui-mode";
@@ -10,10 +10,15 @@ import { registerBackInterceptor } from "../shell/history";
 import { liveChannel, onManualRecovery, registerLiveTeardown, registerRecoveryWork, requestManualRecovery } from "../shell/live";
 import { isHubPage } from "../shared/app-url";
 import { onWorkspaceCredentialRefresh } from "../terminal/client";
-import { ChatApiClient, ChatConnectionInterruptedError, ChatTransportError, type ChatEventStream } from "./client";
-import { TimelineAnchorController, type AnchorGeometry, type TimelineAnchor } from "./anchor";
+import { AGENT_LOGIN_REQUIRED_CODE, ChatApiClient, ChatConnectionInterruptedError, ChatTransportError, type ChatEventStream } from "./client";
+import { TimelineAnchorController, type AnchorGeometry, type TimelineAnchor, type TimelinePosition } from "./anchor";
+import { ATTACHMENT_VIEW_SELECTOR, readAttachmentView, setAttachmentView } from "./attachment-view";
 import { CoordinatedScrollOwner, type RevealOptions } from "./coordinated-scroll";
+import { reducedMotion, scrollFollowMotion } from "./scroll-motion";
+import { timelineGeometry } from "./scroll-geometry";
+import { parseMarkdownAnchorKey } from "./markdown-anchor-key";
 import { ChatViewportController } from "./viewport";
+import { revealCaret, revealsAfterRefit } from "./caret";
 import { notificationAwaiting, notificationConversation } from "./notification-navigation";
 import { setActiveTab } from "../shell/tab-bar";
 import { expandChatPanel, isChatPanelOpen } from "./surface";
@@ -27,14 +32,16 @@ import { READER_CLOSED, QueueDockRenderer, RevertedMessagesDockRenderer, Timelin
 import { backgroundTasksByTool, runningBackgroundTasks } from "./background-tasks";
 import { pausedStatusLabel, pausedWakeups, pendingWakeups, scheduledStatusLabel, wakeupFireTime } from "./scheduled-wakeups";
 import { CompactDisclosure, compactWorkers, workerSummary, type CompactWorker } from "./compact-work";
-import { WorkerDismissalClient, visibleWorkers, workerDismissible, workerExecutionIds } from "./worker-dismissal-client";
+import { WorkerDismissalClient, WorkerViewDismissals, visibleWorkers, workerDismissible, workerExecutionIds, workerFinishedDismissible } from "./worker-dismissal-client";
 import { CheckingPresentation } from "./worker-dismissal-client-checking";
 import { revealWorkerRequest } from "./worker-dismissal-client-request";
 import { CompactWorkersView } from "./compact-workers-view";
 import { expandedWorkBudget } from "./work-budget";
 import { renderChatMarkdown } from "./markdown";
+import { chatMediaKind, openChatMedia } from "./media-viewer";
+import { decorateChatVisuals } from "./visual-ui";
 import { SHELL_WORKER_STOP_WARNING, SilentRunFollower, TaskInspectionPanel, formatTaskElapsed, taskForChild, taskById, taskInspection, type OpenTaskInspection } from "./task-inspection";
-import { composerRoutineState, formatUsd, latestPlanReport, latestRateLimit, planChip, planHasRows, planName, planReadoutRows, sessionTotalsTitle, standingSentence, usageAsOf, usageStale, type RateLimitStanding } from "./composer-status";
+import { composerRoutineState, formatUsd, latestPlanReport, latestRateLimit, planChip, rateLimitBadgeLabel, usagePill, usagePillLabel, planHasRows, planName, planReadoutRows, sessionTotalsTitle, standingClearedSentence, standingSentence, usageAsOf, usageStale, type RateLimitStanding } from "./composer-status";
 import { buildPlanRowNodes, currentUsageReport, initUsagePaneControls, noteUsageReport, onUsageChange, onUsageRead, readStatusText, readUsageNow, refreshUsageIfStale, revealUsagePane, usageReadState, usageReadable } from "./usage-pane";
 import { isLiveConversationStatus } from "./types";
 import type { BackgroundTaskItem } from "./types";
@@ -46,7 +53,11 @@ import { formatTokens, totalTokens } from "./usage";
 import { resolveSessionTotals, type ConversationTotals } from "./conversation-totals";
 import {
   applyChatEvent,
+  catchUpLoadedRange,
+  ChatEventLog,
   prependSnapshot,
+  snapshotOfProjection,
+  type LoadedRange,
   projectionFromSnapshot,
   refreshFromSnapshot,
   type ChatProjection,
@@ -54,27 +65,32 @@ import {
 import type { AgentChatStatus, ChatAgent, ChatCapability, ChatMode, ChatAvailability, ChatCommand, ChatLoginState, ChatModel, ConversationConfiguration, ConversationItem, ConversationSnapshot, ConversationSummary, ContextReportItem, MessageDelivery, ModelSelection, PermissionOutcome, QuestionOutcome, SessionTotals } from "./types";
 import { formatDiagnostics } from "./diagnostics";
 import { collectQuestionAnswers, showQuestionPanel, syncQuestionControl, syncQuestionForm } from "./question-form";
-import { configurationOptionLabel, createChatConfigurationPicker, type ChatConfigurationPickerController } from "./configuration-picker";
+import { agentControlledModelLabel, configurationOptionLabel, createChatConfigurationPicker, type ChatConfigurationPickerController } from "./configuration-picker";
 import { loginActionElement, loginActionFor, type LoginAction } from "./login-action";
 import { copyChatText } from "./copy-actions";
+import { codeBlockCopyText } from "../shared/code-copy";
 import { announceConversationInventory, renderConversationInventoryAwareness, renderSelectedConversationDeleted } from "./inventory-presentation";
 import { ConversationInventoryTracker, SerializedInventoryReconciler, conversationActivitySuffix, conversationDayGroup, dedupeConversationInventory, isConversationChooserActivationKey, patchConversationOptions, retainedPresentationConversationIds } from "./inventory-reconciler";
 import { dateTime, nextLocalMidnight } from "./dates";
 import { watchPinnedDayLabels } from "./pinned-day";
+import { setSessionUrl } from "../shell/hub-return";
 
 const PRESENTATION_KEY = "uatu:chat-presentation";
 const TOO_LATE = "Too late — already delivered";
 const SAVE_DEBOUNCE_MS = 400;
 const MAX_EXPANDED_ENTRIES = 400;
 const REFRESH_RETRY_INITIAL_MS = 100;
+// How long a loaded-range refresh waits for the live stream to deliver the
+// events up to its newest read before it gives the read up for a retry.
+const RANGE_CATCH_UP_WAIT_MS = 1_000;
 const REFRESH_RETRY_MAX_MS = 5_000;
 type Presentation = {
   selectedId?: string;
   drafts: Record<string, string>;
   expanded: string[];
-  anchors: Record<string, TimelineAnchor>;
+  anchors: Record<string, TimelineAnchor | Extract<TimelinePosition, { kind: "paused" }>>;
   workingSince: Record<string, number>;
-  // Dismissed finished-subagent entry ids, per conversation — dismissal is a
+  // Standalone saved worker entry IDs, per conversation — dismissal is a
   // user statement that must survive reload.
   dismissedSubagents: Record<string, string[]>;
   // The agent the user last conversed with; the default for the next
@@ -121,7 +137,7 @@ export function initChat(api = new ChatApiClient()): void {
       const url = new URL(window.location.href);
       url.searchParams.delete("awaiting");
       if (id) url.searchParams.set("conversation", id);
-      window.history.replaceState(window.history.state, "", url);
+      setSessionUrl("replace", window.history.state, url);
     }
   };
   const surface = document.querySelector<HTMLElement>("#chat-surface");
@@ -197,6 +213,9 @@ export function initChat(api = new ChatApiClient()): void {
   // programmatic write to the composer ends the query it was tracking, so
   // the next `/` typed counts as a new one.
   let slashQueryActive = false;
+  // Escape dismissed the menu for this query: a catalog read landing later
+  // must not reopen it under the user's next Enter. The next edit clears it.
+  let commandMenuDismissed = false;
   // Rows the stream removed, per conversation, carried across snapshot
   // rebuilds (a resync, a switch away and back) so a late acceptance never
   // recreates a row the stream already retired.
@@ -208,15 +227,13 @@ export function initChat(api = new ChatApiClient()): void {
   const attachButton = document.querySelector<HTMLButtonElement>("#chat-attach");
   const attachInput = document.querySelector<HTMLInputElement>("#chat-attach-input");
   const attachmentsStrip = document.querySelector<HTMLElement>("#chat-attachments");
-  const imageViewer = document.querySelector<HTMLDialogElement>("#chat-image-viewer");
-  const imageViewerImage = document.querySelector<HTMLImageElement>("#chat-image-viewer-image");
-  const imageViewerName = document.querySelector<HTMLElement>("#chat-image-viewer-name");
-  const imageViewerClose = document.querySelector<HTMLButtonElement>("#chat-image-viewer-close");
+  const attachmentCount = document.querySelector<HTMLButtonElement>("#chat-attachment-count");
   const copyStatus = document.querySelector<HTMLElement>("#chat-copy-status");
   const contextUsage = document.querySelector<HTMLDetailsElement>("#chat-context-usage");
   const contextUsageFill = document.querySelector<HTMLElement>("#chat-context-usage-meter .chat-context-meter-fill");
   const contextUsageLabel = document.querySelector<HTMLElement>("#chat-context-usage-label");
   const contextUsageBreakdown = document.querySelector<HTMLElement>("#chat-context-usage-breakdown");
+  const contextExplanation = document.querySelector<HTMLElement>("#chat-context-explanation");
   const chatTitle = document.querySelector<HTMLElement>("#chat-title");
   const chatContext = document.querySelector<HTMLElement>("#chat-context");
   const inputLabel = document.querySelector<HTMLElement>("#chat-input-label");
@@ -284,6 +301,9 @@ export function initChat(api = new ChatApiClient()): void {
     }
   };
   const queueDock = new QueueDockRenderer();
+  // What the page's conversation streams delivered, for loaded-range refreshes
+  // to replay instead of rereading (projection.ts ChatEventLog).
+  const streamEvents = new ChatEventLog();
   const revertedDock = revertedShell && revertedLabel && revertedItems
     ? new RevertedMessagesDockRenderer(revertedShell, revertedLabel, revertedItems)
     : null;
@@ -339,8 +359,15 @@ export function initChat(api = new ChatApiClient()): void {
     delayMs: number;
     timer: ReturnType<typeof setTimeout> | null;
     wake: (() => void) | null;
+    // Parked until a history operation on the conversation ends, which wakes
+    // only this wait, never a backoff.
+    waitingForHistory: boolean;
   };
   let conversationRefreshRecovery: ConversationRefreshRecovery | null = null;
+  // Resyncs handed to recovery on this page. A read that started before the
+  // latest cannot show it: it installs nothing for recovery and does not end
+  // recovery when another caller's read installs.
+  let recoveryResyncs = 0;
   const inventoryTracker = new ConversationInventoryTracker();
   const syncInventoryAwareness = (announceIncrease = false) => {
     renderConversationInventoryAwareness(document, inventoryTracker.unseenCount);
@@ -421,6 +448,7 @@ export function initChat(api = new ChatApiClient()): void {
   const childRenderer = new TimelineRenderer();
   childRenderer.deferClosedActivity = true;
   const childAnchor = new TimelineAnchorController();
+  const childReadingAnchors = new Map<string, TimelinePosition>();
   const childReadSignal = drilldownTimeline ? createLoadingSignal({ segment: null, barHost: drilldownTimeline, busyHost: drilldownTimeline, visibleLabel: true }) : null;
   const childReadError = document.createElement("div");
   childReadError.className = "chat-read-error";
@@ -482,6 +510,8 @@ export function initChat(api = new ChatApiClient()): void {
     return true;
   });
   let rendering = false;
+  // Proof of focus loss caused by this renderer, not by a newer focus choice.
+  let renderedRequestFocusLoss = new WeakMap<Element, string>();
   let renderFrame: number | null = null;
   let renderDirty = false;
   let pendingNewContent = false;
@@ -542,10 +572,11 @@ export function initChat(api = new ChatApiClient()): void {
   const declares = (capability: ChatCapability) => agent?.capabilities.includes(capability) ?? true;
   const agentStatusFor = (agentId: string | undefined): AgentChatStatus | undefined =>
     agentStatuses.find(status => status.agent.id === agentId);
-  // How the selected agent gets a login: the Hub's Settings, or its command.
+  // How the selected agent gets a login, as it declared it: the Hub's
+  // Settings for a Hub-managed login on a Hub-served page, or its command.
   const contextLoginAction = (): LoginAction | undefined => {
     const status = agentStatusFor(contextAgentId);
-    return status ? loginActionFor(status.agent.id, status.agent.name) : undefined;
+    return status ? loginActionFor(status.agent) : undefined;
   };
   const contextLoginState = (): ChatLoginState | undefined => {
     const availability = agentStatusFor(contextAgentId)?.availability;
@@ -632,7 +663,7 @@ export function initChat(api = new ChatApiClient()): void {
     const text = document.createElement("span");
     text.className = "chat-login-notice-text";
     text.textContent = `${status.agent.name} is not logged in.`;
-    loginNotice.replaceChildren(text, " ", loginActionElement(document, loginActionFor(status.agent.id, status.agent.name)));
+    loginNotice.replaceChildren(text, " ", loginActionElement(document, loginActionFor(status.agent)));
   };
   // A conversation names its agent on its summary; a child conversation the
   // inventory never lists still carries the owner as its id prefix.
@@ -861,29 +892,12 @@ export function initChat(api = new ChatApiClient()): void {
   const questionOwnershipKey = (source: ChatProjection, item: Extract<ConversationItem, { type: "question" }>) =>
     `${item.conversationId ?? source.conversationId}\u0000${item.requestId}`;
 
-  const geometryOf = (scroller: HTMLElement, container: HTMLElement): AnchorGeometry => {
-    const bounds = scroller.getBoundingClientRect();
-    return {
-      scrollTop: scroller.scrollTop,
-      clientHeight: scroller.clientHeight,
-      scrollHeight: scroller.scrollHeight,
-      items: Array.from(container.querySelectorAll<HTMLElement>("[data-chat-item-id]")).map(element => {
-        const finish = measureChatWork("item-geometry");
-        const rect = element.getBoundingClientRect();
-        finish();
-        return { id: element.dataset.chatItemId!, top: rect.top - bounds.top, bottom: rect.bottom - bounds.top };
-      // Members of a collapsed activity group are not rendered and report
-      // zero-size rects; anchoring to one would pin the viewport to nothing.
-      }).filter(entry => entry.bottom > entry.top),
-    };
-  };
-
-  const geometry = (): AnchorGeometry => geometryOf(timeline, items);
+  const geometry = (preserveAnchor = true, preferredItemId?: string): AnchorGeometry => timelineGeometry(timeline, items, preserveAnchor ? anchor.currentAnchor() : null, preferredItemId);
   // Every caller sits behind a guard on the drill-down elements existing
   // (renderChild and the wiring at the bottom), so the assertions cannot
   // fire — and a fallback to the parent's scroller would anchor the child
   // against the wrong geometry if they somehow did.
-  const childGeometry = (): AnchorGeometry => geometryOf(drilldownTimeline!, drilldownItems!);
+  const childGeometry = (preserveAnchor = true, preferredItemId?: string): AnchorGeometry => timelineGeometry(drilldownTimeline!, drilldownItems!, preserveAnchor ? childAnchor.currentAnchor() : null, preferredItemId);
   // The pinned fast path. Pinned means "keep the end in view", which needs
   // the scroll extents and nothing per item — and the per-item pass is a
   // forced layout of the whole transcript (a rect per item). During a
@@ -895,18 +909,24 @@ export function initChat(api = new ChatApiClient()): void {
   const extentsOf = (scroller: HTMLElement): AnchorGeometry =>
     ({ scrollTop: scroller.scrollTop, clientHeight: scroller.clientHeight, scrollHeight: scroller.scrollHeight, items: [] });
   const parentScroll = new CoordinatedScrollOwner(timeline, {
-    anchor, measure: includeItems => includeItems ? geometry() : extentsOf(timeline), active: chatSurfaceActive,
+    anchor, position: anchor, measure: (includeItems, preserveAnchor, preferredItemId) => includeItems ? geometry(preserveAnchor, preferredItemId) : extentsOf(timeline), active: chatSurfaceActive,
+    pendingRender: () => renderFrame !== null ? "frame" : incrementalTimer !== null ? "timer" : undefined,
+    followMotion: scrollFollowMotion,
     onChange: () => {
-      if (projection) {
-        const current = anchor.currentAnchor();
-        if (current) presentation.anchors[projection.conversationId] = current;
-        else delete presentation.anchors[projection.conversationId];
+      const id = projection?.conversationId ?? (hasSelectedConversation ? presentation.selectedId : undefined);
+      if (id) {
+        retainParentPosition(id);
         save();
       }
       latestButton.hidden = !anchor.hasUnseen();
       syncPromptRailActive();
     },
   });
+  function retainParentPosition(id: string): void {
+    const position = parentScroll.capturePosition();
+    if (position.kind === "following") delete presentation.anchors[id];
+    else presentation.anchors[id] = position.kind === "anchor" ? position.anchor : position;
+  }
   const childLatest = drilldownTimeline ? document.createElement("button") : null;
   if (childLatest && drilldownTimeline) {
     childLatest.id = "chat-drilldown-latest";
@@ -917,9 +937,13 @@ export function initChat(api = new ChatApiClient()): void {
     drilldownTimeline.after(childLatest);
   }
   const childScroll = drilldownTimeline ? new CoordinatedScrollOwner(drilldownTimeline, {
-    anchor: childAnchor, measure: includeItems => includeItems ? childGeometry() : extentsOf(drilldownTimeline),
+    anchor: childAnchor, position: childAnchor, measure: (includeItems, preserveAnchor, preferredItemId) => includeItems ? childGeometry(preserveAnchor, preferredItemId) : extentsOf(drilldownTimeline),
     active: () => chatSurfaceActive() && !!child,
-    onChange: () => { if (childLatest) childLatest.hidden = !childAnchor.hasUnseen(); },
+    pendingRender: () => childRenderFrame !== null ? "frame" : childIncrementalTimer !== null ? "timer" : undefined,
+    followMotion: scrollFollowMotion,
+    onChange: () => {
+      if (childLatest) childLatest.hidden = !childAnchor.hasUnseen();
+    },
   }) : null;
   childLatest?.addEventListener("click", () => childScroll?.latest());
   /**
@@ -992,7 +1016,9 @@ export function initChat(api = new ChatApiClient()): void {
     if (!document.documentElement.hasAttribute("data-chat-answering")) return;
     const focused = focusedChatTextControl();
     if (focused) revealInOwningTimeline(focused);
-  });
+  // The touch input's cap and line floor follow the visible band; a draft
+  // sized under the old ones re-fits without an input event.
+  }, change => autosize(input, change.widthChanged));
 
   const flushSave = () => {
     if (saveTimer !== null) {
@@ -1078,6 +1104,8 @@ export function initChat(api = new ChatApiClient()): void {
   const compactWorkersItems = document.querySelector<HTMLElement>("#chat-compact-workers-items");
   const hubDismissals = isHubPage();
   const checkingPresentation = new CheckingPresentation(() => { syncCompactWork(); syncTaskInspection(); });
+  const viewDismissals = new WorkerViewDismissals();
+  const resetWorkerView = () => viewDismissals.reset();
   const dismissalNotice = document.createElement("p");
   dismissalNotice.className = "chat-worker-dismissal-notice";
   dismissalNotice.setAttribute("role", "status");
@@ -1087,7 +1115,7 @@ export function initChat(api = new ChatApiClient()): void {
   // sibling would consume unallocated space between Workers and Pending.
   document.querySelector("#chat-composer-notices")?.append(dismissalNotice);
   const personalDismissals = hubDismissals ? new WorkerDismissalClient({ channel: liveChannel(), changed: () => syncCompactWork() }) : null;
-  registerLiveTeardown(() => { personalDismissals?.dispose(); checkingPresentation.dispose(); });
+  registerLiveTeardown(() => { personalDismissals?.dispose(); checkingPresentation.dispose(); resetWorkerView(); });
   const compactWorkerState = new CompactDisclosure();
   const compactPendingState = new CompactDisclosure();
   const pendingScrollPositions = new Map<string, number>();
@@ -1101,37 +1129,36 @@ export function initChat(api = new ChatApiClient()): void {
     syncDesktopWorkLayout();
   });
   let dismissalBatchFeedback: { conversationId: string; skipped: number } | null = null;
-  const dismissWorkers = async (workers: readonly CompactWorker[], bulk = false) => {
-    if (!projection) return;
-    const conversationId = projection.conversationId;
-    if (personalDismissals) {
-      const eligible = workers.filter(worker => workerDismissible(checkingPresentation.worker(worker)));
-      dismissalBatchFeedback = { conversationId, skipped: eligible.filter(worker => !workerExecutionIds(worker).length).length };
-      syncCompactWork();
-      // One explicit conditional group, one durable outcome. Active observations
-      // and selection epochs stay owned by the dismissal client while it saves.
-      const groups = eligible.map(workerExecutionIds).filter(ids => ids.length);
-      if (bulk) await personalDismissals.dismissMany(groups);
-      else if (groups[0]) await personalDismissals.dismiss(groups[0][0], groups[0]);
-      return;
-    }
-    const dismissed = new Set(presentation.dismissedSubagents[projection.conversationId] ?? []);
-    for (const worker of workers) {
-      if (workerDismissible(checkingPresentation.worker(worker))) dismissed.add(worker.activity?.executionId ?? worker.id);
-    }
-    presentation.dismissedSubagents[projection.conversationId] = [...dismissed];
+  const saveLocalWorkerDismissals = (conversationId: string, workers: readonly CompactWorker[]) => {
+    if (!workers.length) return;
+    const dismissed = new Set(presentation.dismissedSubagents[conversationId] ?? []);
+    for (const worker of workers) dismissed.add(worker.activity?.executionId ?? worker.id);
+    presentation.dismissedSubagents[conversationId] = [...dismissed];
     save(); syncCompactWork();
   };
   const compactView = compactWorkersItems ? new CompactWorkersView(compactWorkersItems, () => {
-    void dismissWorkers(compactWorkers(projection?.items ?? []).filter(worker => worker.state !== "working" && worker.state !== "unknown"), true);
+    if (!projection) return;
+    const conversationId = projection.conversationId;
+    const eligible = compactWorkers(projection.items).filter(workerFinishedDismissible);
+    if (personalDismissals) {
+      const groups = eligible.map(workerExecutionIds).filter(ids => ids.length);
+      dismissalBatchFeedback = { conversationId, skipped: eligible.length - groups.length };
+      syncCompactWork();
+      void personalDismissals.dismissMany(groups);
+    } else {
+      // Local marks keep their existing finished-only scope, legacy ids included.
+      saveLocalWorkerDismissals(conversationId, eligible);
+    }
   }) : null;
   const syncCompactWork = () => {
     if (!compactWorkersList || !compactWorkersItems || !compactWorkersLabel) return;
-    const allWorkers = checkingPresentation.paint(projection?.conversationId ?? null, compactWorkers(projection?.items ?? []))
-      .filter(worker => worker.kind === "agent" && declares("subagents") || Boolean(worker.taskId) && declares("background-tasks"))
+    const items = projection?.items ?? [];
+    const sourceWorkers = compactWorkers(items)
+      .filter(worker => worker.kind === "agent" && declares("subagents") || Boolean(worker.taskId) && declares("background-tasks"));
+    const allWorkers = checkingPresentation.paint(projection?.conversationId ?? null, sourceWorkers)
       .map(worker => declares("context") ? worker : { ...worker, tokens: undefined });
     personalDismissals?.select(projection?.conversationId ?? null);
-    personalDismissals?.observe(allWorkers);
+    personalDismissals?.observe(sourceWorkers);
     const dismissed = new Set(projection ? presentation.dismissedSubagents[projection.conversationId] ?? [] : []);
     if (!personalDismissals && projection) {
       const oldSize = dismissed.size;
@@ -1144,8 +1171,10 @@ export function initChat(api = new ChatApiClient()): void {
     }
     // Legacy browser aliases are never authority in a Hub account. Local mode
     // keeps its old terminal marks, but new marks prefer exact execution ids.
-    const workers = personalDismissals ? visibleWorkers(allWorkers, personalDismissals.dismissed) : allWorkers.filter(worker =>
+    const visible = personalDismissals ? visibleWorkers(sourceWorkers, personalDismissals.dismissed) : sourceWorkers.filter(worker =>
       !workerDismissible(worker) || !(worker.activity?.executionId ? workerExecutionIds(worker).some(id => dismissed.has(id)) : dismissed.has(worker.id) || worker.references.some(id => dismissed.has(id))));
+    const visibleIds = new Set(visible.map(worker => worker.id));
+    const workers = viewDismissals.filter(items, allWorkers).filter(worker => visibleIds.has(worker.id));
     if (dismissalBatchFeedback?.conversationId !== projection?.conversationId) dismissalBatchFeedback = null;
     const skipped = dismissalBatchFeedback?.skipped ?? 0;
     const dismissalText = personalDismissals ? [...new Set([
@@ -1156,6 +1185,9 @@ export function initChat(api = new ChatApiClient()): void {
     // WebKit move the timeline before the next geometry read. Keep its node.
     if (dismissalNotice.textContent !== dismissalText) dismissalNotice.textContent = dismissalText;
     dismissalNotice.hidden = !dismissalNotice.textContent;
+    // Hub text reports an outcome (a failure or skipped workers): feedback the
+    // compact composer keeps. The local device-only note is guidance.
+    dismissalNotice.toggleAttribute("data-feedback", Boolean(personalDismissals && dismissalText));
     const summary = workerSummary(workers);
     compactWorkersLabel.textContent = summary;
     compactWorkersList.querySelector("summary")?.setAttribute("aria-label", `Workers: ${summary}`);
@@ -1166,6 +1198,7 @@ export function initChat(api = new ChatApiClient()): void {
     if (compactWorkersList.open !== open) compactWorkersList.open = open;
     compactWorkersList.querySelector("summary")?.setAttribute("aria-expanded", String(compactWorkersList.open));
     compactView?.paint(projection?.conversationId ?? null, workers, stoppingTasks, declares("background-tasks"));
+    viewDismissals.paint(items);
     syncQueueOverflow();
   };
   compactWorkersItems?.addEventListener("mousedown", event => keepTouchComposerFocus(event));
@@ -1184,8 +1217,17 @@ export function initChat(api = new ChatApiClient()): void {
   compactWorkersItems?.addEventListener("click", event => {
     const dismiss = (event.target as Element).closest<HTMLElement>("[data-dismiss-worker]");
     if (dismiss) {
-      const worker = compactWorkers(projection?.items ?? []).find(worker => worker.id === dismiss.dataset.dismissWorker);
-      if (worker) void dismissWorkers([worker]);
+      if (!projection) return;
+      const id = dismiss.dataset.dismissWorker;
+      const { items, conversationId } = projection;
+      const worker = compactWorkers(items).find(worker => worker.id === id);
+      if (!worker) return;
+      const cleared = viewDismissals.dismiss(items, worker, checkingPresentation.worker(worker), ids => {
+        dismissalBatchFeedback = null;
+        if (personalDismissals) void personalDismissals.dismiss(ids[0], ids);
+        else saveLocalWorkerDismissals(conversationId, [worker]);
+      }, personalDismissals?.canSave() ?? true);
+      if (cleared) syncCompactWork();
       return;
     }
     const stop = (event.target as Element).closest<HTMLButtonElement>("[data-stop-task]");
@@ -1582,15 +1624,35 @@ export function initChat(api = new ChatApiClient()): void {
   // close performs the parked jump instead, after its own scroll restore.
   let pendingRequestJump: string | null = null;
   const jumpToRequestCard = (id: string) => {
-    const card = items.querySelector(`[data-chat-item-id="${CSS.escape(id)}"]`);
-    if (!(card instanceof HTMLElement)) return;
-    for (let parent = card.parentElement; parent && parent !== items; parent = parent.parentElement) {
-      if (parent instanceof HTMLDetailsElement) parent.open = true;
-    }
-    if (card instanceof HTMLDetailsElement) card.open = true;
-    if (!card.hasAttribute("tabindex")) card.tabIndex = -1;
-    card.scrollIntoView({ block: "center" });
-    card.focus?.();
+    const conversationId = projection?.conversationId, selection = selectionGeneration;
+    const focus = document.activeElement;
+    parentScroll.reveal(() => {
+      if (!projection || projection.conversationId !== conversationId || selection !== selectionGeneration
+        || child || !chatSurfaceActive()) return null;
+      const retainedFocus = document.activeElement === focus || (focus && document.activeElement === document.body
+        && renderedRequestFocusLoss.get(focus) === id);
+      if (!retainedFocus) return null;
+      const item = projection.items.find(item => item.id === id);
+      if (!item || ((item.type === "permission" || item.type === "question")
+        && (item.status !== "pending" || activeInteractionRequests(projection.items, projection.conversationId)[0]?.id !== id))) return null;
+      // The owner can run before an already queued transcript render. Retain
+      // only the logical id until that render has reconciled request roots.
+      if (renderDirty) return undefined;
+      const card = items.querySelector(`[data-chat-item-id="${CSS.escape(id)}"]`);
+      if (!(card instanceof HTMLElement)) return null;
+      for (let parent = card.parentElement; parent && parent !== items; parent = parent.parentElement) {
+        if (parent instanceof HTMLDetailsElement) parent.open = true;
+      }
+      const disclosure = card.localName === "details";
+      if (disclosure) card.setAttribute("open", "");
+      // WebKit skips the descendants of a programmatically focused <details>
+      // on Tab. Start at its native summary while positioning the whole card.
+      const focusTarget = (disclosure ? card.querySelector<HTMLElement>(":scope > summary") : null) ?? card;
+      if (focusTarget === card && !card.hasAttribute("tabindex")) card.tabIndex = -1;
+      focusTarget.focus?.({ preventScroll: true });
+      return projection?.conversationId === conversationId && selection === selectionGeneration
+        && items.contains(focusTarget) && document.activeElement === focusTarget ? card : null;
+    }, { align: "center" });
   };
   requestsJump?.addEventListener("click", () => {
     const id = requestsJump.dataset.requestTarget;
@@ -1619,16 +1681,6 @@ export function initChat(api = new ChatApiClient()): void {
     }
   };
 
-  /**
-   * How full the context window is. Occupancy is `input + cache read + cache
-   * write` of the newest assistant message that reported any — that is the
-   * prompt the most recent request carried, which already includes the
-   * conversation so far. `output` is what came back rather than what is
-   * sitting in the window, so it belongs in the breakdown and not the fill.
-   *
-   * Nothing reported means nothing is shown: an empty meter would be a claim
-   * about a conversation, not an absence of data about it.
-   */
   // What the meter last painted, by identity — items are immutable, so the
   // same source item means the same figures. This sync runs on every rendered
   // frame of a streaming turn, and text deltas must not pay for meter and
@@ -1636,23 +1688,28 @@ export function initChat(api = new ChatApiClient()): void {
   let paintedSource: ConversationItem | undefined;
   let paintedUsageModel: string | undefined;
   let paintedWindowKey: string | undefined;
+  let paintedModels: readonly ChatModel[] | undefined;
   const syncContextIndicator = () => {
     if (!contextUsage?.isConnected || !contextUsageFill || !contextUsageLabel || !contextUsageBreakdown) return;
     // The newest report or carrier, scanned from the tail — it is almost
     // always right at the end of a long timeline (see context-readout.ts).
-    const readout = contextReadout(projection?.items ?? [], models, displayedConfiguration().model);
+    const meter = agent?.capabilities.includes("context-total") ? "total" : "prompt";
+    const limitLabel = meter === "total" ? "Model capacity" : "Limit";
+    const readout = contextReadout(projection?.items ?? [], models, displayedConfiguration().model, meter);
     const inlineContext = document.querySelector<HTMLElement>("#chat-inline-context");
     if (inlineContext) {
       const qualifier = readout?.window?.source === "estimate" ? "~" : "";
+      const unknownLimit = `${limitLabel.toLowerCase()} unknown`;
       inlineContext.textContent = !readout || !declares("context") ? "Context not reported"
-        : readout.limit === undefined ? `${formatTokens(readout.used)} context · limit unknown`
+        : readout.limit === undefined ? `${formatTokens(readout.used)} context · ${unknownLimit}`
         : `${qualifier}${Math.round((readout.fraction ?? 0) * 100)}% · ${formatTokens(readout.used)}/${formatTokens(readout.limit)} context`;
       inlineContext.title = !readout || !declares("context") ? "Context occupancy has not been reported"
-        : `${readout.used.toLocaleString()} tokens in context; ${readout.limit === undefined ? "limit unknown" : `${readout.limit.toLocaleString()} ${readout.window?.source ?? "reported"} limit`}${readout.window?.freshness === "cached" ? " (cached)" : ""}`;
+        : `${readout.used.toLocaleString()} tokens in context; ${readout.limit === undefined ? unknownLimit : `${readout.limit.toLocaleString()} ${readout.window?.source ?? "reported"} limit`}${readout.window?.freshness === "cached" ? " (cached)" : ""}`;
     }
     const reportingModel = readout?.model ? modelValue(readout.model) : "";
-    const windowKey = JSON.stringify([readout?.limit, readout?.window]);
-    if (readout?.source === paintedSource && reportingModel === paintedUsageModel && windowKey === paintedWindowKey) return;
+    const windowKey = JSON.stringify([meter, readout?.limit, readout?.window]);
+    if (readout?.source === paintedSource && reportingModel === paintedUsageModel && windowKey === paintedWindowKey && paintedModels === models) return;
+    paintedModels = models;
     paintedSource = readout?.source;
     paintedUsageModel = reportingModel;
     paintedWindowKey = windowKey;
@@ -1662,7 +1719,7 @@ export function initChat(api = new ChatApiClient()): void {
       return;
     }
     const { used, limit, fraction } = readout;
-    const fillPercent = Math.round((fraction ?? 0) * 100);
+    const fillPercent = Math.min(100, Math.round((fraction ?? 0) * 100));
     contextUsageFill.style.setProperty("--context-fill", `${fillPercent}%`);
     // Keep the unfilled wedge centred on the right, so partial usage reads as
     // a right-facing Pac-Man rather than a clock with an arbitrary start edge.
@@ -1678,7 +1735,7 @@ export function initChat(api = new ChatApiClient()): void {
     contextUsage.dataset.windowSource = readout.window?.source ?? (limit === undefined ? "unknown" : "legacy");
     contextUsage.dataset.windowFreshness = readout.window?.freshness ?? "current";
     contextUsage.title = fraction === undefined
-      ? `${used.toLocaleString()} tokens used · Limit unavailable`
+      ? `${used.toLocaleString()} tokens used · ${limitLabel} unavailable`
       : `${used.toLocaleString()} of ${limit!.toLocaleString()} tokens in the context window${estimated ? " · Estimated limit" : readout.window?.freshness === "cached" ? " · Cached limit" : ""}`;
     contextUsageBreakdown.replaceChildren(...readout.rows.flatMap(([label, value]) => {
       const term = document.createElement("dt");
@@ -1689,15 +1746,37 @@ export function initChat(api = new ChatApiClient()): void {
     }));
     if (limit === undefined) {
       const term = document.createElement("dt");
-      term.textContent = "Limit";
+      term.textContent = limitLabel;
       const detail = document.createElement("dd");
-      detail.textContent = "Limit unavailable";
+      detail.textContent = meter === "total" ? "Unavailable" : "Limit unavailable";
       contextUsageBreakdown.append(term, detail);
+    }
+    if (contextExplanation) {
+      contextExplanation.textContent = readout.explanation ?? "";
+      contextExplanation.hidden = !readout.explanation;
     }
     contextUsage.hidden = false;
   };
 
   const promptRail = document.querySelector<HTMLElement>("#chat-prompt-rail");
+
+  /**
+   * Where the transcript starts and ends, from the surface's top: the rail
+   * lies over the transcript and the stylesheet keeps it between the two, so
+   * a long rail on a short surface does not reach the header, the status
+   * area or the composer.
+   */
+  const railArea = surface.querySelector<HTMLElement>(".chat-transcript-area");
+  const syncPromptRailRoom = () => {
+    if (!promptRail || !railArea) return;
+    const area = railArea.getBoundingClientRect();
+    // Not laid out, as on another tab: what was measured last still stands.
+    if (area.height <= 0) return;
+    const top = surface.getBoundingClientRect().top;
+    promptRail.style.setProperty("--chat-rail-ceiling", `${Math.round(area.top - top)}px`);
+    promptRail.style.setProperty("--chat-rail-floor", `${Math.round(area.bottom - top)}px`);
+  };
+  if (railArea && typeof ResizeObserver === "function") new ResizeObserver(syncPromptRailRoom).observe(railArea);
 
   /**
    * One dot per user prompt, newest at the bottom — tap to jump back to that
@@ -1735,6 +1814,9 @@ export function initChat(api = new ChatApiClient()): void {
       return dot;
     }));
     promptRail.hidden = false;
+    // The stylesheet keeps the rail on the transcript, and needs its height for that.
+    promptRail.style.setProperty("--chat-rail-dots", String(promptRail.childElementCount));
+    syncPromptRailRoom();
     // The rail overlays the timeline's right edge, where user bubbles land —
     // reserve the strip so dots never sit on top of text.
     surface.toggleAttribute("data-chat-rail", true);
@@ -1774,9 +1856,13 @@ export function initChat(api = new ChatApiClient()): void {
   const railDotAt = (clientY: number): HTMLElement | null => {
     let best: HTMLElement | null = null;
     let bestDistance = Infinity;
+    const rail = promptRail?.getBoundingClientRect();
     for (const dot of promptRail?.querySelectorAll<HTMLElement>("[data-prompt-target]") ?? []) {
       const rect = dot.getBoundingClientRect();
-      const distance = Math.abs((rect.top + rect.bottom) / 2 - clientY);
+      const centre = (rect.top + rect.bottom) / 2;
+      // A rail far too long for the transcript cuts its oldest dots off at the top.
+      if (rail && (centre < rail.top || centre > rail.bottom)) continue;
+      const distance = Math.abs(centre - clientY);
       if (distance < bestDistance) {
         bestDistance = distance;
         best = dot;
@@ -1897,7 +1983,15 @@ export function initChat(api = new ChatApiClient()): void {
     renderer.loginAction = contextLoginAction();
     const conversation = conversations.find(value => value.id === projection?.conversationId);
     renderer.conversationTitle = conversation ? displayConversationTitle(conversation) : chatHeading();
+    const focusedBeforeRender = document.activeElement;
+    const focusLossBeforeRender = renderedRequestFocusLoss;
+    const focusedRequestId = focusedBeforeRender && items.contains(focusedBeforeRender)
+      ? focusedBeforeRender.closest(".chat-request[data-chat-item-id]")?.getAttribute("data-chat-item-id") : null;
     const dirty = renderer.render(items, projection, expanded, declares("subagents"), declares("reversible-history"), turnStartedAt(projection));
+    if (focusedBeforeRender && focusedRequestId && focusLossBeforeRender === renderedRequestFocusLoss
+      && !focusedBeforeRender.isConnected && document.activeElement === document.body) {
+      renderedRequestFocusLoss.set(focusedBeforeRender, focusedRequestId);
+    }
     // Reconcile the current snapshot before revealing a retained output window.
     renderer.setShellOutputsHidden(false);
     revertedDock?.render(projection?.reversibleHistory?.revertedMessages ?? []);
@@ -1986,7 +2080,7 @@ export function initChat(api = new ChatApiClient()): void {
       const content = pendingNewContent;
       pendingNewContent = false;
       renderNow(content);
-      parentScroll.flush(timestamp);
+      parentScroll.flush(timestamp, { rendered: projection !== null });
     });
   };
 
@@ -2103,6 +2197,15 @@ export function initChat(api = new ChatApiClient()): void {
     },
     imageSupport: () => attachmentModelSupport(),
     refresh: (id, entry) => refreshSelectedConversation(id, entry),
+    historyEnded: (id, unanswered) => {
+      // A handed-over resync joins a running recovery or starts one. A
+      // recovery parked for the operation reads at once; one in its backoff
+      // keeps it, since an early read would abort other refreshes sharing the
+      // read lane.
+      if (unanswered) recoverSelectedConversation(id, true);
+      const waiting = activeRecovery(id, selectionGeneration);
+      if (waiting?.waitingForHistory) endRecoveryWait(waiting);
+    },
   }, api, {
     read: id => activeConversationId() === id ? input.value : presentation.drafts[id] ?? "",
     write: (id, text) => {
@@ -2116,7 +2219,6 @@ export function initChat(api = new ChatApiClient()): void {
       if (change === "attachments" || change === "submit" || (change === "edit" || change === "history" || change === "restored") && activeConversationId() === id) renderAttachments();
       if (change === "accepted" && projection?.conversationId === id) renderConfiguration();
       syncControls();
-      if (change === "submit") { parentScroll.latest(); latestButton.hidden = true; }
       if (change === "submit" || change === "accepted" || change === "pending" || change === "projection" || change === "restored") scheduleRender(change === "submit" || change === "accepted");
       if ((change === "edit" || change === "history") && activeConversationId() === id) input.focus();
     },
@@ -2162,7 +2264,12 @@ export function initChat(api = new ChatApiClient()): void {
     const entries = currentPendingAttachments();
     const unavailable = currentUnavailableAttachments();
     attachmentsStrip.textContent = "";
-    attachmentsStrip.hidden = entries.length === 0 && unavailable.length === 0;
+    const staged = entries.length + unavailable.length;
+    attachmentsStrip.hidden = staged === 0;
+    if (attachmentCount) {
+      attachmentCount.hidden = staged === 0;
+      attachmentCount.textContent = `${staged} ${staged === 1 ? "image" : "images"}`;
+    }
     for (const entry of entries) {
       const item = document.createElement("span");
       item.className = "chat-attachment";
@@ -2170,8 +2277,7 @@ export function initChat(api = new ChatApiClient()): void {
       const view = document.createElement("button");
       view.type = "button";
       view.className = "chat-attachment-view";
-      view.setAttribute("data-attachment-view", entry.previewUrl);
-      view.setAttribute("data-attachment-view-name", entry.name);
+      setAttachmentView(view, { source: entry.previewUrl, name: entry.name, type: entry.mimeType });
       view.setAttribute("aria-label", `View ${entry.name} full size`);
       const thumb = document.createElement("img");
       thumb.className = "chat-attachment-thumb";
@@ -2253,53 +2359,28 @@ export function initChat(api = new ChatApiClient()): void {
    */
   const stageAttachmentFiles = (files: File[]) => composer.attach(files);
 
-  const openAttachmentViewer = (src: string, name: string) => {
-    if (!imageViewer || !imageViewerImage) return;
-    // The attribute round trip means the value technically arrives from the
-    // DOM, so it is re-validated against the only two shapes this app ever
-    // writes there: a staged blob: preview and the same-origin serve route.
-    let resolved: URL;
-    try { resolved = new URL(src, window.location.href); } catch { return; }
-    if (resolved.protocol !== "blob:" && resolved.origin !== window.location.origin) return;
-    imageViewerImage.src = resolved.href;
-    imageViewerImage.alt = name;
-    if (imageViewerName) imageViewerName.textContent = name;
-    imageViewer.showModal();
-  };
-  const closeAttachmentViewer = () => {
-    imageViewer?.close();
-    // Freed eagerly so a revoked object URL or a huge image does not linger.
-    if (imageViewerImage) imageViewerImage.src = "";
-  };
   // One delegated listener covers every surface a thumbnail renders in —
-  // timeline, queue dock, drill-down, and the composer strip.
+  // timeline, queue dock, drill-down, and the composer strip — and opens the
+  // shared media viewer at fit. Thumbnails are small media: no inline zoom.
   surface.addEventListener("click", event => {
-    const view = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-attachment-view]") : null;
-    if (!view) return;
-    const src = view.getAttribute("data-attachment-view");
-    if (!src) return;
-    openAttachmentViewer(src, view.getAttribute("data-attachment-view-name") ?? "attachment");
+    const view = event.target instanceof Element ? event.target.closest<HTMLElement>(ATTACHMENT_VIEW_SELECTOR) : null;
+    const attachment = view && readAttachmentView(view);
+    if (!view || !attachment) return;
+    // The type chat recorded when it took the image in (see chatMediaKind).
+    const kind = chatMediaKind(attachment.type);
+    // A click with no pointer detail is Enter or Space on the thumbnail button.
+    openChatMedia({ source: attachment.source, name: attachment.name, kind, opener: view, viaKeyboard: event.detail === 0 });
   });
-  // Escape closes natively; any click dismisses too — the dialog is a
-  // viewer, not a form, so there is nothing a stray click could lose.
-  imageViewer?.addEventListener("click", closeAttachmentViewer);
-  imageViewer?.addEventListener("close", () => {
-    if (imageViewerImage) imageViewerImage.src = "";
-    // The dialog's focus restoration targets whatever held focus before
-    // showModal(). A pointer flow in Safari focuses the tabindex="0" log,
-    // not the thumbnail button, and the restored focus then paints a ring
-    // around the whole conversation. Blurring only the container is safe:
-    // a keyboard flow restores to the thumbnail button itself, which keeps
-    // its own focus ring untouched.
-    const restored = document.activeElement;
-    if (restored instanceof HTMLElement && restored.classList.contains("chat-timeline")) restored.blur();
-  });
-  imageViewerClose?.addEventListener("click", closeAttachmentViewer);
 
   attachButton?.addEventListener("click", () => {
     if (attachButton.disabled) return;
     attachInput?.click();
   });
+  // Ending the edit is the whole action: the keyboard closes, the compact
+  // state ends with it, and CSS returns the thumbnail strip in its place.
+  // The count hides once the keyboard closes: focus is not left on it, and
+  // goes to no other control that could reopen the keyboard.
+  attachmentCount?.addEventListener("click", () => { input.blur(); attachmentCount.blur(); });
   attachInput?.addEventListener("change", () => {
     const files = Array.from(attachInput.files ?? []);
     attachInput.value = "";
@@ -2509,6 +2590,27 @@ export function initChat(api = new ChatApiClient()): void {
     if (knownAsReport?.source !== known) knownAsReport = { source: known, item: { id: "context:last-known", type: "context_report", createdAt: known.reportedAt, total: 0, plan: known.plan } };
     return knownAsReport.item;
   };
+  // Touch shows usage at the right end of the workspace line; desktop keeps
+  // it in the composer. A short band (landscape, or a keyboard band under
+  // the short line) hides that line, so there it shows on the composer's
+  // action row instead (and a standing in the composer summary).
+  const usageHome = composerChips ? { parent: composerChips.parentElement, next: composerChips.nextSibling } : null;
+  const identityLine = document.querySelector<HTMLElement>(".chat-header .chat-identity");
+  const placeUsageIndicator = () => {
+    if (!composerChips || !usageHome?.parent || !identityLine) return;
+    const root = document.documentElement;
+    const header = root.dataset.uiMode === "touch" && !root.hasAttribute("data-chat-short");
+    if (header && composerChips.parentElement !== identityLine) identityLine.append(composerChips);
+    else if (!header && composerChips.parentElement !== usageHome.parent) usageHome.parent.insertBefore(composerChips, usageHome.next?.parentNode === usageHome.parent ? usageHome.next : null);
+  };
+  new MutationObserver(placeUsageIndicator).observe(document.documentElement, { attributes: true, attributeFilter: ["data-ui-mode", "data-chat-short"] });
+  placeUsageIndicator();
+  // The accessible name follows the layout the reader sees.
+  const applyPlanUsageLabel = () => {
+    if (!planUsageSummary) return;
+    const label = document.documentElement.dataset.uiMode === "touch" ? planUsageSummary.dataset.labelTouch : planUsageSummary.dataset.labelDesktop;
+    if (label && planUsageSummary.getAttribute("aria-label") !== label) planUsageSummary.setAttribute("aria-label", label);
+  };
   const syncPlanUsage = (standing: RateLimitStanding | undefined) => {
     if (!planUsage || !planUsageSummary) return;
     const own = projection && declares("context") ? latestPlanReport(projection.items) : undefined;
@@ -2527,7 +2629,8 @@ export function initChat(api = new ChatApiClient()): void {
     // One chip for the plan and the standing together. It can be shown for
     // a standing alone, so a login with no plan is not left with nowhere to
     // say it is rate limited.
-    const chip = planChip(report || totals ? { ...(plan ? { plan } : {}), ...(totals ? { session: totals } : {}) } : undefined, standing);
+    const summary = report || totals ? { ...(plan ? { plan } : {}), ...(totals ? { session: totals } : {}) } : undefined;
+    const chip = planChip(summary, standing);
     planUsage.hidden = !chip;
     if (!chip) {
       planUsage.open = false;
@@ -2542,6 +2645,20 @@ export function initChat(api = new ChatApiClient()): void {
     planUsageSummary.textContent = chip.text;
     planUsage.dataset.level = chip.level;
     planUsage.dataset.summary = chip.kind;
+    // Touch shows the chip as a one-line indicator in the Chat header (short
+    // window name and figure). Each layout's name starts with what it shows:
+    // desktop the chip's words, touch the indicator's ("Plan usage: Fable
+    // 83%"); either adds a standing with its reset where its words omit it.
+    const standingName = standing && chip.kind !== "rate-limit" ? ` · ${rateLimitBadgeLabel(standing)}` : "";
+    const desktopLabel = chip.kind === "rate-limit" ? chip.text : `${chip.kind === "plan" ? "Plan usage" : "Conversation cost"}: ${chip.text}${standingName}`;
+    const pill = usagePill(summary, standing, chip.level);
+    planUsageSummary.dataset.labelDesktop = desktopLabel;
+    planUsageSummary.dataset.labelTouch = pill ? usagePillLabel(pill, summary, standing) : desktopLabel;
+    applyPlanUsageLabel();
+    planUsageSummary.dataset.pillName = pill?.name ?? "";
+    planUsageSummary.dataset.pillValue = pill?.value ?? "";
+    planUsage.dataset.band = pill?.band ?? "normal";
+    placeUsageIndicator();
     // The standing is repainted on its own, not only when the report moves:
     // a rate limit can begin and end without the login reporting a window.
     // The reset is part of the key, not just the message and level: a
@@ -2636,6 +2753,7 @@ export function initChat(api = new ChatApiClient()): void {
   // owner writes (sidebar/shell, shell/ui-mode, sidebar/panes), so the pin
   // watches the stamps rather than subscribing to three owners.
   const planPinObserver = new MutationObserver(() => {
+    applyPlanUsageLabel();
     if (planUsage?.open) syncPlanPin();
   });
   planPinObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-ui-mode"] });
@@ -2685,7 +2803,7 @@ export function initChat(api = new ChatApiClient()): void {
         // was told it began, and the chip is about to go quiet.
         rateLimitLive.textContent = limit
           ? standingSentence(limit)
-          : previous ? "Rate limit cleared; requests are allowed again." : "";
+          : previous ? standingClearedSentence(previous) : "";
         boundedSet(announcedStandings, projection.conversationId, limit?.level, ANNOUNCED_STANDING_LIMIT);
       }
     }
@@ -2754,7 +2872,7 @@ export function initChat(api = new ChatApiClient()): void {
     }
     syncSendDescription();
     syncConfigurationScope();
-    sendGroup?.toggleAttribute("data-steering", declares("steering"));
+    sendGroup?.toggleAttribute("data-steering", steersWhileBusy(declares));
     configurationTrigger.disabled = composer.submitting || !projection || catalogLoading;
     configurationTrigger.toggleAttribute("aria-busy", catalogLoading);
     if (renameButton) renameButton.disabled = !projection || selectedConversationDeleted;
@@ -2784,7 +2902,7 @@ export function initChat(api = new ChatApiClient()): void {
     // A held submission can commit conversation configuration before the
     // running turn ends. These controls describe future turns, not evidence
     // of the active turn's settings, even after the local stage is consumed.
-    const nextTurn = declares("steering") && (deliveryChoiceOffered() || projection?.reversibleHistory?.staged === true);
+    const nextTurn = steersWhileBusy(declares) && (deliveryChoiceOffered() || projection?.reversibleHistory?.staged === true);
     const staged = projection && stagedConfigurations.get(projection.conversationId);
     const effective = projection?.configuration;
     const changed = nextTurn && Boolean(staged && (
@@ -2834,7 +2952,7 @@ export function initChat(api = new ChatApiClient()): void {
       ? models.find(model => sameModel(model.selection, configuration.model!))
       : defaultModel;
     configurationLabels.summary = declares("models")
-      ? (displayedModel ? modelChipName(displayedModel) : configuration.model ? `${configuration.model.providerId}/${configuration.model.modelId}` : `Let ${agent?.name ?? "OpenCode"} choose`)
+      ? (displayedModel ? modelChipName(displayedModel) : configuration.model ? `${configuration.model.providerId}/${configuration.model.modelId}` : agentControlledModelLabel(displayAgentName()))
       : "Chat settings";
     const offersMode = declares("modes") && modes.length > 0;
     const offersReasoning = declares("variants") && Boolean(displayedModel?.variants?.length);
@@ -2890,18 +3008,48 @@ export function initChat(api = new ChatApiClient()): void {
     ].filter(Boolean).join(" ");
   };
 
-  const stopConversationRefreshRecovery = () => {
-    const recovery = conversationRefreshRecovery;
-    conversationRefreshRecovery = null;
-    if (!recovery) return;
+  // Ends a recovery's wait now; a no-op while an attempt is reading.
+  const endRecoveryWait = (recovery: ConversationRefreshRecovery) => {
     if (recovery.timer !== null) clearTimeout(recovery.timer);
+    recovery.timer = null;
     recovery.wake?.();
   };
 
-  const recoverSelectedConversation = (id: string) => {
+  // Waits until endRecoveryWait, or until `delayMs` runs out when given.
+  const waitForRecovery = (recovery: ConversationRefreshRecovery, delayMs: number | null) => new Promise<void>(resolve => {
+    recovery.wake = () => {
+      recovery.wake = null;
+      resolve();
+    };
+    if (delayMs !== null) recovery.timer = setTimeout(() => {
+      recovery.timer = null;
+      recovery.wake = null;
+      resolve();
+    }, delayMs);
+  });
+
+  const stopConversationRefreshRecovery = () => {
+    const recovery = conversationRefreshRecovery;
+    conversationRefreshRecovery = null;
+    if (recovery) endRecoveryWait(recovery);
+  };
+
+  const activeRecovery = (id: string, token: number) =>
+    conversationRefreshRecovery?.conversationId === id && conversationRefreshRecovery.token === token ? conversationRefreshRecovery : null;
+
+  // `resynced`: the request comes from a resync, which counts in
+  // recoveryResyncs: the event log cannot replay a resync, and a visual's
+  // resync shares its terminal event's sequence, so catch-up would install
+  // the head's pending metadata. A gap is not counted; its events are in the
+  // log for catch-up.
+  const recoverSelectedConversation = (id: string, resynced = false) => {
     const token = selectionGeneration;
     if (activeConversationId() !== id) return;
-    if (conversationRefreshRecovery?.conversationId === id && conversationRefreshRecovery.token === token) return;
+    if (resynced) recoveryResyncs++;
+    // A running recovery takes the request. After a resync its attempt in
+    // flight installs nothing, and it reads again after its backoff, since an
+    // immediate retry would abort other refreshes sharing the read lane.
+    if (activeRecovery(id, token)) return;
     stopConversationRefreshRecovery();
     const recovery: ConversationRefreshRecovery = {
       conversationId: id,
@@ -2909,22 +3057,26 @@ export function initChat(api = new ChatApiClient()): void {
       delayMs: REFRESH_RETRY_INITIAL_MS,
       timer: null,
       wake: null,
+      waitingForHistory: false,
     };
     conversationRefreshRecovery = recovery;
     void (async () => {
       while (conversationRefreshRecovery === recovery && selectionGeneration === token && activeConversationId() === id) {
-        if (await refreshSelectedConversation(id)) return;
+        // A history operation's refresh owns the read lane: a read here would
+        // abort it. The operation's end (historyEnded) wakes this wait. Only a
+        // read started during the operation can install meanwhile, and the
+        // operation keeps the resyncs that arrive during it, so that install
+        // ends this recovery.
+        if (composer.historyBusy(id)) {
+          recovery.waitingForHistory = true;
+          await waitForRecovery(recovery, null);
+          recovery.waitingForHistory = false;
+          continue;
+        }
+        const resyncs = recoveryResyncs;
+        if (await refreshSelectedConversation(id, undefined, 3, () => recoveryResyncs === resyncs)) return;
         if (conversationRefreshRecovery !== recovery || selectionGeneration !== token || activeConversationId() !== id) return;
-        await new Promise<void>(resolve => {
-          recovery.wake = () => {
-            recovery.wake = null;
-            resolve();
-          };
-          recovery.timer = setTimeout(() => {
-            recovery.timer = null;
-            recovery.wake?.();
-          }, recovery.delayMs);
-        });
+        await waitForRecovery(recovery, recovery.delayMs);
         recovery.delayMs = Math.min(recovery.delayMs * 2, REFRESH_RETRY_MAX_MS);
       }
     })().finally(() => {
@@ -2932,7 +3084,22 @@ export function initChat(api = new ChatApiClient()): void {
     });
   };
 
-  const installConversationSnapshot = (snapshot: ConversationSnapshot, acceptedDrafts: ChatProjection["acceptedDrafts"], token: number, readingAnchor: TimelineAnchor | null = presentation.anchors[snapshot.conversation.id] ?? null) => {
+  // Places a resync against the newest position the page received for its
+  // conversation and generation: the applied view, or a received event the
+  // view could not apply yet (an open sequence gap). A finished visual's
+  // resync shares its terminal event's sequence, so it is "behind" even while
+  // a gap holds the view back. With no position to compare (no event, or no
+  // view of this conversation), assume behind: one recovery read is the safe
+  // cost.
+  const historyResyncPlace = (id: string, resync?: { generation: string; sequence: number }): HistoryResync => {
+    if (!resync || projection?.conversationId !== id) return "behind";
+    const applied = projection.generation === resync.generation ? projection.sequence : -1;
+    const received = Math.max(applied, streamEvents.latest(id, resync.generation) ?? -1);
+    return resync.sequence <= received ? "behind" : "ahead";
+  };
+
+  const installConversationSnapshot = (snapshot: ConversationSnapshot, acceptedDrafts: ChatProjection["acceptedDrafts"], token: number) => {
+    resetWorkerView();
     projection = composer.acceptSnapshot(snapshot, acceptedDrafts);
     const carried = removedRows.get(snapshot.conversation.id);
     if (carried) projection = { ...projection, removedIds: carried };
@@ -2942,7 +3109,6 @@ export function initChat(api = new ChatApiClient()): void {
     renderAttachments();
     announce(snapshot.items.length ? "" : "Start this conversation by sending a message.");
     cancelForSnapshot(parentScroll);
-    anchor.restore(readingAnchor);
     scheduleRender(false, false);
     stream = openConversationStream(snapshot.conversation.id, snapshot.cursor, token);
   };
@@ -2959,6 +3125,9 @@ export function initChat(api = new ChatApiClient()): void {
   ): ChatEventStream =>
     api.stream(conversationId, cursor, {
       event: (event, cursor) => {
+        // Recorded even when this view no longer owns the stream: a refresh
+        // of the same conversation replays what it delivered.
+        streamEvents.record(event, cursor);
         if (!projection || token !== selectionGeneration) return;
         const result = applyChatEvent(projection, event, cursor);
         if (result.outcome === "gap" || result.outcome === "resync") {
@@ -2985,9 +3154,9 @@ export function initChat(api = new ChatApiClient()): void {
           scheduleRender(true, true, event.type === "item.text_delta" || (event.type === "item.upsert" && event.item.type === "assistant_message" && event.item.completedAt === undefined && isLiveConversationStatus(projection.status)));
         }
       },
-      resync: () => {
+      resync: event => {
         if (token !== selectionGeneration) return;
-        if (!composer.historyResync(conversationId)) recoverSelectedConversation(conversationId);
+        if (!composer.historyResync(conversationId, historyResyncPlace(conversationId, event))) recoverSelectedConversation(conversationId, true);
       },
       error: error => { if (token === selectionGeneration) interruptions.report("conversation", error); },
       // Transport is healthy again. Cursor replay and `resync` still own
@@ -2999,8 +3168,11 @@ export function initChat(api = new ChatApiClient()): void {
   // Shared by the selected conversation and the open child. Each surface
   // supplies its own selection/read/mutation ownership; neither owns the
   // other's projection, draft, anchor or stream installation.
+  // "superseded": the read stayed owned, but live events advanced the held
+  // projection past its snapshot. That is not a failed read; the caller may
+  // read again from the newer projection.
   async function readLoadedConversationRange(current: ChatProjection, signal: AbortSignal,
-    latest: () => ChatProjection | null, ownsOwner: () => boolean): Promise<{ snapshot: ConversationSnapshot; isCurrent(): boolean } | null> {
+    latest: () => ChatProjection | null, ownsOwner: () => boolean): Promise<{ snapshot: LoadedRange; isCurrent(): boolean } | "superseded" | null> {
     const id = current.conversationId;
     // Match TimelineRenderer's empty-markdown carrier rule. These rows keep
     // their accounting in the snapshot, but cannot locate the reader's range.
@@ -3021,89 +3193,169 @@ export function initChat(api = new ChatApiClient()): void {
         && (held.sequence > current.sequence || held.cursor === current.cursor && held.status === current.status && held.items === current.items
           && held.queued === current.queued && held.configuration === current.configuration && held.acceptedDrafts === current.acceptedDrafts);
     };
-    let snapshot = await api.snapshot(id, undefined, signal);
-    if (!ownsRead()) return null;
-    let pageReads = 0;
-    for (let pass = 0; pass < 2; pass++) {
-      const head = snapshot;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const head = await api.snapshot(id, undefined, signal);
+      if (!ownsRead()) return null;
       if (head.conversation.id !== id || head.generation === current.generation && projectionFromSnapshot(head).sequence < current.sequence) return null;
+      // One traversal. Each read answers at its own stream position; the range
+      // takes the head's (the earliest) as its cursor and remembers, per row,
+      // the position of the read its copy came from (design D8). A read
+      // without a change fence also names where it finished (`readThrough`):
+      // its rows may already hold a text delta published in between.
+      const headSequence = projectionFromSnapshot(head).sequence;
+      const rowReads = new Map(head.items.map(item => [item.id, headSequence]));
+      const readThroughs = new Map<string, number>();
+      const noteReadThrough = (items: readonly ConversationItem[], position: number, through = position) => {
+        for (const item of items) {
+          if (through > position) readThroughs.set(item.id, through);
+          else readThroughs.delete(item.id);
+        }
+      };
+      noteReadThrough(head.items, headSequence, head.readThrough);
+      let newestRead = Math.max(headSequence, head.readThrough ?? 0);
+      let replayFloor = head.replayFloor ?? 0;
+      let range: ConversationSnapshot = head;
       const cursors = new Set<string>();
-      let advanced = false;
+      let pageReads = 0;
       // Only the provider-page frontier proves contiguous coverage. Even a
       // visible answer can be backfilled by a concurrent native update. Older
       // producers without a frontier conservatively page to the beginning,
       // within the same read budget, rather than trusting arbitrary items.
-      const covered = () => current.olderCursor !== undefined && (!boundary || snapshot.historyStart !== undefined
-        && (snapshot.historyStart.id === boundary.id || snapshot.historyStart.createdAt < boundary.createdAt));
-      while (snapshot.olderCursor && !covered()) {
-        if (pageReads >= 1_000 || cursors.has(snapshot.olderCursor)) return null;
-        const cursor = snapshot.olderCursor;
+      const covered = () => current.olderCursor !== undefined && (!boundary || range.historyStart !== undefined
+        && (range.historyStart.id === boundary.id || range.historyStart.createdAt < boundary.createdAt));
+      while (range.olderCursor && !covered()) {
+        if (pageReads >= 1_000 || cursors.has(range.olderCursor)) return null;
+        const cursor = range.olderCursor;
         cursors.add(cursor);
         pageReads++;
         const page = await api.snapshot(id, cursor, signal).catch(error => {
-          // This is specifically a history-cursor GET. A source revision can
-          // invalidate its older-page cursor between requests; restart the
-          // owned range read, not the child layer or a provider mutation.
+          // This is specifically a history-cursor GET. Older-page cursors
+          // survive appends; a 409 means the history before it was rewritten.
+          // Restart the owned range read, not the child layer or a mutation.
           if (error instanceof ChatTransportError && error.status === 409) return null;
           throw error;
         });
         if (!page) return null;
         if (!ownsRead() || page.conversation.id !== id || page.generation !== head.generation) return null;
-        if (page.cursor !== snapshot.cursor) {
-          if (pass !== 0 || projectionFromSnapshot(page).sequence <= projectionFromSnapshot(snapshot).sequence) return null;
-          advanced = true;
-        }
-        snapshot = { ...head, cursor: page.cursor, items: prependSnapshot(projectionFromSnapshot(snapshot), page).items, olderCursor: page.olderCursor,
-          historyStart: page.historyStart ?? snapshot.historyStart };
+        const pageSequence = page.cursor === head.cursor ? headSequence : projectionFromSnapshot(page).sequence;
+        // A page behind the head, or one without a readable position, cannot be placed.
+        if (pageSequence < headSequence || page.cursor !== head.cursor && pageSequence === 0) return null;
+        newestRead = Math.max(newestRead, pageSequence, page.readThrough ?? 0);
+        replayFloor = Math.max(replayFloor, page.replayFloor ?? 0);
+        for (const item of page.items) rowReads.set(item.id, pageSequence);
+        noteReadThrough(page.items, pageSequence, page.readThrough);
+        range = { ...head, items: prependSnapshot(projectionFromSnapshot(range), page).items, olderCursor: page.olderCursor,
+          historyStart: page.historyStart ?? range.historyStart };
       }
-      if (!advanced) break;
-      // A cold native adapter publishes the older rows it first reads.
-      // Warm the entire range once, then verify one stable-cursor range.
-      // The wire has no separate source revision: monotonic advancement
-      // alone cannot distinguish page publication from a native mutation.
-      // This bounded second traversal is linear, not a retry per new page,
-      // and installs only fresh rows sharing the final replay boundary.
-      const previous = snapshot;
-      snapshot = await api.snapshot(id, undefined, signal);
-      if (!ownsRead() || snapshot.generation !== previous.generation
-        || projectionFromSnapshot(snapshot).sequence < projectionFromSnapshot(previous).sequence) return null;
+      // Bring the range to where the page's live view already is, and past its
+      // newest read, from the events the page's stream delivered: the view never
+      // goes back to an older state. Lacking those events while the view is no
+      // further than the head and the server still retains the head's cursor,
+      // install at the head's position so the subscription replays the rest
+      // without applying an event twice. Not when a read finished past its own
+      // position: the subscription would replay deltas its rows may already
+      // hold, so wait for those events, and if they include such a delta, read
+      // once more. Whatever cursor the range settles at must still reach the
+      // server's replay floor: older-page reads (e.g. a cold adapter warming
+      // over 256 KiB), or a legacy provider publishing during the head read
+      // itself, can evict it from the replay ring. Do not subscribe from an
+      // expired cursor: retry once now that the adapter is warm. (A caught-up
+      // range below the floor already holds the events it waits for, so it
+      // reaches that retry without waiting.)
+      const settle = (): LoadedRange | null => {
+        const held = latest();
+        const viewed = held?.generation === head.generation ? held.sequence : -1;
+        const target = Math.max(newestRead, viewed);
+        if (target === headSequence) return headSequence >= replayFloor ? range : null;
+        const events = streamEvents.since(id, head.generation, headSequence);
+        const caught = events && catchUpLoadedRange(range, rowReads, events, readThroughs);
+        if (caught && caught.sequence >= target) return caught.sequence >= replayFloor ? snapshotOfProjection(caught, range) : null;
+        if (viewed <= headSequence && headSequence >= replayFloor && readThroughs.size === 0) return { ...range, rowReads };
+        return null;
+      };
+      let snapshot = settle();
+      if (!snapshot) {
+        const held = latest();
+        const viewed = held?.generation === head.generation ? held.sequence : -1;
+        if (viewed <= headSequence && headSequence < replayFloor) {
+          if (attempt === 0) continue;
+          return null;
+        }
+        const target = Math.max(newestRead, viewed);
+        const reached = await streamEvents.waitFor(id, head.generation, target, RANGE_CATCH_UP_WAIT_MS, signal);
+        if (!ownsRead()) return null;
+        // A read that finished past its own position waits for events no
+        // stream may deliver (a rewrite's resync closed it): read once more.
+        if (!reached) {
+          if (attempt === 0 && readThroughs.size > 0) continue;
+          return null;
+        }
+        snapshot = settle();
+        if (!snapshot) {
+          if (attempt === 0) continue;
+          return null;
+        }
+      }
+      // Returning across await adds a microtask boundary. The installing
+      // surface must recheck this proof immediately before its synchronous
+      // swap; live events received meanwhile are replayed into the result.
+      const read = {
+        snapshot,
+        isCurrent: () => {
+          if (!ownsRead() || read.snapshot.conversation.id !== id) return false;
+          const held = latest()!;
+          if (read.snapshot.generation !== held.generation || projectionFromSnapshot(read.snapshot).sequence >= held.sequence) return true;
+          const next = settle();
+          if (!next || projectionFromSnapshot(next).sequence < held.sequence) return false;
+          read.snapshot = next;
+          return true;
+        },
+      };
+      if (read.isCurrent()) return read;
+      return ownsRead() && read.snapshot.conversation.id === id ? "superseded" : null;
     }
-    // Returning across await adds a microtask boundary. The installing
-    // surface must recheck this proof immediately before its synchronous swap.
-    const isCurrent = () => {
-      if (!ownsRead() || snapshot.conversation.id !== id) return false;
-      const held = latest()!;
-      return snapshot.generation !== held.generation || projectionFromSnapshot(snapshot).sequence >= held.sequence;
-    };
-    return isCurrent() ? { snapshot, isCurrent } : null;
+    return null;
   }
 
-  async function refreshSelectedConversation(id: string, pendingEntry?: { id: string; action: PendingQueueAction }): Promise<boolean> {
+  // `stillWanted`: whether the caller still wants this read's result
+  // (recovery stops wanting it once a resync arrives during the read).
+  async function refreshSelectedConversation(id: string, pendingEntry?: { id: string; action: PendingQueueAction }, attempts = 3,
+    stillWanted: () => boolean = () => true): Promise<boolean> {
     const token = selectionGeneration;
     const current = projection;
     if (!current || current.conversationId !== id || activeConversationId() !== id) return false;
     const epoch = projectionEpoch;
     const historyBusy = composer.historyBusy(id);
+    const resyncs = recoveryResyncs;
     try {
-      return await runConversationRead("Updating conversation...", () => { void refreshSelectedConversation(id, pendingEntry); }, async signal => {
+      const result = await runConversationRead<boolean | "superseded">("Updating conversation...", () => { void refreshSelectedConversation(id, pendingEntry); }, async signal => {
         const read = await readLoadedConversationRange(current, signal, () => projection, () => token === selectionGeneration
-          && projectionEpoch === epoch && activeConversationId() === id && composer.historyBusy(id) === historyBusy);
+          && projectionEpoch === epoch && activeConversationId() === id && composer.historyBusy(id) === historyBusy && stillWanted());
+        if (read === "superseded") return read;
         if (!read?.isCurrent()) return false;
         const snapshot = composer.checkedSnapshot(id, read.snapshot, pendingEntry);
         const previousStream = stream;
-        installConversationSnapshot(snapshot, projection!.acceptedDrafts, token, anchor.currentAnchor());
-        if (conversationRefreshRecovery?.conversationId === id && conversationRefreshRecovery.token === token) {
-          stopConversationRefreshRecovery();
-        }
+        installConversationSnapshot(snapshot, projection!.acceptedDrafts, token);
+        // A resync since this read started still owes recovery a re-read.
+        if (recoveryResyncs === resyncs && activeRecovery(id, token)) stopConversationRefreshRecovery();
         previousStream?.close();
         return true;
       });
+      if (result !== "superseded") return result;
+      // Live events overtook this snapshot under the same ownership. Read
+      // again from the newer projection rather than reporting a failure.
+      const ownsRetry = attempts > 1 && token === selectionGeneration && projectionEpoch === epoch && activeConversationId() === id
+        && projection?.conversationId === id && projection.generation === current.generation;
+      return ownsRetry ? await refreshSelectedConversation(id, pendingEntry, attempts - 1, stillWanted) : false;
     } catch (error) {
       return false;
     }
   }
 
-  const selectConversation = async (id: string, deferredStartup = false): Promise<boolean> => {
+  const selectConversation = async (id: string, deferredStartup = false, outgoingSelectionId: string | undefined = presentation.selectedId): Promise<boolean> => {
+    // The displayed view owns departure. New supplies the prior selection when
+    // it publishes its incoming identity before a pending snapshot has loaded.
+    const outgoingId = hasSelectedConversation ? projection?.conversationId ?? outgoingSelectionId : undefined;
     const openingStartup = deferredStartup || isUnestablishedStartup(id);
     supersedeStartupSelection();
     hasSelectedConversation = true;
@@ -3112,6 +3364,7 @@ export function initChat(api = new ChatApiClient()): void {
     // Navigation ends the outgoing hold before a fast snapshot can arrive
     // ahead of its clearing paint. Only an in-place refresh may renew it;
     // otherwise removing A's field could resume A's follow intent over B.
+    if (outgoingId) retainParentPosition(outgoingId);
     parentScroll.cancel();
     renderer.closeShellOutputWindow();
     childRenderer.closeShellOutputWindow();
@@ -3130,14 +3383,12 @@ export function initChat(api = new ChatApiClient()): void {
     const acceptedDrafts = projection?.conversationId === id ? projection.acceptedDrafts : composer.acceptedDrafts(id);
     if (projection) {
       presentation.drafts[projection.conversationId] = input.value;
-      const currentAnchor = anchor.currentAnchor();
-      if (currentAnchor) presentation.anchors[projection.conversationId] = currentAnchor;
     }
     presentation.selectedId = id;
     if (window.location && new URLSearchParams(window.location.search).has("conversation")) {
       const url = new URL(window.location.href);
       url.searchParams.set("conversation", id);
-      window.history.replaceState(window.history.state, "", url);
+      setSessionUrl("replace", window.history.state, url);
     }
     const conversation = conversations.find(item => item.id === id);
     if (chatTitle) chatTitle.textContent = conversation ? displayConversationTitle(conversation) : chatHeading();
@@ -3155,7 +3406,9 @@ export function initChat(api = new ChatApiClient()): void {
       if (state === "idle" || state === "starting") refreshIdleAgentContext();
     }
     save();
+    resetWorkerView();
     projection = null;
+    parentScroll.restorePosition(positionFromStored(presentation.anchors[id]));
     scheduleRender(false, false);
     // Not a clear: the incoming conversation may hold a refusal that landed
     // while it was deselected, and it surfaces now.
@@ -3303,10 +3556,7 @@ export function initChat(api = new ChatApiClient()): void {
     const selectedId = presentation.selectedId;
     if (selectedId) {
       presentation.drafts[selectedId] = input.value;
-      if (projection?.conversationId === selectedId) {
-        const currentAnchor = anchor.currentAnchor();
-        if (currentAnchor) presentation.anchors[selectedId] = currentAnchor;
-      }
+      if (hasSelectedConversation) retainParentPosition(selectedId);
     }
     // The projection remains in memory so its draft, attachments,
     // configuration, and active turn survive until an explicit selection.
@@ -3434,6 +3684,9 @@ export function initChat(api = new ChatApiClient()): void {
     configurationPicker?.open();
   });
   configurationTrigger.addEventListener("mousedown", event => keepTouchComposerFocus(event));
+  // Touch's usage pill can be tapped while editing with a hardware keyboard
+  // (the software keyboard hides it): a glance at usage must not end the edit.
+  planUsageSummary?.addEventListener("mousedown", event => keepTouchComposerFocus(event));
   renderConfiguration();
   // With one agent there is no choice to offer; with more, creation asks.
   // The menu shows every offered agent with its availability, so an
@@ -3522,14 +3775,20 @@ export function initChat(api = new ChatApiClient()): void {
       if (inventoryTracker.noteLocalCreation(snapshot.conversation.id)) syncInventoryAwareness();
       void inventoryReconciler.supersede();
       conversations = dedupeConversationInventory([snapshot.conversation, ...conversations]);
+      const outgoingSelectionId = presentation.selectedId;
       presentation.selectedId = snapshot.conversation.id;
       selectedConversationDeleted = false;
       patchChooser(snapshot.conversation.id);
-      if (await selectConversation(snapshot.conversation.id)) {
+      if (await selectConversation(snapshot.conversation.id, undefined, outgoingSelectionId)) {
         input.focus();
         announce(newConversationAnnouncement(projection?.configuration ?? snapshot.configuration));
       }
-    } catch (error) { announce(messageOf(error), true); }
+    } catch (error) {
+      announce(messageOf(error), true);
+      // The agent has no usable login: reread its status so its login
+      // notice, with how to log in, replaces the failed creation.
+      if (error instanceof ChatTransportError && error.code === AGENT_LOGIN_REQUIRED_CODE) rereadStatuses();
+    }
     finally { newButton.disabled = false; }
   });
 
@@ -3749,16 +4008,19 @@ export function initChat(api = new ChatApiClient()): void {
   // Fixed keyboard delivery; Alt+Enter queues this submission only.
   let requestedDelivery: MessageDelivery | undefined;
   function deliveryChoiceOffered(): boolean {
-    return Boolean(projection) && declares("steering") && (isLiveConversationStatus(projection?.status) || (projection?.queued.length ?? 0) > 0);
+    // A steering agent's inbox also wakes a resting session with a backlog;
+    // an immediate steer only ever joins a running turn.
+    return Boolean(projection) && (declares("steering") && (isLiveConversationStatus(projection?.status) || (projection?.queued.length ?? 0) > 0)
+      || declares("immediate-steering") && isLiveConversationStatus(projection?.status));
   }
   function sendSupportsHold(): boolean {
     const draft = input?.value ?? "";
-    return declares("steering") && !sideQuestionOperation(draft) && !localHistoryOperation(draft, commands, declares("reversible-history"));
+    return steersWhileBusy(declares) && !sideQuestionOperation(draft) && !localHistoryOperation(draft, commands, declares("reversible-history"));
   }
   function syncSendDescription(): void {
     const touch = document.documentElement.dataset.uiMode === "touch";
     const sendAction = sideQuestionOperation(input?.value ?? "") ? "Ask side question" : localHistoryOperation(input?.value ?? "", commands, declares("reversible-history")) ? "Send message" : isLiveConversationStatus(projection?.status)
-      ? declares("steering") && !isListedCommand(input?.value ?? "") && currentPendingAttachments().length === 0 ? "Send as steer; hold 2.5 seconds to queue" : declares("steering") ? "Send to queue" : "Queue message"
+      ? steersWhileBusy(declares) && !isListedCommand(input?.value ?? "") && currentPendingAttachments().length === 0 ? "Send as steer; hold 2.5 seconds to queue" : steersWhileBusy(declares) ? "Send to queue" : "Queue message"
       : "Send message";
     send?.setAttribute("aria-label", sendAction);
     if (send) send.title = sendAction;
@@ -3820,6 +4082,12 @@ export function initChat(api = new ChatApiClient()): void {
   latestButton.addEventListener("click", () => {
     parentScroll.latest();
   });
+  for (const button of [latestButton, childLatest]) button?.addEventListener("mousedown", event => {
+    // Blurring the touch composer reveals the tab bar and moves Latest before
+    // mouseup. Keep focus, but let the pointer sequence produce its click
+    // (cancelling touch pointerdown can suppress that click in WebKit).
+    if (document.documentElement.getAttribute("data-ui-mode") === "touch" && document.activeElement === input) event.preventDefault();
+  });
 
   /**
    * Expanding an activity group inside a transcript, for whichever timeline
@@ -3830,6 +4098,18 @@ export function initChat(api = new ChatApiClient()): void {
     container: HTMLElement,
     scroll: CoordinatedScrollOwner,
   ) => {
+    // A native summary activation (pointer or keyboard) chooses the row
+    // before layout changes. An open node can emit toggle when the renderer
+    // creates or reveals it, so toggle alone is not proof of reader intent.
+    container.addEventListener("click", event => {
+      if (event.defaultPrevented || !(event.target instanceof Element)) return;
+      const summary = event.target.closest("summary");
+      if (!summary || event.target.closest("a, button, input, select, textarea, label")) return;
+      const details = summary.parentElement;
+      if (!details?.matches("details[data-chat-item-id]") || details.firstElementChild !== summary) return;
+      scroll.beforeMutation(details.dataset.chatItemId);
+      scroll.request();
+    });
     container.addEventListener("toggle", event => {
       const details = event.target as HTMLDetailsElement;
       if (!details.matches("details[data-chat-item-id]")) return;
@@ -3842,7 +4122,6 @@ export function initChat(api = new ChatApiClient()): void {
       // The reader can only ever close an already-open row (open=false, which
       // passes) or open an unmarked one, so no real interaction is lost.
       if (details.open && details.hasAttribute("data-auto-open")) return;
-      scroll.beforeMutation(details.dataset.chatItemId);
       // The reader has spoken, so the row is theirs from here. Clearing the
       // stream's auto-open marker stops the next render from undoing an
       // expansion they made on a row that had opened itself; recording a close
@@ -3924,9 +4203,10 @@ export function initChat(api = new ChatApiClient()): void {
       const target = (event.target as Element).closest<HTMLElement>("[data-file-ref], [data-permission-outcome], [data-permission-choice], [data-permission-confirm], [data-permission-cancel], [data-question-reject], [data-open-conversation], [data-chat-copy], [data-history-revert]");
       if (!target) return;
       if (target instanceof HTMLButtonElement && target.dataset.chatCopy) {
-        const text = target.closest("pre")?.querySelector(":scope > code")?.textContent;
-        if (text === undefined || text === null) return;
-        void copyChatText(target, text, message => { copyStatus.textContent = message; });
+        const pre = target.closest("pre");
+        const code = pre?.querySelector(":scope > code");
+        if (!pre || !code) return;
+        void copyChatText(target, codeBlockCopyText(pre, code), message => { copyStatus.textContent = message; });
         return;
       }
       const source = sourceProjection();
@@ -4256,11 +4536,14 @@ export function initChat(api = new ChatApiClient()): void {
     childRenderFrame = requestAnimationFrame(timestamp => {
       childRenderFrame = null;
       if (!chatSurfaceActive()) return;
+      // Visibility may return while the read is unresolved. Empty loading UI
+      // cannot consume the actual transcript's saved/initial placement.
+      if (!child?.projection) return;
       const content = childNewContent;
       childNewContent = false;
       childRenderDirty = false;
       renderChildNow(content);
-      childScroll?.flush(timestamp);
+      childScroll?.flush(timestamp, { rendered: true });
     });
   };
 
@@ -4301,9 +4584,6 @@ export function initChat(api = new ChatApiClient()): void {
    * no-op.
    */
   const closeChildConversation = (popped = false) => {
-    childRenderer.closeShellOutputWindow();
-    childScroll?.cancel();
-    if (childLatest) childLatest.hidden = true;
     const open = child;
     if (!open) return;
     if (!popped && drilldownClosePending) return;
@@ -4316,6 +4596,10 @@ export function initChat(api = new ChatApiClient()): void {
       history.back();
       return;
     }
+    if (childScroll) boundedSet(childReadingAnchors, open.conversationId, childScroll.capturePosition(), 200);
+    childRenderer.closeShellOutputWindow();
+    childScroll?.cancel();
+    if (childLatest) childLatest.hidden = true;
     drilldownClosePending = false;
     // The entry remains somewhere in history in both cases: buried below a
     // direct close, or in the Forward stack after its Back pop. Retire it so
@@ -4393,6 +4677,7 @@ export function initChat(api = new ChatApiClient()): void {
   ): ChatEventStream =>
     api.stream(id, cursor, {
       event: (event, cursor) => {
+        streamEvents.record(event, cursor);
         if (generation !== childGeneration || !entry.projection) return;
         const result = applyChatEvent(entry.projection, event, cursor);
         // A gap in a drill-down is refetched in place; it is a view over a
@@ -4424,6 +4709,7 @@ export function initChat(api = new ChatApiClient()): void {
     drilldownClosePending = false;
     silentRun.stop();
     const previous = child;
+    if (previous && childScroll) boundedSet(childReadingAnchors, previous.conversationId, childScroll.capturePosition(), 200);
     if (!previous) {
       childInvoker = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       const attribute = ["data-worker-item", "data-inspect-task", "data-open-conversation"].find(name => childInvoker?.hasAttribute(name));
@@ -4433,7 +4719,7 @@ export function initChat(api = new ChatApiClient()): void {
     previous?.stream?.close();
     previous?.read?.controller.abort();
     const retainedProjection = previous?.conversationId === id ? previous.projection : null;
-    const retainedAnchor = retainedProjection ? childAnchor.currentAnchor() : null;
+    const retainedPosition = childReadingAnchors.get(id) ?? { kind: "following" as const };
     // The task behind this layer: named by the caller (a composer row), kept
     // from the layer being refreshed, or — for a transcript opened from the
     // subagents track or the launching row — found by the child id on a
@@ -4507,9 +4793,14 @@ export function initChat(api = new ChatApiClient()): void {
       drilldownOlder.hidden = !retainedProjection?.olderCursor;
       drilldownOlder.disabled = retainedProjection !== null;
     }
-    if (automaticRefresh && retainedProjection && childScroll) cancelForSnapshot(childScroll);
-    else childScroll?.cancel();
-    childAnchor.restore(retainedAnchor);
+    if (automaticRefresh && retainedProjection && childScroll) {
+      cancelForSnapshot(childScroll);
+      // A painted transcript has no pending restore: capture its latest
+      // reader position when the response paints. A hidden first paint may
+      // still owe a navigation restore; only that actual paint consumes it.
+    } else {
+      childScroll?.restorePosition(retainedPosition);
+    }
     announceChild("");
     if (!automaticRefresh) drilldownBack?.focus();
     if (outputView) return;
@@ -4527,7 +4818,9 @@ export function initChat(api = new ChatApiClient()): void {
         // in-flight history mutation. Its settled epoch owns the next attempt.
         if (!historyBusy && held) {
           const read = await readLoadedConversationRange(held, signal, () => next.projection, ownsOwner);
-          snapshot = read?.isCurrent() ? read.snapshot : null;
+          // A superseded child read waits out the loop's backoff and re-reads
+          // from the newer `next.projection`, like any other unusable read.
+          snapshot = read && read !== "superseded" && read.isCurrent() ? read.snapshot : null;
         } else if (!historyBusy) {
           const first = await api.snapshot(id, undefined, signal);
           snapshot = ownsOwner() ? first : null;
@@ -4546,10 +4839,8 @@ export function initChat(api = new ChatApiClient()): void {
       }
       if (signal.aborted || generation !== childGeneration || child !== next) return;
       if (!snapshot) return;
-      const readingAnchor = childAnchor.currentAnchor();
       next.projection = projectionFromSnapshot(snapshot, []);
       if (childScroll) cancelForSnapshot(childScroll);
-      childAnchor.restore(readingAnchor);
       announceChild(snapshot.items.length ? "" : "This subagent has not reported anything yet.");
       renderChild(false);
       next.stream = openChildStream(next, id, label, snapshot.cursor, generation);
@@ -4659,6 +4950,7 @@ export function initChat(api = new ChatApiClient()): void {
     const id = activeConversationId();
     if (id) composer.edit(input.value);
     syncControls();
+    commandMenuDismissed = false;
     renderCommandMenu();
   });
   input.addEventListener("keydown", event => {
@@ -4673,7 +4965,7 @@ export function initChat(api = new ChatApiClient()): void {
       chooseCommand(commandIndex);
       return;
     }
-    if (commandMatch && event.key === "Escape") { event.preventDefault(); closeCommandMenu(); return; }
+    if (commandMatch && event.key === "Escape") { event.preventDefault(); commandMenuDismissed = true; closeCommandMenu(); return; }
     // ⌥Enter explicitly queues, only while
     // the choice exists; otherwise it is an ordinary Enter.
     if (event.key === "Enter" && event.altKey && !event.shiftKey && !event.isComposing && deliveryChoiceOffered()) {
@@ -4698,9 +4990,10 @@ export function initChat(api = new ChatApiClient()): void {
   const cancelForSnapshot = (owner: CoordinatedScrollOwner) => {
     const field = heldAnswerField;
     const restore = field && owner.isHolding(field);
-    // cancel restores the hold's original follow intent without scheduling;
-    // the replacement hold must inherit that rather than a reveal's pause.
-    owner.cancel();
+    // An active replacement hold inherits its original intent, not a reveal's
+    // pause. After blur, snapshot cancellation leaves live reading in place
+    // while retaining the separate durable position used on actual departure.
+    owner.cancel("snapshot");
     if (restore && field.isConnected && document.activeElement === field && chatSurfaceActive()) {
       holdInOwningTimeline(field);
     }
@@ -4728,6 +5021,10 @@ export function initChat(api = new ChatApiClient()): void {
     if (heldAnswerField && !surface.contains(heldAnswerField)) syncEditingFocus();
   };
   surface.addEventListener("focusin", syncEditingFocus);
+  // A focus choice anywhere invalidates a prior renderer-owned body fallback.
+  // Detached-node focusout is not reliable across engines; capture the actual
+  // focused removal in renderNow instead of inferring it from blur events.
+  document.addEventListener("focusin", () => { renderedRequestFocusLoss = new WeakMap(); });
   surface.addEventListener("focusout", () => queueMicrotask(syncEditingFocus));
   send.addEventListener("mousedown", keepTouchComposerFocus);
   attachButton?.addEventListener("mousedown", keepTouchComposerFocus);
@@ -4955,11 +5252,12 @@ export function initChat(api = new ChatApiClient()): void {
     { renderer, rerender: () => scheduleRender(false), beforeFileNavigation: () => minimiseAside("file") }, parentScroll);
   const syncAsideViewport = () => {
     if (!asideDialog?.open) return;
-    const viewport = window.visualViewport;
-    asideDialog.style.setProperty("--chat-aside-top", `${(viewport?.offsetTop ?? 0) + 12}px`);
-    asideDialog.style.setProperty("--chat-aside-height", `${Math.max(0, (viewport?.height ?? window.innerHeight) - 24)}px`);
-    asideDialog.style.setProperty("--chat-aside-window-height", `${Math.max(0, (viewport?.height ?? window.innerHeight) - 72)}px`);
-    asideDialog.style.setProperty("--chat-aside-bottom", `${(viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight) - 12}px`);
+    // The screen with any page zoom taken out, as the Chat surface reads it.
+    const screen = screenViewport();
+    asideDialog.style.setProperty("--chat-aside-top", `${screen.top + 12}px`);
+    asideDialog.style.setProperty("--chat-aside-height", `${Math.max(0, screen.height - 24)}px`);
+    asideDialog.style.setProperty("--chat-aside-window-height", `${Math.max(0, screen.height - 72)}px`);
+    asideDialog.style.setProperty("--chat-aside-bottom", `${screen.top + screen.height - 12}px`);
   };
   window.visualViewport?.addEventListener("resize", syncAsideViewport);
   window.visualViewport?.addEventListener("scroll", syncAsideViewport);
@@ -4977,6 +5275,7 @@ export function initChat(api = new ChatApiClient()): void {
     else {
       content.innerHTML = renderChatMarkdown(text);
       decorateFileLinks(content);
+      decorateChatVisuals(content);
     }
     asideDialog.dataset.conversation = id!;
     asideDialog.returnValue = "";
@@ -5184,7 +5483,7 @@ export function initChat(api = new ChatApiClient()): void {
     if (workDock && document.documentElement.dataset.uiMode === "touch" && !workDock.hasAttribute("data-work-content-expanded")) {
       // Text enlargement can make fixed chrome taller than its percentage
       // budget. Secondary work yields before the primary composer does.
-      const visualHeight = window.visualViewport?.height ?? window.innerHeight;
+      const visualHeight = screenViewport().height;
       const readingBudget = visualHeight * (surface.clientWidth >= 768 && !document.documentElement.hasAttribute("data-chat-wide-short") ? 0.35 : 0.4);
       // clientHeight includes safe-area padding. Count all in-flow chrome, not
       // just header/composer, so removing a sheet cannot spend the reading floor.
@@ -5347,7 +5646,7 @@ export function initChat(api = new ChatApiClient()): void {
       // The agent that holds a report answers the reads; an agent that
       // answered with nothing only takes them while no one else has. Which
       // response lands last must not decide who is asked.
-      if (report || !usageReadable()) onUsageRead(mode => api.readUsage(agentId, newRequestId(), mode));
+      if (report || !usageReadable()) onUsageRead(mode => api.readUsage(agentId, newRequestId(), mode), agentStatusFor(agentId)?.agent.name);
       if (report) noteUsageReport({ plan: report.plan, reportedAt: report.readAt, ...(report.conversationId ? { conversationId: report.conversationId } : {}) });
     }, error => {
       if (error instanceof ChatTransportError && error.status === 409) usageUnsupported.add(agentId);
@@ -5427,7 +5726,7 @@ export function initChat(api = new ChatApiClient()): void {
         banked.commandInventoryAvailable = true;
         if (contextAgentId === agentId) {
           commands = list;
-          if (slashQueryActive) renderCommandMenu();
+          if (slashQueryActive && !commandMenuDismissed) renderCommandMenu();
         }
       }).catch(() => { complete = false; }));
     }
@@ -5711,6 +6010,11 @@ export function initChat(api = new ChatApiClient()): void {
     if (!chatSurfaceActive()) return;
     parentScroll.beforeMutation();
     childScroll?.beforeMutation();
+    // Queue the correction with the capture, before ResizeObserver delivery.
+    // Further divider steps must not recapture already-reflowed text while
+    // the first layout change is still waiting for its correction frame.
+    parentScroll.request();
+    childScroll?.request();
   };
   document.addEventListener("uatu:before-surface-change", captureSurfaceAnchors);
   const handleChatSurfaceState = () => {
@@ -5725,8 +6029,8 @@ export function initChat(api = new ChatApiClient()): void {
     if (!active) {
       renderer.setShellOutputsHidden(true);
       childRenderer.setShellOutputsHidden(true);
-      parentScroll.cancel();
-      childScroll?.cancel();
+      parentScroll.cancel("hidden");
+      childScroll?.cancel("hidden");
       heldAnswerField = null;
       readSignal.cancel();
       childReadSignal?.cancel();
@@ -5760,7 +6064,7 @@ export function initChat(api = new ChatApiClient()): void {
     }
   };
   const surfaceObserver = new MutationObserver(handleChatSurfaceState);
-  surfaceObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-chat-panel", "data-active-tab", "data-ui-mode", "data-notification-chat"] });
+  surfaceObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-chat-panel", "data-active-tab", "data-ui-mode", "data-notification-chat", "data-split-primary"] });
   document.addEventListener("visibilitychange", handleChatSurfaceState);
   onWorkspaceCredentialRefresh(() => {
     if (bootstrapped) {
@@ -5830,9 +6134,50 @@ function disableCard(itemId: string, disabled: boolean): void {
   document.querySelectorAll<HTMLButtonElement | HTMLInputElement>(`[data-chat-item-id="${CSS.escape(itemId)}"] button, [data-chat-item-id="${CSS.escape(itemId)}"] input`).forEach(control => { control.disabled = disabled; });
 }
 
-function autosize(input: HTMLTextAreaElement): void {
+/** Grows the input with its draft up to the viewport controller's touch cap,
+ *  `--chat-input-max`, or a fixed 192px where none is set (desktop). */
+export function autosize(input: HTMLTextAreaElement, widthChanged = false): void {
+  // The height this input last sized itself to: a cap change can already
+  // have clamped its box, so compare what autosize wrote, not what is drawn.
+  const before = parseFloat(input.style.height);
   input.style.height = "auto";
-  input.style.height = `${Math.min(input.scrollHeight, 192)}px`;
+  const cap = typeof getComputedStyle === "function" ? parseFloat(getComputedStyle(input).getPropertyValue("--chat-input-max")) : Number.NaN;
+  const height = Math.min(input.scrollHeight, Number.isFinite(cap) ? cap : 192);
+  input.style.height = `${height}px`;
+  // A box resized under the caret, or rewrapped at a new width, does not
+  // scroll to it as typing does.
+  if (typeof document !== "undefined" && revealsAfterRefit({ focused: document.activeElement === input, shrank: height < before, widthChanged })) revealCaret(input);
+}
+
+function positionFromStored(value: Presentation["anchors"][string] | undefined): TimelinePosition {
+  if (!value) return { kind: "following" };
+  return "kind" in value ? value : { kind: "anchor", anchor: value };
+}
+
+/** Keep the legacy anchored write format; only an unanchored pause needs a new variant. */
+function parseStoredPositions(value: unknown): Presentation["anchors"] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const positions = Object.create(null) as Presentation["anchors"];
+  for (const [id, raw] of Object.entries(value)) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const entry = raw as Record<string, unknown>;
+    if (entry.kind === "paused") {
+      if (typeof entry.top === "number" && Number.isFinite(entry.top)) positions[id] = { kind: "paused", top: entry.top };
+      continue;
+    }
+    if (typeof entry.itemId !== "string" || !entry.itemId || typeof entry.offset !== "number" || !Number.isFinite(entry.offset)) continue;
+    const anchor: TimelineAnchor = { itemId: entry.itemId, offset: entry.offset };
+    const content = entry.content as Record<string, unknown> | null | undefined;
+    // Only the existing opaque fingerprint format may enter presentation state.
+    // Unknown/invalid fine anchors still retain their valid coarse item anchor.
+    if (content && typeof content === "object" && typeof content.key === "string"
+      && parseMarkdownAnchorKey(content.key) !== null
+      && typeof content.offset === "number" && Number.isFinite(content.offset)) {
+      anchor.content = { key: content.key, offset: content.offset };
+    }
+    positions[id] = anchor;
+  }
+  return positions;
 }
 
 function readPresentation(storage: Storage | null): Presentation {
@@ -5846,7 +6191,7 @@ function readPresentation(storage: Storage | null): Presentation {
       receiptView: parseReceiptView(value.receiptView),
       drafts: value.drafts && typeof value.drafts === "object" ? value.drafts : {},
       expanded: Array.isArray(value.expanded) ? value.expanded.filter(item => typeof item === "string") : [],
-      anchors: value.anchors && typeof value.anchors === "object" ? value.anchors : {},
+      anchors: parseStoredPositions(value.anchors),
       workingSince: parseStoredTimestamps(value.workingSince),
       dismissedSubagents: parseStoredIdLists(value.dismissedSubagents),
     };
@@ -5889,8 +6234,4 @@ function messageOf(error: unknown): string {
 
 function displayConversationTitle(conversation: ConversationSummary): string {
   return /^New session - /.test(conversation.title) ? "New conversation" : conversation.title || "Untitled conversation";
-}
-
-function reducedMotion(): boolean {
-  return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 }

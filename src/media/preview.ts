@@ -5,11 +5,17 @@ import { clearPreviewType, previewPathElement, previewTitleElement, setPreviewBa
 import { hideViewToggle } from "../preview/view-mode";
 import { mountLayoutToolbar } from "../preview/layout";
 import { refreshOutline } from "../preview/outline";
-import { setFollowEnabled, syncFollowToggle } from "../shell/follow";
 import { documentIndex } from "../shell/document-state";
+import { onSplitLayoutChange, previewPaneShown } from "../shell/split";
+import { activeTab, onActiveTabChange } from "../shell/tab-bar";
+import { uiMode } from "../shell/ui-mode";
 import "./preview.css";
 
 let unsubscribe: (() => void) | null = null;
+// Play turns Follow off. The shell supplies that step: importing shell/follow
+// here would close an import cycle through preview/mount (see preview.test.ts).
+let beforeAudition = () => {};
+export function onPreviewAudition(handler: () => void): void { beforeAudition = handler; }
 export function releaseMediaPreview(): void {
   if (!unsubscribe) return;
   unsubscribe(); unsubscribe = null;
@@ -40,7 +46,7 @@ export function renderMediaPreview(doc: DocumentMeta, epoch: string | null): voi
   play.onclick = () => {
     const latest = latestSource();
     if (!latest) return;
-    setFollowEnabled(false); syncFollowToggle(); mediaPlayer.audition(latest, [latest]);
+    beforeAudition(); mediaPlayer.audition(latest, [latest]);
   };
   retry.onclick = () => {
     const current = mediaPlayer.snapshot().source;
@@ -50,7 +56,27 @@ export function renderMediaPreview(doc: DocumentMeta, epoch: string | null): voi
   // Preparation belongs to navigation. A subscriber must never undo Close.
   mediaPlayer.present(source);
   let mountedElement: HTMLMediaElement | null = null;
-  unsubscribe = mediaPlayer.subscribe(state => {
+  // A fold, a tall keyboard, the split turned off or another tab takes
+  // Preview off the screen, and the dock holds the picture meanwhile
+  // (media/dock.ts). When Preview is back, in its pane or on its own tab,
+  // the picture returns to it, unless the dock was expanded to show it there.
+  // Touch mode's own question. In desktop mode Preview never leaves, and a
+  // switch to touch layout is a return: the dock parks the picture on the
+  // way, before the split has shown Preview beside the tab it lands on.
+  const onScreen = () => uiMode() === "touch" && (activeTab() === "preview" || previewPaneShown());
+  let shown = onScreen();
+  const takeBack = () => {
+    const returned = !shown;
+    shown = onScreen();
+    if (!shown || !returned) return;
+    const state = mediaPlayer.snapshot();
+    if (!state.element || state.source?.id !== source.id || state.source.rootId !== source.rootId) return;
+    if (document.getElementById("media-dock")?.hasAttribute("data-expanded")) return;
+    mediaPlayer.attachElement(host);
+  };
+  const stopSplit = onSplitLayoutChange(takeBack);
+  const stopTab = onActiveTabChange(takeBack);
+  const stopPlayer = mediaPlayer.subscribe(state => {
     const latest = latestSource();
     const same = state.source?.id === source.id && state.source.rootId === source.rootId;
     if (same && state.element && mountedElement !== state.element) {
@@ -67,4 +93,5 @@ export function renderMediaPreview(doc: DocumentMeta, epoch: string | null): voi
     else download.removeAttribute("href");
     download.hidden = !latest;
   });
+  unsubscribe = () => { stopPlayer(); stopSplit(); stopTab(); };
 }

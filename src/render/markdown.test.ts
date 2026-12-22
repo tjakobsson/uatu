@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { fromHtml } from "hast-util-from-html";
+import { sanitize } from "hast-util-sanitize";
+import { toHtml } from "hast-util-to-html";
+import { micromark } from "micromark";
+import { gfm, gfmHtml } from "micromark-extension-gfm";
 
 import {
+  highlightCodeBlocks,
+  markdownSanitizeSchema,
   renderCodeAsHtml,
   renderMarkdownToHtml,
   SYNTAX_HIGHLIGHT_BYTES_LIMIT,
@@ -34,7 +41,7 @@ Visit https://example.com and ~~remove~~ text.`);
   test("highlights known languages with github-style tokens", () => {
     const { html } = renderMarkdownToHtml("```js\nconst answer = 42;\n```");
 
-    expect(html).toContain('<pre><code class="hljs language-js">');
+    expect(html).toContain('<pre data-uatu-markdown-code><code class="hljs language-js">');
     expect(html).toContain("hljs-keyword");
     expect(html).toContain("hljs-number");
   });
@@ -42,9 +49,53 @@ Visit https://example.com and ~~remove~~ text.`);
   test("falls back gracefully for unknown languages", () => {
     const { html } = renderMarkdownToHtml("```madeuplang\nnot a real language\n```");
 
-    expect(html).toContain('<pre><code class="hljs');
+    expect(html).toContain('<pre data-uatu-markdown-code><code class="hljs');
     expect(html).toContain("not a real language");
     expect(html).not.toContain("hljs-keyword");
+  });
+
+  test("marks indented Markdown code blocks but never raw HTML pre blocks (even with forged attributes)", () => {
+    const indented = renderMarkdownToHtml("    indented line\n").html;
+    expect(indented).toContain('<pre data-uatu-markdown-code><code class="hljs">');
+
+    const rawHtml = renderMarkdownToHtml('<pre data-uatu-markdown-code><code>raw line\n</code></pre>').html;
+    expect(rawHtml).toContain('<pre><code class="hljs">');
+    expect(rawHtml).not.toContain("data-uatu-markdown-code");
+  });
+
+  test("does not leak markers into raw-text HTML spans or quoted HTML attributes, and still marks real code blocks", () => {
+    const baseline = (source: string) => highlightCodeBlocks(
+      toHtml(
+        sanitize(
+          fromHtml(
+            micromark(source, { allowDangerousHtml: true, extensions: [gfm()], htmlExtensions: [gfmHtml()] }),
+            { fragment: true },
+          ),
+          markdownSanitizeSchema,
+        ),
+      ),
+    );
+
+    const noscript = renderMarkdownToHtml("<noscript>\n\n```js\nconst x = 1;\n```\n\n</noscript>\n\n```js\nconst y = 2;\n```\n").html;
+    expect(noscript).not.toContain("uatu-pre-");
+    expect(noscript).not.toContain("uatu-md-code-");
+    expect(noscript).toContain('<pre data-uatu-markdown-code><code class="hljs language-js">');
+
+    const doubleQuotedSource = '<div title="note\n\n```\nhello\n```\n\nend">shown</div>';
+    const doubleQuoted = renderMarkdownToHtml(doubleQuotedSource).html;
+    expect(doubleQuoted).toBe(baseline(doubleQuotedSource));
+    expect(doubleQuoted).not.toContain("uatu-pre-");
+    expect(doubleQuoted).not.toContain("data-uatu-markdown-code");
+
+    const singleQuotedSource = "<div title='note\n\n```\nhello\n```\n\nend'>shown</div>";
+    const singleQuoted = renderMarkdownToHtml(singleQuotedSource).html;
+    expect(singleQuoted).toBe(baseline(singleQuotedSource));
+    expect(singleQuoted).not.toContain("uatu-pre-");
+    expect(singleQuoted).not.toContain("data-uatu-markdown-code");
+
+    // Reordered GFM footnote buffers and CRLF raw HTML prefixes still match exact `<pre>` offsets.
+    const footnoteAndCrlf = renderMarkdownToHtml('<div title="a\r\nb">x</div>\r\n\r\nRef[^1]\r\n\r\n[^1]:\r\n    ```js\r\n    const f = 1;\r\n    ```\r\n').html;
+    expect(footnoteAndCrlf).toContain('<pre data-uatu-markdown-code><code class="hljs language-js">');
   });
 
   test("passes through GitHub-style inline HTML blocks (e.g. centered README hero)", () => {
@@ -60,7 +111,7 @@ Visit https://example.com and ~~remove~~ text.`);
   test("still escapes HTML inside fenced code blocks", () => {
     const { html } = renderMarkdownToHtml("```html\n<script>alert(1)</script>\n```");
 
-    expect(html).toContain('<pre><code class="hljs');
+    expect(html).toContain('<pre data-uatu-markdown-code><code class="hljs');
     expect(html).not.toContain("<script>alert(1)</script>");
     // Either named (&lt;) or numeric (&#x3C;) — both are valid HTML escapes.
     expect(html).toMatch(/&(lt;|#x3[Cc];)/);
@@ -89,6 +140,16 @@ Visit https://example.com and ~~remove~~ text.`);
     const { html } = renderMarkdownToHtml('<a href="javascript:alert(1)">click</a>');
 
     expect(html).not.toContain("javascript:");
+  });
+
+  test("the Markdown allowlist keeps formatting while refusing image and link schemes", () => {
+    const { html } = renderMarkdownToHtml('<div align="center"><h2 align="right">Title</h2><table align="center"><tr align="right"><th align="left">Key</th><td align="center">Value</td></tr></table><img src="file:///refused.svg" alt="refused" title="image" width="120" height="80" onerror="bad()"><a href="data:text/html,unsafe" onclick="bad()">Link</a></div>');
+    expect(html).toContain('<div align="center"><h2 align="right">Title</h2>');
+    expect(html).toContain('<table align="center">');
+    expect(html).toContain('<tr align="right"><th align="left">Key</th><td align="center">Value</td>');
+    expect(html).toContain('<img alt="refused" title="image" width="120" height="80">');
+    expect(html).toContain('<a>Link</a>');
+    expect(html).not.toMatch(/file:|data:|onerror|onclick/);
   });
 
   test("leaves relative URLs in the rendered HTML untouched", () => {
@@ -178,6 +239,32 @@ Visit https://example.com and ~~remove~~ text.`);
     expect(html).toMatch(/width="128"/);
     expect(html).toMatch(/height="130"/);
     expect(html).toContain('alt="uatu logo"');
+  });
+});
+
+describe("renderMarkdownToHtml responsive images", () => {
+  test("keeps a <source>'s srcset and media, as it always has, and nothing more of a responsive image's selection", () => {
+    const { html } = renderMarkdownToHtml('<picture><source srcset="./a.webp 1x, ./a@2x.webp 2x" sizes="50vw" type="image/webp" media="(min-width: 600px)"><img src="./a.png" srcset="./a.png 1x, ./a@2x.png 2x" sizes="25vw" alt="pic"></picture>\n');
+    expect(html).toContain('<source srcset="./a.webp 1x, ./a@2x.webp 2x" media="(min-width: 600px)">');
+    expect(html).toContain('<img src="./a.png" alt="pic">');
+  });
+
+  test("keeps only <source> srcset candidates an image src may name: relative or http(s), however the scheme is disguised", () => {
+    const disguised = [
+      "javascript:alert(1) 1x",
+      "\u0001javascript:alert(2) 1x",
+      "java\tscript:alert(3) 1x",
+      "JAVASCRIPT:alert(4) 1x",
+      "data:image/png;base64,AAAA 1x",
+      "file:///etc/passwd 1x",
+    ];
+    for (const bad of disguised) {
+      const { html } = renderMarkdownToHtml(`<picture><source srcset="${bad}, ./ok.png 2x"><img src="./a.png" alt="mixed"></picture>\n`);
+      expect(html).toContain('<source srcset="./ok.png 2x">');
+    }
+    const { html } = renderMarkdownToHtml('<picture><source srcset="https://example.com/b.png 1x"><img src="./a.png" alt="remote"></picture>\n\n<picture><source srcset="file:///x.png 1x" media="(min-width: 1px)"><img src="./c.png" alt="none left"></picture>\n');
+    expect(html).toContain('<source srcset="https://example.com/b.png 1x">');
+    expect(html).toContain('<source media="(min-width: 1px)">');
   });
 });
 

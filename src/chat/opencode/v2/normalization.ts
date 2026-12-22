@@ -11,8 +11,10 @@ import {
   type RecordValue,
   array,
   createProviderEventMemory,
+  completionTime,
   errorMessage,
   isLoginError,
+  finishedTime,
   normalizeCanonicalEvent,
   normalizeEventWith,
   normalizeEventEnvelopeWith,
@@ -27,11 +29,13 @@ import {
   text,
   timestamp,
   tokensToUsage,
-  usageUpsert, compactionNoticeId } from "../normalization";
-import type { ConversationItem, MessageAttachment, MessageDelivery, StructuredQuestion, TokenUsage } from "../../types";
-import { LOGIN_FAILED_NOTICE_CODE } from "../../types";
+  withStepUsage, compactionNoticeId, TEXT_ENDED } from "../normalization";
+import type { ConversationItem, MessageAttachment, MessageDelivery, StructuredQuestion } from "../../types";
+import { CONTEXT_COMPACTED_NOTICE_CODE, LOGIN_FAILED_NOTICE_CODE } from "../../types";
 import type { InboxDelta, PendingInboxEntry } from "../../provider";
 import { BackgroundWorkers, nativeProof, prepareNotification, prepareTool, shellBirthIdentity, shellCommandFingerprint, type ShellBirthIdentity, type BackgroundControls, type LauncherEvidence, type NativeProof, type PreparedTool, type PreparedNotification } from "./background";
+import { executionEvidence } from "../../turn-liveness";
+import { nativeVisualMessageIdentity } from "../../visual-identity";
 
 export type { NormalizedProviderEvent };
 
@@ -44,10 +48,9 @@ export type { NormalizedProviderEvent };
  * shell's fields sit under `data.shell`). What 2.x alone announces is handled
  * here: the `session.execution.*` turn lifecycle, the inbox (where a prompt
  * is pending until OpenCode delivers it, and only then a user message —
- * opencode-v2-steering D4), per-step usage on `session.step.ended` (the
- * per-message figure the cost receipt keys on — `session.usage.updated` is
- * the session's running total and is deliberately not a second carrier),
- * `form.*` presented as structured questions, and content restatements.
+ * opencode-v2-steering D4), `form.*` presented as structured questions,
+ * and content restatements. The shared core handles native step usage.
+ * `session.usage.updated` is the running total, never a second carrier.
  *
  * Every event carrying a `location` for another directory yields nothing:
  * one 2.x server serves every directory of one database, and the workspace
@@ -59,9 +62,6 @@ export type OpenCodeV2Memory = ProviderEventMemory & {
   // preceding `session.tool.input.started` does.
   toolNames: Map<string, string>;
   toolInputs: Map<string, unknown>;
-  // The step that produced an assistant message, for the usage carrier's
-  // model and agent and for attributing the message on its parent's row.
-  steps: Map<string, { agent?: string; model?: { providerId: string; modelId: string }; startedAt: number }>;
   // A form's field keys in order, so an answer map folds back to the ordered
   // answers the seam speaks.
   forms: Map<string, string[]>;
@@ -167,9 +167,9 @@ function prepareV2Event(value: unknown, memory?: OpenCodeV2Memory, controls?: Ba
   }) };
 }
 
-export function createOpenCodeV2Memory(options: { backgroundEntries?: number; backgroundBytes?: number; controls?: BackgroundControls } = {}): OpenCodeV2Memory {
-  return { ...createProviderEventMemory(), workers: new BackgroundWorkers({ entries: options.backgroundEntries, bytes: options.backgroundBytes,
-    ...(options.controls ? { retained: () => options.controls!.usage, onSaturation: () => options.controls!.projectionSaturated() } : {}) }), toolNames: new Map(), toolInputs: new Map(), steps: new Map(), forms: new Map(), failures: new Map(), inbox: new Map() };
+export function createOpenCodeV2Memory(options: { backgroundEntries?: number; backgroundBytes?: number; controls?: BackgroundControls; workers?: BackgroundWorkers } = {}): OpenCodeV2Memory {
+  return { ...createProviderEventMemory(), workers: options.workers ?? new BackgroundWorkers({ entries: options.backgroundEntries, bytes: options.backgroundBytes,
+    ...(options.controls ? { retained: () => options.controls!.usage, onSaturation: () => options.controls!.projectionSaturated() } : {}) }), toolNames: new Map(), toolInputs: new Map(), forms: new Map(), failures: new Map(), inbox: new Map() };
 }
 
 // 2.x wire types recognized as deliberately carrying nothing for the
@@ -253,8 +253,8 @@ export function createOpenCodeV2Mapper(directory: string): GenerationMapper<Open
           timestamp: number(record(shell.time).completed) ?? created,
         } };
       }
-      case "session.compaction.ended":
-        return { type, data: { ...stamped, summary: data.text } };
+      case "session.step.ended":
+        return { type, data: { ...stamped, messageID: string(data.assistantMessageID, "assistant message id") } };
       default:
         return type.startsWith("session.") || type.startsWith("permission.") ? { type, data: stamped } : undefined;
     }
@@ -390,30 +390,14 @@ export function createOpenCodeV2Mapper(directory: string): GenerationMapper<Open
           { kind: "status", status: "failed", message },
         ] };
       }
-      case "session.step.started": {
-        const messageId = string(data.assistantMessageID, "assistant message id");
-        const model = record(data.model);
-        const selection = optionalString(model.providerID) && optionalString(model.id)
-          ? { providerId: model.providerID as string, modelId: model.id as string }
-          : undefined;
-        const startedAt = timestamp(data.started, createdAt);
-        if (memory) remember(memory.steps, messageId, { agent: optionalString(data.agent), model: selection, startedAt });
-        const promptId = conversationId ? memory?.prompts.get(conversationId) : undefined;
-        return {
-          conversationId,
-          updates: [],
-          ...(selection ? { assistantModel: { messageId, model: selection.modelId, createdAt: startedAt, ...(optionalString(model.variant) ? { effort: model.variant as string } : {}), ...(promptId === undefined ? {} : { promptId }) } } : {}),
-        };
-      }
-      case "session.step.ended":
       case "session.step.failed": {
         const messageId = string(data.assistantMessageID, "assistant message id");
         // A Stop reaches the wire as `session.step.failed` with an `aborted`
         // error, followed by `session.execution.interrupted`. The interrupt
         // is the turn's end; the step carries no failure to show, only the
         // tokens it spent.
-        const aborted = event.type === "session.step.failed" && record(data.error).type === "aborted";
-        if (event.type === "session.step.failed" && !aborted && memory && conversationId) {
+        const aborted = record(data.error).type === "aborted";
+        if (!aborted && memory && conversationId) {
           memory.failures.set(conversationId, errorMessage(data.error) || text(data.message) || "The turn failed");
         }
         const canonical = (aborted ? undefined : normalizeCanonicalEvent(String(event.type), {
@@ -421,16 +405,7 @@ export function createOpenCodeV2Mapper(directory: string): GenerationMapper<Open
           messageID: messageId,
           timestamp: createdAt,
         }, { ...context, createdAt })) ?? { conversationId, updates: [] };
-        const usage = tokensToUsage(data.tokens, data.cost);
-        if (!usage) return canonical;
-        const step = memory?.steps.get(messageId);
-        const promptId = conversationId ? memory?.prompts.get(conversationId) : undefined;
-        const reported: { messageId: string; usage: TokenUsage; promptId?: string } = { messageId, usage, ...(promptId === undefined ? {} : { promptId }) };
-        return {
-          ...canonical,
-          updates: [...canonical.updates, usageUpsert(`usage:${messageId}`, step?.startedAt ?? createdAt, usage, step?.model, step?.agent)],
-          assistantUsage: reported,
-        };
+        return withStepUsage(canonical, data, messageId, createdAt, memory);
       }
       case "session.tool.input.started": {
         const callId = optionalString(data.id);
@@ -566,7 +541,7 @@ export function assistantContentUpdates(messageId: string, content: unknown[], c
     if (part.type === "text") {
       const identity = `${messageId}:text:${ordinals.text++}`;
       const itemId = `part:${identity}`;
-      const item: ConversationItem = { id: itemId, type: "assistant_message", createdAt, markdown: text(part.text) };
+      const item: ConversationItem = { id: itemId, type: "assistant_message", createdAt, markdown: text(part.text), ...nativeVisualMessageIdentity("opencode", messageId) };
       return [{ kind: "text", itemId, identity, mode: "cumulative", text: text(part.text), item }];
     }
     if (part.type === "reasoning") {
@@ -716,6 +691,26 @@ import { CHAT_ATTACHMENTS_PER_MESSAGE } from "../../types";
 import type { StoredMessageAccounting } from "../../provider";
 import { boundReplayedName, contractImageMime, errorMessage as storedErrorMessage } from "../normalization";
 
+/** Fold the complete, ordered native history before visibility/pagination.
+ * An idle record ends an execution, including failed/interrupted executions.
+ * User rows (including delivered steers), API completion and finish reasons
+ * are not execution boundaries. The suffix is live only while session status
+ * also says the execution is running. This contract is specific to 2.x;
+ * classic/1.x histories have no persisted equivalent and retain the fallback. */
+export function storedExecutionLiveness(messages: readonly unknown[]): ReadonlyMap<string, boolean> {
+  const liveness = new Map<string, boolean>();
+  let ended = false;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = record(messages[index]);
+    if (message.type === "idle") ended = true;
+    else if (message.type === "assistant") {
+      const id = optionalString(message.id);
+      if (id) liveness.set(id, !ended);
+    }
+  }
+  return liveness;
+}
+
 /**
  * One stored 2.x message as timeline items. Assistant content goes through
  * the same reader the live restatement uses, so a conversation reads back
@@ -723,7 +718,7 @@ import { boundReplayedName, contractImageMime, errorMessage as storedErrorMessag
  * carrier, as on 1.x. Idle markers and agent/model/location switches carry
  * nothing for the timeline.
  */
-export function normalizeStoredMessage(value: unknown, mintUsageCarrier = true, background?: { workers: BackgroundWorkers; parent: string }, prepared = prepareStoredMessage(value)): ConversationItem[] {
+export function normalizeStoredMessage(value: unknown, mintUsageCarrier = true, background?: { workers: BackgroundWorkers; parent: string }, prepared = prepareStoredMessage(value), executionLive?: boolean): ConversationItem[] {
   const { message, createdAt } = prepared;
   const id = string(message.id, "message id");
   switch (message.type) {
@@ -733,17 +728,21 @@ export function normalizeStoredMessage(value: unknown, mintUsageCarrier = true, 
     }
     case "assistant": {
       const tools = prepared.tools;
+      const completed = completionTime(finishedTime(message.time));
+      // Stored V2 text parts carry no independent completion clock. The API
+      // message's validated completion seals their Markdown syntax, not the
+      // execution: a following tool may still create a missing image file.
+      const textEnd = completed.completedAt === undefined ? {} : TEXT_ENDED;
       const items = assistantContentUpdates(id, array(message.content), createdAt, undefined, tools).flatMap(update => {
-        if (update.kind === "upsert") return [update.item];
-        if (update.kind === "text" && update.item) return [update.item];
-        return [];
+        const item = update.kind === "upsert" || update.kind === "text" ? update.item : undefined;
+        return item ? [item.type === "assistant_message" ? { ...item, ...completed, ...textEnd } : item] : [];
       });
       if (background) for (const tool of tools.values()) items.push(...background.workers.launchPrepared(background.parent, tool, createdAt).flatMap(update => update.kind === "upsert" ? [update.item] : []));
       const usage = tokensToUsage(message.tokens, message.cost);
       if (usage && mintUsageCarrier) {
         const model = modelSelection(message.model);
         const agent = optionalString(message.agent);
-        items.push({ id: `usage:${id}`, type: "assistant_message", createdAt, markdown: "", usage, ...(model ? { model } : {}), ...(agent ? { agent } : {}) });
+        items.push({ id: `usage:${id}`, type: "assistant_message", createdAt, markdown: "", usage, ...completed, ...(model ? { model } : {}), ...(agent ? { agent } : {}) });
       }
       // A Stop is stored as an `aborted` error on the record; live, that
       // step is an interruption and not a failure, and a reload must not
@@ -753,7 +752,10 @@ export function normalizeStoredMessage(value: unknown, mintUsageCarrier = true, 
       for (const file of stringArray(record(message.snapshot).files)) {
         items.push({ id: `file:${id}:${file}`, type: "file_change", createdAt, path: file, operation: "update" });
       }
-      return items;
+      // Execution membership is independent of API-message completion. true:
+      // no native execution end follows this row; false: a native end seals it.
+      return executionLive === undefined ? items : items.map(item => item.type === "assistant_message"
+        ? { ...item, ...executionEvidence(executionLive) } : item);
     }
     case "shell": {
       const exit = number(message.exit);
@@ -784,7 +786,7 @@ export function normalizeStoredMessage(value: unknown, mintUsageCarrier = true, 
       return [];
     case "compaction":
       if (message.status === "failed") return [{ id: `notice:${id}`, type: "notice", createdAt, level: "warning", message: `Compaction failed: ${storedErrorMessage(message.error) ?? "unknown error"}` }];
-      return [{ id: `notice:${id}`, type: "notice", createdAt, level: "info", message: text(message.summary) || (message.status === "running" ? "Compacting conversation context…" : "Conversation context compacted. Earlier turns are summarized.") }];
+      return [{ id: `notice:${id}`, type: "notice", createdAt, level: "info", ...(message.status === "completed" ? { code: CONTEXT_COMPACTED_NOTICE_CODE } : {}), message: text(message.summary) || (message.status === "running" ? "Compacting conversation context…" : "Conversation context compacted. Earlier turns are summarized.") }];
     default:
       return [];
   }

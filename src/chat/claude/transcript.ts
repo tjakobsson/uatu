@@ -53,11 +53,13 @@ function hashSuffix(input: string): string {
 }
 
 export type TranscriptEntry = {
-  // `system` is admitted for two subtypes only: the compaction boundary,
+  // `system` is admitted for the compaction boundary,
   // which the timeline marks (spec: the timeline marks where compaction
   // happened) and the readout resets on, live and on reload alike; and a
   // local command's output (`local_command`), which is the store's only
-  // record of what a typed command such as a review printed (design D15).
+  // record of what a typed command such as a review printed (design D15),
+  // and `turn_duration`, the native agent-turn completion boundary. The
+  // latter supplies internal turn metadata, not a timeline row or duration.
   kind: "user" | "assistant" | "system";
   uuid: string;
   parentUuid: string | null;
@@ -113,22 +115,33 @@ export async function readSessionTranscript(file: string): Promise<TranscriptRea
   const text = await fs.readFile(file, "utf8");
   const entries: TranscriptEntry[] = [];
   const skipped: Record<string, number> = {};
-  const count = (type: string) => { skipped[type] = (skipped[type] ?? 0) + 1; };
   for (const line of text.split("\n")) {
-    if (!line.trim()) continue;
-    let value: unknown;
-    try {
-      value = JSON.parse(line);
-    } catch {
-      count("");
-      continue;
-    }
-    const entry = validateEntry(value);
-    if (entry) entries.push(entry);
-    else count(typeof (value as { type?: unknown })?.type === "string" ? (value as { type: string }).type : "");
+    const parsed = parseTranscriptLine(line);
+    if (parsed === null) continue;
+    if ("entry" in parsed) entries.push(parsed.entry);
+    else skipped[parsed.skipped] = (skipped[parsed.skipped] ?? 0) + 1;
   }
   return { entries, skipped };
   } finally { finish(); }
+}
+
+/**
+ * One transcript line: its entry, the declared type of a line that carries
+ * nothing for the timeline ("" when it is not JSON), or null for a blank
+ * line. The single admission rule for whole-file reads and the transcript
+ * index alike.
+ */
+export function parseTranscriptLine(line: string): { entry: TranscriptEntry } | { skipped: string } | null {
+  if (!line.trim()) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    return { skipped: "" };
+  }
+  const entry = validateEntry(value);
+  if (entry) return { entry };
+  return { skipped: typeof (value as { type?: unknown })?.type === "string" ? (value as { type: string }).type : "" };
 }
 
 function validateEntry(value: unknown): TranscriptEntry | null {
@@ -136,9 +149,10 @@ function validateEntry(value: unknown): TranscriptEntry | null {
   const record = value as Record<string, unknown>;
   const compaction = record.type === "system" && record.subtype === "compact_boundary";
   const localCommand = record.type === "system" && record.subtype === "local_command" && typeof record.content === "string";
-  if (record.type !== "user" && record.type !== "assistant" && !compaction && !localCommand) return null;
+  const turnComplete = record.type === "system" && record.subtype === "turn_duration";
+  if (record.type !== "user" && record.type !== "assistant" && !compaction && !localCommand && !turnComplete) return null;
   if (typeof record.uuid !== "string" || !record.uuid) return null;
-  const message = compaction || localCommand ? (record.message ?? {}) : record.message;
+  const message = compaction || localCommand || turnComplete ? (record.message ?? {}) : record.message;
   if (!message || typeof message !== "object" || Array.isArray(message)) return null;
   const timestamp = typeof record.timestamp === "string" ? Date.parse(record.timestamp) : NaN;
   if (Number.isNaN(timestamp)) return null;
@@ -156,6 +170,7 @@ function validateEntry(value: unknown): TranscriptEntry | null {
       },
     } : {}),
     ...(localCommand ? { subtype: "local_command", content: record.content as string } : {}),
+    ...(turnComplete ? { subtype: "turn_duration" } : {}),
     uuid: record.uuid,
     parentUuid: typeof record.parentUuid === "string" ? record.parentUuid : null,
     timestamp,
@@ -228,6 +243,25 @@ export function readsAsWakeupPrompt(entry: { turnOrigin?: string; isMeta?: boole
   return entry.isMeta === true && text !== "" && scheduledPrompts.has(text);
 }
 
+/** A user turn a revert can return to, with its mainline entry position. */
+export type ReversibleClaudeTurn = { uuid: string; text: string; entryIndex: number };
+
+/**
+ * The prompt text of a mainline entry that opens a reversible turn, or null.
+ * Interrupt markers are recorded as user entries but are not prompts: no
+ * checkpoint is keyed to them and no draft is worth restoring.
+ */
+export function reversibleTurnText(entry: { kind: string; message: Record<string, unknown> }): string | null {
+  if (entry.kind !== "user") return null;
+  const content = entry.message.content;
+  const text = typeof content === "string"
+    ? content
+    : Array.isArray(content) && !content.some(block => (block as { type?: string })?.type === "tool_result")
+      ? content.filter(block => (block as { type?: string })?.type === "text").map(block => (block as { text?: string }).text ?? "").join("\n")
+      : "";
+  return text.trim() && !/^\[Request interrupted/.test(text.trim()) ? text : null;
+}
+
 /** A cron the transcript says the CLI will rebuild when the session resumes. */
 export type TranscriptCron = { id: string; prompt: string; cron: string; recurring: boolean; createdAt: number };
 
@@ -244,64 +278,84 @@ export const CRON_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
  * its process.
  */
 export function transcriptCrons(entries: readonly TranscriptEntry[], now: number): { alive: TranscriptCron[]; created: Set<string> } {
-  const calls = new Map<string, { name: string; input: Record<string, unknown> }>();
-  const crons = new Map<string, TranscriptCron>();
-  const deleted = new Set<string>();
-  const firedPrompts: Array<{ text: string; at: number }> = [];
-  for (const entry of entries) {
-    if (entry.isSidechain) continue;
+  const fold = new TranscriptCronFold();
+  for (const entry of entries) fold.add(entry);
+  return fold.result(now);
+}
+
+/**
+ * `transcriptCrons` one entry at a time, for a reader that sees a transcript
+ * grow. It keeps only what the answer needs: the `CronCreate`/`CronDelete`
+ * calls, the crons, the deleted ids, and the recorded wakeup fires.
+ */
+export class TranscriptCronFold {
+  private readonly calls = new Map<string, { name: string; input: Record<string, unknown> }>();
+  private readonly crons = new Map<string, TranscriptCron>();
+  private readonly deleted = new Set<string>();
+  private readonly firedPrompts: Array<{ text: string; at: number }> = [];
+  private readonly prompts = new Set<string>();
+
+  add(entry: TranscriptEntry): void {
+    if (entry.isSidechain) return;
     const content = entry.message.content;
     if (entry.kind === "user" && !Array.isArray(content) && typeof content === "string") {
-      if (readsAsWakeupPrompt(entry, content, new Set(crons.size ? [...crons.values()].map(cron => cron.prompt) : []))) firedPrompts.push({ text: content, at: entry.timestamp });
-      continue;
+      if (readsAsWakeupPrompt(entry, content, this.prompts)) this.firedPrompts.push({ text: content, at: entry.timestamp });
+      return;
     }
-    if (!Array.isArray(content)) continue;
+    if (!Array.isArray(content)) return;
     for (const value of content) {
       if (!value || typeof value !== "object") continue;
       const block = value as Record<string, unknown>;
       if (entry.kind === "assistant" && block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
+        if (block.name !== "CronCreate" && block.name !== "CronDelete") continue;
         const input = block.input && typeof block.input === "object" && !Array.isArray(block.input) ? block.input as Record<string, unknown> : {};
-        calls.set(block.id, { name: block.name, input });
+        this.calls.set(block.id, { name: block.name, input });
         continue;
       }
       if (entry.kind !== "user" || block.type !== "tool_result" || typeof block.tool_use_id !== "string" || block.is_error === true) continue;
-      const call = calls.get(block.tool_use_id);
+      const call = this.calls.get(block.tool_use_id);
       if (call?.name === "CronCreate") {
         const id = entry.toolUseResult?.id;
         const prompt = call.input.prompt;
         const cron = call.input.cron;
         if (typeof id !== "string" || !id || typeof prompt !== "string" || typeof cron !== "string") continue;
-        crons.set(id, { id, prompt, cron, recurring: call.input.recurring !== false, createdAt: entry.timestamp });
+        this.crons.set(id, { id, prompt, cron, recurring: call.input.recurring !== false, createdAt: entry.timestamp });
+        this.prompts.clear();
+        for (const known of this.crons.values()) this.prompts.add(known.prompt);
       } else if (call?.name === "CronDelete" && typeof call.input.id === "string") {
-        deleted.add(call.input.id);
+        this.deleted.add(call.input.id);
       }
     }
   }
-  // Each recorded fire used up one one-shot, not every one-shot sharing its
-  // prompt: the one it was, among those created before it and not yet
-  // spent, is the one whose time had come — the earliest due by then, or,
-  // if none was due yet (a fire a little early), the earliest due at all.
-  const fired = new Set<string>();
-  const oneShots = [...crons.values()]
-    .filter(cron => !cron.recurring && !deleted.has(cron.id))
-    .map(cron => ({ cron, fireAt: nextCronFire(cron.cron, cron.createdAt) ?? Infinity }));
-  for (const record of firedPrompts) {
-    const candidates = oneShots
-      .filter(({ cron }) => !fired.has(cron.id) && cron.prompt === record.text && cron.createdAt <= record.at)
-      .sort((left, right) => left.fireAt - right.fireAt || left.cron.createdAt - right.cron.createdAt);
-    const spent = candidates.find(({ fireAt }) => fireAt <= record.at) ?? candidates[0];
-    if (spent) fired.add(spent.cron.id);
+
+  result(now: number): { alive: TranscriptCron[]; created: Set<string> } {
+    const { crons, deleted } = this;
+    // Each recorded fire used up one one-shot, not every one-shot sharing its
+    // prompt: the one it was, among those created before it and not yet
+    // spent, is the one whose time had come — the earliest due by then, or,
+    // if none was due yet (a fire a little early), the earliest due at all.
+    const fired = new Set<string>();
+    const oneShots = [...crons.values()]
+      .filter(cron => !cron.recurring && !deleted.has(cron.id))
+      .map(cron => ({ cron, fireAt: nextCronFire(cron.cron, cron.createdAt) ?? Infinity }));
+    for (const record of this.firedPrompts) {
+      const candidates = oneShots
+        .filter(({ cron }) => !fired.has(cron.id) && cron.prompt === record.text && cron.createdAt <= record.at)
+        .sort((left, right) => left.fireAt - right.fireAt || left.cron.createdAt - right.cron.createdAt);
+      const spent = candidates.find(({ fireAt }) => fireAt <= record.at) ?? candidates[0];
+      if (spent) fired.add(spent.cron.id);
+    }
+    const alive = [...crons.values()].filter(cron => {
+      if (deleted.has(cron.id)) return false;
+      if (now - cron.createdAt >= CRON_EXPIRY_MS) return false;
+      if (cron.recurring) return true;
+      if (fired.has(cron.id)) return false;
+      // Still ahead, or unreadable (kept: the next session's Stop is the truth).
+      const fireAt = nextCronFire(cron.cron, cron.createdAt);
+      return fireAt === undefined || fireAt > now;
+    });
+    return { alive, created: new Set(crons.keys()) };
   }
-  const alive = [...crons.values()].filter(cron => {
-    if (deleted.has(cron.id)) return false;
-    if (now - cron.createdAt >= CRON_EXPIRY_MS) return false;
-    if (cron.recurring) return true;
-    if (fired.has(cron.id)) return false;
-    // Still ahead, or unreadable (kept: the next session's Stop is the truth).
-    const fireAt = nextCronFire(cron.cron, cron.createdAt);
-    return fireAt === undefined || fireAt > now;
-  });
-  return { alive, created: new Set(crons.keys()) };
 }
 
 /**

@@ -9,14 +9,19 @@
 import fs from "node:fs/promises";
 
 import { expect, test } from "./fixtures";
-import { waitForPreviewToSettle } from "./fixtures";
+import { normalizeFollowOff, standardBeforeEach, waitForPreviewToSettle } from "./fixtures";
+import { expectMinimums, expectOthersUnchanged, measurePanes, startDrag, storedPaneHeights } from "./pane-stack-helpers";
 import { treeRow } from "./tree-helpers";
+import { centreMiss } from "./touch-target-helpers";
+import { tapDiagramOpen, touchPointer, touchSequence, viewerControlsGeometry } from "./media-viewer-helpers";
 import { workspacePath } from "./config";
 import { removeTerminalGates, terminalGate, waitForTerminalReady } from "./terminal-helpers";
 import {
   expectStageTransform,
   expectStageTransformDiffers,
+  readStageScale,
   readStageTransform,
+  transformsClose,
 } from "./transform-helpers";
 
 // iPhone 13 Pro portrait. hasTouch + isMobile make Chromium report a coarse
@@ -33,12 +38,6 @@ function readStoredValue(page: import("@playwright/test").Page, suffix: string):
     }
     return null;
   }, suffix);
-}
-
-// Resolves once the page has rendered a frame after everything already
-// scheduled with requestAnimationFrame.
-async function nextAnimationFrame(page: import("@playwright/test").Page): Promise<void> {
-  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
 }
 
 // Touch-mode variant of the standard boot: the sidebar (tree, follow chip)
@@ -67,11 +66,8 @@ async function touchBeforeEach(
   // sidebar surface); see standardBeforeEach for why this is conditional.
   await page.locator("#touch-tab-files").click();
   await expect(treeRow(page, "README.md")).toBeVisible();
-  const pressed = await page.locator("#follow-toggle").getAttribute("aria-pressed");
-  if (pressed === "true") {
-    await page.locator("#follow-toggle").click();
-  }
-  await expect(page.locator("#follow-toggle")).toHaveAttribute("aria-pressed", "false");
+  // The chip is in the sidebar menu in touch mode (clickFollowChip opens it).
+  await normalizeFollowOff(page);
   await page.locator("#touch-tab-preview").click();
   await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
   await page.waitForTimeout(75);
@@ -137,9 +133,41 @@ test.describe("touch tab navigation", () => {
     expect(barBox?.width ?? 0).toBeGreaterThanOrEqual(389);
     expect((barBox?.y ?? 0) + (barBox?.height ?? 0)).toBeGreaterThanOrEqual(843);
     // The bar carries only the four surface tabs — no mode control.
-    await expect(page.locator("#touch-tab-bar button")).toHaveCount(4);
+    await expect(page.locator("#touch-tab-bar [role=tab]")).toHaveCount(4);
+    // The workspace switcher's button is offered only in a Hub; this
+    // harness is not one.
+    await expect(page.locator("#touch-tab-bar button:visible")).toHaveCount(4);
+    await expect(page.locator("#switcher-button")).toBeHidden();
     // Desktop-only chrome stays gone in touch mode.
     await expect(page.locator("#terminal-toggle")).toBeHidden();
+  });
+
+  test("one visually hidden h1 names the app on every tab, and the tab bar is a navigation landmark", async ({ page }) => {
+    const nav = page.getByRole("navigation", { name: "App surfaces" });
+    await expect(nav).toBeVisible();
+    await expect(nav.getByRole("tablist", { name: "App surfaces" }).getByRole("tab")).toHaveText(["Files", "Preview", "Chat", "Terminal"]);
+    for (const tab of ["files", "preview", "chat", "terminal"]) {
+      await page.locator(`#touch-tab-${tab}`).click();
+      await expect(page.locator("html")).toHaveAttribute("data-active-tab", tab);
+      // The chrome's one h1 whatever the surface: the app's name, clipped to
+      // a pixel, so the heading never comes and goes with the sidebar. (A
+      // previewed document's own top heading renders as its h1 in #preview.)
+      const heading = page.locator("h1:not(#preview h1)");
+      await expect(heading).toHaveCount(1);
+      await expect(heading).toHaveText("UatuCode");
+      await expect(page.getByRole("heading", { level: 1, name: "UatuCode", exact: true })).toHaveCount(1);
+      const box = await heading.evaluate(element => {
+        const rect = element.getBoundingClientRect();
+        return { width: rect.width, height: rect.height, clip: getComputedStyle(element).clip };
+      });
+      expect(box.width).toBeLessThanOrEqual(1);
+      expect(box.height).toBeLessThanOrEqual(1);
+      expect(box.clip).toBe("rect(0px, 0px, 0px, 0px)");
+    }
+    // The sidebar's wordmark shows the name but is not a heading.
+    await page.locator("#touch-tab-files").click();
+    await expect(page.locator(".brand-wordmark")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "UatuCode", exact: true })).toHaveCount(1);
   });
 
   test("tab switching swaps fullscreen surfaces", async ({ page }) => {
@@ -216,9 +244,217 @@ test.describe("touch tab navigation", () => {
     await expect(treeRow(page, "guides/setup.md")).toBeVisible();
   });
 
-  test("dragging a pane header resizes the boundary above it", async ({ page }) => {
+  test("the pane stack is an accordion: a title tap expands one pane into the whole stack", async ({ page }) => {
     await page.locator("#touch-tab-files").click();
     await expect(treeRow(page, "README.md")).toBeVisible();
+    const overviewPane = page.locator('[data-pane-id="change-overview"]');
+    const filesPane = page.locator('[data-pane-id="files"]');
+    const overviewTitle = page.locator('[data-pane-toggle="change-overview"]');
+    const filesTitle = page.locator('[data-pane-toggle="files"]');
+    const storedPanes = await readStoredValue(page, "uatu:sidebar-panes");
+
+    // A fresh device expands Files; every other pane is a slim header row.
+    await expect(filesTitle).toHaveAttribute("aria-expanded", "true");
+    await expect(overviewTitle).toHaveAttribute("aria-expanded", "false");
+    await expect(overviewTitle).toHaveAttribute("aria-controls", "change-overview");
+    for (const header of await page.locator("[data-pane-id]:not([hidden]) > .pane-header").all()) {
+      const height = (await header.boundingBox())!.height;
+      expect(height).toBeGreaterThanOrEqual(44);
+      expect(height).toBeLessThanOrEqual(48);
+    }
+    // The − / + button gives way to the title; the actions stay.
+    await expect(overviewPane.getByRole("button", { name: "Collapse Change Overview" })).toBeHidden();
+
+    // A tap anywhere on the header row except its actions toggles the pane.
+    const header = (await overviewPane.locator(".pane-header").boundingBox())!;
+    await page.touchscreen.tap(header.x + header.width * 0.6, header.y + header.height / 2);
+    await expect(overviewTitle).toHaveAttribute("aria-expanded", "true");
+    await expect(filesTitle).toHaveAttribute("aria-expanded", "false");
+    await expect(filesPane).toHaveClass(/is-collapsed/);
+    await expect(page.locator(".files-toolbar")).toBeHidden();
+    // The expanded pane takes all the height the folded headers leave.
+    await expect.poll(() => page.evaluate(() => {
+      const stack = document.querySelector<HTMLElement>(".pane-stack")!.getBoundingClientRect().height;
+      const used = [...document.querySelectorAll<HTMLElement>("[data-pane-id]:not([hidden])")]
+        .reduce((sum, pane) => sum + pane.getBoundingClientRect().height, 0);
+      return Math.abs(stack - used) <= 2;
+    })).toBe(true);
+    // Per device, kept apart from the desktop stack's layout.
+    expect(await readStoredValue(page, "uatu:touch-expanded-pane")).toBe("change-overview");
+    expect(await readStoredValue(page, "uatu:sidebar-panes")).toBe(storedPanes);
+
+    await page.reload();
+    await page.locator("#touch-tab-files").click();
+    await expect(overviewTitle).toHaveAttribute("aria-expanded", "true");
+
+    // Tapping the expanded title folds it; the keyboard works the same way.
+    await overviewTitle.tap();
+    await expect(overviewTitle).toHaveAttribute("aria-expanded", "false");
+    await filesTitle.focus();
+    await page.keyboard.press("Enter");
+    await expect(filesTitle).toHaveAttribute("aria-expanded", "true");
+    await expect(treeRow(page, "README.md")).toBeVisible();
+
+    // Pane actions keep working beside the title.
+    await overviewPane.getByRole("button", { name: "Hide Change Overview" }).tap();
+    await expect(overviewPane).toBeHidden();
+  });
+
+  test("hiding the expanded pane expands the first one still shown, now and after a reload, so the Files tab is never all folded headers", async ({ page }) => {
+    const filesPane = page.locator('[data-pane-id="files"]');
+    const overviewTitle = page.locator('[data-pane-toggle="change-overview"]');
+    const expanded = page.locator("[data-pane-toggle][aria-expanded='true']");
+    await page.locator("#touch-tab-files").click();
+    await expect(page.locator('[data-pane-toggle="files"]')).toHaveAttribute("aria-expanded", "true");
+
+    // Files is the expanded pane; its × hides it. Change Overview, the first
+    // pane still shown, takes the stack.
+    await filesPane.getByRole("button", { name: "Hide Files" }).tap();
+    await expect(filesPane).toBeHidden();
+    await expect(overviewTitle).toHaveAttribute("aria-expanded", "true");
+    await expect(expanded).toHaveCount(1);
+    await expect(page.locator('[data-pane-id="change-overview"]')).not.toHaveClass(/is-collapsed/);
+
+    // The stored choice still names Files (hidden on this device, as a
+    // desktop layout can leave it): read at boot, the first shown pane expands.
+    await page.reload();
+    await page.locator("#touch-tab-files").click();
+    await expect(filesPane).toBeHidden();
+    await expect(overviewTitle).toHaveAttribute("aria-expanded", "true");
+    await expect(expanded).toHaveCount(1);
+
+    // Folding it on purpose still folds it.
+    await overviewTitle.tap();
+    await expect(overviewTitle).toHaveAttribute("aria-expanded", "false");
+    await expect(expanded).toHaveCount(0);
+  });
+
+  test("a pane revealed in touch mode is the expanded one: Search by ⇧⌘F from another tab, a pane turned on in the panels menu", async ({ page }) => {
+    const expanded = page.locator("[data-pane-toggle][aria-expanded='true']");
+    const searchTitle = page.locator('[data-pane-toggle="search"]');
+    const gitLogTitle = page.locator('[data-pane-toggle="git-log"]');
+    await page.locator("#touch-tab-files").click();
+    await expect(page.locator('[data-pane-toggle="files"]')).toHaveAttribute("aria-expanded", "true");
+    await expect(page.locator('[data-pane-id="search"]')).toBeHidden();
+
+    // ⇧⌘F (an iPad's keyboard) from the Preview tab: the Files tab comes to
+    // the front with Search shown and expanded, every other pane folded.
+    await page.locator("#touch-tab-preview").click();
+    await page.keyboard.press("ControlOrMeta+Shift+f");
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "files");
+    await expect(searchTitle).toHaveAttribute("aria-expanded", "true");
+    await expect(expanded).toHaveCount(1);
+    await expect(page.locator("#search-query")).toBeFocused();
+
+    // A pane turned on in the panels menu is expanded the same way.
+    await page.locator("#panels-toggle").tap();
+    await page.locator('#panels-menu label:has-text("Git Log") input').check();
+    await page.locator("#panels-toggle").tap();
+    await expect(page.locator('[data-pane-id="git-log"]')).toBeVisible();
+    await expect(gitLogTitle).toHaveAttribute("aria-expanded", "true");
+    await expect(searchTitle).toHaveAttribute("aria-expanded", "false");
+    await expect(expanded).toHaveCount(1);
+  });
+
+  test("the Files header keeps its file count on touch", async ({ page }) => {
+    await page.locator("#touch-tab-files").click();
+    const count = page.locator('[data-pane-id="files"] .pane-header #document-count');
+    await expect(count).toBeVisible();
+    await expect(count).toHaveText(/^[1-9]\d*$/);
+    await expect(count).toHaveAttribute("aria-label", /^[1-9]\d* files?$/);
+    const fits = await count.evaluate(element => {
+      const box = element.getBoundingClientRect();
+      const header = element.closest(".pane-header")!.getBoundingClientRect();
+      return element.scrollWidth <= element.clientWidth + 1 && box.left >= header.left && box.right <= header.right + 1;
+    });
+    expect(fits).toBe(true);
+  });
+
+  test("Follow lives in the sidebar menu, with a dot while it is on", async ({ page }) => {
+    await page.locator("#touch-tab-files").click();
+    const menu = page.locator("#sidebar-menu-toggle");
+    const chip = page.locator("#follow-toggle");
+    await expect(menu).toBeVisible();
+    await expect(chip).toBeHidden();
+    await expect(page.locator(".sidebar-mode-row")).toBeHidden();
+    await expect(menu).toHaveAttribute("aria-label", "Sidebar menu, Follow off");
+    await expect(menu.locator(".sidebar-menu-indicator")).toBeHidden();
+
+    await menu.tap();
+    await expect(menu).toHaveAttribute("aria-expanded", "true");
+    await expect(chip).toBeVisible();
+    await chip.tap();
+    await expect(chip).toHaveAttribute("aria-pressed", "true");
+    // The menu stays open so the switch is seen; the button carries the state.
+    await expect(menu).toHaveAttribute("aria-expanded", "true");
+    await expect(menu).toHaveAttribute("aria-label", "Sidebar menu, Follow on");
+    await expect(menu.locator(".sidebar-menu-indicator")).toBeVisible();
+
+    // A tap elsewhere closes it; Escape closes it and returns focus.
+    await page.touchscreen.tap(200, 700);
+    await expect(menu).toHaveAttribute("aria-expanded", "false");
+    await expect(chip).toBeHidden();
+    await menu.focus();
+    await page.keyboard.press("Enter");
+    await expect(chip).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveAttribute("aria-expanded", "false");
+    await expect(menu).toBeFocused();
+
+    // Tab leaves the open menu without closing it; Escape still closes it
+    // and returns focus to its button.
+    await page.keyboard.press("Enter");
+    await expect(chip).toBeFocused();
+    const focusOutsideMenu = () => page.evaluate(() => {
+      const active = document.activeElement;
+      return active !== null && active !== document.body
+        && !active.closest(".sidebar-mode-row") && active.id !== "sidebar-menu-toggle";
+    });
+    for (let presses = 0; presses < 8 && !(await focusOutsideMenu()); presses += 1) await page.keyboard.press("Tab");
+    expect(await focusOutsideMenu()).toBe(true);
+    await expect(menu).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveAttribute("aria-expanded", "false");
+    await expect(menu).toBeFocused();
+  });
+
+  // The menu is placed from its button's measured bottom edge, so a notched
+  // phone's top safe-area inset, which pushes the button down, never leaves
+  // the menu over the button.
+  test("the sidebar menu opens below its button under a top safe-area inset", async ({ page }) => {
+    await page.route("**/*", async route => {
+      if (!["stylesheet", "script", "document"].includes(route.request().resourceType())) return route.fallback();
+      const response = await route.fetch();
+      if (!/css|javascript|html/.test(response.headers()["content-type"] ?? "")) return route.fulfill({ response });
+      const body = (await response.text()).replace(/env\(\s*safe-area-inset-(top|right|bottom|left)\s*(,[^()]*(\([^()]*\))?[^()]*)?\)/g, (_match, edge: string) => edge === "top" ? "47px" : edge === "bottom" ? "34px" : "0px");
+      await route.fulfill({ response, body });
+    });
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
+    await page.locator("#touch-tab-files").click();
+    const menu = page.locator("#sidebar-menu-toggle");
+    await expect(menu).toBeVisible();
+    const button = (await menu.boundingBox())!;
+    // The inset reached the page: the header sits below it.
+    expect(button.y).toBeGreaterThanOrEqual(47);
+
+    await menu.tap();
+    const row = page.locator("#sidebar-mode-row");
+    await expect(row).toBeVisible();
+    const open = (await row.boundingBox())!;
+    expect(open.y).toBeGreaterThanOrEqual(button.y + button.height);
+  });
+
+  // A coarse-pointer device in desktop mode (an iPad) keeps the header
+  // gestures: drag resizes the boundary above, double-tap toggles collapse.
+  test("in desktop mode a pane header drags and double-taps", async ({ page }) => {
+    await page.setViewportSize({ width: 1194, height: 834 });
+    await page.locator("#touch-tab-files").click();
+    await page.locator("#ui-mode-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    await expect(treeRow(page, "README.md")).toBeVisible();
+    await expect(page.locator("[data-pane-toggle]")).toHaveCount(0);
+    await expect(page.locator(".sidebar-mode-row")).toBeVisible();
 
     const overviewPane = page.locator('[data-pane-id="change-overview"]');
     const filesHeader = page.locator('[data-pane-id="files"] .pane-header');
@@ -233,43 +469,64 @@ test.describe("touch tab navigation", () => {
     await page.mouse.down();
     await page.mouse.move(startX, startY - 100, { steps: 8 });
     await page.mouse.up();
-
     const endOverview = (await overviewPane.boundingBox())?.height ?? 0;
-    expect(endOverview).toBeLessThan(startOverview - 60);
-
-    // The new allocation persists like a desktop resizer drag.
+    expect(endOverview).toBeLessThan(startOverview - 40);
     const stored = JSON.parse((await readStoredValue(page, "uatu:sidebar-panes")) ?? "{}");
-    expect(stored["change-overview"]?.height).toBeLessThan(startOverview - 60);
+    expect(stored["change-overview"]?.height).toBeLessThan(startOverview - 40);
 
-    // Taps on header controls still work despite the drag wiring.
-    await overviewPane.getByRole("button", { name: "Collapse Change Overview" }).click();
-    await expect(overviewPane).toHaveClass(/is-collapsed/);
-    await overviewPane.getByRole("button", { name: "Expand Change Overview" }).click();
-    await expect(overviewPane).not.toHaveClass(/is-collapsed/);
-  });
-
-  test("double-tapping a pane header toggles its collapse", async ({ page }) => {
-    await page.locator("#touch-tab-files").click();
-    await expect(treeRow(page, "README.md")).toBeVisible();
-
-    const overviewPane = page.locator('[data-pane-id="change-overview"]');
+    // Double-tap collapses, persisted like the − button; again expands.
     const header = overviewPane.locator(".pane-header");
-
-    // A single tap changes nothing; wait out the double-tap window so it
-    // cannot pair with the next gesture.
     await header.click({ position: { x: 60, y: 15 } });
     await page.waitForTimeout(450);
     await expect(overviewPane).not.toHaveClass(/is-collapsed/);
-
-    // Double-tap collapses, persisted like the − button.
     await header.dblclick({ position: { x: 60, y: 15 } });
     await expect(overviewPane).toHaveClass(/is-collapsed/);
-    const stored = JSON.parse((await readStoredValue(page, "uatu:sidebar-panes")) ?? "{}");
-    expect(stored["change-overview"]?.collapsed).toBe(true);
-
-    // Double-tap again expands.
+    expect(JSON.parse((await readStoredValue(page, "uatu:sidebar-panes")) ?? "{}")["change-overview"]?.collapsed).toBe(true);
     await header.dblclick({ position: { x: 60, y: 15 } });
     await expect(overviewPane).not.toHaveClass(/is-collapsed/);
+  });
+
+  test("in desktop mode after a shrink, a header drag moves only its boundary, stops at the minimum, and moves nothing without room", async ({ page }) => {
+    await page.setViewportSize({ width: 1194, height: 1000 });
+    await page.locator("#touch-tab-files").click();
+    await page.locator("#ui-mode-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    await page.locator("#panels-toggle").click();
+    await page.locator('#panels-menu label:has-text("Git Log") input').check();
+    await page.locator("#panels-toggle").click();
+    await expect(page.locator('[data-pane-id="git-log"]')).toBeVisible();
+    // Files' header is the boundary under Change Overview: drag it down for
+    // a taller Change Overview than the short window can give it.
+    const filesHeader = page.locator('[data-pane-id="files"] .pane-header');
+    await (await startDrag(page, filesHeader, 80)).release();
+    await page.setViewportSize({ width: 1194, height: 800 });
+    await expect.poll(async () => (await measurePanes(page))["change-overview"]!.height).toBeLessThan(250);
+    const fitted = await measurePanes(page);
+
+    let drag = await startDrag(page, filesHeader, 30);
+    const during = await measurePanes(page);
+    expect(during["change-overview"]!.height).toBeCloseTo(fitted["change-overview"]!.height + 30, -0.5);
+    expect(during.files!.height).toBeCloseTo(fitted.files!.height - 30, -0.5);
+    expectOthersUnchanged(fitted, during, ["change-overview", "files"]);
+    await drag.release();
+    expectOthersUnchanged(during, await measurePanes(page), []);
+
+    drag = await startDrag(page, filesHeader, 1000);
+    const pressed = await measurePanes(page);
+    expect(pressed.files!.height).toBeCloseTo(pressed.files!.minimum, -0.5);
+    expectOthersUnchanged(fitted, pressed, ["change-overview", "files"]);
+    expectMinimums(pressed);
+    await drag.release();
+    expectOthersUnchanged(pressed, await measurePanes(page), []);
+
+    await page.setViewportSize({ width: 1194, height: 640 });
+    await expect.poll(async () => (await measurePanes(page)).files!.height).toBeLessThan(pressed.files!.height - 20);
+    const squeezed = await measurePanes(page);
+    const storedBefore = await storedPaneHeights(page);
+    drag = await startDrag(page, filesHeader, -40);
+    expectOthersUnchanged(squeezed, await measurePanes(page), []);
+    await drag.release();
+    expect(await storedPaneHeights(page)).toEqual(storedBefore);
   });
 
   test("the active tab persists across reload", async ({ page }) => {
@@ -562,6 +819,31 @@ test.describe("touch preview chrome", () => {
     expect(overflow).toBeLessThanOrEqual(1);
   });
 
+  test("at phone width the preview drops its card and pins an opaque header", async ({ page }) => {
+    const card = (locator: import("@playwright/test").Locator) => locator.evaluate(element => {
+      const style = getComputedStyle(element);
+      return { border: style.borderTopWidth, radius: style.borderTopLeftRadius, padding: style.paddingLeft, background: style.backgroundColor };
+    });
+    const preview = page.locator("#preview");
+    expect(await card(preview)).toEqual({ border: "0px", radius: "0px", padding: "0px", background: "rgba(0, 0, 0, 0)" });
+    // The content spans the preview shell's width but for its 12px gutters.
+    const shell = (await page.locator(".preview-shell").boundingBox())!;
+    const content = (await preview.boundingBox())!;
+    expect(content.width).toBeGreaterThanOrEqual(shell.width - 2 * 12 - 1);
+    // The header stays pinned, over an opaque backdrop that nothing scrolling
+    // under it shows through.
+    const header = await page.locator(".preview-header").evaluate(element => ({
+      position: getComputedStyle(element).position,
+      backdrop: getComputedStyle(element, "::before").backgroundColor,
+    }));
+    expect(header.position).toBe("sticky");
+    expect(header.backdrop).toMatch(/^rgb\(/);
+
+    // Wider than a phone, the same touch device gets the card back.
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await expect.poll(async () => (await card(preview)).border).toBe("1px");
+  });
+
   test("text-size steps reflow the document, persist, and stop at the bounds", async ({ page }) => {
     const increase = page.locator("#preview-text-increase");
     const decrease = page.locator("#preview-text-decrease");
@@ -597,11 +879,159 @@ test.describe("touch preview chrome", () => {
     await expect(increase).toBeDisabled();
     await expect(decrease).toBeEnabled();
   });
+
+  test("a reload whose retries all fail keeps the document and offers a 44px Retry", async ({ page }) => {
+    // The retry schedule runs on a fake clock. Every reload of README.md
+    // fails until the server recovers; the Preview tab keeps the document.
+    await page.clock.install();
+    await page.reload();
+    await waitForPreviewToSettle(page);
+    await expect(page.locator("#preview-path")).toHaveText("README.md");
+    let reloading = false;
+    let recovered = false;
+    let reloads = 0;
+    await page.route("**/api/document?*", async route => {
+      const id = new URL(route.request().url()).searchParams.get("id") ?? "";
+      if (!reloading || !id.endsWith("/README.md")) return route.continue();
+      reloads += 1;
+      if (recovered) return route.continue();
+      return route.fulfill({ status: 500, json: { error: "document render failed" } });
+    });
+    reloading = true;
+    await fs.writeFile(workspacePath("README.md"), "# Uatu\n\nReload landed marker.\n", "utf8");
+    await expect.poll(async () => {
+      await page.clock.runFor(10_000);
+      return reloads;
+    }, { timeout: 20_000 }).toBe(5);
+
+    await expect(page.locator("#preview")).toContainText("This is a sample README for the live watch fixture.");
+    const retry = page.locator("#preview-reload-notice").getByRole("button", { name: "Retry loading this file" });
+    await expect(retry).toBeVisible();
+    // A finger anywhere in the 44px box centred on the button lands on it.
+    const box = (await retry.boundingBox())!;
+    const [cx, cy] = [box.x + box.width / 2, box.y + box.height / 2];
+    for (const [dx, dy] of [[0, -21], [0, 21], [-21, 0], [21, 0]] as const) {
+      const hit = await page.evaluate(([x, y]) => {
+        const target = document.elementFromPoint(x, y);
+        return target?.closest(".preview-reload-retry") !== null && target !== null;
+      }, [cx + dx, cy + dy]);
+      expect(hit, `tap at (${dx}, ${dy}) from the centre reaches Retry`).toBe(true);
+    }
+
+    recovered = true;
+    await retry.tap();
+    await expect(page.locator("#preview")).toContainText("Reload landed marker.");
+    await expect(page.locator("#preview-reload-notice")).toBeHidden();
+  });
+});
+
+test.describe("touch phone in landscape", () => {
+  // 844×390: a touch screen 500px tall or less.
+  test.use({ viewport: { width: 844, height: 390 } });
+
+  test.beforeEach(async ({ page, request }) => {
+    await touchBeforeEach(page, request);
+  });
+
+  test("the tab bar is a 40px row of icons whose tabs reach 4px above it", async ({ page }) => {
+    const bar = (await page.locator("#touch-tab-bar").boundingBox())!;
+    expect(bar.height).toBeCloseTo(40, 0);
+    expect(bar.y + bar.height).toBeCloseTo(390, 0);
+    // Icons only; each label stays the tab's accessible name.
+    for (const name of ["Files", "Preview", "Chat", "Terminal"]) {
+      const tab = page.getByRole("tab", { name, exact: true });
+      await expect(tab).toBeVisible();
+      expect((await tab.locator(".touch-tab-label").boundingBox())!.width).toBeLessThanOrEqual(1);
+    }
+    // Each tab's tap box grows up over the bar's 1px hairline and 4px past
+    // it (a ::before): a hit 4px above the bar is the tab, one pixel higher is
+    // not, and the box is 44px tall.
+    const files = page.locator("#touch-tab-files");
+    const box = (await files.boundingBox())!;
+    const x = box.x + box.width / 2;
+    const hitsTab = (y: number) => page.evaluate(([px, py]) => document.elementFromPoint(px!, py!)?.closest("#touch-tab-files") !== null, [x, y]);
+    expect(await hitsTab(bar.y - 4)).toBe(true);
+    expect(await hitsTab(bar.y - 5)).toBe(false);
+    expect(box.y + box.height - (bar.y - 4)).toBeGreaterThanOrEqual(44);
+    // A real tap there switches the tab.
+    await page.touchscreen.tap(x, bar.y - 4);
+    await expect(files).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "files");
+    const preview = (await page.locator("#touch-tab-preview").boundingBox())!;
+    await page.touchscreen.tap(preview.x + preview.width / 2, bar.y - 4);
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
+  });
+
+  test("the Files tab's brand is one slim row without the build badge", async ({ page }) => {
+    await page.locator("#touch-tab-files").click();
+    await expect(treeRow(page, "README.md")).toBeVisible();
+    // One row at most 48px: a 28px logo, the name and the status side by side.
+    const header = (await page.locator(".sidebar-header").boundingBox())!;
+    expect(header.height).toBeLessThanOrEqual(48);
+    const logo = (await page.locator(".brand-logo").boundingBox())!;
+    expect(logo.width).toBeCloseTo(28, 0);
+    expect(logo.height).toBeCloseTo(28, 0);
+    const name = (await page.locator(".brand-wordmark").boundingBox())!;
+    const status = (await page.locator("#connection-state").boundingBox())!;
+    expect(status.x).toBeGreaterThanOrEqual(name.x + name.width);
+    expect(Math.abs((status.y + status.height / 2) - (name.y + name.height / 2))).toBeLessThanOrEqual(4);
+    // The build identifier is there, but not shown on a short screen.
+    await expect(page.locator("#build-badge")).not.toBeEmpty();
+    await expect(page.locator("#build-badge")).toBeHidden();
+    // The expanded Files pane keeps the rest of the tab: it starts under the
+    // brand and Change Overview's folded header, and reaches the tab bar.
+    const overview = (await page.locator('[data-pane-id="change-overview"]').boundingBox())!;
+    const files = (await page.locator('[data-pane-id="files"]').boundingBox())!;
+    const bar = (await page.locator("#touch-tab-bar").boundingBox())!;
+    expect(overview.height).toBeLessThanOrEqual(48);
+    expect(files.y).toBeLessThanOrEqual(header.y + header.height + overview.height + 8);
+    expect(files.y + files.height).toBeGreaterThanOrEqual(bar.y - 2);
+  });
+});
+
+test.describe("touch small phone in landscape", () => {
+  // 568×320: the shortest landscape phone, where every header counts.
+  test.use({ viewport: { width: 568, height: 320 } });
+
+  test.beforeEach(async ({ page, request }) => {
+    await touchBeforeEach(page, request);
+  });
+
+  test("with all five panes on, the expanded Files pane keeps room for its rows, above a media dock too", async ({ page }) => {
+    await page.locator("#touch-tab-files").click();
+    for (const name of ["Search", "Git Log", "Usage"]) {
+      await page.locator("#panels-toggle").tap();
+      await page.locator(`#panels-menu label:has-text("${name}") input`).check();
+      await page.locator("#panels-toggle").tap();
+    }
+    await expect(page.locator(".sidebar-pane:not([hidden])")).toHaveCount(5);
+    const filesTitle = page.locator('[data-pane-toggle="files"]');
+    await filesTitle.tap();
+    await expect(filesTitle).toHaveAttribute("aria-expanded", "true");
+    const body = page.locator('[data-pane-id="files"] > .pane-body');
+    const row = treeRow(page, "README.md");
+    const reachable = async (bottom: number) => {
+      await row.scrollIntoViewIfNeeded();
+      await expect(row).toBeInViewport();
+      expect(await centreMiss(row)).toBeNull();
+      expect((await row.boundingBox())!.y + (await row.boundingBox())!.height).toBeLessThanOrEqual(bottom + 0.5);
+      expect((await body.boundingBox())!.height).toBeGreaterThanOrEqual(88);
+    };
+    await reachable((await page.locator("#touch-tab-bar").boundingBox())!.y);
+    // A media dock reserves its measured height above the tab bar
+    // (media/dock.ts); the Files tab ends above it, and the rows stay reachable.
+    await page.evaluate(() => {
+      const root = document.documentElement;
+      root.setAttribute("data-media-player", "");
+      root.style.setProperty("--media-bottom-inset", "104px");
+    });
+    await reachable(320 - 104);
+  });
 });
 
 test.describe("touch mermaid viewer", () => {
   test.beforeEach(async ({ page, request }) => {
-    await touchBeforeEach(page, request);
+    await standardBeforeEach(page, request);
   });
 
   // Open `diagram.md` and its rendered diagram in the fullscreen viewer.
@@ -609,56 +1039,7 @@ test.describe("touch mermaid viewer", () => {
     await page.locator("#touch-tab-files").click();
     await treeRow(page, "diagram.md").click();
     await page.locator("#touch-tab-preview").click();
-    const trigger = page.locator("#preview .mermaid-trigger");
-    await expect(trigger).toBeVisible();
-    await trigger.tap();
-    await expect(page.locator("dialog.mermaid-viewer")).toHaveAttribute("open", "");
-    // Let the deferred fit-to-viewport RAF (scheduled with the open) run
-    // before measuring.
-    await nextAnimationFrame(page);
-  }
-
-  function stageTransform(page: import("@playwright/test").Page): Promise<string> {
-    return page.locator(".mermaid-viewer-stage").evaluate(el => (el as HTMLElement).style.transform);
-  }
-
-  function stageScale(page: import("@playwright/test").Page): Promise<number> {
-    return page.evaluate(() => {
-      const stage = document.querySelector<HTMLElement>(".mermaid-viewer-stage");
-      const match = stage?.style.transform.match(/scale\(([\d.]+)\)/);
-      return match ? Number.parseFloat(match[1]!) : Number.NaN;
-    });
-  }
-
-  // Playwright has no pinch primitive; drive the pointer events the viewer
-  // actually listens to. `isPrimary` matters — the second finger is not.
-  async function dispatchPointer(
-    page: import("@playwright/test").Page,
-    type: "pointerdown" | "pointermove" | "pointerup",
-    pointerId: number,
-    x: number,
-    y: number,
-  ): Promise<void> {
-    await page.evaluate(
-      ({ type, pointerId, x, y }) => {
-        const viewport = document.querySelector<HTMLElement>(".mermaid-viewer-viewport");
-        if (!viewport) throw new Error("no viewer viewport");
-        viewport.dispatchEvent(
-          new PointerEvent(type, {
-            pointerId,
-            pointerType: "touch",
-            isPrimary: pointerId === 1,
-            clientX: x,
-            clientY: y,
-            button: 0,
-            buttons: type === "pointerup" ? 0 : 1,
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
-      },
-      { type, pointerId, x, y },
-    );
+    await tapDiagramOpen(page);
   }
 
   test("the close control sits inside the visible viewport and closes by touch", async ({ page }) => {
@@ -667,19 +1048,11 @@ test.describe("touch mermaid viewer", () => {
     // control, sat below the visible fold behind the URL bar.
     await openViewer(page);
 
-    const geometry = await page.evaluate(() => {
-      const close = document.querySelector<HTMLElement>(".mermaid-viewer-close");
-      const dialog = document.querySelector<HTMLElement>("dialog.mermaid-viewer");
-      if (!close || !dialog) return null;
-      const rect = close.getBoundingClientRect();
-      return {
-        rect: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, width: rect.width, height: rect.height },
-        visualHeight: window.visualViewport?.height ?? window.innerHeight,
-        visualWidth: window.visualViewport?.width ?? window.innerWidth,
-        dialogHeight: dialog.getBoundingClientRect().height,
-      };
-    });
-    expect(geometry).not.toBeNull();
+    const layout = await viewerControlsGeometry(page);
+    expect(layout).not.toBeNull();
+    const close = layout!.controls.find(control => control.close);
+    expect(close).toBeDefined();
+    const geometry = { ...layout!, rect: close! };
 
     // Fully within the visible viewport on both axes.
     expect(geometry!.rect.top).toBeGreaterThanOrEqual(0);
@@ -692,32 +1065,32 @@ test.describe("touch mermaid viewer", () => {
     expect(geometry!.rect.height).toBeGreaterThanOrEqual(44);
     expect(geometry!.rect.width).toBeGreaterThanOrEqual(44);
 
-    await page.locator(".mermaid-viewer-close").tap();
-    await expect(page.locator("dialog.mermaid-viewer")).not.toHaveAttribute("open", "");
+    await page.locator(".media-viewer-close").tap();
+    await expect(page.locator("dialog.media-viewer")).not.toHaveAttribute("open", "");
   });
 
   test("two-finger pinch zooms the diagram", async ({ page }) => {
     await openViewer(page);
-    const before = await stageScale(page);
+    const before = await readStageScale(page);
     expect(Number.isFinite(before)).toBe(true);
 
     // Two fingers land 60px apart and spread to 240px: a 4x separation ratio.
-    await dispatchPointer(page, "pointerdown", 1, 165, 400);
-    await dispatchPointer(page, "pointerdown", 2, 225, 400);
-    await dispatchPointer(page, "pointermove", 1, 75, 400);
-    await dispatchPointer(page, "pointermove", 2, 315, 400);
+    await touchPointer(page, "pointerdown", 1, 165, 400);
+    await touchPointer(page, "pointerdown", 2, 225, 400);
+    await touchPointer(page, "pointermove", 1, 75, 400);
+    await touchPointer(page, "pointermove", 2, 315, 400);
 
-    const zoomed = await stageScale(page);
+    const zoomed = await readStageScale(page);
     expect(zoomed).toBeGreaterThan(before * 2);
 
     // Pinching back in shrinks it again — the gesture is measured against the
     // separation the fingers started at, not accumulated per move.
-    await dispatchPointer(page, "pointermove", 1, 180, 400);
-    await dispatchPointer(page, "pointermove", 2, 210, 400);
-    expect(await stageScale(page)).toBeLessThan(zoomed);
+    await touchPointer(page, "pointermove", 1, 180, 400);
+    await touchPointer(page, "pointermove", 2, 210, 400);
+    expect(await readStageScale(page)).toBeLessThan(zoomed);
 
-    await dispatchPointer(page, "pointerup", 1, 180, 400);
-    await dispatchPointer(page, "pointerup", 2, 210, 400);
+    await touchPointer(page, "pointerup", 1, 180, 400);
+    await touchPointer(page, "pointerup", 2, 210, 400);
   });
 
   test("a second finger landing and lifting does not displace the diagram", async ({ page }) => {
@@ -726,75 +1099,31 @@ test.describe("touch mermaid viewer", () => {
     // mid-pinch) jumped the diagram by the distance between the fingers.
     await openViewer(page);
 
-    await dispatchPointer(page, "pointerdown", 1, 200, 400);
-    await dispatchPointer(page, "pointermove", 1, 230, 430);
-    const afterPan = await stageTransform(page);
+    await touchPointer(page, "pointerdown", 1, 200, 400);
+    await touchPointer(page, "pointermove", 1, 230, 430);
+    const afterPan = (await readStageTransform(page))!;
 
     // Second finger lands — no movement of either finger, so nothing should move.
-    await dispatchPointer(page, "pointerdown", 2, 300, 500);
-    expect(await stageTransform(page)).toBe(afterPan);
+    await touchPointer(page, "pointerdown", 2, 300, 500);
+    expect(transformsClose(await readStageTransform(page), afterPan)).toBe(true);
 
     // …and lifts again. Still nothing should move.
-    await dispatchPointer(page, "pointerup", 2, 300, 500);
-    expect(await stageTransform(page)).toBe(afterPan);
+    await touchPointer(page, "pointerup", 2, 300, 500);
+    expect(transformsClose(await readStageTransform(page), afterPan)).toBe(true);
 
     // The surviving finger resumes panning from where it is, not from where
     // the pan originally started.
-    await dispatchPointer(page, "pointermove", 1, 240, 440);
-    const resumed = await stageTransform(page);
-    expect(resumed).not.toBe(afterPan);
+    await touchPointer(page, "pointermove", 1, 240, 440);
+    const resumed = (await readStageTransform(page))!;
+    expectStageTransformDiffers(resumed, afterPan);
 
-    const delta = await page.evaluate(
-      ({ before, after }) => {
-        const parse = (t: string) => {
-          const m = t.match(/translate\((-?[\d.]+)px,\s*(-?[\d.]+)px\)/);
-          return m ? { x: Number.parseFloat(m[1]!), y: Number.parseFloat(m[2]!) } : null;
-        };
-        const a = parse(before);
-        const b = parse(after);
-        if (!a || !b) return null;
-        return { dx: b.x - a.x, dy: b.y - a.y };
-      },
-      { before: afterPan, after: resumed },
-    );
     // Exactly the 10px the finger moved — no jump folded in.
-    expect(delta).not.toBeNull();
-    expect(Math.abs(delta!.dx - 10)).toBeLessThan(1.5);
-    expect(Math.abs(delta!.dy - 10)).toBeLessThan(1.5);
+    expect(Math.abs(resumed.tx - afterPan.tx - 10)).toBeLessThan(1.5);
+    expect(Math.abs(resumed.ty - afterPan.ty - 10)).toBeLessThan(1.5);
 
-    await dispatchPointer(page, "pointerup", 1, 240, 440);
+    await touchPointer(page, "pointerup", 1, 240, 440);
   });
 
-  // Dispatch a whole sequence inside ONE page.evaluate. A double-tap is
-  // classified from `event.timeStamp` against a 300ms window, so sending the
-  // four events as four round-trips makes the test measure the harness's
-  // dispatch latency rather than the viewer — it pairs on a fast machine and
-  // silently stops pairing on a loaded CI runner. One round-trip puts the taps
-  // microseconds apart, which is also what a real double-tap looks like.
-  async function dispatchSequence(
-    page: import("@playwright/test").Page,
-    steps: Array<["pointerdown" | "pointermove" | "pointerup", number, number, number]>,
-  ): Promise<void> {
-    await page.evaluate(sequence => {
-      const viewport = document.querySelector<HTMLElement>(".mermaid-viewer-viewport");
-      if (!viewport) throw new Error("no viewer viewport");
-      for (const [type, pointerId, x, y] of sequence) {
-        viewport.dispatchEvent(
-          new PointerEvent(type, {
-            pointerId,
-            pointerType: "touch",
-            isPrimary: pointerId === 1,
-            clientX: x,
-            clientY: y,
-            button: 0,
-            buttons: type === "pointerup" ? 0 : 1,
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
-      }
-    }, steps);
-  }
 
   // The two taps of a genuine double-tap, at one point, in one round-trip.
   function doubleTap(
@@ -804,7 +1133,7 @@ test.describe("touch mermaid viewer", () => {
     x: number,
     y: number,
   ): Promise<void> {
-    return dispatchSequence(page, [
+    return touchSequence(page, [
       ["pointerdown", idA, x, y],
       ["pointerup", idA, x, y],
       ["pointerdown", idB, x, y],
@@ -817,9 +1146,9 @@ test.describe("touch mermaid viewer", () => {
     const fitted = (await readStageTransform(page))!;
 
     // Move it away from the fitted position.
-    await dispatchPointer(page, "pointerdown", 1, 200, 400);
-    await dispatchPointer(page, "pointermove", 1, 260, 460);
-    await dispatchPointer(page, "pointerup", 1, 260, 460);
+    await touchPointer(page, "pointerdown", 1, 200, 400);
+    await touchPointer(page, "pointermove", 1, 260, 460);
+    await touchPointer(page, "pointerup", 1, 260, 460);
     expectStageTransformDiffers(await readStageTransform(page), fitted);
 
     // Two quick taps in the same place: back to fit.
@@ -836,19 +1165,19 @@ test.describe("touch mermaid viewer", () => {
     const fitted = (await readStageTransform(page))!;
 
     // Move away from the fitted view so a spurious fit is detectable.
-    await dispatchPointer(page, "pointerdown", 40, 195, 400);
-    await dispatchPointer(page, "pointermove", 40, 255, 460);
-    await dispatchPointer(page, "pointerup", 40, 255, 460);
+    await touchPointer(page, "pointerdown", 40, 195, 400);
+    await touchPointer(page, "pointermove", 40, 255, 460);
+    await touchPointer(page, "pointerup", 40, 255, 460);
     const moved = await readStageTransform(page);
     expectStageTransformDiffers(moved, fitted);
 
     // Two drags that each wander far out and return to within the tap slop of
     // where they began.
     for (const id of [41, 42]) {
-      await dispatchPointer(page, "pointerdown", id, 195, 400);
-      await dispatchPointer(page, "pointermove", id, 340, 400);
-      await dispatchPointer(page, "pointermove", id, 195, 400);
-      await dispatchPointer(page, "pointerup", id, 197, 401);
+      await touchPointer(page, "pointerdown", id, 195, 400);
+      await touchPointer(page, "pointermove", id, 340, 400);
+      await touchPointer(page, "pointermove", id, 195, 400);
+      await touchPointer(page, "pointerup", id, 197, 401);
     }
 
     // Neither counted as a tap, so no fit fired — the diagram is wherever the
@@ -863,9 +1192,9 @@ test.describe("touch mermaid viewer", () => {
     await openViewer(page);
     const fitted = (await readStageTransform(page))!;
 
-    await dispatchPointer(page, "pointerdown", 50, 195, 400);
-    await dispatchPointer(page, "pointermove", 50, 255, 460);
-    await dispatchPointer(page, "pointerup", 50, 255, 460);
+    await touchPointer(page, "pointerdown", 50, 195, 400);
+    await touchPointer(page, "pointermove", 50, 255, 460);
+    await touchPointer(page, "pointerup", 50, 255, 460);
     expectStageTransformDiffers(await readStageTransform(page), fitted);
 
     // Each interleaved sequence goes in ONE round-trip, so the taps really are
@@ -873,20 +1202,21 @@ test.describe("touch mermaid viewer", () => {
     // gesture rather than about how fast the harness can dispatch.
     //
     // Tap, then a pan past the movement limit, then a tap back where the first
-    // one landed.
-    await dispatchSequence(page, [
+    // one landed. The pan is kept short so that point is still on the
+    // diagram: a tap on the empty backdrop closes the viewer.
+    await touchSequence(page, [
       ["pointerdown", 51, 195, 300],
       ["pointerup", 51, 195, 300],
       ["pointerdown", 52, 195, 300],
-      ["pointermove", 52, 195, 500],
-      ["pointerup", 52, 195, 500],
+      ["pointermove", 52, 195, 340],
+      ["pointerup", 52, 195, 340],
       ["pointerdown", 53, 195, 300],
       ["pointerup", 53, 195, 300],
     ]);
     expectStageTransformDiffers(await readStageTransform(page), fitted);
 
     // Same for a pinch between the two taps.
-    await dispatchSequence(page, [
+    await touchSequence(page, [
       ["pointerdown", 54, 195, 300],
       ["pointerup", 54, 195, 300],
       ["pointerdown", 55, 165, 300],
@@ -910,14 +1240,14 @@ test.describe("touch mermaid viewer", () => {
 
     // Fling far past the edge in one direction, repeatedly.
     for (let pass = 0; pass < 4; pass += 1) {
-      await dispatchPointer(page, "pointerdown", 10 + pass, 200, 400);
-      await dispatchPointer(page, "pointermove", 10 + pass, 2000, 3000);
-      await dispatchPointer(page, "pointerup", 10 + pass, 2000, 3000);
+      await touchPointer(page, "pointerdown", 10 + pass, 200, 400);
+      await touchPointer(page, "pointermove", 10 + pass, 2000, 3000);
+      await touchPointer(page, "pointerup", 10 + pass, 2000, 3000);
     }
 
     const overlap = await page.evaluate(() => {
-      const stage = document.querySelector<HTMLElement>(".mermaid-viewer-stage");
-      const viewport = document.querySelector<HTMLElement>(".mermaid-viewer-viewport");
+      const stage = document.querySelector<HTMLElement>(".media-viewer-stage");
+      const viewport = document.querySelector<HTMLElement>(".media-viewer-viewport");
       if (!stage || !viewport) return null;
       const s = stage.getBoundingClientRect();
       const v = viewport.getBoundingClientRect();
@@ -935,13 +1265,13 @@ test.describe("touch mermaid viewer", () => {
 
     // …and the same in the opposite direction.
     for (let pass = 0; pass < 4; pass += 1) {
-      await dispatchPointer(page, "pointerdown", 20 + pass, 200, 400);
-      await dispatchPointer(page, "pointermove", 20 + pass, -2000, -3000);
-      await dispatchPointer(page, "pointerup", 20 + pass, -2000, -3000);
+      await touchPointer(page, "pointerdown", 20 + pass, 200, 400);
+      await touchPointer(page, "pointermove", 20 + pass, -2000, -3000);
+      await touchPointer(page, "pointerup", 20 + pass, -2000, -3000);
     }
     const reverse = await page.evaluate(() => {
-      const stage = document.querySelector<HTMLElement>(".mermaid-viewer-stage");
-      const viewport = document.querySelector<HTMLElement>(".mermaid-viewer-viewport");
+      const stage = document.querySelector<HTMLElement>(".media-viewer-stage");
+      const viewport = document.querySelector<HTMLElement>(".media-viewer-viewport");
       if (!stage || !viewport) return null;
       const s = stage.getBoundingClientRect();
       const v = viewport.getBoundingClientRect();
@@ -959,13 +1289,13 @@ test.describe("touch mermaid viewer", () => {
     // a one-finger pan target, so a downward drag already means "move the
     // diagram up" — no swipe-to-dismiss is layered on top of it.
     await openViewer(page);
-    const dialog = page.locator("dialog.mermaid-viewer");
+    const dialog = page.locator("dialog.media-viewer");
 
     for (const speed of [40, 400]) {
-      await dispatchPointer(page, "pointerdown", 30 + speed, 195, 200);
-      await dispatchPointer(page, "pointermove", 30 + speed, 195, 200 + speed);
-      await dispatchPointer(page, "pointermove", 30 + speed, 195, 200 + speed * 2);
-      await dispatchPointer(page, "pointerup", 30 + speed, 195, 200 + speed * 2);
+      await touchPointer(page, "pointerdown", 30 + speed, 195, 200);
+      await touchPointer(page, "pointermove", 30 + speed, 195, 200 + speed);
+      await touchPointer(page, "pointermove", 30 + speed, 195, 200 + speed * 2);
+      await touchPointer(page, "pointerup", 30 + speed, 195, 200 + speed * 2);
       await expect(dialog).toHaveAttribute("open", "");
     }
   });

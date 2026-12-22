@@ -1,4 +1,5 @@
 import { TOKEN_USAGE_COMPONENTS } from "./usage";
+import { CHAT_VISUAL_ID_PATTERN, VISUAL_MAX_COUNT } from "./visual-types";
 import type { AutomaticBackgroundFeedback, AutomaticBackgroundOutcome } from "./types";
 import type {
   AgentChatStatus,
@@ -127,12 +128,14 @@ function parseChatStartupDiagnostics(value: unknown): ChatStartupDiagnostics {
 
 export function parseChatModel(value: unknown): ChatModel {
   const record = expectRecord(value, "chat model");
-  expectKeys(record, ["selection", "provider", "name", "variants", "contextLimit", "contextWindow", "imageInput", "detail", "default", "resolvesTo"], "chat model");
+  expectKeys(record, ["selection", "provider", "name", "variants", "contextLimit", "contextWindow", "inputLimit", "outputLimit", "imageInput", "detail", "default", "resolvesTo"], "chat model");
   expectModelSelection(record.selection);
   expectNonEmptyString(record.provider, "model provider");
   expectNonEmptyString(record.name, "model name");
   if (record.variants !== undefined) expectStringArray(record.variants, "model variants", true);
-  if (record.contextLimit !== undefined) expectPositiveLimit(record.contextLimit, "model contextLimit");
+  for (const key of ["contextLimit", "inputLimit", "outputLimit"]) {
+    if (record[key] !== undefined) expectPositiveLimit(record[key], `model ${key}`);
+  }
   if (record.contextWindow !== undefined) expectContextWindow(record.contextWindow);
   if (record.imageInput !== undefined && typeof record.imageInput !== "boolean") throw new Error("model imageInput must be a boolean");
   if (record.detail !== undefined) expectNonEmptyString(record.detail, "model detail");
@@ -223,9 +226,16 @@ export function parseActivityStatus(value: unknown): ActivityStatus {
 
 export function parseChatAgentDescriptor(value: unknown): ChatAgentDescriptor {
   const record = expectRecord(value, "chat agent");
-  expectKeys(record, ["id", "name"], "chat agent");
+  expectKeys(record, ["id", "name", "login"], "chat agent");
   expectIdentity(record.id, "agent id");
   expectString(record.name, "agent name");
+  // Required: every descriptor comes from the server, which declares each
+  // agent's login, so a client never invents a fallback command.
+  const login = expectRecord(record.login, "agent login");
+  expectKeys(login, ["command", "hubManaged"], "agent login");
+  // Counted in code points, as the contract's `maxLength` is.
+  if ([...expectNonEmptyString(login.command, "agent login command")].length > 512) throw new Error("agent login command is too long");
+  if (typeof login.hubManaged !== "boolean") throw new Error("agent login hubManaged must be a boolean");
   return value as ChatAgentDescriptor;
 }
 
@@ -421,7 +431,22 @@ export function parseConversationItem(value: unknown): ConversationItem {
       if (record.attachments !== undefined) parseMessageAttachments(record.attachments, "user message attachment");
       break;
     case "assistant_message":
-      expectKeys(record, ["id", "type", "createdAt", "markdown", "completedAt", "usage", "model", "agent", "contextKey"], type);
+      expectKeys(record, ["id", "type", "createdAt", "markdown", "completedAt", "usage", "model", "agent", "contextKey", "visuals"], type);
+      if (record.visuals !== undefined) {
+        if (!Array.isArray(record.visuals) || record.visuals.length > VISUAL_MAX_COUNT) throw new Error("invalid assistant visuals");
+        const indices = new Set<number>();
+        for (const value of record.visuals) {
+          const visual = expectRecord(value, "assistant visual");
+          expectKeys(visual, ["index", "status", "id", "mimeType", "message"], "assistant visual");
+          if (!Number.isSafeInteger(visual.index) || (visual.index as number) < 0 || indices.has(visual.index as number)) throw new Error("invalid assistant visual index");
+          indices.add(visual.index as number);
+          expectOneOf(visual.status, ["ready", "pending", "unavailable"], "assistant visual status");
+          if (visual.id !== undefined && (typeof visual.id !== "string" || !CHAT_VISUAL_ID_PATTERN.test(visual.id))) throw new Error("invalid assistant visual id");
+          if (visual.mimeType !== undefined) expectOneOf(visual.mimeType, ["image/png", "image/jpeg", "image/svg+xml"], "assistant visual mime type");
+          if (visual.message !== undefined) expectString(visual.message, "assistant visual message");
+          if (visual.status === "ready" && (visual.id === undefined || visual.mimeType === undefined)) throw new Error("ready assistant visual requires id and MIME type");
+        }
+      }
       expectOptionalIdentity(record.contextKey, "assistant contextKey");
       expectString(record.markdown, "assistant markdown");
       expectOptionalTimestamp(record.completedAt, "completedAt");
@@ -540,7 +565,7 @@ export function parseConversationItem(value: unknown): ConversationItem {
       expectContextWindow(record.window);
       break;
     case "background_task":
-      expectKeys(record, ["id", "type", "createdAt", "taskId", "description", "taskType", "toolUseId", "status", "progress", "summary", "subagentType", "prompt", "usage", "outputFile", "childConversationId", "foreground", "stateUncertain", "resultId", "toolUseIds", "workerSession", "terminalReportedAt", "activity", "control"], type);
+      expectKeys(record, ["id", "type", "createdAt", "taskId", "description", "taskType", "toolUseId", "status", "progress", "summary", "subagentType", "prompt", "usage", "outputFile", "childConversationId", "foreground", "stateUncertain", "outcomeWithheld", "resultId", "toolUseIds", "workerSession", "terminalReportedAt", "activity", "control"], type);
       if (record.activity !== undefined) {
         const activity = expectRecord(record.activity, "worker activity");
         expectKeys(activity, ["kind", "launchRef", "observedAt", "endedAt", "executionId", "executionAliases", "generation", "reason", "request"], "worker activity");
@@ -576,6 +601,7 @@ export function parseConversationItem(value: unknown): ConversationItem {
       expectOptionalTimestamp(record.terminalReportedAt, "terminalReportedAt");
       expectWorkerSession(record.workerSession);
       if (record.stateUncertain !== undefined && typeof record.stateUncertain !== "boolean") throw new Error("background task uncertainty must be a boolean");
+      if (record.outcomeWithheld !== undefined && typeof record.outcomeWithheld !== "boolean") throw new Error("background task withheld outcome must be a boolean");
       expectOptionalIdentity(record.resultId, "background result id");
       if (record.toolUseIds !== undefined) {
         expectStringArray(record.toolUseIds, "background launch ids", true);
@@ -624,7 +650,7 @@ export function parseConversationItem(value: unknown): ConversationItem {
 
 export function parseConversationSnapshot(value: unknown): ConversationSnapshot {
   const record = expectRecord(value, "conversation snapshot");
-  expectKeys(record, ["conversation", "configuration", "generation", "cursor", "items", "queued", "reversibleHistory", "olderCursor", "historyStart"], "conversation snapshot");
+  expectKeys(record, ["conversation", "configuration", "generation", "cursor", "items", "queued", "reversibleHistory", "olderCursor", "historyStart", "replayFloor", "readThrough"], "conversation snapshot");
   parseConversationSummary(record.conversation);
   parseConversationConfiguration(record.configuration);
   expectIdentity(record.generation, "generation");
@@ -639,6 +665,12 @@ export function parseConversationSnapshot(value: unknown): ConversationSnapshot 
     expectKeys(start, ["id", "createdAt"], "history start");
     expectIdentity(start.id, "history start id");
     expectTimestamp(start.createdAt, "history start createdAt");
+  }
+  if (record.replayFloor !== undefined && (typeof record.replayFloor !== "number" || !Number.isSafeInteger(record.replayFloor) || record.replayFloor < 0)) {
+    throw new Error("replay floor must be a non-negative integer");
+  }
+  if (record.readThrough !== undefined && (typeof record.readThrough !== "number" || !Number.isSafeInteger(record.readThrough) || record.readThrough < 0)) {
+    throw new Error("read-through position must be a non-negative integer");
   }
   return value as ConversationSnapshot;
 }
@@ -896,8 +928,9 @@ function expectRecord(value: unknown, field: string): Record<string, unknown> {
 
 function expectKeys(record: Record<string, unknown>, allowed: string[], field: string): void {
   const allowedKeys = new Set(allowed);
+  // By presence, not truthiness: an empty-string key is unknown too.
   const unknown = Object.keys(record).find(key => !allowedKeys.has(key));
-  if (unknown) throw new Error(`unknown ${field} field: ${unknown}`);
+  if (unknown !== undefined) throw new Error(`unknown ${field} field: ${unknown}`);
 }
 
 function expectString(value: unknown, field: string): string {

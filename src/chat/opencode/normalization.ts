@@ -1,7 +1,10 @@
 import { boundedSet } from "../../shared/bounded-map";
 import { attachmentIdFromFileUri, attachmentIdFromText } from "../attachment-store";
-import { CHAT_ATTACHMENT_MIME_TYPES, CHAT_ATTACHMENTS_PER_MESSAGE, LOGIN_FAILED_NOTICE_CODE, type ConversationConfiguration, type ConversationItem, type MessageAttachment, type StructuredQuestion, type TokenUsage } from "../types";
+import { CHAT_ATTACHMENT_MIME_TYPES, CHAT_ATTACHMENTS_PER_MESSAGE, CONTEXT_COMPACTED_NOTICE_CODE, LOGIN_FAILED_NOTICE_CODE, type ConversationConfiguration, type ConversationItem, type MessageAttachment, type StructuredQuestion, type TokenUsage } from "../types";
 import type { NormalizedEventOutcome, NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle } from "../provider";
+import { CHAT_TEXT_SEAL, CHAT_TURN_CONTINUES, type ChatStatusLiveness } from "../turn-liveness";
+import { nativeVisualMessageIdentity } from "../visual-identity";
+import { OPENCODE_TEXT_START_FALLBACK } from "./normalization-types";
 
 /**
  * The normalization core both OpenCode generations share.
@@ -29,16 +32,23 @@ export type ProviderEvent = Record<string, unknown>;
 export type { NormalizedEventOutcome, NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle };
 
 export type RecordValue = Record<string, unknown>;
+type TextStart = Readonly<{ createdAt: number; authoritative: boolean }>;
 
 export type ProviderEventMemory = {
   roles: Map<string, string>;
   // The newest user message seen per session: the prompt an assistant message
   // answers when the event does not name it (the v2 record has no `parentID`).
   prompts: Map<string, string>;
+  // Native starts name the model and agent; ends carry the bill for that message.
+  steps: Map<string, { agent?: string; model?: { providerId: string; modelId: string }; startedAt: number }>;
+  // Bounded text-part start times, shared by native and classic text paths.
+  textStarts?: Map<string, TextStart>;
+  // Classic session.compacted carries only a session id, not the summary's time.
+  classicCompactions?: Map<string, ConversationItem>;
 };
 
 export function createProviderEventMemory(): ProviderEventMemory {
-  return { roles: new Map(), prompts: new Map() };
+  return { roles: new Map(), prompts: new Map(), steps: new Map() };
 }
 
 const MEMORY_LIMIT = 2_048;
@@ -53,8 +63,7 @@ export function remember<T>(map: Map<string, T>, key: string, value: T): void {
  * and "there were none" are different statements, and only one of them lets a
  * readout claim a figure.
  *
- * `tokens.total` is deliberately not read — it counts output, so it is not
- * what occupies the context window.
+ * Like the TUI, sum the components rather than relying on `tokens.total`.
  *
  * `cost` is the message's price in USD, a sibling of `tokens` on the
  * message rather than a member of it, so it arrives separately. OpenCode
@@ -214,8 +223,11 @@ export function normalizeProviderMessage(value: unknown, mintUsageCarrier = true
     case "synthetic":
     case "system":
       return [{ id: `notice:${id}`, type: "notice", createdAt, level: "info", message: text(message.text) || String(message.type) }];
-    case "compaction":
-      return [{ id: `notice:${id}`, type: "notice", createdAt, level: "info", message: text(message.summary) || "Conversation compacted" }];
+    case "compaction": {
+      // Native 1.19 appends this record only on compaction.ended, without a status.
+      const completed = message.status === undefined || message.status === "completed";
+      return [{ id: `notice:${id}`, type: "notice", createdAt, level: "info", ...(completed ? { code: CONTEXT_COMPACTED_NOTICE_CODE } : {}), message: text(message.summary) || "Conversation compacted" }];
+    }
     default:
       return [];
   }
@@ -301,10 +313,20 @@ export function normalizeEventEnvelopeWith<Memory extends ProviderEventMemory>(e
       const canonical = mapper.toCanonical(eventType, data, event);
       if (canonical) {
         canonicalType = canonical.type;
-        matched = normalizeCanonicalEvent(canonical.type, canonical.data, eventContext(event, canonical.data));
+        matched = normalizeCanonicalEvent(canonical.type, canonical.data, eventContext(event, canonical.data), memory);
       }
     }
-    if (matched) return { ...matched, outcome: matched.updates.length > 0 || matched.sessionLifecycle || matched.revertLifecycle ? "handled" : "ignored", eventType };
+    if (matched) {
+      // The classic session-level error aliases the step reader, but unlike
+      // an actual native step failure it is a terminal session failure.
+      if (eventType === "session.error") matched = { ...matched, updates: matched.updates.map(update => {
+        if (update.kind !== "status") return update;
+        const { [CHAT_TURN_CONTINUES]: _step, ...terminal } = update as typeof update & ChatStatusLiveness;
+        return terminal;
+      }) };
+      matched = preserveClassicTextStarts(matched, eventType, data, context, memory);
+      return { ...matched, outcome: matched.updates.length > 0 || matched.sessionLifecycle || matched.revertLifecycle ? "handled" : "ignored", eventType };
+    }
     return {
       conversationId: conversationIdOf(event),
       updates: [],
@@ -316,6 +338,33 @@ export function normalizeEventEnvelopeWith<Memory extends ProviderEventMemory>(e
     // never rethrown: the caller must keep consuming the stream.
     return { conversationId: conversationIdOf(event), updates: [], outcome: "unparseable", eventType };
   }
+}
+
+function preserveClassicTextStarts(matched: KnownEvent, type: string, data: RecordValue, context: EventContext, memory?: ProviderEventMemory): KnownEvent {
+  const part = record(data.part);
+  if (type !== "message.part.updated" || part.type !== "text") return matched;
+  const partId = optionalString(part.id);
+  if (!partId) return matched;
+  const sessionId = context.conversationId ?? optionalString(part.sessionID);
+  const starts = memory ? memory.textStarts ??= new Map<string, TextStart>() : undefined;
+  const key = JSON.stringify([sessionId, partId]);
+  const messageTime = record(data.message).time;
+  const messageStart = completionTime(record(messageTime).created).completedAt ?? completionTime(messageTime).completedAt;
+  return { ...matched, updates: matched.updates.map<NormalizedProviderUpdate>(update => {
+    if (update.kind !== "text" && update.kind !== "upsert") return update;
+    const item = update.item;
+    if (!item || item.type !== "assistant_message" || item.id !== `part:${partId}`) return update;
+    // Creation explicitly attached to this part's frame is authoritative.
+    // A separate message/usage carrier's creation is not this part's start:
+    // otherwise usage arriving first would backdate and reorder every part.
+    // Retain the first part start, including a native stream for this same ID.
+    // A first-seen completed part can use its own genuine start, but never
+    // invent an earlier timestamp when no creation evidence exists.
+    const known = starts?.get(key), partStart = completionTime(record(part.time).start).completedAt;
+    const createdAt = messageStart ?? known?.createdAt ?? partStart ?? item.createdAt;
+    if (starts) remember(starts, key, { createdAt, authoritative: messageStart !== undefined || (known ? known.authoritative : partStart !== undefined) });
+    return { ...update, item: { ...item, createdAt } };
+  }) };
 }
 
 function conversationIdOf(value: unknown): string | undefined {
@@ -331,7 +380,7 @@ function conversationIdOf(value: unknown): string | undefined {
 // The shared cases, by canonical (2.x) name over the canonical payload shape.
 // 1.x reaches them by renaming `session.next.X`; 2.x by reshaping its typed
 // payloads onto the same fields.
-export function normalizeCanonicalEvent(type: string, data: RecordValue, context: EventContext): KnownEvent | undefined {
+export function normalizeCanonicalEvent(type: string, data: RecordValue, context: EventContext, memory?: ProviderEventMemory): KnownEvent | undefined {
   const { conversationId, eventId, createdAt } = context;
   switch (type) {
     case "session.created": {
@@ -378,11 +427,11 @@ export function normalizeCanonicalEvent(type: string, data: RecordValue, context
         message: text(data.text) || "Context updated",
       } }] };
     case "session.text.started":
-      return textUpdate(data, eventId, createdAt, "cumulative", "");
+      return textUpdate(data, eventId, createdAt, "cumulative", "", memory, false, true);
     case "session.text.delta":
-      return textUpdate(data, eventId, createdAt, "incremental", text(data.delta ?? data.text));
+      return textUpdate(data, eventId, createdAt, "incremental", text(data.delta ?? data.text), memory);
     case "session.text.ended":
-      return textUpdate(data, eventId, createdAt, "cumulative", text(data.text));
+      return textUpdate(data, eventId, createdAt, "cumulative", text(data.text), memory, true);
     case "session.reasoning.started":
     case "session.reasoning.delta":
     case "session.reasoning.ended": {
@@ -445,9 +494,10 @@ export function normalizeCanonicalEvent(type: string, data: RecordValue, context
       return { conversationId, updates: [{ kind: "upsert", item: {
         id: compactionNoticeId(data, eventId),
         type: "notice",
+        code: CONTEXT_COMPACTED_NOTICE_CODE,
         createdAt,
         level: "info",
-        message: text(data.summary) || "Conversation context compacted. Earlier turns are summarized.",
+        message: text(data.summary ?? data.text) || "Conversation context compacted. Earlier turns are summarized.",
       } }] };
     case "session.revert.staged":
     case "session.revert.committed":
@@ -459,8 +509,24 @@ export function normalizeCanonicalEvent(type: string, data: RecordValue, context
           ? "staged"
           : type === "session.revert.committed" ? "committed" : "cleared",
       };
-    case "session.step.ended":
-      return { conversationId, updates: normalizeDiffs(data, createdAt) };
+    case "session.step.started": {
+      const messageId = string(data.assistantMessageID, "assistant message id");
+      const model = messageModelSelection(data);
+      const effort = optionalString(record(data.model).variant);
+      const startedAt = timestamp(data.started, createdAt);
+      if (memory) remember(memory.steps, messageId, { agent: optionalString(data.agent), model, startedAt });
+      const promptId = conversationId ? memory?.prompts.get(conversationId) : undefined;
+      return {
+        conversationId,
+        updates: [],
+        ...(model ? { assistantModel: { messageId, model: model.modelId, createdAt: startedAt, ...(effort ? { effort } : {}), ...(promptId === undefined ? {} : { promptId }) } } : {}),
+      };
+    }
+    case "session.step.ended": {
+      const event = { conversationId, updates: normalizeDiffs(data, createdAt) };
+      const messageId = optionalString(data.assistantMessageID);
+      return messageId ? withStepUsage(event, data, messageId, createdAt, memory) : event;
+    }
     // 1.18 announces one request under two naming generations: v2 is native
     // and the classic name is bridged from it (`action`→`permission`,
     // `resources`→`patterns`, `save`→`always`); 2.x announces only the native
@@ -506,13 +572,13 @@ export function normalizeCanonicalEvent(type: string, data: RecordValue, context
       const message = errorMessage(data.error) || text(data.message) || "The turn failed";
       return { conversationId, updates: [
         { kind: "upsert", item: { id: `notice:${eventId}`, type: "notice", createdAt, level: "error", message, ...(isLoginError(data.error) ? { code: LOGIN_FAILED_NOTICE_CODE } : {}) } },
-        { kind: "status", status: "failed", message },
+        // A failed native step is not an execution end. Immutable on each frame.
+        { kind: "status", status: "failed", message, ...{ [CHAT_TURN_CONTINUES]: true as const } },
       ] };
     }
     case "session.retry.scheduled":
-      // The failed step that precedes this ended the turn as failed; the
-      // retry means it is still live, and a live turn holds prompts and
-      // stays in the workspace's activity.
+      // Preserve the public failed -> retrying transition. A native step
+      // failure is not itself the authoritative execution end for capture.
       return { conversationId, updates: [
         { kind: "upsert", item: {
           id: `notice:${eventId}`,
@@ -565,8 +631,20 @@ export function configurationFromRecord(value: RecordValue): ConversationConfigu
  * merge both the server and client projections apply, keeps the earlier
  * timestamp rather than resorting the timeline as the figure is restated.
  */
-export function usageUpsert(itemId: string, createdAt: number, usage: TokenUsage, model?: { providerId: string; modelId: string }, agent?: string): NormalizedProviderUpdate {
-  return { kind: "upsert", item: { id: itemId, type: "assistant_message", createdAt, markdown: "", usage, ...(model ? { model } : {}), ...(agent ? { agent } : {}) } };
+export function usageUpsert(itemId: string, createdAt: number, usage: TokenUsage, model?: { providerId: string; modelId: string }, agent?: string, completedAt?: number): NormalizedProviderUpdate {
+  return { kind: "upsert", item: { id: itemId, type: "assistant_message", createdAt, markdown: "", usage, ...completionTime(completedAt), ...(model ? { model } : {}), ...(agent ? { agent } : {}) } };
+}
+
+export function withStepUsage(event: KnownEvent, data: RecordValue, messageId: string, createdAt: number, memory?: ProviderEventMemory): KnownEvent {
+  const usage = tokensToUsage(data.tokens, data.cost);
+  if (!usage) return event;
+  const step = memory?.steps.get(messageId);
+  const promptId = event.conversationId ? memory?.prompts.get(event.conversationId) : undefined;
+  return {
+    ...event,
+    updates: [...event.updates, usageUpsert(`usage:${messageId}`, step?.startedAt ?? createdAt, usage, step?.model, step?.agent, createdAt)],
+    assistantUsage: { messageId, usage, ...(promptId === undefined ? {} : { promptId }) },
+  };
 }
 
 // V2 user messages echo `files: [{uri, mime, name}]` with the `file:` uri we
@@ -604,6 +682,26 @@ export function boundReplayedName(name: string): string {
 export function contractImageMime(mime: string | undefined): string | null {
   const normalized = mime?.toLowerCase();
   return normalized !== undefined && (CHAT_ATTACHMENT_MIME_TYPES as readonly string[]).includes(normalized) ? normalized : null;
+}
+
+// A removal names only the message. Use one id regardless of when the
+// summary finished, sorting after its usage even when their timestamps tie.
+export function classicCompactionNoticeId(messageId: string): string {
+  return `usage:${messageId}:compacted`;
+}
+
+export function classicCompactionNotice(info: RecordValue): ConversationItem | undefined {
+  // OpenCode 1.x MessageV2.filterCompacted checks summary + finish + no error.
+  // time.completed alone is also present on aborted messages.
+  if (info.role !== "assistant" || info.summary !== true || !optionalString(info.finish) || info.finish === "error" || info.error) return undefined;
+  const id = string(info.id, "message id");
+  const start = timestamp(record(info.time).created, 0);
+  const end = finishedTime(info.time) ?? start;
+  return {
+    id: classicCompactionNoticeId(id),
+    type: "notice", level: "info", code: CONTEXT_COMPACTED_NOTICE_CODE,
+    createdAt: Math.max(start, end), message: "Conversation context compacted.",
+  };
 }
 
 function normalizeStoredMessage(info: RecordValue, parts: unknown[], mintUsageCarrier: boolean): ConversationItem[] {
@@ -655,16 +753,22 @@ function normalizeStoredMessage(info: RecordValue, parts: unknown[], mintUsageCa
     return [{ id: `message:${id}`, type: "user_message", createdAt, text: body, ...(attachments.length ? { attachments } : {}) }];
   }
   if (info.role === "assistant") {
-    return normalizeAssistant({ content: parts, error: info.error, snapshot: info.snapshot, tokens: info.tokens, cost: info.cost, modelID: info.modelID ?? info.modelId, providerID: info.providerID ?? info.providerId, model: info.model, agent: info.agent ?? info.mode }, id, createdAt, mintUsageCarrier);
+    const items = normalizeAssistant({ content: parts, time: info.time, error: info.error, snapshot: info.snapshot, tokens: info.tokens, cost: info.cost, modelID: info.modelID ?? info.modelId, providerID: info.providerID ?? info.providerId, model: info.model, agent: info.agent ?? info.mode }, id, createdAt, mintUsageCarrier);
+    const notice = mintUsageCarrier && classicCompactionNotice(info);
+    if (notice) items.push(notice);
+    return items;
   }
   return [];
 }
 
 export function normalizeAssistant(message: RecordValue, messageId: string, createdAt: number, mintUsageCarrier: boolean): ConversationItem[] {
-  const items = array(message.content).flatMap(value => normalizePart(record(value), createdAt)).flatMap(update => {
-    if (update.kind === "upsert") return [update.item];
-    if (update.kind === "text" && update.item) return [update.item];
-    return [];
+  // Preserve API-message completion independently of execution membership.
+  // Where native execution evidence is unavailable (notably 1.x/classic),
+  // visual history retains this conservative completion fallback.
+  const completed = completionTime(finishedTime(message.time));
+  const items = array(message.content).flatMap(value => normalizePart(record(value), createdAt, undefined, messageId)).flatMap(update => {
+    const item = update.kind === "upsert" || update.kind === "text" ? update.item : undefined;
+    return item ? [item.type === "assistant_message" ? { ...item, ...completed } : item] : [];
   });
   // What the turn spent, on the message's own carrier — the same item id the
   // live path uses, so a conversation reads back exactly as it streamed. This
@@ -676,7 +780,7 @@ export function normalizeAssistant(message: RecordValue, messageId: string, crea
   if (usage && mintUsageCarrier) {
     const model = messageModelSelection(message);
     const agent = messageAgent(message);
-    items.push({ id: `usage:${messageId}`, type: "assistant_message", createdAt, markdown: "", usage, ...(model ? { model } : {}), ...(agent ? { agent } : {}) });
+    items.push({ id: `usage:${messageId}`, type: "assistant_message", createdAt, markdown: "", usage, ...(message.type === "assistant" ? completed : {}), ...(model ? { model } : {}), ...(agent ? { agent } : {}) });
   }
   const error = errorMessage(message.error);
   if (error) items.push({ id: `notice:${messageId}:error`, type: "notice", createdAt, level: "error", message: error });
@@ -693,12 +797,20 @@ export function normalizeAssistant(message: RecordValue, messageId: string, crea
 // what the usage carrier reads.
 export const IGNORED_PARTS: ReadonlySet<string> = new Set(["step-start", "step-finish", "snapshot"]);
 
+/** Native text completion seals Markdown syntax, not the parent message/turn. */
+export const TEXT_ENDED = { [CHAT_TEXT_SEAL]: "ended" as const };
+
 // `skipped` collects the type of a part no case reads, so a caller on the
 // live path can report it the way an unrecognized event is reported.
-export function normalizePart(part: RecordValue, createdAt: number, skipped?: string[]): NormalizedProviderUpdate[] {
+export function normalizePart(part: RecordValue, createdAt: number, skipped?: string[], messageId?: string): NormalizedProviderUpdate[] {
   const id = string(part.id, "part id");
   if (part.type === "text") {
-    const item: ConversationItem = { id: `part:${id}`, type: "assistant_message", createdAt, markdown: text(part.text) };
+    const ended = completionTime(record(part.time).end).completedAt !== undefined;
+    const item: ConversationItem = { id: `part:${id}`, type: "assistant_message", createdAt, markdown: text(part.text), ...nativeVisualMessageIdentity("opencode", messageId ?? optionalString(part.messageID)), ...(ended ? TEXT_ENDED : {}) };
+    // Classic part completion is a genuine syntax boundary, even when its
+    // cumulative text is unchanged. It is not parent-message completion:
+    // keep missing-file captures live until the ordered turn/message end.
+    if (ended) return [{ kind: "upsert", item }];
     return [{ kind: "text", itemId: item.id, identity: id, mode: "cumulative", text: text(part.text), item }];
   }
   if (part.type === "reasoning") {
@@ -817,18 +929,32 @@ function normalizeDiffs(data: RecordValue, createdAt: number): NormalizedProvide
   });
 }
 
-export function textUpdate(data: RecordValue, fallbackId: string, createdAt: number, mode: "cumulative" | "incremental", value: string): KnownEvent {
+export function textUpdate(data: RecordValue, fallbackId: string, createdAt: number, mode: "cumulative" | "incremental", value: string, memory?: ProviderEventMemory, ended = false, started = false): KnownEvent {
   const partId = optionalString(data.textID) ?? optionalString(data.partID) ?? optionalString(data.id) ?? fallbackId;
   const itemId = `part:${partId}`;
+  const nativeStart = started ? completionTime(data.timestamp ?? data.timeCreated).completedAt : undefined;
+  let start: TextStart = { createdAt: nativeStart ?? createdAt, authoritative: nativeStart !== undefined };
+  if (memory) {
+    const starts = memory.textStarts ??= new Map<string, TextStart>();
+    const key = JSON.stringify([optionalString(data.sessionID), partId]);
+    const known = starts.get(key);
+    if (known && (known.authoritative || nativeStart === undefined)) start = known;
+    else remember(starts, key, start);
+  }
+  const item = { id: itemId, type: "assistant_message" as const, createdAt: start.createdAt, markdown: ended ? value : "", ...nativeVisualMessageIdentity("opencode", optionalString(data.messageID) ?? optionalString(data.assistantMessageID)),
+    [OPENCODE_TEXT_START_FALLBACK]: !start.authoritative, ...(ended ? TEXT_ENDED : {}) };
   return {
     conversationId: optionalString(data.sessionID),
-    updates: [{
+    // A real ended frame must reach projection even when its cumulative text
+    // is unchanged. One ordinary upsert carries the private syntax boundary;
+    // completedAt remains reserved for authoritative parent completion.
+    updates: ended ? [{ kind: "upsert", item }] : [{
       kind: "text" as const,
       itemId,
       identity: partId,
       mode,
       text: value,
-      item: { id: itemId, type: "assistant_message" as const, createdAt, markdown: "" },
+      item,
     }],
   };
 }

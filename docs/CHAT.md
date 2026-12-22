@@ -2,14 +2,16 @@
 
 Chat is a workspace-scoped web client for coding agents you have already
 installed and authenticated yourself. It bundles no agent, configures no
-model provider, and holds no provider credentials. Two agents are offered
-today — **OpenCode** and **Claude Code** — and every conversation belongs
-to exactly one of them, chosen when the conversation is created and fixed
-for its life. One agent being missing or broken never blocks the other.
+model provider, and holds no provider credentials. Three agents are offered
+today — **OpenCode**, **Claude Code** and **Antigravity**, in that order —
+and every conversation belongs to exactly one of them, chosen when the
+conversation is created and fixed for its life. One agent being missing or
+broken never blocks the others.
 
 ## Personal Hub chat preferences
 
-The workspace Hub menu links to **Settings → Personal chat preferences**.
+The workspace switcher's footer links to **Settings**, which holds
+**Personal chat preferences**.
 The compact **Keep workers running when I steer** switch
 defaults ON only for an absent account record. It belongs to your account on
 that Hub across devices and workspaces, not other users, machine agent logins,
@@ -102,6 +104,28 @@ region rather than displacing the message field or primary actions.
 3. Ensure `claude --version` succeeds in the environment that starts the
    uatu hub or direct server.
 
+### Antigravity
+
+1. Install Google Antigravity's command-line tool, `agy`, by following
+   [Antigravity's documentation](https://antigravity.google/docs/ide/extensions/acp/).
+2. Run `agy` once as the same operating-system user that runs `uatu` and
+   sign in. Chat uses the login `agy` holds; the Hub's Agent accounts has
+   no Antigravity entry.
+3. Ensure `agy --version` succeeds in the environment that starts the uatu
+   hub or direct server.
+
+**Google's terms for consumer plans.** Antigravity's
+[FAQ](https://antigravity.google/docs/faq.md) says that using `agy` inside
+third-party coding agents or applications is not supported under consumer
+plans, and recommends Gemini Enterprise or Google AI Studio API keys for
+third-party agents. Section 6 of the
+[Antigravity Additional Terms](https://antigravity.google/terms/) treats
+third-party access using Antigravity's OAuth login as a breach. Its
+[ACP page](https://antigravity.google/docs/ide/extensions/acp/) says any ACP
+client can launch the Antigravity CLI. UatuCode only launches your installed
+`agy`, which signs in by itself, and never handles Antigravity credentials.
+Whether to use it with a personal plan is your decision.
+
 Each agent owns its configuration, authentication, and durable session
 history. uatu never asks for, copies, transmits, or stores provider API
 keys. UatuCode Desktop's Keychain contains only hub login credentials and
@@ -109,10 +133,12 @@ hub session identifiers, not agent or model-provider secrets.
 
 ## Lifecycle And Workspace
 
-The two agents run differently. Opening Chat reports availability and
+The agents run differently. Opening Chat reports availability and
 lists every agent's existing conversations merged into one chooser — for
 OpenCode that enumeration needs its service, which is started then; for
-Claude Code it is a read of native session storage that starts nothing.
+Claude Code it is a read of native session storage that starts nothing;
+for Antigravity it is one short-lived `agy acp` process that lists its
+sessions and exits.
 Beyond what enumeration itself needs, no agent runs until a conversation
 actually needs it.
 
@@ -128,6 +154,34 @@ Agent SDK session against your installed `claude`, and an idle
 conversation holds no process. Conversations resume from Claude Code's
 own session storage (`~/.claude/projects/...`), which uatu reads but
 never writes.
+
+uatu reads a Claude Code transcript once and then only what was appended
+since, so reopening or paging a long conversation does not reread it, and
+a conversation opens while the agent is still writing to it. The workspace
+keeps those readings in memory, bounded at 128 MiB of transcript and 256
+transcripts, dropping the least recently read first.
+
+**Load older** continues where the loaded history stops, also while the
+agent is working. It asks you to reload only when the earlier history
+itself changed, such as after a revert or a replaced transcript. When a
+conversation is refreshed while it streams, uatu reads the loaded history
+once and replays what streamed meanwhile, so the transcript never jumps
+back to an older state.
+
+**Antigravity** has no long-lived service either. Availability is a bounded
+`agy --version` probe. Each conversation with a turn running, a permission
+waiting or its history being read runs its own `agy acp` process, speaking
+the Agent Client Protocol (ACP) through the official SDK, and gives it back
+after five idle minutes. Opening a conversation reads its history from
+`agy`'s session replay, then adds what replay leaves out — file-read output,
+denied permissions, and each turn's tokens, model and cost — from `agy`'s
+own transcript (`~/.gemini/antigravity-cli/brain/<id>/...`), which uatu
+reads but never writes. A missing or unrecognized transcript leaves the
+replayed history as it is. When `agy`'s login has expired, a conversation
+already listed is read from that transcript alone; without one, opening it
+shows the sign-in notice until you sign in through `agy`. uatu keeps no copy
+of Antigravity conversations of its own. Workspace shutdown ends
+every `agy` process uatu started, together with anything it left running.
 
 ### Sending, steering and queued messages
 
@@ -175,6 +229,20 @@ Send's accessible description names the shortcuts. Idle messages send immediatel
 and OpenCode V1 queue busy follow-ups without offering steering. Pending images
 and native commands queue rather than being labelled as a text steer; replacement
 submission retains the native staged-revert semantics.
+
+Some agents take a steer into the running turn as soon as it is sent and
+cannot withdraw it afterwards. They declare **immediate steering** instead of
+steering. The composer works the same way: a Send tap, desktop Enter or touch
+Ctrl/Command+Enter steers ordinary text while the agent works, and
+Alt/Option+Enter or the 2.5-second Send hold queues. The steer goes to the agent
+at once and appears once in the timeline, as an ordinary message where the
+agent took it, so the pending messages panel never shows a Steer entry, a
+switch back to the queue, or a withdrawal action. A steer the agent refuses
+returns to the composer with its reason; one whose delivery cannot be confirmed
+is kept as unconfirmed and never resent. Queued messages wait until the turn
+that carries the steer ends. **Send now** follows the rule for agents without
+steering: it is offered only while the queue is paused or the conversation is
+idle.
 
 While native steering is available, the configuration pill identifies **Next
 turn** choices. Changed model, mode and reasoning settings apply to queued or
@@ -567,7 +635,7 @@ when its touch-first controls retain comfortable density.
 Desktop cards share only a measured capacity, never an outer scroller. When both
 are collapsed the cap is 40% of the measured chat panel (and 25rem), with the
 lesser of 12rem or 35% reserved for conversation. Expanded fine-pointer/hover
-desktop cards prefer a 35% reading reserve, bounded to 200–280px; physical action
+desktop cards prefer a 50% reading reserve, bounded to 200–420px; physical action
 minimums can reduce it. Expanded desktop work first reserves a whole transcript
 action plus its scroll insets. If both work panes cannot keep their full
 allocations, the inactive pane compacts before the dock falls back to Show work;
@@ -895,7 +963,7 @@ session-only when the session runs through the SDK. Chat never sees a
 durable cron.
 
 The canonical first watched root is the immutable working directory for
-both agents. For a direct multi-root command, later roots remain available
+every agent. For a direct multi-root command, later roots remain available
 to Preview but Chat uses only the first root. Browser requests cannot
 select another working directory, and conversations belonging to another
 canonical directory are not listed or accepted.
@@ -906,6 +974,278 @@ held. Completed history remains in
 each agent's own storage and is available when the workspace starts
 again. Closing a browser, PWA, or UatuCode Desktop window does not stop a
 hub workspace.
+
+### Antigravity conversations
+
+An Antigravity conversation streams `agy`'s replies, thoughts and tool
+activity into the same timeline as the other agents. A command shows its
+output and exit code, an edit adds its file changes, and a tool waiting for
+your permission shows as waiting. A permission card offers exactly what
+`agy` offers: **Allow once** and **Reject**, with nothing that approves
+future requests.
+
+- **Models and thinking levels.** The model picker lists the models `agy`
+  advertises, with their thinking levels (`low` to `xhigh`, as `agy`
+  names them) as variants, and the modes default, accept edits and plan. `agy` starts a
+  reopened conversation on its own default, so the conversation's chosen
+  model, level and mode are applied again before its next prompt.
+- **Commands.** `agy`'s slash commands are offered with their
+  descriptions and sent to `agy` as the prompt text.
+- **Images.** Image attachments are offered only when `agy` says it
+  accepts image prompts.
+- **Steering.** Antigravity takes a message sent during a turn into that
+  turn at once (immediate steering, above). `agy` has no acknowledgement
+  for a prompt, so the steer is confirmed only by `agy`'s answer to it,
+  which usually comes when the turn carrying it ends. Until then it shows
+  as "Sent — waiting for the agent to confirm", and nothing waits for it:
+  you can queue follow-ups, edit them in the pending messages panel, and
+  send another steer. Once confirmed, the steer appears in the timeline
+  where you sent it. If `agy` answers the steer with an error, its text
+  returns to the composer with `agy`'s reason. If the turn is stopped or
+  `agy`'s process ends first, the steer stays unconfirmed and is never
+  resent.
+- **Context and tokens.** The context indicator follows the used and size
+  figures `agy` reports, and each turn carries its token usage.
+- **Cost.** `agy` reports tokens but no price, so Chat prices each turn
+  from a table built into UatuCode: a snapshot of [models.dev](https://models.dev)'s
+  Vertex AI rates (Standard tier, Global endpoint), including the Claude and
+  GPT-OSS models `agy` offers, taken on the date recorded in
+  `src/chat/antigravity/prices.ts` and regenerated with
+  `bun run scripts/update-antigravity-prices.ts`. Chat makes no network
+  request for prices. Thinking is inside `agy`'s output count and is priced
+  at the output rate, cached reads at the cache-read rate, and cache writes
+  are not priced. Base rates only: long-context tiers are not applied,
+  because a turn's usage is not broken down per request. Thinking levels
+  share their model's rate, a model id naming one level (such as
+  `gemini-4-neon-low`) is priced as its model, and the orchestrator models borrow their
+  family's price. A model the table cannot price leaves the turn without a
+  cost rather than a zero. The figure is shown like other agents' costs,
+  with no "estimated" marker; it is only as current as the snapshot, and a
+  provider's price change after that date is not reflected until the table
+  is regenerated.
+
+Not supported for Antigravity: rename, undo and redo, background workers,
+questions, subagents, scheduled wakeups, `/btw` side questions, plan usage,
+and typed model ids. Tested against a fake `agy` only, not against `agy`
+itself: cancelling while a permission card is open, plan updates, quota
+errors and image prompts. A quota error appears as "Antigravity could not
+answer" with `agy`'s message.
+
+## Images And SVG In Replies
+
+Agents can show PNG, JPEG, and SVG directly in their replies using ordinary
+Markdown image syntax:
+
+```markdown
+![Screenshot of the result](images/result.png)
+![Architecture diagram](images/architecture.svg)
+```
+
+Reference-style images and images inside Markdown tables use the same capture
+rules. Sanitized raw HTML image tags also use this path; they cannot bypass
+capture by supplying a remote URL. Raw HTML SVG code examples remain code—use
+a Markdown `svg` fence for a preview.
+
+Paths are relative to the agent's workspace, not the document currently open
+in Preview. The image must be in a location permitted by Uatu's existing
+file-serving policy; exposure-excluded, denied, and outside-workspace files are
+not imported. Built-in exclusions follow VS Code's file-exclusion defaults;
+build output and secret-like filenames are not excluded by name alone.
+A Git ignore rule alone does not exclude a file from exposure;
+use Uatu's `ignore.exclude` policy for that. Symlinked workspace roots work,
+but symlinks below a watched root cannot bypass these checks. Additional watched
+roots do not expand the agent workspace's capture boundary. A named-file watch
+authorizes only that file and uses the static-file policy's single-file ignore
+scope. Each directory watch applies its own exclusions; a separately watched
+nested directory can authorize an image excluded by its parent watch.
+Finish writing a file before embedding it. Image content
+returned only inside a tool result is not automatically displayed.
+
+A fenced code block labelled `svg` also becomes an inline preview. **Source**
+shows the original SVG, and **Copy source** copies it without changing it,
+including a leading UTF-8 BOM and CRLF line endings.
+For stored captures, open **Source** first; copying becomes available once the
+source has loaded, so the copy click retains browser clipboard permission.
+SVG files embedded with Markdown have the same controls. Previews use the
+browser's image renderer, not active SVG markup in the chat page. Scripts,
+embedded HTML, and external resources are not supported.
+SVGs can use a `viewBox` without explicit `width` or `height` attributes.
+Side answers, plan previews, and Agent reports without captured snapshots keep
+SVG fences as visible, copyable code and images as inert references rather than
+showing unavailable preview widgets. Streaming updates preserve keyboard focus on
+retained visual controls. Valid XML comments remain inert in previews; malformed
+comments cannot repair otherwise invalid SVG markup.
+
+Visuals appear during streaming. An unfinished SVG fence shows
+"Generating image…" until its closing-fence line ends or native text completion
+confirms it. An apparent closing fence at the current streamed text end can
+still become ordinary SVG text in the next update. Images fit the message
+width without cropping; tall diagrams scroll with the conversation. An SVG
+with only a `viewBox`, which declares no size of its own, fills the message
+width; an SVG that declares a width keeps it.
+
+Each image preview zooms inline, within its own box, so the reply around it
+never moves, except an image inside a disclosure `<summary>`, which stays a
+plain image capped to the message width so activating it toggles the
+disclosure without zoom controls or opening the viewer. A visual shown smaller than 96 CSS pixels in width or height has
+no inline zoom; selecting it opens the fullscreen viewer. With a mouse, hovering the image or focusing it shows **Zoom
+in**, **Zoom out**, **Fit** and **Open fullscreen viewer** controls, and
+dragging a zoomed image pans it, as do the arrow keys while it has focus;
+panning the image itself, by key or by finger, does not stop the
+conversation following a live reply.
+On an image narrower than 200 CSS pixels the controls sit just outside it,
+so they do not hide it, in the first place that shows all of them inside
+the visible area, clear of any sticky header or other fixed bar: above the
+image, else below it, else beside it, and only where none of those does
+(an image taller than the view, in a column with no room on either side)
+over the top of its visible part. Where no place shows them whole, such
+as when a sticky header or the edge of the view cuts into every one, they
+go where the most of them is visible, measured in pixels, which can be over
+the top of the image. The wheel
+keeps its browser default over an inline image: it scrolls the conversation,
+and a trackpad pinch does what it does elsewhere on the page; neither zooms
+the image. On touch, pinch the image to zoom it rather
+than the page, and drag one finger to pan it once zoomed; a drag that reaches
+the image's top or bottom edge goes on scrolling the conversation. That
+scroll is your own, as any other is: scrolling up that way pauses following
+a live reply, and scrolling back down near the end resumes it. At fit, one finger
+still scrolls the conversation. An image zoomed by touch keeps **Fit** and
+**Open fullscreen viewer** shown, also on a touchscreen laptop; one zoomed with
+a mouse or trackpad hides its controls once the pointer and keyboard focus
+leave it, as at fit. Streamed text arriving in
+the same reply keeps an image's zoom, and so does a change in the
+conversation's width, such as a rotation, unless the image's shape changes
+or it becomes smaller than 96 CSS pixels: then it returns to fit.
+
+Selecting a zoomable image at fit opens the fullscreen viewer, and so does **Open
+fullscreen viewer** (an image inside a disclosure `<summary>` toggles the
+disclosure instead). While an image is zoomed inline, dragging it pans, and
+clicking or tapping it does nothing: it does not open the viewer. Enter or
+Space on the focused image still opens the viewer. Attachment thumbnails, in sent messages, the queue and the
+composer, open the same viewer directly, showing the full image. They have
+no inline zoom at any size, because a thumbnail is only a preview of the
+image. The viewer shows the attachment's name, or a visual's alt text, as a
+caption across the top, exactly as given. It opens at fit, clear of the caption and the
+toolbar, unless together they would take more than half its height (a phone
+held landscape), where the image is fitted larger beneath them. It pans by
+drag and zooms with the wheel, a trackpad pinch and a touch pinch. A
+trackpad pinch reaches the viewer as Ctrl+wheel in Chromium and Firefox, and
+as WebKit gesture events in Safari; the viewer zooms with either. Over a
+caption or toolbar too long for its space, a plain wheel scrolls that
+instead, while a trackpad pinch there still zooms the image. It also supports double-click or double-tap
+on the image or the empty area around it to fit, its toolbar, which shows the zoom level relative to fit, the
+`+`, `-`, `0` and `f` keys (with Ctrl, Cmd or Alt they stay the
+browser's), and the arrow keys to pan (Shift for a larger
+step). Raster images also offer **1:1 actual pixels**. It closes on
+Escape, its close control, or a single click or tap on the empty area around
+the image once no second press follows (a press that starts or ends on the
+image does not count, and the tap never reaches the page beneath); a click on
+the image, a double-click or a drag leaves it open. Closing it returns
+focus to the image or thumbnail that opened it, or to **Open fullscreen
+viewer** when that opened it, and leaves any inline zoom as it was. Zoom is never saved, so leaving the conversation or reloading
+shows every image at fit. The viewer opens only in-browser object (`blob:`)
+images, such as attachments staged in this browser, or images from the
+page's own origin (same-origin).
+Selecting Source while an SVG is generating keeps that tab and its focused
+control across text updates, while the displayed source continues to grow.
+
+The first successful capture of each image occurrence is stored in Uatu's
+workspace state. Editing or deleting its original file does not change that
+image in chat, including after a reload or workspace restart. To share a new
+version, add a new image occurrence. Files deleted before their first
+successful capture cannot be recovered. Captures are limited to **10 MiB
+per image and eight visuals per message**; user-upload formats are unchanged.
+The first eight observed occurrences keep their slots, including unavailable
+ones. Removing an occurrence, resolving an earlier reference, or changing
+rendered order does not make room for a ninth capture. Text parts belonging to
+the same native assistant message share that budget for every agent.
+Small metadata and raw-byte sidecars avoid parsing large base64 records on
+subsequent history and image reads. Existing canonical records stay untouched;
+their first access may still read the legacy record to derive those sidecars.
+If sidecars cannot be stored, reads fall back to the canonical record. This
+optimization uses additional app-state disk space, not additional captures.
+
+Admission choices from intermediate unreleased test builds are not migrated.
+Their stored files, IDs, and bytes remain untouched and resolvable, but an old
+test conversation may show a different set of up to eight previews after
+upgrading. The permanent limit begins on first processing by the new implementation.
+
+External image URLs are never loaded automatically, even with Markdown image
+syntax. Their references remain available as links. Ordinary URLs stay
+links rather than becoming previews. Unsupported image URL schemes remain
+escaped, non-clickable reference text. Invalid or unavailable visuals show an
+explanation and preserve the reference or SVG source. A local file missing
+during streaming is retried once when the reply finishes.
+Raw HTML keeps its container context until sanitization. Script bodies follow
+the sanitizer's strip policy; image-like text inside inert containers or quoted
+attributes is not imported as a separate visual.
+Reference-style image destinations on an unfinished definition line remain
+provisional until the line ends or the reply completes.
+Steering does not finish the current reply or consume its completion retry;
+reloading or opening another client while it continues preserves pending visuals.
+OpenCode 2.x history uses stored execution boundaries to keep current-execution
+tool-call messages pending and older executions terminal, including across pages.
+API-message completion alone does not end that execution. Classic OpenCode 1.x
+cold/restarted history lacks those boundaries: completed tool-call messages are
+conservatively finalized and may refuse an image that a later tool creates.
+Live 1.x streams retain source-local status evidence before deduplication to
+identify witnessed delayed idle aliases. Idle payloads without that evidence,
+including after a same-source busy/retry, remain ambiguous and use the normal
+completion fallback; universal stale-alias rejection is not guaranteed.
+Completed stored V2 text still finalizes image syntax immediately: existing
+files can be captured before another tool changes them, while missing files
+keep their execution-end retry.
+Syntax-only completion also preserves a history-seeded reply's start time;
+the first delta observed after reconnect is not authoritative creation evidence.
+Claude uses native turn-end records rather than text-block completion: completed
+turns stay terminal, while a live turn retains its pending visuals across history
+pages. Pending visuals loaded after the live subscription starts also receive
+the turn-completion retry; they do not require a manual history reload.
+Claude snapshot turn liveness is frozen with its native text and cursor before
+the asynchronous handoff, so later completion cannot prematurely finalize an
+unfinished SVG prefix in that snapshot.
+Retained projection rows follow ordered turn-completion events rather than
+producer-token lookahead, so queued closing frames cannot seal an earlier prefix.
+Streaming shorthand references can preview once their already-terminated
+reference definition resolves and following syntax or a native text end makes
+the interpretation unambiguous. A trailing `![label]` remains provisional while
+the next streamed text could still add an inline destination. Native OpenCode
+text end can flush that preview before a tool finishes without consuming the
+missing-file retry reserved for turn completion.
+Claude's native text-block completion likewise finalizes image syntax without
+finishing the turn or consuming a genuinely missing file's completion retry.
+OpenCode step failures that can retry also leave pending visuals live; only the
+actual execution end consumes that retry. Failure messages still appear normally.
+Hub reconnects also reconcile visual updates missed at a terminal cursor. If a
+replay's promised update never arrives, bounded recovery requests a fresh
+snapshot rather than leaving the image pending indefinitely.
+This includes recovered subscriptions deferred by the stream URL limit when
+both the browser and Hub have been updated to the Hub revision 15 contract;
+older Hubs may ignore that intent. A caught-up reconnect without a matching
+visual-resync trailer stays ready without refetching the conversation snapshot.
+
+If a captured image cannot decode or its preview cannot load, chat shows an
+explanation and retains its reference. SVG Source and Copy source remain
+available. Browser preview failures do not recapture the workspace file.
+
+On touch devices, tapping Latest while drafting returns to the newest
+messages without changing your draft or dismissing composer focus.
+
+Uatu supplies brief presentation guidance to its managed agent sessions
+through native instruction mechanisms. This does not rewrite your prompts,
+edit repository instructions or global configuration, or change tool
+permissions. Agents still choose when a visual is useful.
+Claude Code receives it from a session-scoped SessionStart command hook
+(exec form, no shell: `printf`, or PowerShell on Windows) passed as flag-tier settings, so it arrives on
+startup, resume, fork and compaction alike. Hooks from your own Claude Code
+settings still run alongside it.
+OpenCode hints are best-effort: an unmergeable inline configuration or unwritable
+guidance state logs a sanitized warning and leaves native startup/configuration
+validation to OpenCode. Startup also performs bounded cleanup of guidance owned
+by processes proven absent; live and unknown owners are retained.
+Antigravity gets no such guidance: ACP has no channel for system
+instructions, and adding it to your prompts would change the conversation
+`agy` records. Images it writes in Markdown still render under the same rules.
 
 ## Access And Authority
 
@@ -930,19 +1270,24 @@ complete trust model and network guidance.
 
 - **An agent is not installed:** its executable was not found on the
   server process's `PATH`. Verify it from the service account and restart
-  the workspace after correcting `PATH`. The other agent keeps working.
+  the workspace after correcting `PATH`. The other agents keep working.
 - **OpenCode could not start:** run `opencode serve --hostname 127.0.0.1
   --port 0` as the daemon user and inspect its diagnostic. Check
   executable permissions, configuration syntax, and service-manager
   environment.
 - **Claude Code could not start:** run `claude --version` as the daemon
   user; the Chat diagnostics panel carries the probe's captured output.
+- **Antigravity could not start:** run `agy --version` as the daemon user;
+  the Chat diagnostics panel carries the probe's captured output.
+- **Antigravity is not logged in:** run `agy` where UatuCode runs and sign
+  in. The notice clears at the next conversation listing, retry or prompt,
+  without a restart.
 - **Installed version is not compatible:** upgrade the agent, then use
   Retry on its unavailable panel — a retry restarts only that agent.
 - **A prompt fails or no model is available:** run the agent directly and
   verify its provider authentication (`/connect` and `/models` in
   OpenCode; sign in again in Claude Code). Provider failures do not
-  disable Preview, Files, Search, Terminal, or the other agent.
+  disable Preview, Files, Search, Terminal, or the other agents.
 - **A conversation is missing:** sessions are filtered to the canonical
   first root. Confirm the agent created the session in exactly that
   workspace directory.
@@ -972,12 +1317,14 @@ complete trust model and network guidance.
 Three words, three meanings. They are used this way in the UI, in the
 specs, and in the route table.
 
-- **agent** — a program Chat talks to: OpenCode or Claude Code. Every
+- **agent** — a program Chat talks to: OpenCode, Claude Code or
+  Antigravity. Every
   conversation names its owning agent, and conversation ids are
   agent-qualified on the wire.
 - **mode** — how an agent is asked to work: OpenCode's Build and Plan,
   Claude Code's permission modes (`auto`, `default`, `acceptEdits`,
-  `plan`; `auto` is the declared default a fresh conversation starts in).
+  `plan`; `auto` is the declared default a fresh conversation starts in),
+  Antigravity's `default`, `accept-edits` and `plan`.
   Listed per agent at `/api/chat/modes?agent=...`. OpenCode calls these
   agents on its own wire; uatu does not, because the word is taken.
 - **subagent** — an agent the agent spawned inside a turn. What the
@@ -991,14 +1338,17 @@ that thing — not that it failed, and not that it is empty.
 
 ## Scope
 
-OpenCode and Claude Code are the agents currently declared. This
-integration does not implement ACP, Codex, session sharing, or a native
-SwiftUI chat renderer, and it does not import Claude Code sessions
-recorded under other working directories. Another agent may be added
-behind uatu's normalized API; each agent's own provider support remains
-configured and authenticated through that agent.
+OpenCode, Claude Code and Antigravity are the agents currently declared.
+Antigravity is reached through the Agent Client Protocol (ACP), as a client
+of `agy acp`; Chat is not a general ACP client for other agents. This
+integration does not implement Codex, session sharing, or a native SwiftUI
+chat renderer, and it does not import Claude Code sessions recorded under
+other working directories. Another agent may be added behind uatu's
+normalized API; each agent's own provider support remains configured and
+authenticated through that agent.
 
 Chat surfaces the models each agent has available — OpenCode's configured
-providers, Claude Code's model catalog with per-model effort levels — and
+providers, Claude Code's model catalog with per-model effort levels,
+Antigravity's models with their thinking levels — and
 offers each agent's own slash commands. Neither adds a provider or
 credential of its own: authentication stays with the agent.

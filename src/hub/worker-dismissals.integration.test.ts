@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { BackgroundTaskItem } from "../chat/types";
+import { testRunningSession } from "../../tests/contracts/session-link";
 import { HubSessionStore, hubCookieName } from "./auth";
 import { EMPTY_CREDENTIAL_CONTEXT_RESOLVER } from "./credential-context";
 import { PersonalWorkspaceStateStore } from "./personal-state";
@@ -17,6 +18,7 @@ import { WorkerDismissalClient, visibleWorkers } from "../chat/worker-dismissal-
 import { workerDismissalIdentities } from "../chat/worker-dismissal-identity";
 import { workerDismissalEvidenceForItem } from "./worker-dismissals-observation";
 import { compactWorkerEvidence } from "../chat/worker-dismissal-evidence";
+import { OPENCODE_AGENT } from "../chat/opencode/descriptor";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
@@ -144,19 +146,21 @@ async function fixture() {
     nextRead = { entered, waiting };
     return { readEntered, release };
   };
-  const child = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  // The delayed-evidence regression exceeds Bun's default ten-second idle
+  // timeout; leave the Hub's evidence deadline as the boundary under test.
+  const child = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 60, async fetch(request) {
     if (request.method !== "GET") { nativeMutations++; return new Response(null, { status: 405 }); }
     const url = new URL(request.url); reads++;
     if (!["/s/project/api/chat/conversations/opencode%3Aparent", "/s/project/api/chat/conversations/opencode%3Aparent/worker-evidence"].includes(url.pathname) || url.searchParams.get("t") !== "synthetic-token") return new Response(null, { status: 404 });
     const response = url.pathname.endsWith("/worker-evidence")
       ? Response.json({ version: 1, conversationId: foreign ? "opencode:foreign" : "opencode:parent", complete: true, entries: compactWorkerEvidence(items) })
-      : Response.json({ conversation: { id: foreign ? "opencode:foreign" : "opencode:parent", title: "Synthetic", createdAt: 1, updatedAt: 1, status: "idle", agent: { id: "opencode", name: "OpenCode" } }, configuration: {}, generation: "synthetic", cursor: "synthetic-cursor", items: [...items, ...extraItems] });
+      : Response.json({ conversation: { id: foreign ? "opencode:foreign" : "opencode:parent", title: "Synthetic", createdAt: 1, updatedAt: 1, status: "idle", agent: OPENCODE_AGENT }, configuration: {}, generation: "synthetic", cursor: "synthetic-cursor", items: [...items, ...extraItems] });
     const blocked = nextRead; nextRead = undefined;
     if (blocked) { blocked.entered(); await blocked.waiting; }
     return response;
   } });
   cleanups.push(async () => { await child.stop(true); });
-  const sessions = new SessionManager(registry, { local: { start: async () => ({ workspaceId: "project", instanceId: "synthetic", policyTrust: "unavailable", basePath: "/s/project/", endpoint: { hostname: "127.0.0.1", port: child.port! }, token: "synthetic-token", exited: new Promise<number | null>(() => {}), stop: async () => {} }) } }, EMPTY_CREDENTIAL_CONTEXT_RESOLVER);
+  const sessions = new SessionManager(registry, { local: { start: async () => testRunningSession({ workspaceId: "project", basePath: "/s/project/", port: child.port!, token: "synthetic-token" }) } }, EMPTY_CREDENTIAL_CONTEXT_RESOLVER);
   await sessions.start("project");
   const hub = startHubServer({ config: { host: "127.0.0.1", port: 0, tls: null, users: ["alice", "bob"].map(name => ({ name, passwordHash: "unused" })) }, registry, sessions, sessionStore, personalState, workerDismissals });
   cleanups.push(async () => { await hub.stop(true); });
@@ -168,6 +172,26 @@ async function fixture() {
   const post = (executionId: string, expectedRevision = 0, id = alice.id, extra = {}, requestOrigin = origin) => fetch(url, { method: "POST", headers: { cookie: cookie(id), origin: requestOrigin }, body: JSON.stringify({ version: 1, conversationId: "opencode:parent", operation: "dismiss", executionId, expectedRevision, ...extra }) });
   return { get, post, url, origin, alice, aliceOther, bob, cookie, items, extraItems, workerDismissals, root, registry, personalState, sessions, blockRead, reads: () => reads, mutations: () => nativeMutations, foreign: () => { foreign = true; } };
 }
+
+test("personal dismissal GET accepts complete evidence that arrives within the child history budget", async () => {
+  const f = await fixture();
+  const blocked = f.blockRead();
+  const pending = f.get();
+  await blocked.readEntered;
+  // Deliberately exceed the former 10-second Hub deadline while staying well
+  // within the child's 25-second covered-history budget. This delay is the
+  // fault under test, not a wait for unrelated state to settle.
+  const timer = setTimeout(blocked.release, 10_200);
+  try {
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ version: 1, conversationId: "opencode:parent", entries: [
+      { executionId: "one", revision: 0, dismissed: false },
+      { executionId: "two", revision: 0, dismissed: false },
+    ] });
+    expect(f.mutations()).toBe(0);
+  } finally { clearTimeout(timer); blocked.release(); }
+}, 20_000);
 
 test("notification-only public DTO dismisses through the real Hub and disk reload without hiding an unproven late launch", async () => {
   const f = await fixture(), provisional = await recoveredNotification();

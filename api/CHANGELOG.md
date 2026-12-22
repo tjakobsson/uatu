@@ -2,6 +2,97 @@
 
 Entries are ordered newest first. Every entry has Hub and workspace revisions, a compatibility classification, and migration guidance. Use `None` when no migration is required. An entry is headed `Unreleased` until the release that ships it; the release-prep step replaces that with the version tag (`v0.7.0`), so a consumer can tell which revision pair a given uatu version speaks. An additive change that lands after a pair has shipped gets its own entry under the same pair, stamped with its own release, rather than being appended to the shipped entry.
 
+## Hub 15 / Workspace 39 - Unreleased (OpenCode context meter)
+
+Compatibility: additive
+
+### Changes
+
+- OpenCode declares `context-total`. Its meter divides the latest call's input, cache reads and writes, output and reasoning by total model capacity. The internal model catalog reports `inputLimit` and `outputLimit` separately from `contextLimit`.
+- A `notice` with code `context-compacted` marks a completed compaction. Earlier usage no longer describes the current context.
+
+### Migration
+
+Bundled-web revision 6 refreshes cached clients whose model validators reject the new fields. Clients displaying a total meter should wait for fresh usage after a completed compaction and omit the percentage when capacity is unknown.
+
+## Hub 15 / Workspace 39 - Unreleased (refused immediate steers)
+
+Compatibility: additive
+
+### Changes
+
+- Conversation `notice` items may carry a new `code` value, `steer-refused`. It answers an immediate steer the agent refused after it was sent: `message` is the agent's reason, and the item id is `notice:steer-refused:<requestId>`, naming the refused submission. `code` and `id` were already open strings, so the schema is unchanged.
+
+### Migration
+
+None. A client that sent the named submission can return its text to the composer; any other client keeps showing the notice as a warning.
+
+## Hub 15 / Workspace 39 - Unreleased (agent-declared login)
+
+Compatibility: breaking (workspace)
+
+### Changes
+
+- `ChatAgentDescriptor` gains required `login: { command, hubManaged }`. `command` is the agent's own login command. `hubManaged` says whether the Hub's Agent accounts manage that login. The descriptor rides every conversation summary and every agent's chat status, so the login is known in every availability state.
+- OpenCode declares `opencode auth login` and Claude Code declares `claude auth login`; the Hub manages both. Agent accounts still lists exactly these two agents, with unchanged login commands.
+- The Hub API and stored data are unchanged.
+
+### Migration
+
+Regenerate strict workspace validators for revision 39: revision 38's closed `ChatAgentDescriptor` rejects `login`. Read `login.hubManaged` before linking to Agent accounts: link to `/settings#agent-accounts/{agentId}` only on a Hub-served page and only when it is true; otherwise show `login.command` to run where UatuCode runs. Do not derive a login command from the agent id. No stored-data migration is required. Hub revision remains 15. Bundled-web revision 5 refreshes cached web assets whose validators would reject the new field.
+
+## Hub 15 / Workspace 38 - Unreleased (withheld worker outcomes)
+
+Compatibility: breaking (workspace)
+
+### Changes
+
+- Closed `background_task` rows gain optional boolean `outcomeWithheld`. True means an inferred outcome was withheld after native observations changed during recovery. The row cannot authorize dismissal, including when its activity is Unavailable or Ended. It grants no result, ownership or Stop authority.
+- Parent history does not retry or fail solely because that inferred outcome was withheld. Explicit parent reports and independently verified activity retain their own authority.
+- The Hub API and saved-dismissal format are unchanged.
+
+### Migration
+
+Regenerate strict workspace validators for revision 38: revision 37's closed background row rejects `outcomeWithheld`. Preserve this marker on replacement rows and do not allow an Unavailable or Ended fallback to override a true value. Fresh authoritative terminal evidence can clear it; do not clear it merely because a sparse running update omits the field. Clients must continue to use authoritative Hub evidence and conditional revisions for dismissal saves. No stored-data migration is required. Hub revision remains 15 and bundled-web revision remains 4.
+
+## Hub 15 / Workspace 37 - Unreleased (inline assistant visuals and recovery intent)
+
+Compatibility: breaking (Hub and workspace)
+
+### Changes
+
+- `assistant_message` gains optional `visuals`: ordered references to immutable PNG, JPEG, and SVG snapshots captured from explicit Markdown images and fenced SVG. References report pending, ready, or unavailable state; image bytes remain outside the conversation stream.
+- Local images retain the first successful capture for each occurrence. Existing workspace file-access policy still applies. External images and SVG resource requests are blocked. Internal authenticated workspace routes serve previews and inert original SVG source.
+- Admission is permanent for the first eight observed logical occurrences per native API assistant message, shared across its text parts and including refusals. Each reference's `index` is its current rendered position, not its admission slot; it can exceed seven after reordering. The `visuals` array still contains at most eight entries, and each image is bounded to 10 MiB.
+- A streamed assistant text delta may arrive as a full `item.upsert` carrying newly captured visuals. A terminal capture can request the existing conversation resync rather than introducing synthetic sequence identifiers.
+- The closed Hub `LiveSubscription` conversation variant now publishes optional boolean `reconnect` for both opening GET `subs` and later `hubUpdateLiveSubscriptions` additions. True requires a nonempty cursor of at most 1024 UTF-8 bytes. Other topics do not accept the field. The GET's `reconnect=1` is a recovery-intent default for opening conversations, not diagnostics alone; a per-conversation boolean overrides it. Later POST additions use only their own flag.
+- Recovery repairs possibly missed same-cursor visual metadata only when visual evidence calls for it. A healthy shared conversation already at its head requests resync only when the presented cursor equals its last remembered visual-trailer cursor; otherwise it sends ready without a full snapshot. No new event or cursor fields are introduced.
+- Bundled-web revision 4 refreshes older cached web assets before they consume the new assistant payload.
+
+### Migration
+
+Regenerate Hub request types and strict validators for revision 15: revision 14's closed conversation subscription schema rejects the optional `reconnect` property. For a replacement stream, set the GET query `reconnect=1` and present retained cursors in `subs`; an explicit conversation `reconnect: false` overrides that default for a fresh attachment. When URL limits defer a recovering conversation until the POST, send its retained nonempty cursor and `reconnect: true`. Later additions with omitted or false flags remain fresh, independent of the opening GET. Do not expect a snapshot on every reconnect; honor ready, replay and the existing resync signal. Older Hubs may ignore the optional field, so deferred visual repair is not guaranteed with a new client and an old Hub. Existing requests without the field remain valid.
+
+Regenerate strict workspace payload validators for revision 37: `assistant_message` is a closed object, so revision 36 validators reject its new `visuals` field. Apply `item.upsert` as replacement by item id and honor the existing resync protocol. Clients that do not present visuals can continue to show the original Markdown. This Hub correction leaves workspace revision 37 and bundled-web revision 4 unchanged; it does not add a public workspace-child HTTP route.
+
+Match references by their current rendered `index`, accepting nonnegative safe integers rather than assuming indexes zero through seven. Occurrences omitted from an explicit `visuals` array were not admitted; retain their inert fallback instead of fetching their original destinations.
+
+Compatibility with admission choices made by intermediate unreleased test builds is not supported. Existing stored files, IDs, and bytes remain untouched and resolvable. Permanent admission begins on first processing by the new implementation; an old test conversation may therefore display a different set of up to eight previews after upgrading.
+
+## Hub 14 / Workspace 36 - Unreleased (ignored folders listed on demand)
+
+Compatibility: breaking (workspace)
+
+### Changes
+
+- Uatu hides only VS Code's `files.exclude` defaults (`.git`, `.svn`, `.hg`, `.jj`, `.DS_Store`, `Thumbs.db`). Dependency, build, cache and secret-like paths are no longer excluded by name; Git-ignore visibility and explicit `.uatu.json` exclusions govern them.
+- A folder Git ignores as a whole is published as a `FolderEntry` instead of being read up front. Snapshot roots carry `folders`, and document patches carry `folderUpserts` and `folderRemovals`. A client lists one level of such a folder on demand; the listing reaches every client as an ordinary patch that upserts the level's documents and subfolder entries and marks the entry `listed`.
+- Files written inside unlisted levels during the session are indexed with `gitIgnoreStatus: "ignored"`, at most 2,000 per root, newest first. Files inside ignored folders arrive already classified and are never Follow targets.
+
+### Migration
+
+Workspace revision 36 consumers must regenerate document and live-topic readers for the closed-object `folders` field on snapshot roots and the `folderUpserts` and `folderRemovals` patch fields. Apply folder upserts and removals with the same revision ordering as document upserts and removals. Do not infer that a folder entry is empty: an unlisted entry's contents are unknown until it is listed. Files formerly hidden by name, including secret-like files, now appear unless the project excludes them in `.uatu.json`.
+
 ## Hub 14 / Workspace 35 - Unreleased (atomic worker dismissal groups)
 
 Compatibility: breaking (Hub schema); additive (accepted requests)

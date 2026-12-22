@@ -230,6 +230,22 @@ export async function renderDocumentDiff(
   await renderWithPierre(body, payload, plainText ? null : languageHint, diffStyle, options.wrap ?? false, plainText);
 }
 
+// Inside Pierre's shadow root, every diff: the line-number column and the
+// change bar read their sizes from custom properties, which inherit through
+// the shadow boundary. styles.css sets them where horizontal space is scarce
+// (touch mode, phone widths): a smaller number font, less padding and a
+// slimmer bar, with Pierre's own --diffs-min-number-column-width letting the
+// column be as wide as its digits. Unset, Pierre's sizes stand.
+const COMPACT_NUMBERS_CSS = `
+[data-column-number], [data-gutter-buffer] {
+  padding-left: var(--uatu-diff-number-pad-start, 2ch);
+  padding-right: var(--uatu-diff-number-pad-end, 1ch);
+}
+[data-column-number] { font-size: var(--uatu-diff-number-size, inherit); }
+[data-line] { padding-inline: var(--uatu-diff-line-pad, 1ch); }
+[data-indicators=bars] [data-line-type][data-column-number]::before { width: var(--uatu-diff-bar-width, 4px); }
+[data-separator=line-info], [data-separator=line-info-basic], [data-separator=metadata] { height: var(--uatu-diff-separator-height, 32px); }`;
+
 async function renderWithPierre(
   host: HTMLElement,
   payload: Extract<DocumentDiffPayload, { kind: "text" }>,
@@ -250,6 +266,7 @@ async function renderWithPierre(
     }
 
     const diff = new pierre.FileDiff({
+      unsafeCSS: COMPACT_NUMBERS_CSS,
       // Dual theme + system themeType: Pierre emits both palettes and
       // switches on `prefers-color-scheme` itself, so an OS scheme flip
       // restyles an already-rendered diff without a re-render.

@@ -80,6 +80,29 @@ describe("chatConfigurationPickerGeometry", () => {
     });
   });
 
+  it("takes the touch surface's content box, clear of the insets the surface pads for", () => {
+    // A folded iPhone Duo: 621 by 904 with a 112 px status column on the right.
+    expect(chatConfigurationPickerGeometry({
+      ...base,
+      mode: "touch",
+      surface: { top: 0, right: 621, bottom: 803, left: 0, width: 621, height: 803 },
+      surfacePadding: { top: 0, right: 112, left: 0 },
+      layoutHeight: 904,
+      visualHeight: 904,
+    })).toEqual({ presentation: "touch", left: 0, width: 509, bottom: 101, maxHeight: 803 });
+    // Unfolded in portrait: the status area along the top.
+    expect(chatConfigurationPickerGeometry({
+      ...base,
+      mode: "touch",
+      surface: { top: 0, right: 892, bottom: 1167, left: 0, width: 892, height: 1167 },
+      surfacePadding: { top: 109, right: 0, left: 0 },
+      layoutHeight: 1268,
+      visualHeight: 1268,
+    })).toEqual({ presentation: "touch", left: 0, width: 892, bottom: 101, maxHeight: 1058 });
+    // The desktop popover is anchored to its trigger and ignores the padding.
+    expect(chatConfigurationPickerGeometry({ ...base, mode: "desktop", surfacePadding: { top: 0, right: 112, left: 0 } }).left).toBe(608);
+  });
+
   it("intersects the visual viewport with the already-inset touch surface", () => {
     expect(chatConfigurationPickerGeometry({
       ...base,
