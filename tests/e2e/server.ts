@@ -984,6 +984,9 @@ const e2eGithubRemotes: string[] = [];
 // The bare remote standing in for GitHub's Git side of #42, once
 // `own-pull-request` made it (`push-head` commits there).
 let e2eGithubBare: string | null = null;
+// Commits on GitHub's side name their own author: the bare remote has no
+// identity, and neither has a CI runner's Git.
+const GITHUB_GIT_CONFIG = ["-c", "commit.gpgsign=false", "-c", "user.name=GitHub", "-c", "user.email=github@example.test"];
 
 // `/__e2e/github` (transport mode only): makes fixture pull request #42 the
 // workspace's own. The checkout moves to its head branch `feature/login` at
@@ -1003,7 +1006,7 @@ async function makeOwnPullRequest(body: OwnPullRequestBody): Promise<Response> {
   if (!fake) return Response.json({ error: "reset with github: \"transport\" first" }, { status: 409 });
   const root = activeWorkspaceRoot;
   const git = async (cwd: string, args: string[]) => {
-    const result = await safeGit(cwd, ["-c", "commit.gpgsign=false", ...args]);
+    const result = await safeGit(cwd, [...GITHUB_GIT_CONFIG, ...args]);
     if (!result.ok) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
     return result.stdout.trim();
   };
@@ -1063,7 +1066,7 @@ async function pushOwnPullRequestHead(body: { files?: Record<string, string> }):
   const bare = e2eGithubBare;
   if (!fake || !bare) return Response.json({ error: "make the own pull request first" }, { status: 409 });
   const git = async (args: string[], input?: string) => {
-    const result = await safeGit(bare, ["-c", "commit.gpgsign=false", "-c", "user.name=GitHub", "-c", "user.email=github@example.test", ...args], input === undefined ? {} : { input });
+    const result = await safeGit(bare, [...GITHUB_GIT_CONFIG, ...args], input === undefined ? {} : { input });
     if (!result.ok) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
     return result.stdout.trim();
   };
