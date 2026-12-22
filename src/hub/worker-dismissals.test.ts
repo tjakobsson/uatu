@@ -414,13 +414,17 @@ test.each(["wait error", "unused callback", "load", "forget", "failed forget"] a
 test("same-target queued admissions share bounded authority until all older requests finish", async () => {
   const { store } = await fixture({ maxEntries: 1 });
   const entered = gate(); const blocked = gate();
-  const first = store.reconcile(scope, async () => { entered.release(); await blocked.waiting; return []; }, { executionId: "execution-1", expectedRevision: 0, operation: "dismiss" });
+  // Settle each request as it is created: the second can reject while the
+  // first's expectation is still pending, and an unobserved rejection fails the test.
+  const first = store.reconcile(scope, async () => { entered.release(); await blocked.waiting; return []; }, { executionId: "execution-1", expectedRevision: 0, operation: "dismiss" })
+    .then(() => "accepted", error => error.code);
   await entered.waiting;
-  const second = store.reconcile(scope, async () => evidence(), { executionId: "execution-1", expectedRevision: 0, operation: "dismiss" });
+  const second = store.reconcile(scope, async () => evidence(), { executionId: "execution-1", expectedRevision: 0, operation: "dismiss" })
+    .then(() => "accepted", error => error.code);
   store.observe("ws", "opencode:parent", evidence("execution-1", true));
   blocked.release();
-  await expect(first).rejects.toMatchObject({ code: "not-found" });
-  await expect(second).rejects.toMatchObject({ code: "conflict" });
+  expect(await first).toBe("not-found");
+  expect(await second).toBe("conflict");
   const current = await store.reconcile(scope, async () => evidence());
   expect((await store.reconcile(scope, async () => evidence(), { executionId: "execution-1", expectedRevision: current.entries[0]!.revision, operation: "dismiss" })).entries[0]?.dismissed).toBe(true);
 });
