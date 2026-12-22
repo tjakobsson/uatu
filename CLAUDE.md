@@ -27,6 +27,21 @@ src/
 ├── chat/           the agent chat surface — shared seam + machinery at
 │                   the root (provider/types/adapter/agents/replay/
 │                   receipts/client/validation/timeline-renderer/ui;
+│                   adapter is the coordinator: the provider handle, the
+│                   event pump's one dispatch order, the admission lane,
+│                   receipts, live turns, configurations and the activity
+│                   signal, over its modules in adapter/ — errors (what
+│                   it throws to callers), conversation-projection (one
+│                   conversation's timeline, the projection store and
+│                   worker-result provenance), reversible-history (Undo,
+│                   Redo, Revert, Restore), interactions (permission and
+│                   question requests, notifications), background-recovery
+│                   (background tasks and wakeups, their recovery cycles
+│                   and actions), worker-accounting (subagent spend
+│                   attributed to launcher rows), dock (the Dock: the
+│                   Composer's pending steers and held messages, the
+│                   submission decision) and history-reader (Native
+│                   history pages into the displayed conversation);
 │                   history-position names where an older-history page
 │                   continues, valid while the conversation only grows;
 │                   ansi renders tool output as terminal text against the
@@ -429,10 +444,15 @@ is path-filtered (`.github/workflows/desktop-ci.yml`); it builds with plain
   those tests; do not change product behavior to accommodate nested projection.
 - `bun run test:e2e` — the whole Playwright suite, both projects (about 870
   tests, one worker per core up to 8, `fullyParallel`, retries only on CI).
-  CI splits the `e2e` project into two legs by file list (`UATU_E2E_LEG=1`/`2`, see
-  `playwright.config.ts`; each leg takes about 15–17 min on a 4-core runner)
-  and runs `perf` in its own job, then merges their blob reports into one
-  HTML report. Unset, `UATU_E2E_LEG` runs the whole project.
+  CI splits the `e2e` project into four legs (`UATU_E2E_LEG=k/4`, see
+  `playwright.config.ts` and `scripts/e2e-legs.ts`): whole spec files packed
+  largest first by the per-file worker milliseconds in
+  `tests/e2e-timings.json`, a file missing from it weighing the median. LPT
+  on the seed data predicts about 9–11 min per leg on a 4-core runner. CI runs
+  `perf` in its own job, then merges their blob reports into one HTML report.
+  Unset, `UATU_E2E_LEG` runs the whole project. Refresh the timings when files
+  move a lot: `gh run view <run-id> --log > run.log` for one or more green
+  runs, then `bun run scripts/e2e-timings.ts run*.log`
 - `bun run test:e2e:perf` — only the `perf` project: tests tagged `@perf`
   that hold a frame, interaction, or load budget (chat-follow-stability,
   the long-output shell test, hub-live-stream), at most 2 workers.

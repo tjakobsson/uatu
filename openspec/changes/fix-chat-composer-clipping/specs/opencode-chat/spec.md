@@ -107,7 +107,7 @@ In touch mode, staged attachments SHALL appear immediately above the composer in
 
 ### Requirement: Touch plan usage is a one-line indicator in the Chat header
 
-In touch mode, plan usage SHALL be one line at the right end of the workspace line above the conversation picker, the label truncating first and the line no taller. Where a short band hides that line, it SHALL sit on the composer action row. It is touch's composer summary for plan standing. It SHALL open the usage readout and be hidden while the keyboard is open, except during a rate-limit standing. Desktop keeps its chips.
+In touch mode, plan usage SHALL be one line at the right end of the workspace line above the conversation picker, the label truncating first and the line no taller. Where a short band hides that line, it SHALL sit on the composer action row. It is touch's composer summary for plan standing. It SHALL open the usage readout and be hidden while the keyboard is open. Desktop keeps its chips.
 
 #### Scenario: The indicator shows the most-used window in the header
 - **WHEN** an agent reports a week window at 77% and a session window at 9%, and a touch user views Chat at 390×844 or 320×568 with the keyboard closed
@@ -118,7 +118,7 @@ In touch mode, plan usage SHALL be one line at the right end of the workspace li
 #### Scenario: Short landscape puts it on the action row
 - **WHEN** a touch user views Chat at 844×390, where the short band hides the workspace line
 - **THEN** the indicator is a 44px-tall chip on the composer action row, every row control keeping its 44px target with 8px gaps
-- **AND** on a narrow row (320×568 with a keyboard band) the model pill gives way first, then the chip truncates, never below 44px, keeping Stop inside the row; its accessible name and the readout keep the full words
+- **AND** on a narrow row (568×320) the model pill gives way first, then the chip truncates, never below 44px, keeping Stop inside the row; its accessible name and the readout keep the full words
 - **AND** it returns to the workspace line when the band is tall again
 
 #### Scenario: Colour, content and name
@@ -135,10 +135,9 @@ In touch mode, plan usage SHALL be one line at the right end of the workspace li
 - **WHEN** the agent reports no plan usage, no cost and no rate-limit standing
 - **THEN** no indicator is shown
 
-#### Scenario: Keyboard open hides it unless a rate limit stands
+#### Scenario: Keyboard open hides it
 - **WHEN** the software keyboard is open
-- **THEN** the indicator is hidden, except while a rate-limit warning or rejection stands
-- **AND** a standing shows in the header while the workspace line is visible (a 460px band), and on the composer action row in a short band (380px), where tapping it opens the readout and keeps the input focused
+- **THEN** the indicator is hidden, in the header and on the action row, including while a rate-limit warning or rejection stands
 
 #### Scenario: Pending actions and worker Stop keep their taps
 - **WHEN** a Pending row or a worker's Stop sits directly above the composer, with the keyboard closed or a 380px keyboard band
