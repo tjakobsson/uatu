@@ -350,7 +350,8 @@ export function mayBeTyping(win: ViewportWindow = window): boolean | undefined {
   if (!watch.doubted) return undefined;
   const leaving = clock() - watch.seenAt < KEYBOARD_LEAVES_MS;
   // The keyboard carried through the turn has gone: a field focused later on
-  // this side is doubted like any other.
+  // this side is doubted like any other. `focusout` says so sooner, but not
+  // every engine sends it for a field taken out of the page.
   if (!leaving) watch.turned = false;
   return leaving;
 }
@@ -442,6 +443,9 @@ function watchTextFocus(win: ViewportWindow, watch: FocusWatch): void {
   doc.addEventListener("focusout", event => {
     if (!takesText(event.target)) return;
     watch.seenAt = clock();
+    // A keyboard carried through a turn goes with the field, unless another
+    // field takes it over: one focused by script a moment later brings none.
+    if (!takesText((event as FocusEvent).relatedTarget)) watch.turned = false;
     if (watch.timer !== null) clearTimeout(watch.timer);
     // A little past the wait, so the reading made then is already past it.
     watch.timer = setTimeout(settle, KEYBOARD_LEAVES_MS + 20);

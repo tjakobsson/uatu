@@ -215,6 +215,27 @@ test.describe("a keyboard, however the platform reports it", () => {
     await expect(page.locator("#touch-tab-bar")).toBeHidden();
   });
 
+  test("a keyboard carried through a rotation goes with its field, though a script focuses it again at once", async ({ page, request }) => {
+    await boot(page, request, INSTALLED_PHONE, []);
+    await page.locator("#touch-tab-chat").click();
+    await page.locator("#chat-input").click();
+    await reportScreen(page, { width: 390, window: 464, root: 844, visible: 464, top: 380 });
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    await moveToDisplay(page, INSTALLED_PHONE_LANDSCAPE);
+    await reportScreen(page, { width: 844, window: 390, root: 390, visible: 180, top: 0 });
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    // The keyboard goes, the visual viewport keeps its old reading, and a
+    // script focuses the field inside the time a keyboard is given to leave.
+    await page.locator("#chat-input").evaluate(async (input: HTMLElement) => {
+      input.blur();
+      await new Promise(resolve => setTimeout(resolve, 350));
+      input.focus();
+    });
+    await expect(page.locator("#chat-input")).toBeFocused();
+    await expect(page.locator("html")).not.toHaveAttribute("data-chat-keyboard");
+    await expect.poll(async () => (await box(page, "#chat-surface")).bottom).toBeGreaterThan(300);
+  });
+
   test("the terminal's prompt line stays above a keyboard that shrinks both heights", async ({ page, request }) => {
     const display = DUO.folded;
     await boot(page, request, display);

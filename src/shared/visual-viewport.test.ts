@@ -400,6 +400,68 @@ describe("the screen with page zoom taken out", () => {
     }
   });
 
+  describe("a keyboard carried through a rotation, as focus moves", () => {
+    type FocusChange = { target: unknown; relatedTarget: unknown };
+    const body = { tagName: "BODY" };
+    const field = { tagName: "TEXTAREA" };
+    const other = { tagName: "TEXTAREA" };
+    // An iPhone's installed app turned to landscape while typing, its focus
+    // events reaching the listeners the reader put on the document.
+    const turned = () => {
+      const listeners: Record<string, (event: FocusChange) => void> = {};
+      const doc = {
+        documentElement: { clientWidth: 390, clientHeight: 844 },
+        activeElement: body as unknown,
+        addEventListener: (type: string, listener: (event: FocusChange) => void) => { listeners[type] = listener; },
+      };
+      const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, width: 390, offsetLeft: 0, scale: 1 });
+      const win = { innerWidth: 390, innerHeight: 844, visualViewport: viewport, document: doc };
+      const move = (to: unknown) => {
+        const from = doc.activeElement;
+        // The browser names no element where focus goes to or comes from the page itself.
+        const named = (element: unknown) => element === body ? null : element;
+        doc.activeElement = to;
+        if (from !== body) listeners.focusout!({ target: from, relatedTarget: named(to) });
+        if (to !== body) listeners.focusin!({ target: to, relatedTarget: named(from) });
+      };
+      screenViewport(win);
+      move(field);
+      win.innerHeight = 464;
+      Object.assign(viewport, { height: 464, offsetTop: 380 });
+      screenViewport(win);
+      Object.assign(win, { innerWidth: 844, innerHeight: 390 });
+      Object.assign(doc.documentElement, { clientWidth: 844, clientHeight: 390 });
+      Object.assign(viewport, { height: 180, offsetTop: 0, width: 844 });
+      expect(screenViewport(win)).toMatchObject({ height: 180, keyboard: 210 });
+      return { win, move };
+    };
+    const after = (ms: number, check: () => void) => {
+      const now = performance.now;
+      const later = now.call(performance) + ms;
+      performance.now = () => later;
+      try { check(); } finally { performance.now = now; }
+    };
+
+    test("goes with its field: one focused by script before its time to leave is up brings none", () => {
+      const { win, move } = turned();
+      move(body);
+      // On its way out, nothing reported yet: still read.
+      expect(screenViewport(win)).toMatchObject({ height: 180, keyboard: 210 });
+      after(350, () => {
+        move(field);
+        expect(screenViewport(win)).toMatchObject({ height: 390, keyboard: 0 });
+      });
+      after(60_000, () => expect(screenViewport(win)).toMatchObject({ height: 390, keyboard: 0 }));
+    });
+
+    test("stays for the next field when focus moves straight to it", () => {
+      const { win, move } = turned();
+      move(other);
+      expect(screenViewport(win)).toMatchObject({ height: 180, keyboard: 210 });
+      after(60_000, () => expect(screenViewport(win)).toMatchObject({ height: 180, keyboard: 210 }));
+    });
+  });
+
   test("a computer's window made shorter with a field in focus has no keyboard", () => {
     const resized = (device: { navigator?: { maxTouchPoints?: number }; matchMedia?: (query: string) => { matches: boolean } }) => {
       const doc = { documentElement: { clientWidth: 1200, clientHeight: 900 }, activeElement: null as unknown, addEventListener: () => {} };

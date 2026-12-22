@@ -411,6 +411,11 @@ On a touch-screen device, Chat and Terminal SHALL treat the software keyboard as
 - **THEN** Chat is in its keyboard-open state
 - **AND** the composer and its send control end above the keyboard
 
+#### Scenario: The keyboard carried through a rotation goes
+- **WHEN** that field then loses focus and its keyboard goes, the visual viewport still reports 180 px, and a script focuses the field 350 ms later
+- **THEN** Chat is not in its keyboard-open state
+- **AND** focus moved straight from one text field to another with the keyboard up keeps it in that state
+
 #### Scenario: A hardware keyboard
 - **WHEN** a text control has focus and the visible height does not drop
 - **THEN** Chat is not in its keyboard-open state
