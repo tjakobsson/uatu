@@ -22,6 +22,7 @@ test("expanded desktop work leaves a balanced conversation reading area", async 
   await expect(page.locator("#chat-stop")).toBeEnabled();
   for (let i = 0; i < 8; i++) {
     await page.locator("#chat-input").fill(`Check follow-up ${i}`);
+    await expect(page.locator("#chat-send")).toBeEnabled();
     const accepted = page.waitForResponse(r => r.url().endsWith("/prompts") && r.request().method() === "POST");
     await page.locator("#chat-input").press("Alt+Enter");
     await accepted;

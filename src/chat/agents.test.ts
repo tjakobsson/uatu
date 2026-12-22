@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { MultiAgentChatService, parseQualifiedConversationId, qualifyConversationId, UnknownAgentError, type RegisteredChatAgent } from "./agents";
-import { ConversationProjection } from "./adapter";
+import { ConversationProjection } from "./adapter/conversation-projection";
 import { createAcpMemory, normalizeAcpUpdate } from "./antigravity/normalization";
 import { createClaudeEventMemory, normalizeClaudeMessage, normalizeTranscriptEntries } from "./claude/normalization";
 import { readSessionTranscript } from "./claude/transcript";
@@ -2218,7 +2218,7 @@ test("background reconciliation after a completed repeat ends the repeat continu
     expect((await deliveredBatch(h.replay, h.iterator)).map(event => event.type)).toEqual(["conversation.status"]);
     expect(isVisualTurnLive((await h.service.history("opencode:c")).conversation)).toBe(true);
     expect(h.files.reads).toBe(1);
-    h.projection.statusUpdate("background"); // What syncBackgroundState reports for the running worker.
+    h.projection.statusUpdate("background"); // What background recovery's sync reports for the running worker.
     expect((await deliveredBatch(h.replay, h.iterator)).map(event => event.type)).toEqual(["conversation.status", "resync"]);
     expect(h.files.reads).toBe(2);
     const reloaded = await h.service.history("opencode:c");
@@ -2298,6 +2298,34 @@ test("a finished OpenCode 2.x capture stays finished when a later live row carri
     h.projection.upsert({ ...reply, ...executionEvidence(true) } as AssistantMessageItem);
     expect(status(await deliveredBatch(h.replay, h.iterator))).toBe("unavailable");
     expect(h.files.reads).toBe(2); // The live attempt and the completion retry; no reopened attempt.
+  } finally { await h.cleanup(); }
+});
+
+// A rewrite can install a later execution's live reply while the earlier
+// execution's end is in flight. The adapter publishes every status in the
+// order it arrived, before that rewrite (the adapter test "statuses that
+// arrive while a deferred read runs publish before a later rewrite"), so the
+// earlier end cannot finish the reply's capture.
+test("an earlier execution's end, published before a rewrite, keeps the later reply's capture live", async () => {
+  const h = await visualSubscriptionHarness("opencode");
+  const reply = { id: "part:second:text:0", type: "assistant_message", createdAt: 2, markdown: "![Later](later.png)", ...executionEvidence(true) } as AssistantMessageItem;
+  const status = (events: ChatEvent[]) => (events.flatMap(event => event.type === "item.upsert" ? [event.item] : []).find(item => item.id === reply.id) as AssistantMessageItem | undefined)?.visuals?.[0]?.status;
+  try {
+    // The first execution's end, then the second's start.
+    h.projection.statusUpdate("completed");
+    await deliveredBatch(h.replay, h.iterator);
+    h.projection.statusUpdate("running");
+    await deliveredBatch(h.replay, h.iterator);
+    // The rewrite installs the second execution's live reply.
+    h.projection.replace([reply]);
+    await deliveredBatch(h.replay, h.iterator);
+    h.projection.upsert({ ...reply, markdown: `${reply.markdown} ` } as AssistantMessageItem);
+    expect(status(await deliveredBatch(h.replay, h.iterator))).toBe("pending");
+    h.projection.upsert({ ...reply, markdown: `${reply.markdown}  ` } as AssistantMessageItem);
+    expect(status(await deliveredBatch(h.replay, h.iterator))).toBe("pending");
+    // The second execution's own end finishes it, with its completion retry.
+    h.projection.statusUpdate("completed");
+    expect((await deliveredBatch(h.replay, h.iterator)).map(event => event.type)).toEqual(["conversation.status", "resync"]);
   } finally { await h.cleanup(); }
 });
 
