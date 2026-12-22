@@ -720,12 +720,37 @@ export class CoordinatedScrollOwner {
     this.revealTarget = null;
     this.revealOptions = undefined;
   }
-  private isExtentClamp(geometry: AnchorGeometry): boolean {
+  /** `focus` is the control a pending focus observation names for this scroll. */
+  private isExtentClamp(geometry: AnchorGeometry, focus?: HTMLElement): boolean {
     const previous = this.previous;
     const changed = geometry.scrollHeight !== previous.scrollHeight || geometry.clientHeight !== previous.clientHeight;
     const bottom = Math.max(0, geometry.scrollHeight - geometry.clientHeight);
-    return changed && bottom < previous.scrollTop - 0.5
-      && (Math.abs(geometry.scrollTop - bottom) <= 1 || (this.options.anchor.isPinned() && geometry.scrollTop > bottom));
+    const shrunk = changed && bottom < previous.scrollTop - 0.5;
+    // WebKit can also clamp a position at the bottom by that same short amount
+    // while the extent itself reads unchanged before and after: a landing
+    // exactly the bottom padding short of an unchanged bottom.
+    const restored = !changed && Math.abs(previous.scrollTop - bottom) <= 1;
+    if (!shrunk && !restored) return false;
+    // A landing still at that bottom is the steady state while a reply
+    // streams, not a clamp; decided here, before any computed-style read.
+    if (restored && geometry.scrollTop >= bottom - 1) return false;
+    if (shrunk && Math.abs(geometry.scrollTop - bottom) <= 1) return true;
+    // Only where no input can have caused it: a following reader's own input
+    // pauses the anchor before its scroll event, and a reader's input during a
+    // staged restoration replaces the staged position (readerChose).
+    const staged = restored && this.pendingPosition?.reader === false && !this.upwardPending;
+    if (!this.options.anchor.isPinned() && !staged) return false;
+    // WebKit can clamp a following reader's unreachable position short of the
+    // new bottom, by the scroller's bottom padding. A landing further up is a
+    // focus reveal or other navigation, not a clamp; so is a landing in that
+    // band that reveals the focused control the new bottom would clip.
+    const style = typeof getComputedStyle === "function" ? getComputedStyle(this.scroller) : null;
+    const padBottom = Number.parseFloat(style?.paddingBottom ?? "") || 0;
+    if (geometry.scrollTop < bottom - padBottom - 1) return false;
+    if (restored && (padBottom <= 1 || geometry.scrollTop > bottom - padBottom + 1)) return false;
+    return !(focus && this.scroller.ownerDocument.activeElement === focus
+      && Math.abs(this.revealDelta(focus, undefined, bottom)) > 0.5
+      && Math.abs(this.revealDelta(focus, undefined, geometry.scrollTop)) <= 0.5);
   }
   private focusIn = (event: FocusEvent): void => {
     if (this.resolvingReveal?.revision !== this.revealRevision) this.cancelNavigationReveal();
@@ -733,7 +758,9 @@ export class CoordinatedScrollOwner {
     this.focusNavigation = null;
     const target = event.target as HTMLElement;
     const geometry = this.options.measure(false);
-    if (this.isExtentClamp(geometry) || this.previous.scrollTop < 0
+    // A clamp that already shows the target leaves focus nothing to place.
+    if ((this.isExtentClamp(geometry, target) && Math.abs(this.revealDelta(target, undefined, geometry.scrollTop)) <= 0.5)
+      || this.previous.scrollTop < 0
       || this.previous.scrollTop > Math.max(0, this.previous.scrollHeight - this.previous.clientHeight)) return;
     // Focusing can scroll before focusin, but scroll delivery is asynchronous.
     // Growth or resize can accompany that placement. A downward reveal of a
@@ -760,7 +787,7 @@ export class CoordinatedScrollOwner {
     const navigation = this.focusNavigation;
     // Retire layout-explained observations before advancing `previous`. A
     // resize alone cannot explain a downward reveal from below the old box.
-    if (navigation && (this.isExtentClamp(geometry)
+    if (navigation && (this.isExtentClamp(geometry, navigation.target)
       || (geometry.clientHeight !== this.previous.clientHeight && this.options.anchor.isPinned()
         && !this.isDownwardFocusPlacement(navigation.target, geometry)))) {
       this.focusNavigation = null;

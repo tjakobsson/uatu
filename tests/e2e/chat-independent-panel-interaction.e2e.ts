@@ -30,6 +30,7 @@ for (const engine of ["chromium", "webkit"] as const) {
       for (let i = 0; i < 12; i++) await request.post("/__e2e/chat", { data: { action: "opencode", op: "launchWorker", conversationId } });
       for (let i = 0; i < 10; i++) {
         await page.locator("#chat-input").fill(`Follow-up ${i}`);
+        await expect(page.locator("#chat-send")).toBeEnabled();
         const accepted = page.waitForResponse(r => r.url().endsWith("/prompts") && r.request().method() === "POST");
         await page.locator("#chat-input").press("Alt+Enter"); await accepted;
         await expect(page.locator(".chat-queued-message")).toHaveCount(i + 1);
@@ -123,6 +124,7 @@ for (const engine of ["chromium", "webkit"] as const) {
       await page.locator("#chat-send").tap();
       await expect(page.locator("#chat-stop")).toBeEnabled();
       await page.locator("#chat-input").fill("Separate pending entry");
+      await expect(page.locator("#chat-send")).toBeEnabled();
       const separate = page.waitForResponse(r => r.url().endsWith("/prompts") && r.request().method() === "POST");
       await page.locator("#chat-input").press("Alt+Enter"); await separate;
       await pending.tap();
