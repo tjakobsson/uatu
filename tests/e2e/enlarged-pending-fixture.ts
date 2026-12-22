@@ -20,6 +20,7 @@ export async function enlargedPendingFixture(page: Page, request: APIRequestCont
   await expect(page.locator("#chat-conversation-select")).not.toHaveValue("");
   const submit = async (text: string, pending: boolean) => {
     await page.locator("#chat-input").fill(text);
+    await expect(page.locator("#chat-send")).toBeEnabled();
     const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
     await page.locator("#chat-input").press(pending ? "Alt+Enter" : await page.locator("html").getAttribute("data-ui-mode") === "touch" ? "Control+Enter" : "Enter");
     const response = await accepted;
