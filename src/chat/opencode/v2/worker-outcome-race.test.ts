@@ -4204,6 +4204,10 @@ for (const change of ["revert", "append", "parent-report", "reconnect", "interac
 test(`automatic recovery retains consumed outcomes through pending interactions (${change})`, async () => {
   const directory = process.cwd(), fake = startOpenCodeV2Fake({ directory });
   let parent: string | undefined, child: string | undefined, changed = false;
+  // Two readers consume the old outcome: the automatic recovery and the
+  // subscription's history read. Each folds the worker, then stops at its own
+  // held forms request.
+  let folds = 0, formReads = 0;
   let folded!: () => void, interactionsEntered!: () => void, release!: () => void;
   const consumed = new Promise<void>(resolve => { folded = resolve; });
   const interactions = new Promise<void>(resolve => { interactionsEntered = resolve; });
@@ -4213,7 +4217,8 @@ test(`automatic recovery retains consumed outcomes through pending interactions 
     const request = new Request(input, init), route = new URL(request.url).pathname;
     if (route.endsWith("/inbox")) return Response.json({ data: [] });
     if (route === "/api/permission/request" || route === "/api/form") {
-      interactionsEntered(); await held;
+      if (route === "/api/form" && ++formReads === 2) interactionsEntered();
+      await held;
       if (change === "interaction-error" && changed) return new Response(null, { status: 503 });
     }
     const response = await fetch(request);
@@ -4245,7 +4250,8 @@ test(`automatic recovery retains consumed outcomes through pending interactions 
         return source.workerSource.retain(signal);
       },
     } }) } : options);
-    folded(); return tasks;
+    if (++folds === 2) folded();
+    return tasks;
   };
   const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
   const abort = new AbortController();
@@ -4262,6 +4268,9 @@ test(`automatic recovery retains consumed outcomes through pending interactions 
     pump = adapter.startEventPump();
     await Promise.all([consumed, interactions]);
     changed = true;
+    // The read that first observes the appended child output withholds the
+    // outcome. Only a later quiet read recovers it.
+    if (change === "append") expectWithheld((await nativeRecovery(parent, { fresh: true, signal: abort.signal })).find(task => task.taskId === worker.taskId));
     const current = await nativeRecovery(parent, { fresh: true, signal: abort.signal });
     const status = change === "append" || change === "parent-report" ? "completed" : "running";
     expect(current.find(task => task.taskId === worker.taskId)?.status).toBe(status);
