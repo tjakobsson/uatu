@@ -527,8 +527,9 @@ console.log(`${HUB_E2E_READY_PREFIX}${JSON.stringify(info)}`);
 // the hub started with is restarted (a stop the hub observes is what
 // forgets the marks, and a fresh child has no conversations and no shells),
 // and the personal state of every registered workspace is dropped.
-// Workspaces a test registered (linked worktrees) are left to the suites
-// that create them.
+// Workspaces a test registered (linked worktrees) stay registered, for the
+// suites that make them once per worker, but are stopped: a worktree left
+// running would answer for its repository in the next test.
 // The first test of a worker gets the hub exactly as it booted.
 let pristine = true;
 async function resetForTest(): Promise<void> {
@@ -552,6 +553,8 @@ async function resetForTest(): Promise<void> {
     await sessions.stop(workspace.id);
     await sessions.start(workspace.id);
   }));
+  const seeded = new Set(workspaces.map(workspace => workspace.id));
+  await Promise.all(registry.list().filter(entry => !seeded.has(entry.id)).map(entry => sessions.stop(entry.id)));
   for (const entry of registry.list()) await personalState.removeWorkspace(entry.id);
   for (const entry of registry.list()) await workerDismissals?.forgetWorkspace(entry.id);
 }
