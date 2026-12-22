@@ -2,7 +2,16 @@ import { describe, expect, test } from "bun:test";
 
 import { age, checkGlyph, checksSummaryHtml, externalLink, mergeLinkHtml, omittedNoteHtml, omittedNotes } from "./present";
 
-const text = (html: string) => html.replace(/<span class="sr-only">([^<]*)<\/span>/g, "$1").replace(/<span[^>]*aria-hidden="true"[^>]*>[^<]*<\/span>/g, "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+// The text of an HTML fragment without the elements `hidden` selects.
+function textWithout(hidden: string, html: string): string {
+  const kept = new HTMLRewriter().on(hidden, { element(element) { element.remove(); } }).transform(html);
+  let text = "";
+  new HTMLRewriter().onDocument({ text(chunk) { text += chunk.text; } }).transform(kept);
+  return text.replace(/\s+/g, " ").trim();
+}
+// What a screen reader says, and what shows.
+const spoken = (html: string) => textWithout('[aria-hidden="true"]', html);
+const shown = (html: string) => textWithout(".sr-only", html);
 
 describe("age", () => {
   const now = Date.parse("2026-11-23T12:00:00Z");
@@ -25,12 +34,11 @@ describe("check glyphs", () => {
     expect(checkGlyph("PENDING", true)).not.toContain("aria-label");
   });
   test("the summary names each state once", () => {
-    expect(text(checksSummaryHtml({ passed: 4, failed: 0, pending: 1 }))).toBe("4 passed, 1 running");
-    expect(text(checksSummaryHtml({ passed: 3, failed: 0, pending: 0 }))).toBe("3 of 3 passed");
-    expect(text(checksSummaryHtml({ passed: 1, failed: 2, pending: 0 }))).toBe("1 passed, 2 failing");
+    expect(spoken(checksSummaryHtml({ passed: 4, failed: 0, pending: 1 }))).toBe("4 passed, 1 running");
+    expect(spoken(checksSummaryHtml({ passed: 3, failed: 0, pending: 0 }))).toBe("3 of 3 passed");
+    expect(spoken(checksSummaryHtml({ passed: 1, failed: 2, pending: 0 }))).toBe("1 passed, 2 failing");
   });
   test("what shows says each state in words, as the spoken summary does", () => {
-    const shown = (html: string) => html.replace(/<span class="sr-only">[^<]*<\/span>/g, "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
     expect(shown(checksSummaryHtml({ passed: 1, failed: 0, pending: 1 }))).toBe("✓ 1 passed, ● 1 running");
     expect(shown(checksSummaryHtml({ passed: 5, failed: 0, pending: 0 }))).toBe("✓ 5 of 5 passed");
   });
@@ -40,17 +48,17 @@ describe("externalLink", () => {
   test("says it opens a new tab", () => {
     const html = externalLink("https://github.com/o/r/pull/1", "GitHub");
     expect(html).toContain(`target="_blank"`);
-    expect(text(html)).toBe("GitHub (opens in a new tab)");
+    expect(spoken(html)).toBe("GitHub (opens in a new tab)");
   });
 });
 
 describe("mergeLinkHtml", () => {
   test("Merge on GitHub, primary, only when ready; View on GitHub otherwise", () => {
     const ready = mergeLinkHtml("https://github.com/o/r/pull/1", true);
-    expect(text(ready)).toBe("Merge on GitHub (opens in a new tab)");
+    expect(spoken(ready)).toBe("Merge on GitHub (opens in a new tab)");
     expect(ready).toContain("gh-button gh-button-merge");
     const blocked = mergeLinkHtml("https://github.com/o/r/pull/1", false, "x");
-    expect(text(blocked)).toBe("View on GitHub (opens in a new tab)");
+    expect(spoken(blocked)).toBe("View on GitHub (opens in a new tab)");
     expect(blocked).toContain('class="gh-button x"');
   });
 });
@@ -84,7 +92,7 @@ describe("omittedNotes", () => {
 
   test("the note links to GitHub and escapes nothing it didn't write", () => {
     const html = omittedNoteHtml(["2 more timeline entries on GitHub"], "https://github.com/acme/widgets/pull/42");
-    expect(text(html)).toBe("2 more timeline entries on GitHub. Open on GitHub (opens in a new tab)");
+    expect(spoken(html)).toBe("2 more timeline entries on GitHub. Open on GitHub (opens in a new tab)");
     expect(html).toContain('href="https://github.com/acme/widgets/pull/42"');
     expect(html).toContain('role="note"');
   });
