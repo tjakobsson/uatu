@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "astro";
@@ -11,7 +10,12 @@ const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 let output = "";
 
 beforeAll(async () => {
-  output = await mkdtemp(join(tmpdir(), "uatu-api-site-"));
+  // Astro renames its prerender cache (under the repo's .astro/) into outDir, and
+  // rename(2) cannot cross filesystems, so build into the repo's ignored .local/
+  // rather than the OS temp dir, which is often a separate tmpfs.
+  const scratch = join(root, ".local");
+  await mkdir(scratch, { recursive: true });
+  output = await mkdtemp(join(scratch, "uatu-api-site-"));
   await build({ root: new URL(`file://${resolve(root, "site")}/`), outDir: output });
 });
 

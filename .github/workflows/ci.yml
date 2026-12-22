@@ -247,16 +247,27 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The functional project runs in two legs split by file list
-          # (UATU_E2E_LEG, see playwright.config.ts), balanced by measured
-          # worker time; each leg runs one worker per core (4 on this runner).
-          - name: leg 1 of 2
+          # The functional project runs in four legs (UATU_E2E_LEG=k/N, see
+          # playwright.config.ts), whole spec files packed largest first by
+          # the measured worker time in tests/e2e-timings.json; each leg runs
+          # one worker per core (4 on this runner). Changing the leg count
+          # means editing these entries and LEGS in
+          # scripts/e2e-partition.test.ts.
+          - name: leg 1 of 4
             id: leg-1
-            leg: "1"
+            leg: "1/4"
             args: --project=e2e
-          - name: leg 2 of 2
+          - name: leg 2 of 4
             id: leg-2
-            leg: "2"
+            leg: "2/4"
+            args: --project=e2e
+          - name: leg 3 of 4
+            id: leg-3
+            leg: "3/4"
+            args: --project=e2e
+          - name: leg 4 of 4
+            id: leg-4
+            leg: "4/4"
             args: --project=e2e
           # The timing-budget suites (tagged @perf) run apart, with the perf
           # project's own lower worker limit, so neighbouring workers cannot

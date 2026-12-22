@@ -55,6 +55,7 @@ async function submit(page: Page, text: string, key: "Enter" | "Alt+Enter" = "En
     await expect(page.locator("#chat-command-menu")).toBeVisible();
     await input.press("Enter");
   }
+  await expect(page.locator("#chat-send")).toBeEnabled();
   const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
   await input.press(key === "Enter" && await page.locator("html").getAttribute("data-ui-mode") === "touch" ? "Control+Enter" : key);
   const response = await accepted;
@@ -310,6 +311,7 @@ test.describe("steering an OpenCode 2.x turn", () => {
     await expect(input).toBeFocused();
     expect(mutations).toEqual([]);
     await captureScreenshot(page, testInfo, "steering-separated-actions-desktop");
+    await expect(page.locator("#chat-send")).toBeEnabled();
     const queued = page.waitForResponse(response => response.url().endsWith("/prompts"));
     await input.press("Alt+Enter");
     expect(await (await queued).json()).toMatchObject({ pending: true, delivery: "queue" });
@@ -803,6 +805,7 @@ for (const browserName of ["chromium", "webkit"] as const) test.describe(`steeri
     await expect(page.locator("#chat-stop")).toBeEnabled();
     const sendChoice = async (text: string, delivery: "steer" | "queue") => {
       await input.fill(text);
+      await expect(page.locator("#chat-send")).toBeEnabled();
       const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
       if (delivery === "queue") {
         await input.press("Alt+Enter");
@@ -1248,6 +1251,7 @@ for (const browserName of ["chromium", "webkit"] as const) test.describe(`steeri
     await page.mouse.up();
     await expect(held(page).filter({ hasText: "Later, please" })).toHaveCount(1);
     await input.fill("Also later");
+    await expect(page.locator("#chat-send")).toBeEnabled();
     const again = page.waitForResponse(response => response.url().endsWith("/prompts"));
     await input.press("Alt+Enter");
     expect(await (await again).json()).toMatchObject({ pending: true, delivery: "queue" });

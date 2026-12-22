@@ -781,3 +781,20 @@ test("a personal read begun before recovery cannot supersede its visibility fenc
   expect(client.error).toContain("retirement");
   client.dispose();
 });
+
+test("another device's dismissal at the revision a lagging device read while it still showed activity hides the row", async () => {
+  let state = body(undefined, false, 1);
+  const client = new WorkerDismissalClient({ changed: () => {}, fetcher: async () => Response.json(state) });
+  try {
+    client.select("opencode:parent"); await flush();
+    client.observe([worker("working")]); await flush();
+    // The unavailable evidence advances the revision, and this page reads it
+    // before its own projection has shown the worker stop.
+    state = body(undefined, false, 2); client.refresh(); await flush();
+    client.observe([worker("unavailable")]); await flush();
+    // Another device then dismisses at that revision; dismissal keeps it.
+    state = body(undefined, true, 2); client.refresh(); await flush();
+    expect(client.dismissed.has("exec:one")).toBe(true);
+    expect(visibleWorkers([worker("unavailable")], client.dismissed)).toHaveLength(0);
+  } finally { client.dispose(); }
+});
