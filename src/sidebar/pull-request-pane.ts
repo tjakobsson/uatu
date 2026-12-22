@@ -56,7 +56,7 @@ import { detailsDisclosureText, mergeReadinessView, readinessVerdict, type Readi
 import { GITHUB_FAKE_SCENARIOS, type GithubStatus, type GithubSummary, type PullRequestSummary } from "../shared/github-contract";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
 import { appState } from "../shell/state";
-import { buildPullRequestPreviewPath } from "../shell/history";
+import { buildPullRequestPreviewPath } from "../shell/pull-request-path";
 import { revealPreviewSurface } from "../shell/tab-bar";
 import { activatePullRequestPreview } from "../shell/url";
 import { connectGithubHtml, githubWorkspaceName } from "../github/connect";

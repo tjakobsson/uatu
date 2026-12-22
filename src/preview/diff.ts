@@ -15,10 +15,8 @@ import type { DocumentDiffReview } from "../shared/github-contract";
 import { createLoadingSignal, type LoadingSignal } from "./loading-signal";
 import { releasePreviewZoom } from "./media-zoom";
 import { pullRequestFileFor } from "./pr-file-link";
-import { pullRequestStore } from "../github/pull-request-store";
-import { buildPullRequestPreviewPath } from "../shell/history";
-import { revealPreviewSurface } from "../shell/tab-bar";
-import { activatePullRequestPreview } from "../shell/url";
+import { pullRequestStore, type PullRequestPreviewParams } from "../github/pull-request-store";
+import { buildPullRequestPreviewPath } from "../shell/pull-request-path";
 import type { RepositorySnapshot, RootGroup } from "../shared/types";
 import { writeDiffStylePreference, type DiffStyle, type DocumentMeta } from "../shared/types";
 import { appState, safeLocalStorage } from "../shell/state";
@@ -295,6 +293,12 @@ export async function renderDiffIntoPreview(
 
 // --- the pull request review on a document's Diff (D8) ---------------------
 
+// Opens a pull request preview from the Diff's links. Injected by app.ts:
+// importing shell/url here closes an import cycle with shell/events.ts, which
+// Bun's dev bundle can't evaluate (tests/e2e/dev-bundle.e2e.ts).
+let openPullRequest: (params: PullRequestPreviewParams) => void = () => {};
+export function onDiffOpenPullRequest(handler: (params: PullRequestPreviewParams) => void): void { openPullRequest = handler; }
+
 // The review answer for a document of the store's repository (the only one
 // whose pull request the page reads), with that repository.
 function reviewFor(doc: DocumentMeta, payload: DocumentDiffPayload): { review: DocumentDiffReview; repositoryId: string } | null {
@@ -338,9 +342,8 @@ function reviewNote(plan: Extract<DiffReviewPlan, { kind: "list" }>, repositoryI
     link.addEventListener("click", event => {
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
       event.preventDefault();
-      revealPreviewSurface();
       const thread = link.dataset.diffReviewOpen || undefined;
-      activatePullRequestPreview({ repositoryId, number: plan.number, tab: "files", ...(thread ? { thread } : { file: plan.path }) }, { pushHistory: true });
+      openPullRequest({ repositoryId, number: plan.number, tab: "files", ...(thread ? { thread } : { file: plan.path }) });
     });
   }
   const fetchButton = note.querySelector<HTMLButtonElement>("[data-diff-review-fetch]");
@@ -398,8 +401,7 @@ function pullRequestFileLink(doc: Pick<DocumentMeta, "rootId" | "relativePath">,
   link.addEventListener("click", event => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
     event.preventDefault();
-    revealPreviewSurface();
-    activatePullRequestPreview({ repositoryId: target.repositoryId, number: target.number, tab: "files", file: target.path }, { pushHistory: true });
+    openPullRequest({ repositoryId: target.repositoryId, number: target.number, tab: "files", file: target.path });
   });
   return link;
 }
