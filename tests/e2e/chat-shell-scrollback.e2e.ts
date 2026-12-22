@@ -304,6 +304,8 @@ for (const engine of ["chromium", "webkit"] as const) {
           await expect.poll(async () => (await position(viewport)).bottom).toBeLessThan(2);
           const node = await viewport.elementHandle();
           await viewport.hover(); await page.mouse.wheel(90, -1200); await frames(page);
+          // WebKit animates the wheel scroll past the paint frames; anchor on where the reader settled.
+          await settleScroll(viewport);
           const anchor = await position(viewport);
           expect(anchor.bottom).toBeGreaterThan(500); expect(anchor.left).toBeGreaterThan(0);
           output += "\nappend-before-resize";

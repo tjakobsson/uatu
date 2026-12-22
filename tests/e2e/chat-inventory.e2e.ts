@@ -1,4 +1,4 @@
-import type { APIRequestContext, Browser, BrowserContext, Page } from "@playwright/test";
+import type { APIRequestContext, Browser, BrowserContext, Page, Request as PwRequest } from "@playwright/test";
 
 import type { ConversationItem, ConversationSnapshot } from "../../src/chat/types";
 import { chooseChatModel, openChatPanel } from "./chat-helpers";
@@ -36,11 +36,26 @@ async function token(request: APIRequestContext): Promise<string> {
   return ((await response.json()) as { token: string }).token;
 }
 
+// Returns once the page's boot listings are done. Bootstrap reads the
+// inventory once, then opens the inventory stream, whose mandatory initial
+// frame triggers a second read. The server counts the subscriber before
+// that read arrives, so waitForInventoryIdle alone can pass between the two
+// and take a baseline the second read then exceeds.
 async function bootChat(page: Page, credential: string): Promise<void> {
-  await page.goto(`/?t=${encodeURIComponent(credential)}`);
-  await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
-  await openChatPanel(page);
-  await expect(page.locator("#chat-state")).not.toContainText("Loading chat");
+  let listings = 0;
+  const countListing = (request: PwRequest) => {
+    if (request.method() === "GET" && new URL(request.url()).pathname === "/api/chat/conversations") listings += 1;
+  };
+  page.on("requestfinished", countListing);
+  try {
+    await page.goto(`/?t=${encodeURIComponent(credential)}`);
+    await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+    await openChatPanel(page);
+    await expect(page.locator("#chat-state")).not.toContainText("Loading chat");
+    await expect.poll(() => listings).toBeGreaterThanOrEqual(2);
+  } finally {
+    page.off("requestfinished", countListing);
+  }
 }
 
 async function bootSecondClient(browser: Browser, credential: string): Promise<{ context: BrowserContext; page: Page }> {

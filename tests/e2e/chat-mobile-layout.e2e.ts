@@ -71,6 +71,10 @@ async function submit(page: Page, text: string, delivery: "steer" | "queue" = "s
   const touch = await page.locator("html").getAttribute("data-ui-mode") === "touch";
   const activate = async (selector: string) => touch ? page.locator(selector).tap() : page.locator(selector).click();
   await page.locator("#chat-input").fill(text);
+  // The composer drops a submission while it still settles the previous
+  // acceptance, which can outlast the network response this helper awaited.
+  // A tap waits for Send to be enabled; the keyboard path must wait too.
+  await expect(page.locator("#chat-send")).toBeEnabled();
   const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
   if (delivery === "queue") {
     await page.locator("#chat-input").press("Alt+Enter");
@@ -1060,6 +1064,10 @@ async function bootComposer(page: Page, request: APIRequestContext, { chips = fa
   await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
   await page.locator("#touch-tab-chat").tap();
   await expect(page.locator("#chat-conversation-select")).toHaveValue(conversation.id);
+  // The chooser names the conversation before its snapshot arrives, and the
+  // input stays disabled until then: a focus() on it is silently dropped, so
+  // callers that focus or type next need the opened conversation.
+  await expect(page.locator("#chat-input")).toBeEnabled();
   await expect(page.locator("#chat-send")).toHaveText("Send");
   if (chips || fullPlan) await expect(page.locator("#chat-plan-usage-summary")).toContainText(`Session 9% · Week ${planOverride ? 25 : week ?? 25}%`);
   return conversation.id as string;
@@ -1748,7 +1756,15 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
   });
 
   test("the indicator's accessible name starts with what it shows, also under a rejection", async ({ page, request }) => {
-    const resetsAt = Date.now() + 3_600_000;
+    // Pin the clock to local 12:30 so the one-hour reset stays on the same day.
+    // Fix Date only; Playwright leaves timers running normally.
+    const now = await page.evaluate(() => {
+      const date = new Date();
+      date.setHours(12, 30, 0, 0);
+      return date.getTime();
+    });
+    await page.clock.setFixedTime(now);
+    const resetsAt = now + 3_600_000;
     const id = await bootComposer(page, request, { planOverride: { fiveHour: { utilization: 9, resetsAt }, sevenDay: { utilization: 25, resetsAt }, modelScoped: [{ label: "Fable", utilization: 83, resetsAt }] } });
     await blurComposer(page);
     const summary = page.locator("#chat-plan-usage-summary");

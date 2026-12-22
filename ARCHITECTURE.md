@@ -419,8 +419,26 @@ src/
 │                         side-effect-free so the unit suite can import them
 ├── chat/                 The agent chat surface, shared across agents:
 │                         seam types (provider.ts, types.ts), the adapter
-│                         (queue/replay/receipts/recovery), the multi-agent
-│                         registry + router (agents.ts — qualified
+│                         coordinator (adapter.ts: the provider handle, the
+│                         event pump's one dispatch order, the admission
+│                         lane, receipts, live turns, configurations and the
+│                         activity signal) over its modules in adapter/:
+│                         errors.ts (the errors it throws to callers),
+│                         conversation-projection.ts (one conversation's
+│                         timeline, the projection store, worker-result
+│                         provenance), reversible-history.ts (Undo, Redo,
+│                         Revert, Restore), interactions.ts (permission and
+│                         question requests, notifications),
+│                         background-recovery.ts (background tasks and
+│                         wakeups, their recovery cycles and actions),
+│                         worker-accounting.ts (subagent spend attributed to
+│                         launcher rows), dock.ts (the Dock: the Composer's
+│                         pending steers and held messages, the submission
+│                         decision) and history-reader.ts (Native history
+│                         pages into the displayed conversation), the history
+│                         position an older-history page continues from
+│                         (history-position.ts), the
+│                         multi-agent registry + router (agents.ts — qualified
 │                         conversation ids, per-agent status, merged
 │                         inventory), client transport + validation, the
 │                         timeline renderer, the browser Composer workflow
@@ -776,7 +794,7 @@ sequenceDiagram
 
 **Fan-out at the hub.** `hub/live-broker.ts` holds one upstream subscription per (workspace, topic, key). The first interested client stream opens it and every later one shares it. The upstreams are the child's own SSE routes: `/api/events` for document state, `/api/chat/conversations/events` for the inventory, `/api/chat/conversations/<id>/events` for one conversation, and `/api/activity` for the workspace's content-free activity facts (`hub/live-sse.ts` parses them). When the last subscriber leaves, the upstream lingers for 3 s (`LIVE_LINGER_MS`), so a reload or a quick A→B→A switch doesn't churn the child. After that the broker aborts it explicitly, which cancels the request at the child. Each upstream keeps a 256 KB replay buffer (`LIVE_REPLAY_BUFFER_BYTES`). A client cursor inside the buffer replays from the hub; one behind it falls back to the child's own replay, or its resync. An upstream failure sends `unavailable` to each subscriber, leaves every client stream open, and retries with capped backoff while anyone is still subscribed. The `activity` topic is computed per user: the hub merges its own session state (`running`) with each running child's `/api/activity` summary, which the broker subscribes to on its own account rather than on a client's (below). Working includes a live parent turn or independently verified background activity. Providers without the new activity observation retain their existing authoritative background-status behavior.
 
-**Bulk conversation recovery is a bounded commit.** The adapter's validated history and background-worker recovery use `ConversationProjection.recover()`: stage merged rows and provenance hooks against the old view, recheck source/mutation ownership, then synchronously commit the complete projection and replay boundary. `ConversationReplay.prepareBatch()` retains candidate events within 1 MiB minus a 64 KiB reserve, including a 256-byte allowance per event for framing. A fitting batch is delivered in order; an oversized batch emits one existing `conversation-rewritten` resync, with no incremental prefix. A subscriber whose existing backlog cannot accommodate a fitting batch receives resync instead. This is read-only snapshot recovery, not a provider history mutation. The client fetches the complete state and reattaches from its cursor on the same page channel. Equivalent effective rows still refresh private proof/hooks but emit no event or cursor change, so unchanged rereads do not repeat resync. Ordinary updates retain the exact 1 MiB stalled-subscriber limit; replay retention and Hub 64 KiB pacing are unchanged. The regression reproduces child overflow from clustered worker recovery; the exact producer of the observed live interruption remains unproven.
+**Bulk conversation recovery is a bounded commit.** The adapter's validated history and background-worker recovery use `ConversationProjection.recover()` (`src/chat/adapter/conversation-projection.ts`): stage merged rows and provenance hooks against the old view, recheck source/mutation ownership, then synchronously commit the complete projection and replay boundary. `ConversationReplay.prepareBatch()` retains candidate events within 1 MiB minus a 64 KiB reserve, including a 256-byte allowance per event for framing. A fitting batch is delivered in order; an oversized batch emits one existing `conversation-rewritten` resync, with no incremental prefix. A subscriber whose existing backlog cannot accommodate a fitting batch receives resync instead. This is read-only snapshot recovery, not a provider history mutation. The client fetches the complete state and reattaches from its cursor on the same page channel. Equivalent effective rows still refresh private proof/hooks but emit no event or cursor change, so unchanged rereads do not repeat resync. Ordinary updates retain the exact 1 MiB stalled-subscriber limit; replay retention and Hub 64 KiB pacing are unchanged. The regression reproduces child overflow from clustered worker recovery; the exact producer of the observed live interruption remains unproven.
 
 History exclusions and request retirements join the same validated commit. Complete native history replacement uses `replace(items, removals?, admit?)`, staging a fresh map and text reconciler before the final admission check; its required removals and terminal marker share one bounded publication. Native buffered updates are discarded only after successful replacement. Required visibility invalidation is included in the publication decision, not appended afterward. Deliberate remove/reinsert operations retain an ordered reset pair even when the final row looks unchanged: a sparse upsert alone could preserve revoked authority fields in a client's merge. Ordinary equivalent rereads without such a reset remain silent.
 
@@ -1133,7 +1151,7 @@ The liveness contract is an obligation on each normalizer, checked by its confor
 
 The projection applies these rules after the update coalescer merges a window: within one window a later text update's item is merged over the buffered one by the projection's own sparse rule (`withRetainedReplyFacts` in `turn-liveness.ts`), so facts it carries reach a row that window creates and facts it omits keep the buffered values; an upsert for the row buffered in between is a barrier for reply facts only (text seal, `completedAt`, turn token): the later item still replaces the earlier one as at base, keeping the earlier entry's facts or none. That is the coalescer's whole guarantee; two inherited orderings still depend on the window: consecutive upserts for a row in one window fold together, so a text delta between them sees the later upsert's facts (Claude Code's block start, delta and block stop in one window publish the row already completed), and a later text still merges into the earlier entry across an upsert. Outside the contract the adapter deterministically ignores, never throwing, exactly these: a text update's facts for an existing row; an authoritative token on ordered `apply` input (treated as no token); an open provisional or unannotated row reopening a closed provisional token; a `CHAT_STATUS_REPEAT` flag on any status other than completed (stripped, the status processed normally); and `CHAT_TURN_CONTINUES` on any status other than failed, a completed repeat included (stripped, the status or repeat applies as usual). The flag invalid for a status is dropped first, then the other is evaluated: on `failed` the repeat flag is dropped and `CHAT_TURN_CONTINUES` is honoured (so both flags keep the turn live, the repeat flag alone ends it); on `completed` the continues flag is dropped and the repeat applies; on `interrupted` both are dropped. Mixing token kinds on one reply is not on that list and not accepted either: its handling is unspecified (rule 2). Every other input is within the contract.
 
-The projection in `adapter.ts` is the only place that freezes, copies, seals, preserves or compares tokens: snapshots capture a frozen copy with their text and cursor, ordered terminal statuses replace open rows with closed ones, an open provisional or unannotated row never reopens a closed provisional token at any entry point, and covered-history recovery stages an equal-JSON row only when its turn token appears or changes open/closed state (same kind); a staged row is merged over the projected one (as every sparse merge is, with a token, text seal or `completedAt` written as an explicit undefined counting as absent), so facts it carries (a text seal included) replace the projected ones and facts it omits (such as a text seal seen live) are kept, while a text-seal-only change is returned by that read but not staged. It also derives `CHAT_REPEAT_CONTINUES`, the continuation a repeat leaves on a turn that was still live, as its own state, for a completed status, in the live stream and in the snapshots a reloading client reads. Inherited from base: background reconciliation can end that continuation, since the `background` status reported for a still-running worker is not live. `isVisualTurnLive` reads `CHAT_TURN_CONTINUES` and that continuation, never the repeat flag, so an idle alias after a genuine end does not make the turn live again. The live subscription router keeps a capture it has finished; a later row with open evidence does not reopen it. Capture identity is agent-neutral (`src/chat/visual-identity.ts`): admission is shared per `<agentId>:message:<id>`, and `CHAT_TEXT_BLOCKS` makes a capture relative to its native text block. Stored captures are keyed by hashes of these strings, so a shipped agent's identities never change.
+The projection in `src/chat/adapter/conversation-projection.ts` is the only place that freezes, copies, seals, preserves or compares tokens: snapshots capture a frozen copy with their text and cursor, ordered terminal statuses replace open rows with closed ones (statuses apply in the order they arrive: under a staged native revert, a flush deferred to a covered history read holds the coalescer's flush chain until the read ends, so the rows queued behind it wait for the read, which covers them, while a status arriving meanwhile goes ahead in a flush of its own (`statusesAhead`), and one already queued behind the flush when its read began goes ahead then; no status waits behind a read or applies after a rewrite that commits later, and a rewrite's discard drops only the waiting rows; once a covered read has committed a replacement or the unstaged view (by replacement or recovery), the older read no longer covers what arrives, so later statuses wait in arrival order behind the rows that arrived first), an open provisional or unannotated row never reopens a closed provisional token at any entry point, and covered-history recovery stages an equal-JSON row only when its turn token appears or changes open/closed state (same kind); a staged row is merged over the projected one (as every sparse merge is, with a token, text seal or `completedAt` written as an explicit undefined counting as absent), so facts it carries (a text seal included) replace the projected ones and facts it omits (such as a text seal seen live) are kept, while a text-seal-only change is returned by that read but not staged. It also derives `CHAT_REPEAT_CONTINUES`, the continuation a repeat leaves on a turn that was still live, as its own state, for a completed status, in the live stream and in the snapshots a reloading client reads. Inherited from base: background reconciliation can end that continuation, since the `background` status reported for a still-running worker is not live. `isVisualTurnLive` reads `CHAT_TURN_CONTINUES` and that continuation, never the repeat flag, so an idle alias after a genuine end does not make the turn live again. The live subscription router keeps a capture it has finished; a later row with open evidence does not reopen it. Capture identity is agent-neutral (`src/chat/visual-identity.ts`): admission is shared per `<agentId>:message:<id>`, and `CHAT_TEXT_BLOCKS` makes a capture relative to its native text block. Stored captures are keyed by hashes of these strings, so a shipped agent's identities never change.
 
 **Composer ownership**
 
@@ -1288,16 +1306,26 @@ A steer that wakes an idle/interrupted conversation marks admission as
 sending/running before releasing the admission lane; clearing the revert
 must not drain the held queue before the provider's running event arrives.
 
-**Pending messages are one dock with two owners** (`opencode-v2-steering`). Busy
-prompts are either workspace-held (`heldQueues` in `src/chat/adapter.ts`) or,
-on OpenCode 2.x, sent as steers to the native inbox with `resume: true`.
-Held messages deliver in submission order, one per completed turn, under their
-frozen model/mode/variant; skills, commands and `/reload` always take that path.
-Steers use session configuration at delivery, avoiding mid-turn retargeting.
-The adapter tracks pending user steers from inbox pending/settled/delivery
-updates and replaces them from `inbox.list` on attach/reconnect. Only native
-delivery puts a steer in the transcript. One bound covers both owners:
-20 messages / 256 KiB, with steers listed before the held queue.
+**Pending messages are one Dock with two owners** (`opencode-v2-steering`). The
+Dock is a conversation's one ordered list of pending messages: steers waiting in
+the agent's inbox first, then the queued messages Uatu holds, in submission
+order. `src/chat/adapter/dock.ts` owns both halves, the steer lifecycle, held
+delivery and immediate steering. The coordinator in `src/chat/adapter.ts` lends
+it the admission lane, dispatch, projections, configuration, receipts and
+reversible history's paused-delivery predicate, and reports status changes,
+dispatch, Stop and conversation removal to it. Removal (deleted, or out of the
+workspace) clears the conversation's admission fences, settlement marker and
+refusal notices; projection eviction clears nothing, so settlement markers
+survive it within a bounded retention. Busy prompts are either queued messages
+Uatu holds or, on OpenCode 2.x, steers sent to the native inbox with
+`resume: true`. Queued messages deliver in submission order, one per completed
+turn, under their frozen model/mode/variant; skills, commands and `/reload`
+always take that path. Steers use session configuration at delivery, avoiding
+mid-turn retargeting. The Dock tracks pending user steers from inbox
+pending/settled/delivery updates and replaces them from `inbox.list` on
+attach/reconnect. Only native delivery puts a steer in the transcript. One bound
+covers the whole Dock: 20 messages / 256 KiB, with steers listed before the
+queued messages.
 
 An agent declaring `immediate-steering` instead of `steering`
 (`add-antigravity-chat` D9) has no inbox and no Steer entries. A busy steer goes
@@ -1308,20 +1336,24 @@ than `OperationOutcomeUnknownError` is a definite refusal (`SteerRefusedError`,
 answered as a 409 `steer-refused` carrying the agent's reason) that publishes
 nothing, so the composer restores the draft. A provider that learns the
 outcome later (Antigravity, whose steer is confirmed only by its own prompt's
-answer) returns a confirmation promise: the adapter answers the client
+answer) returns a confirmation promise: the Dock answers the client
 `awaitingConfirmation` and frees the admission lane at once, and the client
 keeps the steer as an unconfirmed draft. When the confirmation settles,
 acceptance puts the row in, carrying the request id, which settles the draft;
 a refusal upserts the notice `notice:steer-refused:<requestId>` (code
 `steer-refused`, the agent's reason as its message), which returns the draft
-to the composer; an unknown outcome leaves the draft unconfirmed. An admission
+to the composer; an unknown outcome, and a confirmation that fails, leaves the
+draft unconfirmed. An admission
 that answers after the steer admission bound goes through the same
 settlement. The composer keeps refusals it has seen until the draft they name
 is settled, so a refusal before the receipt, or one read from history when
 the conversation is shown again, still restores the draft. It also remembers
 each request whose row it has seen, so a confirmed steer stays settled
 whether its row comes before or after the receipt, and when a reopen's newest
-page no longer holds that row. Nothing is ever resent. The provider reports the turn's end once, after the steered
+page no longer holds that row. Nothing is ever resent. Removing the
+conversation (deleted, or out of the workspace) retires its steers: one not
+yet handed to the agent is never sent and answers 404 `conversation not
+found`, and an outcome arriving later settles nothing. The provider reports the turn's end once, after the steered
 part, so held messages still wait for the carried turn.
 
 Paused held messages reflect dormancy/revert. Pending steers stay paused after
@@ -1382,7 +1414,7 @@ Dock growth reserves its final bounded height and reveals the added area over
 animated scroll clamps with prompt echo removal; the coordinated scroll owner
 preserves transcript position across the single geometry change.
 
-**History pages and positions.** A provider answers `listMessages` with one bounded page ending at a *history position* (`src/chat/history-position.ts`): the number of timeline rows (OpenCode: messages) before the page, plus a fingerprint of the row ids before it (OpenCode: each message with the rows it yields). A conversation's timeline only grows at its end or updates rows in place, so a position stays valid while the agent works; only a removed, added or replaced row before it (a truncated or replaced transcript, a revert, a part dropped from an earlier message) makes the older-page cursor answer 409, and the client then refreshes. Beside the page the provider hands named conversation-wide facts (`facts.launchers`, `facts.pricedCarriers`, `facts.compactions` (completed-compaction notices, so a price carried from an older page cannot bring back a pre-compaction context reading), `facts.backgroundTasks`, and `facts.item(id)`, a lookup of any visible row); the whole visible timeline crosses the seam only when a read asks for it (`timeline: true`), which the adapter does for worker evidence, covered replacement, background reconciliation, title repair, accounting reconstruction, and covered OpenCode 2.x reads while a revert may change which rows are visible.
+**History pages and positions.** A provider answers `listMessages` with one bounded page ending at a *history position* (`src/chat/history-position.ts`): the number of timeline rows (OpenCode: messages) before the page, plus a fingerprint of the row ids before it (OpenCode: each message with the rows it yields). A conversation's timeline only grows at its end or updates rows in place, so a position stays valid while the agent works; only a removed, added or replaced row before it (a truncated or replaced transcript, a revert, a part dropped from an earlier message) makes the older-page cursor answer 409, and the client then refreshes. Beside the page the provider hands named conversation-wide facts (`facts.launchers`, `facts.pricedCarriers`, `facts.compactions` (completed-compaction notices, so a price carried from an older page cannot bring back a pre-compaction context reading), `facts.backgroundTasks`, and `facts.item(id)`, a lookup of any visible row); the whole visible timeline crosses the seam only when a read asks for it (`timeline: true`). The adapter asks in these places: the history reader (`src/chat/adapter/history-reader.ts`) for worker evidence, covered replacement, and covered OpenCode 2.x reads while a revert may change which rows are visible; the Dock for background reconciliation; the coordinator for title repair; and worker accounting for accounting reconstruction.
 
 **Claude transcript index.** Claude history is read through `src/chat/claude/transcript-index.ts`, one index per conversation (session or subagent transcript). The index remembers the byte offset it has consumed, an incomplete last line it already read, the file's device, inode, size and times, its first 64 bytes, and the 64 bytes before the offset. A read whose stat shows nothing changed does no I/O; otherwise it parses and normalizes only the bytes after what it holds (8 MiB chunks; a partial last line waits in memory for its newline unless it is already a whole JSON object). It rebuilds from byte 0 when the file shrank, was replaced, changed times at the same size, or no longer begins or continues with the bytes it read, when a staged revert boundary moved, or when model attribution changed. Normalization upserts through an id→position map, so rows keep their first position and positions stay stable. History pages, subagent launcher rows, the reversible turns behind undo/revert, paused crons, and a finished subagent's session timestamps all come from that one pass. A read reflects the file up to the size it found; it never waits for the writer to pause. Concurrent reads share one catch-up. `TranscriptIndexes` retains indexes up to 128 MiB of consumed transcript bytes or 256 indexes, dropping the least recently used first but never the one just read nor the parent a subagent transcript was read for. The bound counts source bytes, not heap.
 
@@ -1411,7 +1443,12 @@ cannot take that priority.
 Native keyboard and accessibility focus navigation remains authoritative; a
 focused button alone does not establish a temporary handoff. A focus transition
 can place several ancestor scrollports; each retires smooth catch-up only for
-its own actual reveal, with range clamps excluded. The observation expires at
+its own actual reveal, with range clamps excluded; a following landing within
+the bottom padding of a shrunk bottom is a clamp unless it reveals the focused
+control the bottom would clip. So is a landing exactly that padding short of an
+unchanged bottom the reader was at, while following or while a staged
+restoration awaits its render (WebKit moves there without any input). The
+observation expires at
 the next correction frame or newer reader input.
 Request-pill jumps retain their logical target until queued rendering finishes,
 then center the current card through the owner without a second native scroll.

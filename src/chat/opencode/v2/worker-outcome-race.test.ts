@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { createOpenCodeV2Provider } from "./provider";
 import { startOpenCodeV2Fake } from "../../../../tests/e2e/opencode-v2-fake";
 import { ChatAdapter } from "../../adapter";
+import { LruProjectionStore } from "../../adapter/conversation-projection";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { workerCanStop, workerExecutionClockRuns } from "../../worker-state";
 import { workerDismissalEvidence } from "../../worker-dismissal-evidence";
@@ -18,6 +19,24 @@ function expectWithheld(row: import("../../types").BackgroundTaskItem | undefine
 }
 function projectRetained(guards: import("../../provider").WorkerSourceGuard[], row: import("../../types").BackgroundTaskItem) {
   return guards.reduce((item, guard) => guard.projectInferredOutcome?.(item) ?? item, row);
+}
+
+// Connecting the stream discovers the parent and recovers it once. Holds that
+// recovery until `warmed()`. Await `connectRecovery` after it, so the recovery
+// runs to its end at one point: before the reads it would race, or after them.
+function connectRecoveryAfterWarmRead(parent: () => string | undefined) {
+  let warmed!: () => void, recovered!: () => void;
+  const warm = new Promise<void>(resolve => { warmed = resolve; });
+  const connectRecovery = new Promise<void>(resolve => { recovered = resolve; });
+  const taskScheduler: import("../../task-scheduler").ChatTaskScheduler = {
+    run: async (name, work) => {
+      if (name === "stream.discovery") await warm;
+      try { return await work(); } finally { if (name === `background.recovery:${parent()}`) recovered(); }
+    },
+    setTimeout: (_name, work, delay) => setTimeout(work, delay),
+    clearTimeout: timer => { if (timer != null) clearTimeout(timer); },
+  };
+  return { taskScheduler, warmed, connectRecovery };
 }
 
 for (const mode of ["newer-duplicate-seed", "older-seed", "older-merge", "older-merge-with-newer-unrelated", "older-overflow-seed", "cancelled", "reconnect", "unknown-guard", "original-deadline", "unrelated-cohort", "older-report", "current-report"] as const)
@@ -423,7 +442,18 @@ test(`${read} recognizes a retained history-only ${boundary} replay (${change})`
     if (event.eventType === "diagnostic.terminal-replay-applied") { acknowledge?.(); acknowledge = undefined; } yield event;
   } };
   const firstAbort = new AbortController(), abort = new AbortController();
-  const adapter = read === "adapter" ? new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 500 }) : undefined;
+  const recoveries = new Set<Promise<unknown>>();
+  const taskScheduler: import("../../task-scheduler").ChatTaskScheduler = {
+    run: async (name, work) => {
+      const task = Promise.resolve(work());
+      if (!/^(stream\.discovery$|event\.background:|background\.recovery:)/.test(name)) return task;
+      recoveries.add(task);
+      try { return await task; } finally { recoveries.delete(task); }
+    },
+    setTimeout: (_name, work, delay) => setTimeout(work, delay),
+    clearTimeout: timer => { if (timer != null) clearTimeout(timer); },
+  };
+  const adapter = read === "adapter" ? new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 500, taskScheduler }) : undefined;
   let firstPump: Promise<void> | undefined, pump: Promise<void> | undefined, handoffs = 0;
   try {
     firstPump = (async () => { for await (const _event of nativeEvents(firstAbort.signal)) {} })();
@@ -434,6 +464,10 @@ test(`${read} recognizes a retained history-only ${boundary} replay (${change})`
     frame(eventType, { sessionID: child }, proofId, nativeAt); await barrier();
     if (boundary === "terminal-pair") { frame(eventType, { sessionID: child }, "later-terminal-proof", nativeAt); await barrier(); }
     if (adapter) {
+      // The first frames start recoveries, and one that sees the second frame
+      // arrive rightly withholds the outcome. Published during the history read,
+      // that row would stand in its snapshot, so let them all end first.
+      while (recoveries.size) await Promise.allSettled(recoveries);
       provider.listMessages = async (id, options) => {
         const page = await nativeHistory(id, options);
         if (id === parent) {
@@ -1549,7 +1583,8 @@ test(`scheduler inferred outcome retains native parent visibility through public
     if (id === parent && !captured) { captured = true; expect(tasks).toContainEqual(expect.objectContaining({ status: "completed" })); folded(); }
     return tasks;
   };
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: directory, coalesceWindowMs: 0 });
   let older: ReturnType<typeof provider.getSession> | undefined;
   let publication: Promise<void> | undefined;
   try {
@@ -1594,12 +1629,12 @@ test(`scheduler inferred outcome retains native parent visibility through public
       await admitted;
       // A real independent recovery consumer has retired, while scheduler interactions are
       // still held. Its abort must not stand in for scheduler publication.
-      expect(adapter.projectionForTests(parent).items().find(item => item.type === "background_task" && item.taskId === worker.taskId)).toBeUndefined();
+      expect(projectionStore.open(parent).items().find(item => item.type === "background_task" && item.taskId === worker.taskId)).toBeUndefined();
     }
     // Source-retention aborts also belong to independent history consumers.
     // Positive assertions require the actual target worker publication.
     releaseInteractions(); if (hidden) await admitted; else await publication;
-    const row = adapter.projectionForTests(parent).items().find(item => item.type === "background_task" && item.taskId === worker.taskId);
+    const row = projectionStore.open(parent).items().find(item => item.type === "background_task" && item.taskId === worker.taskId);
     if (hidden || ["captured-retained-prefix", "retained-prefix", "append", "stale-response"].includes(change)) expectWithheld(row?.type === "background_task" ? row : undefined);
     else expect(row).toMatchObject({ status: "completed" });
     expect(guards.every(guard => guard.isCurrent())).toBe(true);
@@ -1885,6 +1920,9 @@ test(`scheduler captured child outcome observes late staged native record (${cha
   const interactions = new Promise<void>(resolve => { entered = resolve; }), held = new Promise<void>(resolve => { release = resolve; });
   const returned = new Promise<void>(resolve => { folded = resolve; }), admitted = new Promise<void>(resolve => { finished = resolve; });
   const olderPending = new Promise<void>(resolve => { olderEntered = resolve; }), olderHeld = new Promise<void>(resolve => { releaseOlder = resolve; });
+  let recoveries = 0, bothRecovered!: () => void, deliverOlder!: () => void;
+  const inventoriesSettled = new Promise<void>(resolve => { bothRecovered = resolve; });
+  const olderDelivered = new Promise<void>(resolve => { deliverOlder = resolve; });
   const olderRead = new AsyncLocalStorage<boolean>();
   const collecting = change.startsWith("collecting-");
   const overlap = change.startsWith("owned-overlap-");
@@ -1927,6 +1965,9 @@ test(`scheduler captured child outcome observes late staged native record (${cha
   const nativeRecovery = provider.reconcileBackgroundTasks!.bind(provider), abort = new AbortController();
   const nativeMessages = provider.listMessages.bind(provider);
   provider.listMessages = (id, options) => id !== child ? nativeMessages(id, options) : nativeReadOwner.run("child-history", async () => {
+    // Its record must follow the staged one, so that this read, not the fresh
+    // pass below, observes the suffix being cleared.
+    if (change === "owned-overlap-prefix") await olderDelivered;
     try { return await nativeMessages(id, options); } finally { childHistoryFinished(); }
   });
   const guards: import("../../provider").WorkerSourceGuard[] = [], newerGuards: import("../../provider").WorkerSourceGuard[] = [];
@@ -1943,16 +1984,22 @@ test(`scheduler captured child outcome observes late staged native record (${cha
       if (!collecting) expect(tasks).toContainEqual(expect.objectContaining({ status: "completed" }));
       folded();
     }
+    if (id === parent && ++recoveries === 2) bothRecovered();
     return tasks;
   };
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: directory, coalesceWindowMs: 0 });
   let older: ReturnType<typeof provider.getSession> | undefined;
   try {
     parent = (await provider.createSession("Captured child visibility")).id; const worker = fake.launchRequestWorker(parent); child = worker.childId;
     other = fake.launchRequestWorker(parent).childId;
     await adapter.subscribe(parent, { signal: abort.signal }); void adapter.startEventPump().catch(() => undefined);
     if (overlap) await ownPending;
-    else if (collecting || loadOverlap) await childPending; else { await returned; expect(guards.length).toBeGreaterThan(0); expect(guards.every(guard => guard.isCurrent())).toBe(true); }
+    else if (collecting || loadOverlap) await childPending;
+    // The scheduler and the subscription's history read both recover, in either
+    // order. Both must consume the old child before it changes: one that starts
+    // later never infers the outcome, so its row has nothing to withhold.
+    else { await inventoriesSettled; expect(guards.length).toBeGreaterThan(0); expect(guards.every(guard => guard.isCurrent())).toBe(true); }
     await interactions;
     const subject = change === "other-child" || change === "owned-overlap-other" || change === "load-overlap-other" ? other : child, hidden = change === "hidden" || change === "newer-source" || change === "collecting-hidden" || change === "owned-overlap-hidden" || change === "owned-overlap-newer-source" || change === "load-overlap-hidden";
     older = olderRead.run(true, () => provider.getSession(subject!)); void older.catch(() => undefined); await olderPending;
@@ -1965,10 +2012,14 @@ test(`scheduler captured child outcome observes late staged native record (${cha
     // first so the late staged record is the last observation before the
     // fresh pass; a later quiet record would rightly let that pass complete.
     if (change === "retained-prefix") await childHistorySettled;
-    releaseOlder(); await older;
+    // Unless one recovery joins the other's inventory it reads the child record
+    // itself, and after the staged one it would consume the change that the
+    // fresh pass must observe.
+    if (change === "load-overlap-prefix") await inventoriesSettled;
+    releaseOlder(); await older; deliverOlder();
     if (collecting) { releaseChild(); await returned; }
     release(); await admitted;
-    const row = adapter.projectionForTests(parent).items().find((item): item is import("../../types").BackgroundTaskItem => item.type === "background_task" && item.taskId === worker.taskId);
+    const row = projectionStore.open(parent).items().find((item): item is import("../../types").BackgroundTaskItem => item.type === "background_task" && item.taskId === worker.taskId);
     if (hidden || ["load-overlap-prefix", "owned-overlap-prefix", "collecting-prefix", "retained-prefix"].includes(change)) expectWithheld(row);
     else expect(row).toMatchObject({ status: "completed" });
     expect(guards.every(guard => guard.isCurrent())).toBe(true);
@@ -1982,7 +2033,7 @@ test(`scheduler captured child outcome observes late staged native record (${cha
     }
     // The quiet control starts only after the actual public child-history read
     // settles, not merely after the earlier scheduler admission.
-    if (loadOverlap) await childHistorySettled;
+    await childHistorySettled;
     const fresh = (await nativeRecovery(parent, { fresh: true, signal: abort.signal })).find(item => item.taskId === worker.taskId);
     if (change === "retained-prefix") expectWithheld(fresh);
     else expect(fresh?.status).toBe(hidden ? "running" : "completed");
@@ -2002,7 +2053,7 @@ test(`scheduler captured child outcome observes late staged native record (${cha
       const quiet = await nativeRecovery(parent, { fresh: true, signal: abort.signal });
       expect(quiet.find(item => item.taskId === worker.taskId)?.status).toBe("completed");
     }
-  } finally { releaseStartup(); releaseOwn(); releaseChild(); releaseOlder(); release(); abort.abort(); await older?.catch(() => undefined); await adapter.dispose(); await fake.stop(); }
+  } finally { deliverOlder(); releaseStartup(); releaseOwn(); releaseChild(); releaseOlder(); release(); abort.abort(); await older?.catch(() => undefined); await adapter.dispose(); await fake.stop(); }
 }, 10_000);
 
 for (const change of ["hidden", "prefix", "unchanged", "other-child", "newer-source"] as const)
@@ -2809,12 +2860,18 @@ test(`late staged native reply fences only pre-transition warm history (${change
     return response;
   }) as typeof globalThis.fetch;
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, fetch: transport });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 }), abort = new AbortController();
+  // The connect recovery reads the child too, and overlapping the history read it
+  // can add a load. It runs to its end after the first load, which must start
+  // without a known record, and before anything is staged: its session listing
+  // is never staged, so later it would read as the staged revert being cleared.
+  const { taskScheduler, warmed, connectRecovery } = connectRecoveryAfterWarmRead(() => parent);
+  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, taskScheduler }), abort = new AbortController();
   let older: ReturnType<typeof provider.getSession> | undefined, pump: Promise<void> | undefined;
   try {
     parent = (await provider.createSession("Reversed native visibility replies")).id; const worker = fake.launchRequestWorker(parent); child = worker.childId; other = fake.launchRequestWorker(parent).childId;
     pump = adapter.startEventPump(); void pump.catch(() => undefined); await provider.waitForEventStream!(abort.signal);
     await provider.getReversibleHistoryState!(child); expect(childReads).toBe(1);
+    warmed(); await connectRecovery;
     staged = change !== "unchanged"; holdLookup = true;
     older = provider.getSession(change === "unrelated" ? other : child); void older.catch(() => undefined); await pending;
     staged = change === "staged-only"; removed = change === "reverse" || change === "new-load";
@@ -2836,7 +2893,7 @@ test(`late staged native reply fences only pre-transition warm history (${change
       const fresh = await provider.reconcileBackgroundTasks!(parent, { fresh: true, signal: abort.signal });
       expect(fresh.find(item => item.taskId === worker.taskId)).toMatchObject({ status: "running", activity: { kind: "working" } });
     }
-  } finally { release(); abort.abort(); await older?.catch(() => undefined); await adapter.dispose(); await pump; await fake.stop(); }
+  } finally { warmed(); release(); abort.abort(); await older?.catch(() => undefined); await adapter.dispose(); await pump; await fake.stop(); }
 }, 10_000);
 
 for (const change of ["staged-cleared", "unchanged", "staged-only", "other-child", "stale-overlap"] as const)
@@ -3122,7 +3179,13 @@ test(`${read} retains boundary transitions during the first child transcript (${
     if (args[0] === parent) expect(page.items).toContainEqual(expect.objectContaining({ type: "background_task", status: "running" }));
     return page;
   };
-  const adapter = read === "adapter" ? new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 }) : undefined;
+  // Stream discovery's recovery would race the history read under test: it can
+  // take the child hold in place of the page, or hand the covered recovery an
+  // inventory from before the change. It runs once that first read has ended.
+  // The explicit case orders it above.
+  const { taskScheduler, warmed, connectRecovery } = connectRecoveryAfterWarmRead(() => parent);
+  const adapter = read === "adapter" ? new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0,
+    ...(adapterPrefix && !explicitFirst ? { taskScheduler } : {}) }) : undefined;
   const abort = new AbortController();
   const recoverPrefix = (consumer: PrefixConsumer) => prefixConsumer.run(consumer,
     () => provider.reconcileBackgroundTasks!(parent!, { fresh: true, signal: abort.signal }));
@@ -3164,6 +3227,7 @@ test(`${read} retains boundary transitions during the first child transcript (${
       releaseCoveredRecovery.resolve();
     }
     const result = await reading;
+    if (adapterPrefix && !explicitFirst) { warmed(); await connectRecovery; }
     const hidden = removed || change === "initial-stage-only";
     if (!adapter && change.startsWith("initial-")) expect(childReads).toBe(1); // No inferred-outcome retry.
     const row = result.items.find((item): item is import("../../types").BackgroundTaskItem => item.type === "background_task" && item.taskId === worker.taskId);
@@ -3242,7 +3306,7 @@ test(`${read} retains boundary transitions during the first child transcript (${
       });
       expect(quiet.find(item => item.taskId === worker.taskId)?.outcomeWithheld).toBeUndefined();
     }
-  } finally { releaseCoveredRecovery.resolve(); coveredPage.resolve(); coveredSettled.resolve(); releaseFresh(); releaseParent(); releaseOutcome(); releaseOlder(); release(); abort.abort(); await older?.catch(() => undefined); await reading?.catch(() => undefined); if (adapter) await adapter.dispose(); else await provider.dispose!(); await fake.stop(); }
+  } finally { warmed(); releaseCoveredRecovery.resolve(); coveredPage.resolve(); coveredSettled.resolve(); releaseFresh(); releaseParent(); releaseOutcome(); releaseOlder(); release(); abort.abort(); await older?.catch(() => undefined); await reading?.catch(() => undefined); if (adapter) await adapter.dispose(); else await provider.dispose!(); await fake.stop(); }
 }, 10_000);
 
 for (const change of ["stale-cleared", "stale-staged", "unchanged", "newer-change"] as const)
@@ -3928,6 +3992,10 @@ for (const change of ["competing", "ordinary-output", "other-child"] as const)
 test(`returned history-only activity observes ${path} parent launch counterproof (${change})`, async () => {
   const directory = process.cwd(), fake = startOpenCodeV2Fake({ directory });
   let parent: string | undefined, child: string | undefined, other: string | undefined, changed = false, competitor: any;
+  // Two readers consume the old launch: the automatic recovery and the
+  // subscription's history read. Each folds the worker, then stops at its own
+  // held interaction request.
+  let folds = 0;
   let wire!: ReadableStreamDefaultController<Uint8Array>, folded!: (tasks: import("../../types").BackgroundTaskItem[]) => void, release!: () => void, applied!: () => void;
   const returned = new Promise<import("../../types").BackgroundTaskItem[]>(resolve => { folded = resolve; });
   const held = new Promise<void>(resolve => { release = resolve; });
@@ -3953,7 +4021,7 @@ test(`returned history-only activity observes ${path} parent launch counterproof
   }) as typeof globalThis.fetch;
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, fetch: transport });
   const nativeRecovery = provider.reconcileBackgroundTasks!.bind(provider), nativeEvents = provider.events.bind(provider);
-  provider.reconcileBackgroundTasks = async (id, options) => { const tasks = await nativeRecovery(id, options); folded(tasks); return tasks; };
+  provider.reconcileBackgroundTasks = async (id, options) => { const tasks = await nativeRecovery(id, options); if (++folds === 2) folded(tasks); return tasks; };
   provider.events = async function* (signal) { for await (const event of nativeEvents(signal)) {
     if (event.eventType === "diagnostic.parent-counterproof-applied") applied(); yield event;
   } };
@@ -4201,6 +4269,10 @@ for (const change of ["revert", "append", "parent-report", "reconnect", "interac
 test(`automatic recovery retains consumed outcomes through pending interactions (${change})`, async () => {
   const directory = process.cwd(), fake = startOpenCodeV2Fake({ directory });
   let parent: string | undefined, child: string | undefined, changed = false;
+  // Two readers consume the old outcome: the automatic recovery and the
+  // subscription's history read. Each folds the worker, then stops at its own
+  // held forms request.
+  let folds = 0, formReads = 0;
   let folded!: () => void, interactionsEntered!: () => void, release!: () => void;
   const consumed = new Promise<void>(resolve => { folded = resolve; });
   const interactions = new Promise<void>(resolve => { interactionsEntered = resolve; });
@@ -4210,7 +4282,8 @@ test(`automatic recovery retains consumed outcomes through pending interactions 
     const request = new Request(input, init), route = new URL(request.url).pathname;
     if (route.endsWith("/inbox")) return Response.json({ data: [] });
     if (route === "/api/permission/request" || route === "/api/form") {
-      interactionsEntered(); await held;
+      if (route === "/api/form" && ++formReads === 2) interactionsEntered();
+      await held;
       if (change === "interaction-error" && changed) return new Response(null, { status: 503 });
     }
     const response = await fetch(request);
@@ -4242,7 +4315,8 @@ test(`automatic recovery retains consumed outcomes through pending interactions 
         return source.workerSource.retain(signal);
       },
     } }) } : options);
-    folded(); return tasks;
+    if (++folds === 2) folded();
+    return tasks;
   };
   const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
   const abort = new AbortController();
@@ -4259,6 +4333,9 @@ test(`automatic recovery retains consumed outcomes through pending interactions 
     pump = adapter.startEventPump();
     await Promise.all([consumed, interactions]);
     changed = true;
+    // The read that first observes the appended child output withholds the
+    // outcome. Only a later quiet read recovers it.
+    if (change === "append") expectWithheld((await nativeRecovery(parent, { fresh: true, signal: abort.signal })).find(task => task.taskId === worker.taskId));
     const current = await nativeRecovery(parent, { fresh: true, signal: abort.signal });
     const status = change === "append" || change === "parent-report" ? "completed" : "running";
     expect(current.find(task => task.taskId === worker.taskId)?.status).toBe(status);
@@ -4372,14 +4449,20 @@ test(`${read} observes later parent history ${change} before SSE without requiri
     if (armed && !heldOnce) { heldOnce = true; entered(); await held; }
     return tasks;
   };
-  const adapter = read === "adapter-history" ? new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 }) : undefined;
+  // Still running when armed, the connect recovery would take the one handoff
+  // hold, and the history read under test would start its inventory after the change.
+  const { taskScheduler, warmed, connectRecovery } = connectRecoveryAfterWarmRead(() => parent);
+  const adapter = read === "adapter-history" ? new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, taskScheduler }) : undefined;
   let pending: Promise<unknown> | undefined;
   try {
     parent = (await provider.createSession("Observed parent inventory counterproof")).id;
     const worker = fake.launchRequestWorker(parent); child = worker.childId;
     fake.settleWorker(child, "completed", "No parent report");
     if (change === "different-child") { otherChild = fake.launchRequestWorker(parent).childId; fake.settleWorker(otherChild, "completed", "No unrelated report"); }
-    if (adapter) expect((await adapter.history(parent)).items).toContainEqual(expect.objectContaining({ taskId: worker.taskId, status: "completed" }));
+    if (adapter) {
+      expect((await adapter.history(parent)).items).toContainEqual(expect.objectContaining({ taskId: worker.taskId, status: "completed" }));
+      warmed(); await connectRecovery;
+    }
     armed = true;
     pending = adapter ? adapter.history(parent) : provider.reconcileBackgroundTasks!(parent, { fresh: true, signal: abort.signal });
     void pending.catch(() => undefined);
@@ -4400,7 +4483,7 @@ test(`${read} observes later parent history ${change} before SSE without requiri
     expect(sources.every(source => source.isCurrent())).toBe(true);
     const quiet = await nativeRecovery(parent, { fresh: true, signal: abort.signal });
     expect(quiet.find(task => task.taskId === worker.taskId)?.status).toBe(change === "competing-launch" ? "running" : "completed");
-  } finally { release(); abort.abort(); await pending?.catch(() => undefined); if (adapter) await adapter.dispose(); else await provider.dispose!(); await fake.stop(); }
+  } finally { warmed(); release(); abort.abort(); await pending?.catch(() => undefined); if (adapter) await adapter.dispose(); else await provider.dispose!(); await fake.stop(); }
 }, 10_000);
 
 for (const read of ["listMessages", "reconcileBackgroundTasks", "adapter-history"] as const)
@@ -4415,6 +4498,9 @@ test(`${read} fences ${change} in the consumed parent launch inventory (cached t
   const atPublication = new Promise<void>(resolve => { entered = resolve; });
   const held = new Promise<void>(resolve => { release = resolve; });
   const observed = new Promise<void>(resolve => { applied = resolve; });
+  // The inventory asks for active sessions only after it consumed the parent's history.
+  let inventoried!: () => void;
+  const inventoryConsumedParent = new Promise<void>(resolve => { inventoried = resolve; });
   const frame = (type: string, data: unknown) => wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type, data, created: 30, location: { directory } })}\n\n`));
   const transport = (async (input: Request | string | URL, init?: RequestInit) => {
     const request = new Request(input, init), route = new URL(request.url).pathname;
@@ -4423,6 +4509,7 @@ test(`${read} fences ${change} in the consumed parent launch inventory (cached t
       request.signal.addEventListener("abort", () => controller.close(), { once: true });
     } }), { headers: { "content-type": "text/event-stream" } });
     if (route.endsWith("/inbox")) return Response.json({ data: [] });
+    if (armed && !changed && route === "/api/session/active") inventoried();
     const response = await fetch(request);
     if (route === `/api/session/${parent}/message`) {
       const body = await response.json(); first = body.data[0]; first.time = { created: 10 };
@@ -4446,7 +4533,10 @@ test(`${read} fences ${change} in the consumed parent launch inventory (cached t
     yield event;
   } };
   const abort = new AbortController();
-  const adapter = read === "adapter-history" ? new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 }) : undefined;
+  // Overlapping either read, the connect recovery would take the child hold
+  // below in place of the reads under test.
+  const { taskScheduler, warmed, connectRecovery } = connectRecoveryAfterWarmRead(() => parent);
+  const adapter = read === "adapter-history" ? new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, taskScheduler }) : undefined;
   let pump: Promise<void> | undefined;
   let recovery: Promise<import("../../provider").ProviderHistoryPage | import("../../types").ConversationSnapshot | import("../../types").BackgroundTaskItem[]> | undefined;
   try {
@@ -4454,21 +4544,28 @@ test(`${read} fences ${change} in the consumed parent launch inventory (cached t
     const worker = fake.launchRequestWorker(parent); child = worker.childId;
     fake.settleWorker(child, "completed", "No parent report");
     if (adapter) {
-      const warm = await adapter.history(parent);
-      expect(warm.items).toContainEqual(expect.objectContaining({ taskId: worker.taskId, status: cachedTerminal ? "completed" : "running" }));
+      const snapshot = await adapter.history(parent);
+      expect(snapshot.items).toContainEqual(expect.objectContaining({ taskId: worker.taskId, status: cachedTerminal ? "completed" : "running" }));
+      warmed(); await connectRecovery;
     }
     else {
       pump = (async () => { for await (const _event of provider.events(abort.signal)) {} })();
       await provider.waitForEventStream!(abort.signal);
     }
+    // Arm first: the adapter may start recovering before this frame is acknowledged.
+    armed = true;
     // A native ordinary update expires only transport reuse, not outcome proof.
     frame("session.message.content.updated", { sessionID: child, messageID: "later-assistant", content: [{ type: "text", text: "Output" }] });
     frame("diagnostic.parent-change-applied", {}); await observed;
-    armed = true;
     recovery = read === "listMessages" ? provider.listMessages(parent, { limit: 100, signal: abort.signal })
       : adapter ? adapter.history(parent) : provider.reconcileBackgroundTasks!(parent, { fresh: true, signal: abort.signal });
     void recovery.catch(() => undefined);
     await atPublication;
+    // The child frame above also starts the adapter's own recovery read, which this
+    // history read shares. Hold the change until that inventory has consumed the old
+    // parent too: one that starts after the change sees both launches and infers
+    // nothing, so its row rightly carries no withheld outcome.
+    if (cachedTerminal) await inventoryConsumedParent;
     changed = change === "competing-launch";
     const processed = new Promise<void>(resolve => { applied = resolve; });
     frame("session.message.content.updated", { sessionID: parent,
@@ -4493,7 +4590,7 @@ test(`${read} fences ${change} in the consumed parent launch inventory (cached t
     expect(fresh).toHaveLength(changed ? 2 : 1);
     expect(fresh.find(task => task.taskId === worker.taskId)?.status).toBe(changed && !parentReport ? "running" : "completed");
     if (changed) expect(fresh).toContainEqual(expect.objectContaining(competingTask));
-  } finally { release(); abort.abort(); await pump; await recovery?.catch(() => undefined); if (adapter) await adapter.dispose(); else await provider.dispose!(); await fake.stop(); }
+  } finally { warmed(); release(); abort.abort(); await pump; await recovery?.catch(() => undefined); if (adapter) await adapter.dispose(); else await provider.dispose!(); await fake.stop(); }
 }, 10_000);
 
 for (const change of ["finished", "append"] as const)

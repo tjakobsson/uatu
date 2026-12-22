@@ -31,6 +31,7 @@ test("sparse pending entries grow from one to two to five beside busy workers", 
     const sizes: number[] = [];
     for (let count = 1; count <= 5; count++) {
       await page.locator("#chat-input").fill(`Follow-up ${count}`);
+      await expect(page.locator("#chat-send")).toBeEnabled();
       await page.locator("#chat-input").press("Alt+Enter");
       await expect(page.locator(".chat-queued-message")).toHaveCount(count);
       const toggle = page.locator("[data-pending-toggle]");
@@ -83,8 +84,16 @@ test("hold portal matches Send when the fixed viewport origin differs from clien
   // iPhone verification: the transform models the paint-space displacement.
   await page.addStyleTag({ content: "body { transform: translate(13px, 11px) } .chat-hold-upward, .chat-hold-origin { transform: translate(var(--test-fixed-x, -17px), var(--test-fixed-y, -240px)) }" });
   // The displaced body overflows, and a phone browser then shows the whole
-  // content width at rest. The stand-in viewport reports that width too.
-  await page.evaluate(() => { Object.assign(window.visualViewport!, { width: innerWidth }); });
+  // content width at rest. The stand-in viewport reports that width too, and
+  // announces it as a real one does. Chromium's own resize for the wider
+  // window can already have sized Chat against the old width (a zoomed page,
+  // 873 px tall); only a later pass reads the new one. Wait for that pass:
+  // left pending, it lands mid-hold, moves Send, and the hold rightly cancels.
+  await page.evaluate(() => {
+    Object.assign(window.visualViewport!, { width: innerWidth });
+    window.visualViewport!.dispatchEvent(new Event("resize"));
+  });
+  await expect.poll(() => page.locator("#chat-surface").evaluate(node => node.getBoundingClientRect().height)).toBe(844);
   expect(await page.locator(".chat-hold-origin").evaluate(node => {
     const box = node.getBoundingClientRect(), css = getComputedStyle(node);
     return { inert: (node as HTMLElement).inert, hidden: node.getAttribute("aria-hidden"), width: box.width, height: box.height, pointer: css.pointerEvents, tabIndex: (node as HTMLElement).tabIndex };

@@ -3,7 +3,7 @@ import { ProviderUpdateCoalescer } from "./coalescer";
 import { createProviderEventMemory, normalizeProviderEvent } from "./opencode/v1/normalization";
 import { createClaudeEventMemory, normalizeClaudeMessage } from "./claude/normalization";
 import type { NormalizedProviderUpdate } from "./provider";
-import { ConversationProjection } from "./adapter";
+import { ConversationProjection } from "./adapter/conversation-projection";
 import { ConversationReplay } from "./replay";
 import { CHAT_TEXT_SEAL, CHAT_TURN, provisionalTurn, type ChatTextSeal, type ChatTurnIdentity } from "./turn-liveness";
 import type { AssistantMessageItem } from "./types";
@@ -133,6 +133,116 @@ describe("ProviderUpdateCoalescer", () => {
       conversationId: "c1",
       updates: [textUpdate("part:fresh", "new")],
     }]);
+  });
+
+  test("while a held chain lets statuses ahead, a status applies at once and the rows behind it still wait", async () => {
+    // The adapter's shape: a flush deferred to a covered history read holds
+    // the chain while the turn's reply and its end arrive, and the read's
+    // rewrite then discards. The rows wait and are dropped as the rewrite's;
+    // the end applies when it arrives, before the rewrite, never after it.
+    const flushes: NormalizedProviderUpdate[][] = [];
+    let release!: () => void;
+    const reading = new Promise<void>(resolve => { release = resolve; });
+    let held = false;
+    const coalescer = new ProviderUpdateCoalescer({ windowMs: 5_000, statusesAhead: () => held, onFlush: async (_, updates) => {
+      flushes.push(updates);
+      if (flushes.length === 1) { held = true; await reading; held = false; }
+    } });
+    coalescer.push("c1", [{ kind: "status", status: "running" }]);
+    await Promise.resolve();
+    coalescer.push("c1", [textUpdate("part:reply", "Answer"), { kind: "status", status: "completed" }]);
+    coalescer.push("c1", [{ kind: "status", status: "idle" }]);
+    expect(flushes).toEqual([
+      [{ kind: "status", status: "running" }],
+      [{ kind: "status", status: "completed" }],
+      [{ kind: "status", status: "idle" }],
+    ]);
+    coalescer.discard("c1");
+    release();
+    await coalescer.settled();
+    expect(flushes).toHaveLength(3);
+  });
+
+  test("a status going ahead carries the statuses still queued behind the chain, in order", async () => {
+    // One deferred read ends; before the row flush queued behind it starts
+    // (and defers again), the turn's end arrives and queues behind it. The
+    // next execution's start then arrives during the second read and goes
+    // ahead: the older end must not apply after it once that read ends.
+    const flushes: NormalizedProviderUpdate[][] = [];
+    const reads: Array<() => void> = [];
+    let held = false;
+    let between: (() => void) | undefined;
+    const coalescer = new ProviderUpdateCoalescer({ windowMs: 5_000, statusesAhead: () => held, onFlush: async (_, updates) => {
+      flushes.push(updates);
+      // The first two flushes (the start, then the row) defer to a read.
+      if (flushes.length > 2) return;
+      held = true;
+      await new Promise<void>(resolve => { reads.push(resolve); });
+      held = false;
+      between?.();
+      between = undefined;
+    } });
+    const row = { kind: "upsert", item: { id: "notice:1", type: "notice", level: "info", message: "Row", createdAt: 1 } } as NormalizedProviderUpdate;
+    coalescer.push("c1", [{ kind: "status", status: "running" }]);
+    await Promise.resolve();
+    coalescer.push("c1", [row]);
+    // The end arrives after the first read and before the row flush starts.
+    between = () => coalescer.push("c1", [{ kind: "status", status: "completed" }]);
+    reads[0]!();
+    for (let turn = 0; turn < 100 && reads.length < 2; turn++) await Promise.resolve();
+    expect(reads).toHaveLength(2);
+    coalescer.push("c1", [{ kind: "status", status: "running" }]);
+    reads[1]!();
+    await coalescer.settled();
+
+    expect(flushes.flatMap(updates => updates.flatMap(update => update.kind === "status" ? [update.status] : [])))
+      .toEqual(["running", "completed", "running"]);
+    expect(flushes.filter(updates => updates.length === 0)).toEqual([]);
+  });
+
+  test("a status queued before a flush starts its deferred read goes ahead once it does, so a rewrite's discard cannot drop it", async () => {
+    // A row flush is queued; the turn's end arrives before it starts, while
+    // nothing holds the chain yet, and queues behind it. The row flush then
+    // defers to a read, and a revert lifecycle discards before the read
+    // ends. The end arrived before the rewrite: it must still apply.
+    const flushes: NormalizedProviderUpdate[][] = [];
+    let release!: () => void;
+    const reading = new Promise<void>(resolve => { release = resolve; });
+    let held = false;
+    const coalescer = new ProviderUpdateCoalescer({ windowMs: 5_000, statusesAhead: () => held, onFlush: async (_, updates) => {
+      flushes.push(updates);
+      if (flushes.length === 1) { held = true; await reading; held = false; }
+    } });
+    const row = { kind: "upsert", item: { id: "notice:1", type: "notice", level: "info", message: "Row", createdAt: 1 } } as NormalizedProviderUpdate;
+    coalescer.push("c1", [row]);
+    coalescer.push("c1", [{ kind: "status", status: "completed" }]);
+    expect(flushes).toEqual([]);
+    for (let turn = 0; turn < 100 && !held; turn++) await Promise.resolve();
+    expect(held).toBe(true);
+    coalescer.discard("c1");
+    release();
+    await coalescer.settled();
+    expect(flushes).toEqual([[row], [{ kind: "status", status: "completed" }]]);
+  });
+
+  test("without that, a status queued behind a running flush waits in order", async () => {
+    const flushes: NormalizedProviderUpdate[][] = [];
+    let release!: () => void;
+    const reading = new Promise<void>(resolve => { release = resolve; });
+    const coalescer = new ProviderUpdateCoalescer({ windowMs: 5_000, statusesAhead: () => false, onFlush: async (_, updates) => {
+      flushes.push(updates);
+      if (flushes.length === 1) await reading;
+    } });
+    coalescer.push("c1", [{ kind: "status", status: "running" }]);
+    await Promise.resolve();
+    coalescer.push("c1", [textUpdate("part:reply", "Answer"), { kind: "status", status: "completed" }]);
+    expect(flushes).toHaveLength(1);
+    release();
+    await coalescer.settled();
+    expect(flushes).toEqual([
+      [{ kind: "status", status: "running" }],
+      [textUpdate("part:reply", "Answer"), { kind: "status", status: "completed" }],
+    ]);
   });
 
   test("flushAll drains pending work and dispose stops accepting more", async () => {
