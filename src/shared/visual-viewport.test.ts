@@ -435,6 +435,12 @@ describe("the screen with page zoom taken out", () => {
       expect(screenViewport(win)).toMatchObject({ height: 180, keyboard: 210 });
       return { win, move };
     };
+    /** Back to portrait, the window whole and the visible height as landscape left it. */
+    const turnBack = (win: ReturnType<typeof turned>["win"]) => {
+      Object.assign(win, { innerWidth: 390, innerHeight: 844 });
+      Object.assign(win.document.documentElement, { clientWidth: 390, clientHeight: 844 });
+      Object.assign(win.visualViewport, { width: 390 });
+    };
     const after = (ms: number, check: () => void) => {
       const now = performance.now;
       const later = now.call(performance) + ms;
@@ -452,6 +458,23 @@ describe("the screen with page zoom taken out", () => {
         expect(screenViewport(win)).toMatchObject({ height: 390, keyboard: 0 });
       });
       after(60_000, () => expect(screenViewport(win)).toMatchObject({ height: 390, keyboard: 0 }));
+    });
+
+    test("once it has gone, a second rotation carries none, whatever has focus", () => {
+      const { win, move } = turned();
+      move(body);
+      after(350, () => {
+        // No reading between the script's focus and the turn.
+        move(field);
+        turnBack(win);
+        expect(screenViewport(win)).toMatchObject({ height: 844, keyboard: 0 });
+      });
+    });
+
+    test("is carried through a second rotation while it is up", () => {
+      const { win } = turned();
+      turnBack(win);
+      expect(screenViewport(win)).toMatchObject({ height: 180, keyboard: 664 });
     });
 
     test("stays for the next field when focus moves straight to it", () => {

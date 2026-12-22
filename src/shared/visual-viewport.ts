@@ -290,6 +290,8 @@ type FocusWatch = {
   height: number;
   /** The last change of shape was a rotation, which keeps its keyboard: see `noteShape`. */
   turned: boolean;
+  /** The window had its whole height when last read, see `windowWhole`. */
+  whole: boolean;
   seenAt: number;
   timer: ReturnType<typeof setTimeout> | null;
 };
@@ -331,7 +333,7 @@ export function mayBeTyping(win: ViewportWindow = window): boolean | undefined {
   if (!doc || !("activeElement" in doc)) return undefined;
   let watch = focusWatches.get(doc);
   if (!watch) {
-    watch = { width: null, doubted: false, awaiting: false, telling: false, rest: null, typed: false, left: false, shortens: false, height: 0, turned: false, seenAt: -Infinity, timer: null };
+    watch = { width: null, doubted: false, awaiting: false, telling: false, rest: null, typed: false, left: false, shortens: false, height: 0, turned: false, whole: false, seenAt: -Infinity, timer: null };
     focusWatches.set(doc, watch);
     watchTextFocus(win, watch);
   }
@@ -342,7 +344,7 @@ export function mayBeTyping(win: ViewportWindow = window): boolean | undefined {
     // has its whole height on a platform whose keyboard shortens it: no
     // keyboard is up, whatever the visual viewport goes on reporting. Nor
     // is one leaving, so the time a keyboard was last believed stays.
-    else if (watch.doubted && watch.shortens && !watch.turned && !isPageZoomed(win)) return false;
+    else if (keyboardRuledOut(watch)) return false;
     watch.seenAt = clock();
     return true;
   }
@@ -367,6 +369,12 @@ function windowShortened(win: ViewportWindow): boolean {
   return block > 0 && win.innerHeight > 0 && win.innerHeight < block - 1 && !isPageZoomed(win);
 }
 
+/** Whether the window shows no keyboard shortening it. A magnified page cannot say. */
+const windowWhole = (win: ViewportWindow) => !windowShortened(win) && !isPageZoomed(win);
+
+/** Whether a field's focus says nothing about a keyboard on this shape: see `mayBeTyping`. */
+const keyboardRuledOut = (watch: FocusWatch) => watch.doubted && watch.shortens && !watch.turned && watch.whole;
+
 // A taller root confirms the keyboard even after blur. Where both heights
 // shrink, keep the previous baseline while a button such as Find Next has
 // focus and the window is still short.
@@ -385,8 +393,9 @@ function noteShape(win: ViewportWindow, watch: FocusWatch): void {
   const width = shapeWidth(win);
   if (watch.width !== null && width !== watch.width) {
     // Only a turn made while typing carries a keyboard; a field focused
-    // after a turn made without one is doubted like any other.
-    watch.turned = Math.abs(width - watch.height) <= 1 && takesText(win.document?.activeElement);
+    // after a turn made without one is doubted like any other. Nor is there
+    // one to carry where the old shape had already ruled it out.
+    watch.turned = Math.abs(width - watch.height) <= 1 && takesText(win.document?.activeElement) && !keyboardRuledOut(watch);
     watch.height = 0;
     watch.doubted = true;
     watch.awaiting = false;
@@ -395,6 +404,7 @@ function noteShape(win: ViewportWindow, watch: FocusWatch): void {
     watch.typed = false;
   }
   watch.width = width;
+  watch.whole = windowWhole(win);
   watch.height = Math.max(watch.height, win.innerHeight || 0, win.document?.documentElement?.clientHeight || 0);
 }
 

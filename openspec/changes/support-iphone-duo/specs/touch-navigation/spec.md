@@ -414,6 +414,7 @@ On a touch-screen device, Chat and Terminal SHALL treat the software keyboard as
 #### Scenario: The keyboard carried through a rotation goes
 - **WHEN** that field then loses focus and its keyboard goes, the visual viewport still reports 180 px, and a script focuses the field 350 ms later
 - **THEN** Chat is not in its keyboard-open state
+- **AND** turning the phone again with that field focused and 180 px still reported does not put it in that state
 - **AND** focus moved straight from one text field to another with the keyboard up keeps it in that state
 
 #### Scenario: A hardware keyboard

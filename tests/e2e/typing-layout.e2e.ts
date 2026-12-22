@@ -221,6 +221,9 @@ test.describe("a keyboard, however the platform reports it", () => {
     await page.locator("#chat-input").click();
     await reportScreen(page, { width: 390, window: 464, root: 844, visible: 464, top: 380 });
     await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    // The root's height turns with the window: the portrait stand-in would
+    // give landscape a height it never had, and hide the turn back.
+    await page.evaluate(() => { delete (document.documentElement as { clientHeight?: number }).clientHeight; });
     await moveToDisplay(page, INSTALLED_PHONE_LANDSCAPE);
     await reportScreen(page, { width: 844, window: 390, root: 390, visible: 180, top: 0 });
     await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
@@ -234,6 +237,15 @@ test.describe("a keyboard, however the platform reports it", () => {
     await expect(page.locator("#chat-input")).toBeFocused();
     await expect(page.locator("html")).not.toHaveAttribute("data-chat-keyboard");
     await expect.poll(async () => (await box(page, "#chat-surface")).bottom).toBeGreaterThan(300);
+    // Turned back with the field still focused and the old reading still
+    // reported: there is no keyboard to carry.
+    await moveToDisplay(page, INSTALLED_PHONE);
+    await reportScreen(page, { width: 390, window: 844, root: 844, visible: 180, top: 0 });
+    // Past the first frames, which can still show the size from before the turn.
+    await page.waitForTimeout(700);
+    await expect(page.locator("#chat-input")).toBeFocused();
+    await expect(page.locator("html")).not.toHaveAttribute("data-chat-keyboard");
+    await expect.poll(async () => (await box(page, "#chat-surface")).bottom).toBeGreaterThan(700);
   });
 
   test("the terminal's prompt line stays above a keyboard that shrinks both heights", async ({ page, request }) => {
