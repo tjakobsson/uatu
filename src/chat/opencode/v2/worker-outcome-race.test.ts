@@ -4418,6 +4418,9 @@ test(`${read} fences ${change} in the consumed parent launch inventory (cached t
   const atPublication = new Promise<void>(resolve => { entered = resolve; });
   const held = new Promise<void>(resolve => { release = resolve; });
   const observed = new Promise<void>(resolve => { applied = resolve; });
+  // The inventory asks for active sessions only after it consumed the parent's history.
+  let inventoried!: () => void;
+  const inventoryConsumedParent = new Promise<void>(resolve => { inventoried = resolve; });
   const frame = (type: string, data: unknown) => wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type, data, created: 30, location: { directory } })}\n\n`));
   const transport = (async (input: Request | string | URL, init?: RequestInit) => {
     const request = new Request(input, init), route = new URL(request.url).pathname;
@@ -4426,6 +4429,7 @@ test(`${read} fences ${change} in the consumed parent launch inventory (cached t
       request.signal.addEventListener("abort", () => controller.close(), { once: true });
     } }), { headers: { "content-type": "text/event-stream" } });
     if (route.endsWith("/inbox")) return Response.json({ data: [] });
+    if (armed && !changed && route === "/api/session/active") inventoried();
     const response = await fetch(request);
     if (route === `/api/session/${parent}/message`) {
       const body = await response.json(); first = body.data[0]; first.time = { created: 10 };
@@ -4449,7 +4453,21 @@ test(`${read} fences ${change} in the consumed parent launch inventory (cached t
     yield event;
   } };
   const abort = new AbortController();
-  const adapter = read === "adapter-history" ? new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 }) : undefined;
+  // Connecting the stream discovers this parent and recovers it once. Run that
+  // after the warm read and let it end: overlapping either read, it would take
+  // the child hold below in place of the reads under test.
+  let warmed!: () => void, recovered!: () => void;
+  const warm = new Promise<void>(resolve => { warmed = resolve; });
+  const connectRecovery = new Promise<void>(resolve => { recovered = resolve; });
+  const taskScheduler: import("../../task-scheduler").ChatTaskScheduler = {
+    run: async (name, work) => {
+      if (name === "stream.discovery") await warm;
+      try { return await work(); } finally { if (name === `background.recovery:${parent}`) recovered(); }
+    },
+    setTimeout: (_name, work, delay) => setTimeout(work, delay),
+    clearTimeout: timer => { if (timer != null) clearTimeout(timer); },
+  };
+  const adapter = read === "adapter-history" ? new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, taskScheduler }) : undefined;
   let pump: Promise<void> | undefined;
   let recovery: Promise<import("../../provider").ProviderHistoryPage | import("../../types").ConversationSnapshot | import("../../types").BackgroundTaskItem[]> | undefined;
   try {
@@ -4457,21 +4475,28 @@ test(`${read} fences ${change} in the consumed parent launch inventory (cached t
     const worker = fake.launchRequestWorker(parent); child = worker.childId;
     fake.settleWorker(child, "completed", "No parent report");
     if (adapter) {
-      const warm = await adapter.history(parent);
-      expect(warm.items).toContainEqual(expect.objectContaining({ taskId: worker.taskId, status: cachedTerminal ? "completed" : "running" }));
+      const snapshot = await adapter.history(parent);
+      expect(snapshot.items).toContainEqual(expect.objectContaining({ taskId: worker.taskId, status: cachedTerminal ? "completed" : "running" }));
+      warmed(); await connectRecovery;
     }
     else {
       pump = (async () => { for await (const _event of provider.events(abort.signal)) {} })();
       await provider.waitForEventStream!(abort.signal);
     }
+    // Arm first: the adapter may start recovering before this frame is acknowledged.
+    armed = true;
     // A native ordinary update expires only transport reuse, not outcome proof.
     frame("session.message.content.updated", { sessionID: child, messageID: "later-assistant", content: [{ type: "text", text: "Output" }] });
     frame("diagnostic.parent-change-applied", {}); await observed;
-    armed = true;
     recovery = read === "listMessages" ? provider.listMessages(parent, { limit: 100, signal: abort.signal })
       : adapter ? adapter.history(parent) : provider.reconcileBackgroundTasks!(parent, { fresh: true, signal: abort.signal });
     void recovery.catch(() => undefined);
     await atPublication;
+    // The child frame above also starts the adapter's own recovery read, which this
+    // history read shares. Hold the change until that inventory has consumed the old
+    // parent too: one that starts after the change sees both launches and infers
+    // nothing, so its row rightly carries no withheld outcome.
+    if (cachedTerminal) await inventoryConsumedParent;
     changed = change === "competing-launch";
     const processed = new Promise<void>(resolve => { applied = resolve; });
     frame("session.message.content.updated", { sessionID: parent,
@@ -4496,7 +4521,7 @@ test(`${read} fences ${change} in the consumed parent launch inventory (cached t
     expect(fresh).toHaveLength(changed ? 2 : 1);
     expect(fresh.find(task => task.taskId === worker.taskId)?.status).toBe(changed && !parentReport ? "running" : "completed");
     if (changed) expect(fresh).toContainEqual(expect.objectContaining(competingTask));
-  } finally { release(); abort.abort(); await pump; await recovery?.catch(() => undefined); if (adapter) await adapter.dispose(); else await provider.dispose!(); await fake.stop(); }
+  } finally { warmed(); release(); abort.abort(); await pump; await recovery?.catch(() => undefined); if (adapter) await adapter.dispose(); else await provider.dispose!(); await fake.stop(); }
 }, 10_000);
 
 for (const change of ["finished", "append"] as const)
