@@ -2,7 +2,7 @@
 // (UATU_GITHUB=off; add-github-pr-review): a plain folder has no Git
 // repository and so no summary to say so, yet no repository group offers
 // pull requests and no filter shows. Its session's availability route
-// answers 404, as every GitHub route does then.
+// says so, without a failed request (each would be a console error).
 
 import { expect, openWorkspaceSwitcher, test } from "./hub-fixtures";
 
@@ -22,7 +22,9 @@ for (const [size, device] of [["desktop", { viewport: { width: 1440, height: 900
       const availability = page.waitForResponse(response => response.url().endsWith("/s/notes/api/github/availability"));
       await page.goto(`${hub.origin}/s/notes/`);
       await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
-      expect((await availability).status()).toBe(404);
+      const answer = await availability;
+      expect(answer.status()).toBe(200);
+      expect(await answer.json()).toEqual({ enabled: false });
       await openWorkspaceSwitcher(page, { tap: size === "phone" });
       const menu = page.locator("#hub-menu");
       await expect(menu.locator('[data-workspace-id="beacon"]')).toBeVisible();

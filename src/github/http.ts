@@ -2,7 +2,8 @@
 // route table (keys and methods); each entry delegates to one handler here,
 // which validates the request, calls the GithubService seam, and maps a
 // GithubError to its status. With no service (UATU_GITHUB=off, or an e2e test
-// that didn't ask for one) every handler answers 404.
+// that didn't ask for one) `availability` and `summary`, which every page asks
+// on its own, answer `{ enabled: false }`; every other handler answers 404.
 //
 // The pull request file view (design D5) reads bytes through the seam and
 // classifies and renders them here, with the workspace preview's own
@@ -23,6 +24,7 @@ import {
   GITHUB_BODY_MAX_LENGTH,
   isGithubFakeScenario,
   type DiffSide,
+  type GithubOff,
   type PullRequestFileFacts,
   type PullRequestFileRefusal,
   type PullRequestFileRevision,
@@ -131,9 +133,9 @@ export function githubRouteHandlers(
     if (fileCache.size > FILE_CACHE_LIMIT) fileCache.delete(fileCache.keys().next().value!);
   };
 
-  const read = (run: (service: GithubService, url: URL) => Promise<unknown>): Handler => async request => {
+  const read = (run: (service: GithubService, url: URL) => Promise<unknown>, off: () => Response = notEnabled): Handler => async request => {
     const service = getService();
-    if (!service) return notEnabled();
+    if (!service) return off();
     return respond(() => run(service, new URL(request.url)));
   };
   const write = (run: (service: GithubService, body: Record<string, unknown>, request: RouteRequest) => Promise<unknown>): Handler =>
@@ -149,9 +151,10 @@ export function githubRouteHandlers(
     // Whether the session serves GitHub at all, whatever its folder: a plain
     // folder has no repository to ask a summary for, yet the switcher's
     // repository groups list other repositories' pull requests only while it
-    // does (UATU_GITHUB=off answers 404, as every route).
-    availability: read(async () => ({ enabled: true })),
-    summary: read((service, url) => service.summary(repositoryParam(url.searchParams.get("repository")))),
+    // does. It and the summary are what a page asks on its own, so with
+    // UATU_GITHUB=off they answer `{ enabled: false }` instead of a 404.
+    availability: read(async () => ({ enabled: true }), githubOff),
+    summary: read((service, url) => service.summary(repositoryParam(url.searchParams.get("repository"))), githubOff),
     pullRequest: read((service, url) => service.pullRequest(
       repositoryParam(url.searchParams.get("repository")), numberParam(url.searchParams.get("number")))),
     // Without a repository: the session's own pull request repository, so
@@ -302,6 +305,10 @@ export function githubRouteHandlers(
       return { ok: true };
     }),
   };
+}
+
+function githubOff(): Response {
+  return Response.json({ enabled: false } satisfies GithubOff, { headers: NO_STORE });
 }
 
 function notEnabled(): Response {

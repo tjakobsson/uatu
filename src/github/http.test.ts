@@ -17,11 +17,17 @@ function post(path: string, body: unknown, params?: Record<string, string>) {
 }
 
 describe("githubRouteHandlers", () => {
-  test("every route answers 404 when no service is configured", async () => {
+  test("with no service, what a page asks on its own says so without failing; every other route answers 404", async () => {
     const handlers = githubRouteHandlers(() => null, allow);
-    const response = await handlers.summary(new Request("http://127.0.0.1/api/github/summary?repository=r"));
-    expect(response.status).toBe(404);
-    expect((await handlers.availability(new Request("http://127.0.0.1/api/github/availability"))).status).toBe(404);
+    for (const answer of [
+      await handlers.summary(new Request("http://127.0.0.1/api/github/summary?repository=r")),
+      await handlers.availability(new Request("http://127.0.0.1/api/github/availability")),
+    ]) {
+      expect(answer.status).toBe(200);
+      expect(await answer.json()).toEqual({ enabled: false });
+    }
+    expect((await handlers.pullRequests(new Request("http://127.0.0.1/api/github/pull-requests?repository=r"))).status).toBe(404);
+    expect((await handlers.refresh(post("/refresh", { repository: "r" }))).status).toBe(404);
     expect((await handlers.comment(post("/comments", { repository: "r", number: 642, body: "x" }))).status).toBe(404);
   });
 

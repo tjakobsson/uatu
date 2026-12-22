@@ -483,7 +483,7 @@ describe("PullRequestStore repository choice", () => {
     const { githubApi } = await import("./client");
     const original = githubApi.availability;
     let asked = 0;
-    let answer: () => Promise<{ enabled: true }> = async () => ({ enabled: true });
+    let answer: () => Promise<{ enabled: boolean }> = async () => ({ enabled: true });
     githubApi.availability = () => { asked += 1; return answer(); };
     try {
       const served = new PullRequestStore();
@@ -493,7 +493,7 @@ describe("PullRequestStore repository choice", () => {
       expect(asked).toBe(1);
       expect(served.state.enabled).toBeNull();
 
-      answer = async () => { throw new GithubRequestError(404, "GitHub pull requests are not enabled for this session."); };
+      answer = async () => ({ enabled: false });
       const off = new PullRequestStore();
       const emitted = new Promise<void>(resolve => off.subscribe(resolve));
       off.syncRepositories([snapshot("/notes", "notes", "", "non-git")]);
@@ -502,6 +502,20 @@ describe("PullRequestStore repository choice", () => {
       expect(asked).toBe(2);
     } finally {
       githubApi.availability = original;
+    }
+  });
+
+  test("a session with a Git repository and GitHub off: its summary says so, with no error", async () => {
+    const { githubApi } = await import("./client");
+    const original = githubApi.summary;
+    githubApi.summary = async () => ({ enabled: false });
+    try {
+      const store = new PullRequestStore();
+      store.syncRepositories([snapshot("/uatu", "uatu", "main")]);
+      await store.refresh(false);
+      expect(store.state).toMatchObject({ enabled: false, summary: null, loading: false, error: null });
+    } finally {
+      githubApi.summary = original;
     }
   });
 

@@ -5,7 +5,9 @@
 import { appUrl, hubWorkspaceAppUrl } from "../shared/app-url";
 import type {
   DiffSide,
+  GithubAvailability,
   GithubFakeScenario,
+  GithubOff,
   GithubSummary,
   PullRequestDetail,
   PullRequestFileFacts,
@@ -53,8 +55,8 @@ async function request<T>(method: string, path: string, query: Record<string, st
 type Target = { repository: string; number: number };
 
 export const githubApi = {
-  availability: () => request<{ enabled: true }>("GET", appUrl("/api/github/availability"), null),
-  summary: (repository: string) => request<GithubSummary>("GET", appUrl("/api/github/summary"), { repository }),
+  availability: () => request<GithubAvailability>("GET", appUrl("/api/github/availability"), null),
+  summary: (repository: string) => request<GithubSummary | GithubOff>("GET", appUrl("/api/github/summary"), { repository }),
   refresh: (repository: string) => request<GithubSummary>("POST", appUrl("/api/github/refresh"), null, { repository }),
   pullRequest: (target: Target) => request<PullRequestDetail>("GET", appUrl("/api/github/pull-request"), target),
   pullRequests: (repository: string) => request<PullRequestList>("GET", appUrl("/api/github/pull-requests"), { repository }),

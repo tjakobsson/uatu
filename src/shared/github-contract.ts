@@ -71,6 +71,13 @@ export type PullRequestSummary = {
   viewerPendingComments: number;
 };
 
+// What the two routes a page asks on its own (`availability`, `summary`)
+// answer when the session serves no GitHub (UATU_GITHUB=off): a 200, because
+// the browser logs any failed request as a console error. Every other
+// `/api/github/*` route answers 404 then.
+export type GithubOff = { enabled: false };
+export type GithubAvailability = { enabled: true } | GithubOff;
+
 export type GithubSummary = {
   status: GithubStatus;
   // True when the data comes from the in-memory fake (src/github/fake.ts).

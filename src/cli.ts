@@ -249,8 +249,7 @@ async function runWatch(options: WatchOptions, childPolicy: ReturnType<typeof re
     let workspaceRoutes!: ReturnType<typeof buildRoutes>;
     // GitHub pull requests through the session's own `gh` (UATU_GITHUB =
     // off | read | full, default read), or the in-memory fake with
-    // UATU_GITHUB_FAKE=1. Null with `off`: every /api/github/* route answers
-    // 404 (src/github/service.ts).
+    // UATU_GITHUB_FAKE=1. Null with `off` (src/github/service.ts).
     const github = githubServiceFromEnvironment(process.env, {
       repositoryRoot: id => watchSession?.getRepositories()?.find(repository => repository.id === id)?.rootPath ?? null,
     });

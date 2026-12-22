@@ -636,7 +636,8 @@ The pull request view SHALL have a file view (`?pr=<n>&path=<path>[&rev=base]`) 
 
 #### Scenario: Not enabled
 - **WHEN** the session serves no GitHub data
-- **THEN** the file, tree, blob and fetch routes answer 404, as every `/api/github/*` route does, and no file view control is shown
+- **THEN** the file, tree, blob and fetch routes answer 404, and no file view control is shown
+- **AND** loading the page makes no failed request: the availability and summary routes, which a page asks on its own, answer `{ enabled: false }`
 
 ### Requirement: Only another pull request counts as viewed, and the list is always at hand
 Only a pull request other than the checked-out branch's own SHALL count as viewed. The Pull request pane SHALL offer a way to the repository's pull requests whatever it shows.

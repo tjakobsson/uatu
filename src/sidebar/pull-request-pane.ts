@@ -29,7 +29,7 @@
 // (sidebar/pull-request-scope.ts). The pane carries no note about it: the
 // switcher's chip, button and Viewing strip say it, with the way back.
 //
-// When the session does not serve GitHub data (/api/github/* answers 404)
+// When the session does not serve GitHub data (its summary says so)
 // the pane marks itself unavailable and leaves the pane stack and the panels
 // menu, so a production session without the integration shows nothing.
 

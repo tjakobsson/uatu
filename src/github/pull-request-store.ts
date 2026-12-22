@@ -11,7 +11,7 @@
 // write answers the pull request's fresh detail. The pull requests on screen
 // (`watch`) are re-read with it. Never on file-content events.
 
-import type { GithubSummary, PullRequestDetail, PullRequestList, PullRequestRevision } from "../shared/github-contract";
+import type { GithubOff, GithubSummary, PullRequestDetail, PullRequestList, PullRequestRevision } from "../shared/github-contract";
 import type { RepositorySnapshot } from "../shared/types";
 import { githubApi, GithubRequestError } from "./client";
 import { pullRequestRepository } from "../shared/github-contract";
@@ -27,7 +27,8 @@ export type PullRequestStoreState = {
   repositoryId: string | null;
   // Branch facts of the repository, for "No pull request for <branch>".
   branch: string | null;
-  // False once the session answered 404: GitHub is not enabled here.
+  // False once the session said it serves no GitHub, or that the repository
+  // isn't on GitHub.
   enabled: boolean | null;
   summary: GithubSummary | null;
   loading: boolean;
@@ -233,7 +234,7 @@ export class PullRequestStore {
 
   // A session without a Git repository has no summary to say GitHub is off,
   // yet a Hub's switcher lists other repositories' pull requests from it
-  // only while it serves GitHub: its availability answers that (404: off).
+  // only while it serves GitHub: its availability answers that.
   private askServed(): void {
     if (this.served === false && this.state.repositoryId === null && this.state.enabled !== false) {
       this.state = { ...this.state, enabled: false };
@@ -241,11 +242,10 @@ export class PullRequestStore {
     }
     if (this.servedAsked) return;
     this.servedAsked = true;
-    githubApi.availability().then(() => { this.served = true; }, error => {
-      if (!(error instanceof GithubRequestError && error.status === 404)) return;
-      this.served = false;
-      this.askServed();
-    });
+    githubApi.availability().then(({ enabled }) => {
+      this.served = enabled;
+      if (!enabled) this.askServed();
+    }, () => undefined);
   }
 
   // The workspace's Git repositories, the first being the default pull
@@ -341,7 +341,8 @@ export class PullRequestStore {
     try {
       const summary = manual ? await githubApi.refresh(repositoryId) : await githubApi.summary(repositoryId);
       if (generation !== this.generation) return;
-      this.applySummary(summary);
+      if (isGithubOff(summary)) this.state = { ...this.state, enabled: false, loading: false, error: null };
+      else this.applySummary(summary);
     } catch (error) {
       if (generation !== this.generation) return;
       const notEnabled = error instanceof GithubRequestError && error.status === 404;
@@ -478,6 +479,8 @@ export class PullRequestStore {
     for (const listener of this.listeners) listener();
   }
 }
+
+const isGithubOff = (answer: GithubSummary | GithubOff): answer is GithubOff => "enabled" in answer;
 
 export function errorMessage(error: unknown): string {
   return error instanceof Error && error.message ? error.message : "Something went wrong.";
