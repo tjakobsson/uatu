@@ -5,7 +5,7 @@ The agent chat surface — shared seam + machinery at the root; agent-specific s
 ## Rules across modules
 
 - One conversation is owned by one agent for life; ids are agent-qualified on the wire (`<agentId>:<providerId>`).
-- Agent-specific code lives below the seam, in `opencode/`, `claude/` and `antigravity/`, each with a `descriptor.ts` (the agent's id, name and declared login, which `cli.ts` registers and the Hub's Agent accounts read).
+- Agent-specific code lives below the seam, in `opencode/`, `claude/` and `antigravity/`, each with a `descriptor.ts` (the agent's id, name and declared login, which `cli.ts` registers; the Hub's Agent accounts read those whose login the Hub manages).
 - Each agent's `sdk-coverage.ts` holds the hand-kept annotations for the SDK coverage report (`bun run coverage:agents`, `scripts/agent-coverage.ts` → the dashboard issue #480, published by the `agent-coverage` workflow).
 - Keyboard submission steers by default, with Alt/Option+Enter queuing while a steering conversation is busy — the dock is one list, steers in OpenCode's inbox first, then the Uatu-held queue; an immediate-steering agent gets the same keys, but its steer goes to the running turn at once and never enters the dock.
 
@@ -43,7 +43,8 @@ The agent chat surface — shared seam + machinery at the root; agent-specific s
 - `replay.ts` — the event replay ring and its bounded subscriptions, which resume a client from its cursor.
 - `scheduled-wakeups-pane.ts` — the pending and paused wakeups above the composer, with cancel and release.
 - `service.ts` — the lazy service.
-- `surface.ts` — says whether the chat is the surface in front, which the hub switcher's viewed acknowledgement also reads.
+- `surface-visibility.ts` — says whether the chat is the surface in front, which the hub switcher's viewed acknowledgement also reads; it imports nothing, so reading it does not load the chat panel.
+- `surface.ts` — the desktop chat panel: open state, split fraction, divider drag and what is stored.
 - `task-inspection.ts` — drives the running-task drill-down: an agent task's live child transcript, a shell task's output tail, and the re-read from disk that follows a run which streams nothing.
 - `timeline-renderer.ts` — the timeline renderer.
 - `turn-liveness.ts` — holds the agent-neutral facts each normalizer writes so image capture knows when a reply's text is final and its turn has ended.

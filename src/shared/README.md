@@ -11,7 +11,7 @@ Cross-cutting helpers.
 - `license-check.ts` — license check.
 - `link-click.ts` — whether a link click carries a modifier, shared by inline zoom and the preview's anchors.
 - `page-scroller.ts` — which element scrolls the page: the body in an installed app in touch mode, the document's scroller anywhere else.
-- `revision-url.ts` — a watched file's URL without its revision, shared by the preview's SVG loader and zoom's media identity.
+- `revision-url.ts` — adds and removes the revision in a watched file's URL, for the preview's images, SVG loader and media-zoom identity.
 - `srcset.ts` — a srcset's candidates by the HTML parsing rules, shared by the preview's pick and `render/`'s sanitizer.
 - `types.ts` — types.
 - `version.ts` — build version.

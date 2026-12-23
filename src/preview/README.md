@@ -8,7 +8,7 @@ The right pane — every renderer that mounts HTML into `#preview`: rendered / s
 - `binary.ts` — binary fallback.
 - `code-block.ts` — code-block decorations.
 - `diff-view.ts` — diff view.
-- `image.ts` — image fallback.
+- `image.ts` — image file preview.
 - `layout.ts` — layout (split/stacked), with the layout chooser.
 - `media-zoom.ts` — inline zoom and the viewer for preview images and diagrams, and the zoom session that carries them across edits of the shown file.
 - `mermaid.ts` — mermaid (theme, lazy-render re-observation).

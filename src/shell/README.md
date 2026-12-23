@@ -20,7 +20,7 @@ The app-wide chrome and the appState singleton.
 - `live-channel.ts` — with `live.ts`, the page's one brokered live stream and its lifecycle recovery.
 - `live.ts` — the lifecycle recovery for the live stream.
 - `narrow-layout-offer.ts` — offers touch layout to a desktop window narrowed over a preview.
-- `pwa.ts` — PWA registration.
+- `pwa.ts` — adds the manifest and icon links and unregisters Uatu's legacy service workers.
 - `screen-edges-stamp.ts` — writes the screen-edge answers to `<html>`.
 - `screen-edges.ts` — the pure rule for what the screen's edges ask of touch mode: where the tab bar goes, the top allowance under a bare rounded corner, the status cluster's corner.
 - `scroll-clamp.ts` — puts back a window the platform left scrolled past its document.

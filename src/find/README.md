@@ -5,7 +5,7 @@
 ## Modules
 
 - `active-surface.ts` — active-surface tracking (which surface the user is working in, tracked from interaction, NOT from DOM focus).
-- `find-bar.ts` — the shared find bar, with pluggable engines (preview and terminal).
+- `find-bar.ts` — the shared find bar, with pluggable engines (preview, chat and terminal).
 - `highlight.ts` — highlight painting.
 - `matcher.ts` — matching.
 - `preview-engine.ts` — the preview's engine.
