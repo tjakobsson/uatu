@@ -2,7 +2,9 @@
 
 ## Purpose
 Keeps a truthful, generated record of which parts of each supported agent's SDK vocabulary — message types, content parts, and tools — uatu renders on purpose, renders through a fallback, ignores deliberately, or has not decided about, so coverage gaps are visible and can be prioritized instead of discovered by accident.
+
 ## Requirements
+
 ### Requirement: Coverage is derived from the installed SDK and observed behavior
 
 The coverage generator SHALL classify each supported agent's installed SDK vocabulary by exercising product normalization and rendering, and SHALL distinguish SDK-declared vocabulary from axes the SDK does not enumerate.
@@ -31,6 +33,12 @@ The coverage generator SHALL classify each supported agent's installed SDK vocab
 - **WHEN** an SDK's declaration files change shape so that a vocabulary axis yields no entries
 - **THEN** the generator fails naming the file it could not read
 - **AND** no report claiming an empty vocabulary is produced
+
+#### Scenario: Extract a protocol SDK's vocabulary from its published schema
+- **WHEN** coverage is generated for an agent reached through a protocol SDK that publishes a machine-readable schema, such as Antigravity through the Agent Client Protocol package
+- **THEN** extraction reads the protocol's session update kinds and its agent and client methods from that installed schema
+- **AND** classification exercises the agent's product normalization as for any other agent
+- **AND** the report states that the protocol does not enumerate the agent's tool names
 
 ### Requirement: Coverage states are exactly five and annotations are constrained
 

@@ -765,7 +765,7 @@ deleting a large ignored `node_modules/` can take far longer than a probe.
 
 ### The workspace switcher
 
-The capability is specified in `openspec/changes/add-workspace-switcher/` until that change is archived, and in `openspec/specs/workspace-switcher/` after. The switcher names the checkout the page is *working in* (its files, terminal and agent) in the same words everywhere, and is the way to another checkout. It is offered in a Hub, or with GitHub data; its pull request parts are under "The switcher's pull requests" in Pull request review.
+The capability is specified in `openspec/specs/workspace-switcher/`. The switcher names the checkout the page is *working in* (its files, terminal and agent) in the same words everywhere, and is the way to another checkout. It is offered in a Hub, or with GitHub data; its pull request parts are under "The switcher's pull requests" in Pull request review.
 
 | Piece | Where |
 |---|---|

@@ -407,10 +407,18 @@ is path-filtered (`.github/workflows/desktop-ci.yml`); it builds with plain
   `--base-path` (which the hub relies on). Hub-level URLs go through
   `hubUrl()`, and a workspace's Hub page (`/s/<id>/`) through
   `hubWorkspaceUrl()`.
+- **Run OpenSpec as `bun run openspec …`**, the version `package.json` pins.
+  Where a generated OpenSpec skill says `openspec …`, use this command instead:
+  a global install may be older. Refresh the skills with
+  `bun run openspec:skills`, never by hand; CI checks them.
 - **Tests never write into `openspec/`.** E2E screenshots and evidence
   reports go to Playwright's `test-results/` and the HTML report through
-  `tests/e2e/evidence.ts`. A change's `screenshots/` folder is PR evidence,
-  assembled at PR time by running the relevant suite with
+  `tests/e2e/evidence.ts`. Screenshots are opt-in: `captureScreenshot` and
+  the per-file screenshot helpers built on `evidenceRequested()` do nothing
+  unless `UATU_E2E_EVIDENCE=1` (attach to the report),
+  `UATU_E2E_SCREENSHOTS_DIR` or the gallery's `UATU_CAPTURE_CHAT_SCREENSHOTS=1`
+  is set; a test must never depend on a screenshot. A change's `screenshots/` folder
+  is PR evidence, assembled at PR time by running the relevant suite with
   `UATU_E2E_SCREENSHOTS_DIR=openspec/changes/<change>/screenshots`; it
   travels with the change to the archive. `tests/evidence-discipline.test.ts`
   fails any test that names a change folder.

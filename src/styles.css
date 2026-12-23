@@ -16985,6 +16985,18 @@ html[data-ui-mode="touch"][data-chat-typing-room]:not([data-status-corner]) .cha
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--surface-top));
   mask-image: linear-gradient(to bottom, transparent 0, #000 var(--surface-top));
 }
+/* Only text scrolled past goes under the inset (#735). The conversation
+   starts below it, as it did below the header, and the day's label, which
+   pins at the timeline's padding edge, pins below it too: it reaches up
+   over the timeline's own inset only. Whatever is scrolled to lands below
+   both. */
+html[data-ui-mode="touch"][data-chat-typing-room]:not([data-status-corner]) #chat-timeline {
+  padding-top: calc(var(--chat-timeline-inset-top, 0px) + var(--surface-top));
+  scroll-padding-top: calc(var(--surface-top) + 1rem);
+}
+html[data-ui-mode="touch"][data-chat-typing-room]:not([data-status-corner]) #chat-timeline:has(.chat-day-separator) {
+  scroll-padding-top: calc(var(--surface-top) + var(--chat-timeline-inset-top, 0px) + var(--chat-day-separator-block) + 0.5rem);
+}
 /* Beside a status cluster the surface already starts in the band, so there
    is no row to run under: the transcript takes the header's place and fades
    out in the cluster's corner, as the header kept clear of it. */
