@@ -21,6 +21,7 @@ The agent chat surface — shared seam + machinery at the root; agent-specific s
 - `composer.ts` — the browser Composer workflow.
 - `conversation-totals.ts` — folds priced usage carriers and task rows into the cost receipt.
 - `history-position.ts` — names where an older-history page continues, valid while the conversation only grows.
+- `loaded-range.ts` — re-reads a conversation's loaded history as one consistent snapshot while it streams.
 - `login-action.ts` — says where a missing login is fixed: the Hub's Settings, or the agent's own command outside a Hub.
 - `managed-process.ts` — stops a runtime's child process group (SIGTERM, grace, SIGKILL) and keeps a bounded copy of its output.
 - `media-viewer.ts` — opens attachments and visuals in `zoom/`'s shared viewer behind the blob:/same-origin source guard.

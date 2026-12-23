@@ -371,36 +371,6 @@ function decodeCursorSequence(cursor: string): number | null {
 /** A conversation event as the page's live stream delivered it. */
 export type ReceivedChatEvent = { event: ChatEvent; cursor: string };
 
-/**
- * Brings a loaded range to the live stream's position without reading it
- * again. The range was assembled from several reads, each taken at its own
- * stream position: `assembled` carries the earliest of them as its cursor,
- * and `origins` names, per row, the position of the read its copy came from.
- * The events received after the earliest position are replayed in order, but
- * an event about a row is skipped when that row's own read already covers it
- * — so a text delta is never applied twice. Everything else (rows no read
- * held, conversation status, queue, configuration) follows the events.
- * `readThroughs` names, per row, where a read without a change fence finished
- * (snapshot `readThrough`): its row may or may not hold a text delta between
- * its position and there, so such a delta cannot be placed.
- *
- * Null when the received events do not continue the range without a hole,
- * or include a delta a row's read may already hold: the range cannot be
- * brought current from what this page heard.
- */
-export function catchUpLoadedRange(assembled: ConversationSnapshot, origins: ReadonlyMap<string, number>, events: readonly ReceivedChatEvent[], readThroughs: ReadonlyMap<string, number> = new Map(), acceptedDrafts: AcceptedDraft[] = []): ChatProjection | null {
-  let projection = projectionFromSnapshot({ ...assembled, rowReads: origins }, acceptedDrafts);
-  for (const { event, cursor } of events) {
-    if (event.sequence <= projection.sequence) continue;
-    if (event.type === "item.text_delta" && event.sequence > (origins.get(event.itemId) ?? Infinity)
-      && event.sequence <= (readThroughs.get(event.itemId) ?? -1)) return null;
-    const result = applyChatEvent(projection, event, cursor);
-    if (result.outcome !== "applied") return null;
-    projection = result.projection;
-  }
-  return projection;
-}
-
 /** Approximate byte budget per conversation in the client stream-event log. */
 export const CHAT_EVENT_LOG_BYTES = 1024 * 1024;
 const RETIRED_GENERATION_LIMIT = 8;
@@ -488,20 +458,4 @@ export class ChatEventLog {
       signal?.addEventListener("abort", aborted, { once: true });
     });
   }
-}
-
-/** A projection as the snapshot it would install as, over a template's
- * paging fields (older cursor, history frontier). */
-export function snapshotOfProjection(projection: ChatProjection, template: ConversationSnapshot): LoadedRange {
-  return {
-    ...template,
-    conversation: projection.conversation ?? template.conversation,
-    ...(projection.configuration ? { configuration: projection.configuration } : {}),
-    generation: projection.generation,
-    cursor: projection.cursor,
-    items: projection.items,
-    queued: projection.queued,
-    ...(projection.reversibleHistory ? { reversibleHistory: projection.reversibleHistory } : {}),
-    ...(projection.rowReads ? { rowReads: projection.rowReads.rows } : {}),
-  };
 }
