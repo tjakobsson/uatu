@@ -407,7 +407,7 @@ const stampOf = (info: FileStamp): FileStamp => ({ dev: info.dev, ino: info.ino,
 const sameFile = (stamp: FileStamp, info: FileStamp): boolean => stamp.dev === info.dev && stamp.ino === info.ino;
 const unchanged = (stamp: FileStamp, info: FileStamp): boolean =>
   sameFile(stamp, info) && stamp.size === info.size && stamp.mtimeMs === info.mtimeMs;
-/** A hash of the file's first bytes, how many, so growth can tell an append from a rewrite in place. */
+/** The length and hash of the file's first bytes, so growth can tell an append from a rewrite in place. */
 type Prefix = { prefixLength: number; prefixHash: number };
 const PREFIX_BYTES = 4096;
 const prefixFields = ({ prefixLength, prefixHash }: Prefix): Prefix => ({ prefixLength, prefixHash });
