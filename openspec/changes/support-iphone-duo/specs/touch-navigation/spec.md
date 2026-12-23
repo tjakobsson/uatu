@@ -187,7 +187,10 @@ On coarse-pointer devices, in windows 900px wide or less, and in touch mode, the
 #### Scenario: Rotation cannot strand desktop mode
 - **WHEN** a coarse-pointer device in desktop mode narrows below the wide breakpoint (e.g. iPad rotating to portrait) or collapses the sidebar
 - **THEN** a mode toggle remains reachable and switches the device back to touch mode
-- **AND** when the sidebar is collapsed, the collapsed-sidebar rail offers a variant of the toggle
+
+#### Scenario: A collapsed sidebar still offers the mode toggle
+- **WHEN** a coarse-pointer device is in desktop mode and the sidebar is collapsed
+- **THEN** the collapsed-sidebar rail offers a variant of the mode toggle
 
 #### Scenario: Leaving touch mode on the Chat tab keeps the conversation visible
 - **WHEN** a user on the Chat tab switches to desktop mode
