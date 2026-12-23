@@ -3,7 +3,7 @@ import type { ConversationSnapshot } from "../../src/chat/types";
 import type { OpenCodeV2FakeSessionState } from "./opencode-v2-fake";
 import { expect, test as base } from "./fixtures";
 import { attachPageDiagnosticsOnFailure, withEngineBrowsers } from "./page-diagnostics";
-import { evidencePath, recordEvidence, saveEvidence } from "./evidence";
+import { evidencePath, evidenceRequested, recordEvidence, saveEvidence } from "./evidence";
 import { openChatPanel, openChatWorkers } from "./chat-helpers";
 import { expectWorkControlVisible, expectWorkTranscriptBudget } from "./work-panel-assertions";
 
@@ -11,6 +11,7 @@ const test = withEngineBrowsers(base);
 attachPageDiagnosticsOnFailure(test);
 
 async function captureScreenshot(page: Page, testInfo: TestInfo, name: string) {
+  if (!evidenceRequested()) return;
   await page.evaluate(() => document.fonts.ready);
   const target = evidencePath(testInfo, `${name}.png`);
   await page.screenshot({ path: target, animations: "disabled", caret: "hide" });
