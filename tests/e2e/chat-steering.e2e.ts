@@ -1,6 +1,6 @@
 import type { APIRequestContext, Page } from "@playwright/test";
 
-import { openChatPanel } from "./chat-helpers";
+import { focusSend, openChatPanel } from "./chat-helpers";
 import { captureScreenshot, evidenceRequested, recordEvidence, saveEvidence } from "./evidence";
 import { expect, test as base } from "./fixtures";
 import { withEngineBrowsers } from "./page-diagnostics";
@@ -338,7 +338,7 @@ test.describe("steering an OpenCode 2.x turn", () => {
     await startTurn(page, request);
     const send = page.locator("#chat-send");
     await page.locator("#chat-input").fill("Keyboard held draft");
-    await send.focus();
+    await focusSend(page);
     await page.clock.install();
     await page.keyboard.down("Space");
     await page.clock.runFor(350);
