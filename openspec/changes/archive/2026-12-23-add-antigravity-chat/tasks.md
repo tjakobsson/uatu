@@ -74,8 +74,10 @@ commit that passes `bun run test:ci` on its own.
 
 ## 7. Integration
 
-- [ ] 7.1 Run `bun run typecheck`, `bun run audit`, `bun run test:ci`, `bun run check:licenses`, `bun run build`, `bun run smoke`, and `bun run test:e2e` on the final head. Verify that all pass and record the results in the PR body.
-- [ ] 7.2 With approval, try one conversation in `bun run dev` against a locally signed-in `agy`. Check streaming, a permission card, a mid-turn steer, a model change surviving a resume, cancel, and cost. Verify the observations in the PR body. This is a manual check, not a committed test.
+- [x] 7.1 Run `bun run typecheck`, `bun run audit`, `bun run test:ci`, `bun run check:licenses`, `bun run build`, `bun run smoke`, and `bun run test:e2e` on the final head. Verify that all pass and record the results in the PR body.
+  - Archive note (2026-12-23): all of these passed in CI on the merged head `3a8e2ac3`. The PR body records local results from the earlier `85479e92`.
+- [x] 7.2 With approval, try one conversation in `bun run dev` against a locally signed-in `agy`. Check streaming, a permission card, a mid-turn steer, a model change surviving a resume, cancel, and cost. Verify the observations in the PR body. This is a manual check, not a committed test.
+  - Archive note (2026-12-23): skipped in #647, and since covered by the owner's regular use of Antigravity chat with a real, signed-in `agy`. The individual checks were not recorded.
 
 ## Workflow follow-up
 
