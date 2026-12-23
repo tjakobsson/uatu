@@ -34,6 +34,7 @@ for (const geometry of [
     }
     for (let i = 0; i < 20; i++) {
       await page.locator("#chat-input").fill(`Pending ${i}`);
+      await expect(page.locator("#chat-send")).toBeEnabled();
       const accepted = page.waitForResponse(r => r.url().endsWith("/prompts") && r.request().method() === "POST");
       await page.locator("#chat-input").press("Alt+Enter"); await accepted;
     }

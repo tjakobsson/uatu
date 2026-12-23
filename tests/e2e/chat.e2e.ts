@@ -324,6 +324,52 @@ test.describe("desktop OpenCode chat", () => {
     await read;
   });
 
+  test("a slash menu dismissed with Escape stays closed when the command list it started lands, and Enter sends", async ({ page }) => {
+    await page.getByRole("button", { name: "New conversation" }).click();
+    await expect(page.locator("#chat-conversation-select")).not.toHaveValue("");
+    const input = page.locator("#chat-input");
+    const menu = page.locator("#chat-command-menu");
+    // Counts the held command lists the page has parsed. The UI applies a
+    // list in the same task, so a later evaluation that sees the count sees
+    // it applied. A read already in flight before the hold is not counted.
+    await page.evaluate(() => {
+      const fetchOriginal = window.fetch.bind(window);
+      (window as any).__commandListsParsed = 0;
+      window.fetch = async (resource, init) => {
+        const response = await fetchOriginal(resource, init);
+        if (response.headers.get("x-e2e-held") !== "1") return response;
+        const json = response.json.bind(response);
+        response.json = () => json().finally(() => { (window as any).__commandListsParsed++; });
+        return response;
+      };
+    });
+    // Hold the read the query starts until the menu has been dismissed.
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let held = 0;
+    await page.route(url => url.pathname.includes("/chat/commands"), async route => {
+      held++;
+      await gate;
+      const response = await route.fetch();
+      await route.fulfill({ response, headers: { ...response.headers(), "x-e2e-held": "1" } });
+    });
+    const requested = page.waitForRequest(request => request.url().includes("/chat/commands"));
+    await input.fill("/review");
+    await requested;
+    await expect(menu).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+    const landed = page.waitForResponse(response => response.headers()["x-e2e-held"] === "1");
+    release();
+    await (await landed).finished();
+    await expect.poll(() => page.evaluate(() => (window as any).__commandListsParsed)).toBe(held);
+    await expect(menu).toBeHidden();
+    const sent = page.waitForRequest(request => request.url().endsWith("/prompts"), { timeout: 5_000 });
+    await input.press("Enter");
+    await expect(input).toHaveValue("");
+    expect((await sent).postDataJSON()).toMatchObject({ text: "/review" });
+  });
+
   test("a page left open picks up catalogs changed elsewhere when the palette or picker opens", async ({ page, request }) => {
     await page.getByRole("button", { name: "New conversation" }).click();
     const input = page.locator("#chat-input");

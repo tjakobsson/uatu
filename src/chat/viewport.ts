@@ -214,6 +214,15 @@ export class ChatViewportController {
       // or the window: other shell surfaces can consume part of that height.
       const panelHeight = `${this.surface.clientHeight}px`;
       if (this.surface.style.getPropertyValue("--chat-panel-height") !== panelHeight) this.surface.style.setProperty("--chat-panel-height", panelHeight);
+      // As in touch, only the transcript and dock bodies scroll. A pass that
+      // runs before the shell adopts a keyboard's viewport measures the old
+      // height, and the transcript minimum that height gives overflows the
+      // shrunk panel; WebKit's focus reveal then pans the surface, and when
+      // this pass's resize catch-up fits the content again the header stays
+      // clipped above the panel. A panel too short for its content keeps a
+      // focused control in view instead: the least pan that shows it.
+      const pan = this.focusedControlPan();
+      if (this.surface.scrollTop !== pan) this.surface.scrollTop = pan;
       // The desktop shell owns this rectangle, including its safe areas.
       this.surface.style.removeProperty("--chat-visual-top");
       this.surface.style.removeProperty("--chat-visual-height");
@@ -253,6 +262,39 @@ export class ChatViewportController {
   }
 
   /**
+   * The desktop surface's pan: 0, unless focus is on a control inside the
+   * surface that the unpanned surface would clip. Then the least pan that
+   * brings its bottom into view, never past its top. What counts is the part
+   * of the control its own scrollers show (a transcript control is clipped
+   * by the timeline, which scrolls itself and moves with the pan); a control
+   * they show nothing of, or one outside the surface's flow (a modal dialog,
+   * anything fixed), has nothing a pan could reveal.
+   */
+  private focusedControlPan(): number {
+    const surface = this.surface;
+    const active = document.activeElement;
+    if (!active || active === surface || !surface.contains(active) || surface.scrollHeight <= surface.clientHeight
+      || typeof active.getBoundingClientRect !== "function" || typeof surface.getBoundingClientRect !== "function"
+      || typeof getComputedStyle !== "function") return 0;
+    const box = active.getBoundingClientRect();
+    let top = box.top;
+    let bottom = box.bottom;
+    for (let element: Element | null = active; element && element !== surface; element = element.parentElement) {
+      const css = getComputedStyle(element);
+      if (css.position === "fixed") return 0;
+      if (element === active || (css.overflowX === "visible" && css.overflowY === "visible")) continue;
+      const shown = element.getBoundingClientRect();
+      top = Math.max(top, shown.top + element.clientTop);
+      bottom = Math.min(bottom, shown.top + element.clientTop + element.clientHeight);
+    }
+    if (bottom <= top) return 0;
+    const clip = surface.getBoundingClientRect().top + surface.clientTop;
+    const unpannedTop = top + surface.scrollTop - clip;
+    const below = unpannedTop + (bottom - top) - surface.clientHeight;
+    return Math.max(0, Math.ceil(Math.min(below, unpannedTop)));
+  }
+
+  /**
    * While typing, the transcript gets the room (`data-chat-typing-room`): with
    * the keyboard open and a Chat text control focused, a transcript that the
    * header would leave under `CHAT_TYPING_TRANSCRIPT_MIN` takes the header's
@@ -279,10 +321,14 @@ export class ChatViewportController {
     // header gone it would be the surface's first row, under the top inset
     // where only transcript text may go.
     const renaming = this.surface.querySelector(".chat-rename-form:not([hidden])") !== null;
+    // So would the status line under it. An empty conversation shows its
+    // invitation to a first message there and has no transcript to give the
+    // room to: with the header gone, the screen above the composer was blank.
+    const stating = this.surface.querySelector(":scope > .chat-state:not([hidden])") !== null;
     // So would the find bar be, which hangs from the header's lower edge: a
     // keyboard's Find shortcut can open it with the software keyboard up.
     const finding = !!active && this.surface.contains(active) && typeof active.closest === "function" && active.closest(".find-bar") !== null;
-    const typing = root.getAttribute("data-ui-mode") === "touch" && this.keyboardVisible && !renaming && !finding
+    const typing = root.getAttribute("data-ui-mode") === "touch" && this.keyboardVisible && !renaming && !stating && !finding
       && (root.hasAttribute("data-chat-editing") || (hidden && focusInChat)) && !root.hasAttribute("data-chat-answering");
     const measurable = transcript && typeof transcript.getBoundingClientRect === "function";
     const hide = typing && measurable
