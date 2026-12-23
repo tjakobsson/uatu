@@ -69,7 +69,12 @@ Complete owned child history with an explicit native idle outcome SHALL recover 
 
 ### Requirement: Worker status checks are bounded and recover automatically
 
-Worker recovery SHALL be read-only and automatic, preserving existing probe budgets and backoff. Checking status… SHALL count under Unresolved and end within a finite deadline even when reads fail or hang. A Checking window that ends without a read result SHALL return each row to the evidence it had before the check, and neither Checking status… nor its deadline SHALL grant saved-dismissal eligibility. An unobservable task SHALL show Status unavailable with a truthful last-seen time when known, no live execution animation and no growing execution timer. No worker Check again control SHALL be introduced.
+Worker recovery SHALL be read-only and automatic, preserving existing probe budgets and backoff. Checking status… SHALL count under Unresolved and end within a finite deadline even when reads fail or hang. A Checking window that ends without a read result SHALL return each row to the evidence it had before the check, and neither Checking status… nor its deadline SHALL grant saved-dismissal eligibility. No worker Check again control SHALL be introduced.
+
+#### Scenario: A task cannot be observed
+- **WHEN** a task is unobservable
+- **THEN** it shows Status unavailable, with a truthful last-seen time when known
+- **AND** it shows no live execution animation and no growing execution timer
 
 #### Scenario: Verification fails or exhausts its cycle
 - **WHEN** current verification fails, exceeds its deadline or finishes inconclusively within the bounded recovery cycle
