@@ -308,6 +308,183 @@ describe("the screen with page zoom taken out", () => {
     expect(mayBeTyping(win)).toBe(true);
   });
 
+  test("where the keyboard shortens the window, a rotation keeps it", () => {
+    const body = { tagName: "BODY" };
+    const field = { tagName: "TEXTAREA" };
+    const doc = { documentElement: { clientWidth: 390, clientHeight: 844 }, activeElement: body as unknown, addEventListener: () => {} };
+    const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, width: 390, offsetLeft: 0, scale: 1 });
+    const win = { innerWidth: 390, innerHeight: 844, visualViewport: viewport, document: doc };
+    // An iPhone's installed app at rest, then its keyboard: the window
+    // shortened to 464 px, 380 px down the 844 the page keeps.
+    expect(mayBeTyping(win)).toBeUndefined();
+    doc.activeElement = field;
+    win.innerHeight = 464;
+    Object.assign(viewport, { height: 464, offsetTop: 380 });
+    expect(mayBeTyping(win)).toBe(true);
+    // Turned with the keyboard up: the window has its whole height on the new side.
+    Object.assign(win, { innerWidth: 844, innerHeight: 390 });
+    Object.assign(doc.documentElement, { clientWidth: 844, clientHeight: 390 });
+    Object.assign(viewport, { height: 180, offsetTop: 0, width: 844 });
+    expect(mayBeTyping(win)).toBe(true);
+    expect(screenViewport(win)).toMatchObject({ height: 180, keyboard: 210 });
+    // Turned back, the keyboard still up and the window still whole: the same.
+    Object.assign(win, { innerWidth: 390, innerHeight: 844 });
+    Object.assign(doc.documentElement, { clientWidth: 390, clientHeight: 844 });
+    Object.assign(viewport, { height: 464, offsetTop: 0, width: 390 });
+    expect(mayBeTyping(win)).toBe(true);
+    // A new width that is not the height the screen had is a fold: there the rule holds.
+    Object.assign(win, { innerWidth: 600, innerHeight: 900 });
+    Object.assign(doc.documentElement, { clientWidth: 600, clientHeight: 900 });
+    Object.assign(viewport, { height: 464, offsetTop: 0, width: 600 });
+    expect(mayBeTyping(win)).toBe(false);
+  });
+
+  test("a rotation made with no field focused carries no keyboard", () => {
+    const body = { tagName: "BODY" };
+    const field = { tagName: "TEXTAREA" };
+    const doc = { documentElement: { clientWidth: 390, clientHeight: 844 }, activeElement: body as unknown, addEventListener: () => {} };
+    const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, width: 390, offsetLeft: 0, scale: 1 });
+    const win = { innerWidth: 390, innerHeight: 844, visualViewport: viewport, document: doc };
+    // The installed app's keyboard has been seen to shorten the window once.
+    expect(mayBeTyping(win)).toBeUndefined();
+    doc.activeElement = field;
+    win.innerHeight = 464;
+    Object.assign(viewport, { height: 464, offsetTop: 380 });
+    expect(mayBeTyping(win)).toBe(true);
+    // Typing ends and the keyboard goes before the screen turns.
+    doc.activeElement = body;
+    win.innerHeight = 844;
+    Object.assign(viewport, { height: 844, offsetTop: 0 });
+    mayBeTyping(win);
+    // Turned with nothing focused, the viewport still reporting a short height.
+    Object.assign(win, { innerWidth: 844, innerHeight: 390 });
+    Object.assign(doc.documentElement, { clientWidth: 844, clientHeight: 390 });
+    Object.assign(viewport, { height: 180, offsetTop: 0, width: 844 });
+    mayBeTyping(win);
+    // A field focused by script brings no keyboard, and the whole window says so.
+    doc.activeElement = field;
+    expect(mayBeTyping(win)).toBe(false);
+  });
+
+  test("once the keyboard carried through a rotation has gone, a later field is doubted again", () => {
+    const body = { tagName: "BODY" };
+    const field = { tagName: "TEXTAREA" };
+    const doc = { documentElement: { clientWidth: 390, clientHeight: 844 }, activeElement: body as unknown, addEventListener: () => {} };
+    const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, width: 390, offsetLeft: 0, scale: 1 });
+    const win = { innerWidth: 390, innerHeight: 844, visualViewport: viewport, document: doc };
+    expect(mayBeTyping(win)).toBeUndefined();
+    doc.activeElement = field;
+    win.innerHeight = 464;
+    Object.assign(viewport, { height: 464, offsetTop: 380 });
+    expect(mayBeTyping(win)).toBe(true);
+    // Turned while typing: the keyboard is carried to the new side.
+    Object.assign(win, { innerWidth: 844, innerHeight: 390 });
+    Object.assign(doc.documentElement, { clientWidth: 844, clientHeight: 390 });
+    Object.assign(viewport, { height: 180, offsetTop: 0, width: 844 });
+    expect(mayBeTyping(win)).toBe(true);
+    // Typing ends and the keyboard goes.
+    doc.activeElement = body;
+    Object.assign(viewport, { height: 390 });
+    const now = performance.now;
+    try {
+      const later = now.call(performance) + KEYBOARD_LEAVES_MS + 1;
+      performance.now = () => later;
+      expect(mayBeTyping(win)).toBe(false);
+      // A field focused by script on the same side, the viewport stale again:
+      // no keyboard came, and the whole window says so.
+      Object.assign(viewport, { height: 180 });
+      doc.activeElement = field;
+      expect(mayBeTyping(win)).toBe(false);
+    } finally {
+      performance.now = now;
+    }
+  });
+
+  describe("a keyboard carried through a rotation, as focus moves", () => {
+    type FocusChange = { target: unknown; relatedTarget: unknown };
+    const body = { tagName: "BODY" };
+    const field = { tagName: "TEXTAREA" };
+    const other = { tagName: "TEXTAREA" };
+    // An iPhone's installed app turned to landscape while typing, its focus
+    // events reaching the listeners the reader put on the document.
+    const turned = () => {
+      const listeners: Record<string, (event: FocusChange) => void> = {};
+      const doc = {
+        documentElement: { clientWidth: 390, clientHeight: 844 },
+        activeElement: body as unknown,
+        addEventListener: (type: string, listener: (event: FocusChange) => void) => { listeners[type] = listener; },
+      };
+      const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, width: 390, offsetLeft: 0, scale: 1 });
+      const win = { innerWidth: 390, innerHeight: 844, visualViewport: viewport, document: doc };
+      const move = (to: unknown) => {
+        const from = doc.activeElement;
+        // The browser names no element where focus goes to or comes from the page itself.
+        const named = (element: unknown) => element === body ? null : element;
+        doc.activeElement = to;
+        if (from !== body) listeners.focusout!({ target: from, relatedTarget: named(to) });
+        if (to !== body) listeners.focusin!({ target: to, relatedTarget: named(from) });
+      };
+      screenViewport(win);
+      move(field);
+      win.innerHeight = 464;
+      Object.assign(viewport, { height: 464, offsetTop: 380 });
+      screenViewport(win);
+      Object.assign(win, { innerWidth: 844, innerHeight: 390 });
+      Object.assign(doc.documentElement, { clientWidth: 844, clientHeight: 390 });
+      Object.assign(viewport, { height: 180, offsetTop: 0, width: 844 });
+      expect(screenViewport(win)).toMatchObject({ height: 180, keyboard: 210 });
+      return { win, move };
+    };
+    /** Back to portrait, the window whole and the visible height as landscape left it. */
+    const turnBack = (win: ReturnType<typeof turned>["win"]) => {
+      Object.assign(win, { innerWidth: 390, innerHeight: 844 });
+      Object.assign(win.document.documentElement, { clientWidth: 390, clientHeight: 844 });
+      Object.assign(win.visualViewport, { width: 390 });
+    };
+    const after = (ms: number, check: () => void) => {
+      const now = performance.now;
+      const later = now.call(performance) + ms;
+      performance.now = () => later;
+      try { check(); } finally { performance.now = now; }
+    };
+
+    test("goes with its field: one focused by script before its time to leave is up brings none", () => {
+      const { win, move } = turned();
+      move(body);
+      // On its way out, nothing reported yet: still read.
+      expect(screenViewport(win)).toMatchObject({ height: 180, keyboard: 210 });
+      after(350, () => {
+        move(field);
+        expect(screenViewport(win)).toMatchObject({ height: 390, keyboard: 0 });
+      });
+      after(60_000, () => expect(screenViewport(win)).toMatchObject({ height: 390, keyboard: 0 }));
+    });
+
+    test("once it has gone, a second rotation carries none, whatever has focus", () => {
+      const { win, move } = turned();
+      move(body);
+      after(350, () => {
+        // No reading between the script's focus and the turn.
+        move(field);
+        turnBack(win);
+        expect(screenViewport(win)).toMatchObject({ height: 844, keyboard: 0 });
+      });
+    });
+
+    test("is carried through a second rotation while it is up", () => {
+      const { win } = turned();
+      turnBack(win);
+      expect(screenViewport(win)).toMatchObject({ height: 180, keyboard: 664 });
+    });
+
+    test("stays for the next field when focus moves straight to it", () => {
+      const { win, move } = turned();
+      move(other);
+      expect(screenViewport(win)).toMatchObject({ height: 180, keyboard: 210 });
+      after(60_000, () => expect(screenViewport(win)).toMatchObject({ height: 180, keyboard: 210 }));
+    });
+  });
+
   test("a computer's window made shorter with a field in focus has no keyboard", () => {
     const resized = (device: { navigator?: { maxTouchPoints?: number }; matchMedia?: (query: string) => { matches: boolean } }) => {
       const doc = { documentElement: { clientWidth: 1200, clientHeight: 900 }, activeElement: null as unknown, addEventListener: () => {} };
