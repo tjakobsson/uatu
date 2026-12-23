@@ -14,6 +14,10 @@ export function chatNow(scheduler: ChatTaskScheduler | undefined): number {
   return scheduler?.now ? scheduler.now() : Date.now();
 }
 
+export function chatTask<T>(scheduler: ChatTaskScheduler | undefined, name: string, work: () => Promise<T>): Promise<T> {
+  return scheduler ? scheduler.run(name, work) : work();
+}
+
 export function chatTimeout(scheduler: ChatTaskScheduler | undefined, name: string, work: () => void, delay: number): ReturnType<typeof setTimeout> {
   return scheduler ? scheduler.setTimeout(name, work, delay) : setTimeout(work, delay);
 }
