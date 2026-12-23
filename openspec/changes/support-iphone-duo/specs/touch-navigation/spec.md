@@ -9,7 +9,27 @@
 ## MODIFIED Requirements
 
 ### Requirement: Touch mode shows a tab bar with four surfaces
-In touch mode the UI SHALL render a tab bar: a `<nav>` landmark holding a `role="tablist"` with `aria-selected` on the active tab, containing exactly four surface tabs, `Files`, `Preview`, `Chat`, and `Terminal`. Whenever the switcher is offered (workspace-switcher), the switcher button SHALL follow the tabs, outside the tablist. The bar SHALL sit along the bottom edge, padded by the device's bottom safe-area inset, unless the device reports a side inset wide enough to hold the tabs, in which case it SHALL render as a side rail as the side-rail requirement describes. Exactly one tab SHALL be active at a time. The active tab's surface SHALL fill the usable area left by the bar, except on a roomy viewport with the split on, where Preview is shown beside it. The bar SHALL NOT render in desktop mode.
+In touch mode the UI SHALL render a tab bar: a `<nav>` landmark holding a `role="tablist"` with `aria-selected` on the active tab, containing exactly four surface tabs, `Files`, `Preview`, `Chat`, and `Terminal`. Exactly one tab SHALL be active at a time. The bar SHALL NOT render in desktop mode.
+
+#### Scenario: Without a wide side inset the bar takes the bottom edge
+- **WHEN** the tab bar renders and the device reports no side inset wide enough to hold the tabs
+- **THEN** the bar sits along the bottom edge, padded by the device's bottom safe-area inset
+
+#### Scenario: A wide side inset holds the bar
+- **WHEN** the tab bar renders and the device reports a side inset wide enough to hold the tabs
+- **THEN** the bar renders as a side rail as the side-rail requirement describes
+
+#### Scenario: The active surface fills the area left by the bar
+- **WHEN** a tab is active and the viewport is not roomy or the split is off
+- **THEN** that tab's surface fills the usable area left by the bar
+
+#### Scenario: The split shows Preview beside the active surface
+- **WHEN** the viewport is roomy and the split is on
+- **THEN** Preview is shown beside the active tab's surface
+
+#### Scenario: The switcher button follows the tabs
+- **WHEN** the switcher is offered (workspace-switcher)
+- **THEN** the switcher button follows the tabs, outside the tablist
 
 #### Scenario: Software keyboard temporarily covers the navigation bar
 - **WHEN** an input has focus and the software keyboard is visible
@@ -37,7 +57,15 @@ In touch mode the UI SHALL render a tab bar: a `<nav>` landmark holding a `role=
 - **THEN** the page still has exactly one `<h1>`, a visually hidden one naming the app, and the sidebar's wordmark is not a heading
 
 ### Requirement: A preview-bound navigation brings Preview into view
-When the user explicitly navigates to preview content by selecting a filename in the tree or Recent, selecting a search result, or opening a commit or other preview destination, the UI SHALL make sure Preview is visible. If Preview is not visible, the UI SHALL switch to the Preview tab. If Preview is already visible beside the active surface, the UI SHALL show the content there and MUST NOT change the active tab. Directory expansion, Files view/query/filter controls, and media audition actions SHALL NOT switch tabs. A media Play action SHALL stay in Files and retain the current preview destination. Programmatic tree/Recent updates and Follow events MUST NOT switch tabs.
+When the user explicitly navigates to preview content by selecting a filename in the tree or Recent, selecting a search result, or opening a commit or other preview destination, the UI SHALL make sure Preview is visible. If Preview is not visible, the UI SHALL switch to the Preview tab. If Preview is already visible beside the active surface, the UI SHALL show the content there and MUST NOT change the active tab. Programmatic tree/Recent updates and Follow events MUST NOT switch tabs.
+
+#### Scenario: Files controls do not switch tabs
+- **WHEN** the user expands a directory, uses a Files view, query or filter control, or activates a media audition action
+- **THEN** the active tab does not change
+
+#### Scenario: Play keeps the current preview destination
+- **WHEN** the user activates a media Play action
+- **THEN** the UI stays in Files and retains the current preview destination
 
 #### Scenario: Pick lands on Preview
 - **WHEN** the user taps a filename in All, Recent, or Changed while Preview is not visible
@@ -131,7 +159,7 @@ A keyboard shortcut that acts on a specific surface SHALL make that surface visi
 - **THEN** the Files tab remains active and no surface is promoted
 
 ### Requirement: The sidebar chrome offers the mode switch — never the tab bar
-On coarse-pointer devices, in windows 900px wide or less, and in touch mode, the UI SHALL offer a single mode toggle in the sidebar header, inside Files in touch mode. Coarse-pointer desktop mode adds a collapsed-sidebar rail variant. The toggle SHALL switch touch/desktop renderings live, remain reachable at every viewport width, and persist the chosen mode per device. The tab bar SHALL contain the four surface tabs, the switcher button and, on a roomy viewport, the split control. It SHALL never contain a UI-mode control.
+On coarse-pointer devices, in windows 900px wide or less, and in touch mode, the UI SHALL offer a single mode toggle in the sidebar header, inside Files in touch mode. The toggle SHALL switch touch/desktop renderings live, remain reachable at every viewport width, and persist the chosen mode per device. The tab bar SHALL contain the four surface tabs, the switcher button and, on a roomy viewport, the split control. It SHALL never contain a UI-mode control.
 
 #### Scenario: Coarse-pointer desktop mode remains a complete and escapable desktop layout
 - **WHEN** a coarse-pointer device uses desktop mode, including after iPad landscape-to-portrait rotation
@@ -159,6 +187,7 @@ On coarse-pointer devices, in windows 900px wide or less, and in touch mode, the
 #### Scenario: Rotation cannot strand desktop mode
 - **WHEN** a coarse-pointer device in desktop mode narrows below the wide breakpoint (e.g. iPad rotating to portrait) or collapses the sidebar
 - **THEN** a mode toggle remains reachable and switches the device back to touch mode
+- **AND** when the sidebar is collapsed, the collapsed-sidebar rail offers a variant of the toggle
 
 #### Scenario: Leaving touch mode on the Chat tab keeps the conversation visible
 - **WHEN** a user on the Chat tab switches to desktop mode

@@ -7,7 +7,8 @@ developing, validating, and merging changes. Maintainers should also read
 ## Development setup
 
 uatu requires Bun 1.3.5 or newer. CI currently pins the exact project runtime
-shown in `.github/workflows/ci.yml`.
+shown in `.github/workflows/ci.yml`. The OpenSpec CLI runs on Node.js and
+needs 22.20 or newer.
 
 ```bash
 bun install
@@ -51,9 +52,9 @@ Keep each requirement body at or below 500 characters, with detailed cases
 in scenarios using `WHEN`/`GIVEN` and `THEN` steps. Move examples and edge
 cases into scenarios, or split independent behaviors into separate requirements
 without losing their acceptance criteria. OpenSpec 1.14.1 and later report
-overlong main-spec and ADDED requirement bodies as warnings, which fail the
-repository's strict validation. Headings and scenario text do not count toward
-the body limit.
+overlong main-spec and ADDED requirement bodies as warnings, and OpenSpec 2
+also reports MODIFIED ones; both fail the repository's strict validation.
+Headings and scenario text do not count toward the body limit.
 
 Preserve each clause's scope and strength when moving it: an unconditional
 rule must not acquire a narrower scenario trigger, and examples or rationale
@@ -62,13 +63,14 @@ must not become new obligations. Express scenario acceptance in concrete
 `tests/openspec-discipline.test.ts` checks for newly stranded
 scenario prose; semantic preservation still needs a clause-by-clause review.
 
-The generated OpenSpec skills are committed in both `.agents/skills/` and
-`.claude/skills/`. When adopting a CLI release, refresh both trees with that
-version, retaining the six workflows: propose, explore, apply, update, sync,
-and archive. Use skills-only delivery and an isolated `XDG_CONFIG_HOME` with
-an explicit custom workflow profile so machine-local settings cannot change
-the repository's workflow set. Inspect `openspec update --dry-run --json`
-before applying the refresh, then repeat it to confirm no changes remain.
+The generated OpenSpec skills are committed in `.agents/skills/`, and
+`.claude/skills/` links to them. When adopting a CLI release, refresh both
+trees with that version, retaining the shared `openspec` skill and the six
+workflows: propose, explore, apply, update, sync, and archive. Use an isolated
+`XDG_CONFIG_HOME` with an explicit custom workflow profile so machine-local
+settings cannot change the repository's workflow set. Inspect
+`openspec update --dry-run --json` before applying the refresh, then repeat it
+to confirm no changes remain.
 
 ## Pull requests and commits
 
