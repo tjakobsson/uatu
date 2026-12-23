@@ -13,7 +13,8 @@ recipes), and `docs/architecture/` for the detail of each area.
 after the running app's region or a coherent domain.
 
 **Read `src/<folder>/README.md` before working in that folder, and describe
-new modules there.** Architecture detail lives in `ARCHITECTURE.md` and
+new modules there.** The READMEs do not list every module; list the folder
+before concluding that one does not exist. Architecture detail lives in `ARCHITECTURE.md` and
 `docs/architecture/`.
 
 - `app.ts` — SPA entry: DOM queries, init calls, event wiring

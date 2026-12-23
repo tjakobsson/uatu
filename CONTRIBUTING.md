@@ -95,8 +95,8 @@ Shape the change:
   the same one. Leave the wrapping of paragraphs and lists you are not
   changing as it is.
 - **Describe a module next to its code**, in its header comment. Folder
-  detail belongs in `src/<folder>/README.md`, one bullet per module sorted by
-  module name; architecture detail belongs in `docs/architecture/`.
+  detail belongs in `src/<folder>/README.md`, one bullet per new module, sorted by
+  module name (older modules may be missing); architecture detail belongs in `docs/architecture/`.
   `CLAUDE.md` and `ARCHITECTURE.md` stay indexes.
 - **Regenerate generated files instead of merging them.** For `bun.lock`,
   take `main`'s copy and run `bun install`. Refresh `tests/unit-timings.json`

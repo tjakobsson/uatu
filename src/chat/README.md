@@ -38,9 +38,9 @@ The agent chat surface — shared seam + machinery at the root; agent-specific s
 - `provider.ts` — the seam (with `types.ts`).
 - `push-queue.ts` — the async queue behind a provider's `events()`.
 - `receipt-view.ts` — itemizes the cost receipt by agent, type, or model.
-- `receipts.ts` — shared machinery.
+- `receipts.ts` — holds idempotency receipts: a request repeated under the same key joins the first run instead of running again.
 - `registered-agents.ts` — lists the offered agents in picker order, which `cli.ts` registers.
-- `replay.ts` — shared machinery.
+- `replay.ts` — the event replay ring and its bounded subscriptions, which resume a client from its cursor.
 - `scheduled-wakeups-pane.ts` — the pending and paused wakeups above the composer, with cancel and release.
 - `service.ts` — the lazy service.
 - `surface.ts` — says whether the chat is the surface in front, which the hub switcher's viewed acknowledgement also reads.

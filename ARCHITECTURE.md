@@ -67,7 +67,7 @@ Touch mode lays out from what the platform reports (insets, screen edges, the vi
 - The hub is `src/hub/`, and `src/session-contract/` is its private agreement with a session.
 - `src/watchdog/`, `src/debug/`, `src/pwa/` and `src/shared/` support them.
 
-[CLAUDE.md](./CLAUDE.md) says in one line what each folder owns, and each folder's `README.md` describes its modules.
+[CLAUDE.md](./CLAUDE.md) says in one line what each folder owns, and each folder's `README.md` describes its rules and main modules. Those lists are not complete: list the folder for the rest.
 
 Unit tests are colocated with their subjects (`foo.ts` and `foo.test.ts` sit in the same folder). E2E tests live in `tests/e2e/` under feature-named files (`mermaid.e2e.ts`, `sidebar.e2e.ts`, `document-tree.e2e.ts`, etc.); the Playwright `webServer` is `tests/e2e/server.ts`, not in `src/`.
 
