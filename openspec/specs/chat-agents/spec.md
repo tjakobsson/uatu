@@ -28,6 +28,12 @@ affect non-chat capabilities of the workspace.
 - **THEN** conversations with every other offered agent remain fully usable
 - **AND** the unavailable agent reports an actionable unavailable state
 
+#### Scenario: The offered agents and their order
+- **WHEN** a client asks a workspace for its chat status
+- **THEN** the agents are OpenCode, Claude Code, and Antigravity, in that order
+- **AND** the agent picker lists them in that order
+- **AND** OpenCode is the server's default agent
+
 ### Requirement: Every conversation belongs to exactly one agent
 Every conversation SHALL be owned by exactly one agent, fixed at creation
 for the conversation's lifetime. Conversation summaries, snapshots, and
@@ -101,7 +107,7 @@ Agents SHALL share the timeline, composer, queue, configuration picker, interact
 #### Scenario: Capability declarations gate agent-specific controls and timeline presentation
 - **WHEN** a conversation's agent-specific controls or timeline presentation are rendered
 - **THEN** they SHALL appear only if its owning agent declares the underlying capability, with absence normal rather than erroneous for another agent
-- **AND** queue steer delivery SHALL require `steering`, and Send now SHALL require `send-now`
+- **AND** queue steer delivery and pending Steer entries SHALL require `steering`, composer steer delivery SHALL require `steering` or `immediate-steering`, and Send now SHALL require `send-now`
 
 #### Scenario: Capability differences change controls, not the surface
 - **WHEN** a user switches between a conversation whose agent declares reversible history and one whose agent does not
@@ -113,6 +119,11 @@ Agents SHALL share the timeline, composer, queue, configuration picker, interact
 - **THEN** the same composer and dock present both
 - **AND** the steer delivery choice and Steer entries appear only in the OpenCode 2.x conversation
 - **AND** busy submissions in the Claude Code conversation are queued as before
+
+#### Scenario: Immediate steering changes delivery, not the surface
+- **WHEN** a user switches between a running OpenCode 2.x conversation and a running Antigravity conversation
+- **THEN** the same composer and dock present both, and both composers steer busy ordinary text
+- **AND** pending Steer entries and their withdrawal actions appear only in the OpenCode 2.x conversation
 
 ### Requirement: Inventory changes ride the brokered stream
 When a session is served through the hub, the merged conversation inventory's invalidation signal SHALL be delivered as the `inventory` topic of the hub's brokered live stream, and the chat surface MUST NOT open a separate connection for it. The signal SHALL keep its meaning — the client re-reads the authoritative inventory — and one agent's outage MUST NOT withhold the signal for another agent's changes.
@@ -283,12 +294,12 @@ Every agent's chat times SHALL use zero-padded 24-hour `HH:MM`, never AM/PM, in 
 - **THEN** its hover text reads the short weekday, "2026-09-20", and "19:43", such as "Sun 2026-09-20 19:43"
 
 ### Requirement: An agent without a usable login says so
-A running agent SHALL report usable-login availability independently of startup readiness. Missing login SHALL preserve readable/selectable conversations and produce agent-specific login guidance and failure explanations, clearing after login without restart.
+A running agent SHALL report usable-login availability independently of startup readiness. Missing login SHALL preserve selectable conversations, readable where the agent's own records allow it without the login (for Antigravity, only while `agy`'s transcript is available), and produce agent-specific login guidance and failure explanations, clearing after login without restart.
 
 #### Scenario: Ready agents report login availability without startup failure
 - **WHEN** a running agent reports availability
-- **THEN** Claude Code SHALL report whether any login/key is effective; OpenCode SHALL report whether a provider is logged in or a no-login model is offered
-- **AND** a ready agent lacking usable login SHALL remain ready with readable/selectable conversations and SHALL NOT report startup failure
+- **THEN** Claude Code SHALL report whether any login/key is effective; OpenCode SHALL report whether a provider is logged in or a no-login model is offered; Antigravity SHALL report whether `agy` accepts its cached login
+- **AND** a ready agent lacking usable login SHALL remain ready with selectable conversations, readable as the requirement above allows, and SHALL NOT report startup failure
 - **AND** new-conversation entry and that agent's composers SHALL name the agent and how to log in while login is missing
 
 #### Scenario: Login failures and account changes update actionable feedback
@@ -309,6 +320,16 @@ A running agent SHALL report usable-login availability independently of startup 
 #### Scenario: OpenCode with no providers
 - **WHEN** OpenCode is ready, no model provider is logged in, and no model that needs no login is offered
 - **THEN** the model picker states that no provider is logged in and how to log in, instead of an empty list
+
+#### Scenario: New Antigravity conversation without a login
+- **WHEN** `agy` is installed but has no usable login and the user starts an Antigravity conversation, whether or not the page is Hub-served
+- **THEN** the chat states that Antigravity is not logged in and says to run `agy` where UatuCode runs and sign in
+- **AND** the guidance contains no link to the Hub's Agent accounts
+
+#### Scenario: A login made outside UatuCode is picked up
+- **WHEN** a user signs in through `agy` while an Antigravity login notice is shown
+- **THEN** the next conversation listing, retry, or prompt for Antigravity rereads its login state
+- **AND** the notice clears without restarting the workspace or reloading the page
 
 #### Scenario: Login clears the notice
 - **WHEN** a user logs in to the agent while its conversation is open
@@ -528,3 +549,70 @@ A message that reports an agent's startup failure, restart, or incompatible vers
 #### Scenario: The default-model label names the conversation's agent
 - **WHEN** a conversation's agent declares models and no model is chosen or declared as default
 - **THEN** the configuration summary reads "Let" followed by that agent's name and "choose"
+
+### Requirement: An agent can declare immediate steering
+An agent that takes a message into its running turn as soon as it is sent, but cannot withdraw or switch that message afterwards, SHALL declare `immediate-steering` and SHALL NOT declare `steering`. Its composer SHALL offer the same fixed steer and queue deliveries as a steering conversation, but a steer SHALL be handed to the agent at once and SHALL NOT wait in a pending state.
+
+#### Scenario: Agents declare the steering capability that matches their delivery
+- **WHEN** a client reads the agents' declarations
+- **THEN** Antigravity declares `immediate-steering` and not `steering`
+- **AND** OpenCode 2.x declares `steering` and not `immediate-steering`
+- **AND** OpenCode 1.x and Claude Code declare neither
+
+#### Scenario: Busy ordinary text steers at once
+- **WHEN** a user taps Send, presses desktop Enter, or presses touch Ctrl/Command+Enter with ordinary text while an immediate-steering conversation is running
+- **THEN** the message is handed to the agent at once as a steer
+- **AND** the composer's busy guidance and Send's accessible name describe the action as steering, as in a steering conversation
+- **AND** no pending or paused Steer entry appears in the dock
+
+#### Scenario: Queuing still uses the workspace's held queue
+- **WHEN** a user presses Alt/Option+Enter or completes the two-second Send hold while an immediate-steering conversation is running
+- **THEN** the message is held in the workspace's queue and delivered when the turn ends
+- **AND** the dock lists it as a queued entry with the usual edit and remove actions
+- **AND** busy slash commands and drafts with attachments are queued, as in a steering conversation
+
+#### Scenario: A delivered steer cannot be withdrawn
+- **WHEN** an immediate steer has been handed to the agent
+- **THEN** no switch to queue, edit, remove, or withdrawal retry is offered for it
+- **AND** no paused-steers send action is offered after a cancellation, because nothing is left pending
+
+#### Scenario: Send now keeps its rule for agents without steering
+- **WHEN** an immediate-steering conversation that declares `send-now` has held messages
+- **THEN** Send now is offered only while the held queue is dormant or the conversation is idle, as for any agent that declares `send-now` without `steering`
+- **AND** a held message is not switched to a steer while the turn runs
+
+### Requirement: An immediate steer appears once in the timeline
+An immediate steer that the agent accepts SHALL appear in the timeline exactly once, as a user message where the agent took it, live and after reopening, once the steer is confirmed. Until then its draft SHALL show as sent and awaiting confirmation. A refused steer SHALL NOT appear and SHALL return to the composer with the agent's reason. A steer whose admission is unknown SHALL stay unconfirmed and SHALL NOT be resent automatically.
+
+#### Scenario: A sent steer waits for its confirmation
+- **WHEN** an immediate steer has been sent to the running turn and the agent has not yet answered its prompt
+- **THEN** the steer's draft shows as sent and awaiting confirmation, with no user row in the timeline
+- **AND** further messages can be submitted meanwhile
+
+#### Scenario: An accepted steer is shown once
+- **WHEN** the agent confirms an immediate steer, normally when the steer's own prompt answers
+- **THEN** the timeline shows it as one user message where the agent took it, after the turn's content that came before
+- **AND** the draft awaiting confirmation is settled by that row
+- **AND** reopening the conversation shows that message once, at the same position
+
+#### Scenario: A refused steer returns to the composer
+- **WHEN** the agent refuses an immediate steer
+- **THEN** no user message is added to the timeline
+- **AND** the composer holds the steer's text and attachments again, with the agent's reason
+
+#### Scenario: An unknown admission is kept, not resent
+- **WHEN** the workspace cannot tell whether the agent accepted an immediate steer, for example because the agent's process ended while it was being sent
+- **THEN** the steer is kept as an unconfirmed entry with its text and attachments
+- **AND** it is not resent automatically
+
+### Requirement: An immediate steer keeps the turn running
+After an immediate steer is accepted, the conversation SHALL stay running until the turn that carries the steer ends. An end the agent reports for the part of the turn before the steer SHALL NOT count as a turn end. It SHALL NOT notify completion, start delivery of held messages, or mark workspace activity finished. Cancelling SHALL end the whole turn, including the steered part.
+
+#### Scenario: The earlier part's end is not a turn end
+- **WHEN** an agent reports that the part of the turn before an accepted immediate steer has ended, and then continues with the steer
+- **THEN** the conversation stays running without a completion notification
+- **AND** held messages stay held until the carried turn ends
+
+#### Scenario: Cancel ends the steered turn
+- **WHEN** a user cancels a running turn that carries an immediate steer
+- **THEN** the whole turn ends as interrupted and the conversation accepts a new prompt
