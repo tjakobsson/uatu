@@ -39,10 +39,13 @@ terminal, and extension points.
 OpenSpec's normal lifecycle is:
 
 ```bash
-openspec new change <name>
-openspec status --change <name>
-openspec validate <name> --strict
+bun run openspec new change <name>
+bun run openspec status --change <name>
+bun run openspec validate <name> --strict
 ```
+
+Use `bun run openspec`, which runs the version `package.json` pins, rather than
+a globally installed `openspec`, which may be older.
 
 The proposal, design, delta specs, and tasks describe intent and acceptance
 criteria. Current behavior belongs in `openspec/specs/`; completed planning
@@ -64,13 +67,10 @@ must not become new obligations. Express scenario acceptance in concrete
 scenario prose; semantic preservation still needs a clause-by-clause review.
 
 The generated OpenSpec skills are committed in `.agents/skills/`, and
-`.claude/skills/` links to them. When adopting a CLI release, refresh both
-trees with that version, retaining the shared `openspec` skill and the six
-workflows: propose, explore, apply, update, sync, and archive. Use an isolated
-`XDG_CONFIG_HOME` with an explicit custom workflow profile so machine-local
-settings cannot change the repository's workflow set. Inspect
-`openspec update --dry-run --json` before applying the refresh, then repeat it
-to confirm no changes remain.
+`.claude/skills/` links to them. When adopting a CLI release, run
+`bun run openspec:skills` and commit the result. The script fixes the workflow
+selection, so machine-local settings cannot change it, and CI fails when the
+committed skills differ from what the pinned version generates.
 
 ## Pull requests and commits
 
@@ -143,7 +143,8 @@ bun run check:licenses
 bun run build
 bun run smoke
 bun run test:e2e
-bunx @fission-ai/openspec validate --all --strict
+bun run openspec validate --all --strict
+bun run openspec:skills --check
 ```
 
 ### Agent SDK coverage

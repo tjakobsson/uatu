@@ -17,6 +17,8 @@
     "typecheck": "tsc --noEmit",
     "check:licenses": "bun run src/shared/license-check.ts",
     "audit": "bun run scripts/audit-dependencies.ts",
+    "openspec": "node_modules/.bin/openspec",
+    "openspec:skills": "bun run scripts/openspec-skills.ts",
     "coverage:agents": "bun run scripts/agent-coverage.ts",
     "e2e:install": "playwright install chromium webkit",
     "test:e2e": "playwright test",
