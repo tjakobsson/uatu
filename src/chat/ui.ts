@@ -1,5 +1,5 @@
 import { boundedSet } from "../shared/bounded-map";
-import { Composer, steersWhileBusy, type HistoryResync, type PendingQueueAction } from "./composer";
+import { Composer, steerReachesAgent, steersWhileBusy, type HistoryResync, type PendingQueueAction } from "./composer";
 import { escapeHtml } from "../shared/html";
 import { screenViewport } from "../shared/visual-viewport";
 import { createLoadingSignal } from "../preview/loading-signal";
@@ -4008,10 +4008,7 @@ export function initChat(api = new ChatApiClient()): void {
   // Fixed keyboard delivery; Alt+Enter queues this submission only.
   let requestedDelivery: MessageDelivery | undefined;
   function deliveryChoiceOffered(): boolean {
-    // A steering agent's inbox also wakes a resting session with a backlog;
-    // an immediate steer only ever joins a running turn.
-    return Boolean(projection) && (declares("steering") && (isLiveConversationStatus(projection?.status) || (projection?.queued.length ?? 0) > 0)
-      || declares("immediate-steering") && isLiveConversationStatus(projection?.status));
+    return Boolean(projection) && steerReachesAgent(declares, { status: projection?.status, pending: projection?.queued.length ?? 0 });
   }
   function sendSupportsHold(): boolean {
     const draft = input?.value ?? "";
