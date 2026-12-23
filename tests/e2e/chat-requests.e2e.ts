@@ -7,7 +7,10 @@ import type { ConversationItem } from "../../src/chat/types";
 import { openChatPanel } from "./chat-helpers";
 import { captureScreenshot } from "./evidence";
 import type { FakeE2EChatService } from "./chat-service";
-import { expect, test } from "./fixtures";
+import { expect, test as base } from "./fixtures";
+import { withEngineBrowsers } from "./page-diagnostics";
+
+const test = withEngineBrowsers(base);
 
 // Where the confirm-always-allow-scope change keeps its evidence.
 
@@ -627,3 +630,80 @@ test("a request card rebuilt while output streams below it still brings the pill
     await stream;
   }
 });
+
+// Leaving Chat hides the timeline, and the observer reports the card as off
+// screen. The pill must not act on that: it would be drawn for the first frame
+// back, until the next report. `hidden` may change while Chat is out of view,
+// so this samples what each frame draws instead of recording the attribute.
+// Desktop WebKit is left out: reopening the panel there loses the end of the
+// timeline, so the card really is off screen and the pill rightly shows.
+for (const [engine, mode] of [["chromium", "desktop"], ["chromium", "touch"], ["webkit", "touch"]] as const) {
+  test.describe(`leaving and returning to Chat (${mode}, ${engine})`, () => {
+    test.use({ page: async ({ launchBrowser, baseURL }, use) => {
+      const browser = await launchBrowser(engine);
+      const touch = mode === "touch";
+      await use(await browser.newPage({ baseURL, viewport: touch ? { width: 390, height: 844 } : { width: 1440, height: 900 }, hasTouch: touch, isMobile: touch }));
+      await browser.close();
+    } });
+
+    const leave = async (page: Page) => {
+      await page.locator(mode === "touch" ? "#touch-tab-preview" : "#chat-collapse").click();
+      await expect(page.locator("#chat-timeline")).toBeHidden();
+      // Two frames: the observer has reported the card as off screen.
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    };
+    const enter = async (page: Page) => {
+      if (mode === "touch") await page.locator("#touch-tab-chat").click();
+      else await openChatPanel(page);
+      await expect(page.locator("#chat-timeline")).toBeVisible();
+    };
+    const open = async (page: Page, request: APIRequestContext) => {
+      await request.post("/__e2e/reset");
+      const token = await request.get("/__e2e/terminal-token").then(r => r.json()) as { token: string };
+      const seeded = await request.post("/__e2e/chat", { data: { action: "seed", title: "Waiting",
+        items: [...fillerRows(), waitingPermission(["cmd"], 100)] } }).then(r => r.json()) as { conversation: { id: string } };
+      await page.goto(`/?t=${encodeURIComponent(token.token)}`);
+      await enter(page);
+      await expect(page.locator("#chat-requests-jump")).toHaveText("1 request needs your answer");
+      await expect(page.locator('[data-chat-item-id="permission:p0"]')).toBeInViewport();
+      await expect(page.locator("#chat-requests-jump")).toBeHidden();
+      return seeded.conversation.id;
+    };
+
+    test("a waiting request on screen never flashes the pill", async ({ page, request }) => {
+      await open(page, request);
+      await page.evaluate(() => {
+        const frames = { chat: 0, pill: 0 };
+        (window as unknown as { drawn: typeof frames }).drawn = frames;
+        const drawn = (selector: string) => document.querySelector(selector)!.getClientRects().length > 0;
+        const sample = () => {
+          if (drawn("#chat-timeline")) frames.chat++;
+          if (drawn("#chat-requests-jump")) frames.pill++;
+          requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+      });
+      const drawn = () => page.evaluate(() => ({ ...(window as unknown as { drawn: { chat: number; pill: number } }).drawn }));
+      for (let round = 0; round < 3; round++) {
+        await leave(page);
+        const before = (await drawn()).chat;
+        await enter(page);
+        await expect.poll(async () => (await drawn()).chat - before).toBeGreaterThan(10);
+      }
+      expect((await drawn()).pill).toBe(0);
+    });
+
+    test("a request pushed off screen meanwhile shows the pill on return", async ({ page, request }) => {
+      const id = await open(page, request);
+      await leave(page);
+      for (const item of fillerRows()) {
+        await request.post("/__e2e/chat", { data: { action: "item", conversationId: id,
+          item: { ...item, id: `${item.id}-later`, createdAt: item.createdAt + 200 } } });
+      }
+      await enter(page);
+      await expect(page.locator('[data-chat-item-id="part:filler-9-later"]')).toBeInViewport();
+      await expect(page.locator('[data-chat-item-id="permission:p0"]')).not.toBeInViewport();
+      await expect(page.locator("#chat-requests-jump")).toBeVisible();
+    });
+  });
+}

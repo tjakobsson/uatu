@@ -1592,6 +1592,10 @@ export function initChat(api = new ChatApiClient()): void {
     requestObserver = new IntersectionObserver(entries => {
       const entry = entries.at(-1);
       if (!entry) return;
+      // Behind another tab or a collapsed panel the card reads as off screen.
+      // Keep the pill, and ask again once Chat is back: a card still off
+      // screen then gives the observer no change to report by itself.
+      if (!chatSurfaceActive()) { awaitingRequestReport = true; return; }
       // Half the card, or half of what the timeline can show — a sliver of a
       // card crossing the edge leaves its answer field and its Answer/Reject
       // controls off screen, and the pill is the only way back to them. The
