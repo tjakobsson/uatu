@@ -2,7 +2,9 @@
 
 ## Purpose
 Define how uatu is released and distributed: a tag-triggered GitHub release pipeline that cross-compiles the CLI for macOS and Linux, publishes verifiable archives with a stable naming contract, smoke-tests before publishing, keeps a Homebrew tap formula current automatically, and documents installation in the README.
+
 ## Requirements
+
 ### Requirement: Release Please maintains a reviewable release proposal
 
 The repository SHALL use Release Please's Node strategy and a version manifest initialized to the latest published release. Release Please SHALL derive the next semantic version and user-facing changelog from Conventional Commits after the latest release tag and maintain a PR updating `package.json` and `CHANGELOG.md`. Routine maintenance MUST NOT appear in user-facing notes by default; main SHALL keep the latest released package version until the release PR merges.
@@ -159,7 +161,7 @@ Every successful edge workflow, including skipped builds, SHALL regenerate `Form
 #### Scenario: Opting into the CLI edge channel
 
 - **WHEN** a user runs `brew install tjakobsson/tap/uatu-edge` on macOS or Linux
-- **THEN** the latest nightly `main` build of uatu installs, and a later `brew upgrade` after a new edge build moves them forward
+- **THEN** the latest edge build of `main` installs, and a later `brew upgrade` after a new edge build moves them forward
 
 #### Scenario: Channels are mutually exclusive
 

@@ -5,7 +5,7 @@
 // regenerated wholesale every release, never edited in place, so the job
 // is idempotent and safe to re-run from any published release. The edge
 // workflow runs the same generator with `--name uatu-edge --tag edge` to
-// keep the nightly channel's formula in lockstep (mirroring how
+// keep the edge channel's formula in lockstep (mirroring how
 // generate-cask.ts serves both desktop channels). The edge token is
 // dash-suffixed, not `uatu@edge`: Homebrew's filename→class mapping only
 // rewrites `@` when a digit follows (versioned formulas), so an `@edge`
