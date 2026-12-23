@@ -321,10 +321,14 @@ export class ChatViewportController {
     // header gone it would be the surface's first row, under the top inset
     // where only transcript text may go.
     const renaming = this.surface.querySelector(".chat-rename-form:not([hidden])") !== null;
+    // So would the status line under it. An empty conversation shows its
+    // invitation to a first message there and has no transcript to give the
+    // room to: with the header gone, the screen above the composer was blank.
+    const stating = this.surface.querySelector(":scope > .chat-state:not([hidden])") !== null;
     // So would the find bar be, which hangs from the header's lower edge: a
     // keyboard's Find shortcut can open it with the software keyboard up.
     const finding = !!active && this.surface.contains(active) && typeof active.closest === "function" && active.closest(".find-bar") !== null;
-    const typing = root.getAttribute("data-ui-mode") === "touch" && this.keyboardVisible && !renaming && !finding
+    const typing = root.getAttribute("data-ui-mode") === "touch" && this.keyboardVisible && !renaming && !stating && !finding
       && (root.hasAttribute("data-chat-editing") || (hidden && focusInChat)) && !root.hasAttribute("data-chat-answering");
     const measurable = transcript && typeof transcript.getBoundingClientRect === "function";
     const hide = typing && measurable
