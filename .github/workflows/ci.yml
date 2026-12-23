@@ -438,3 +438,8 @@ jobs:
 
       - name: Validate OpenSpec specs and changes
         run: bunx @fission-ai/openspec validate --all --strict
+
+      # A documentation-only change skips the unit job, but can still remove a
+      # folder's README.md or its line in CLAUDE.md.
+      - name: Check the folder READMEs
+        run: bun test tests/folder-readme-discipline.test.ts
