@@ -94,8 +94,10 @@ Shape the change:
   glossary terms. Two branches then add different lines instead of rewriting
   the same one. Leave the wrapping of paragraphs and lists you are not
   changing as it is.
-- **Describe a module next to its code**, in its header comment. Give
-  `CLAUDE.md` and `ARCHITECTURE.md` at most a one-line entry per new module.
+- **Describe a module next to its code**, in its header comment. Folder
+  detail belongs in `src/<folder>/README.md`, one bullet per module sorted by
+  module name; architecture detail belongs in `docs/architecture/`.
+  `CLAUDE.md` and `ARCHITECTURE.md` stay indexes.
 - **Regenerate generated files instead of merging them.** For `bun.lock`,
   take `main`'s copy and run `bun install`. Refresh `tests/unit-timings.json`
   in its own pull request. Add an API change's changelog entry as its own
