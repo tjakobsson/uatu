@@ -1,7 +1,7 @@
 # workspace-switcher Specification
 
 ## Purpose
-TBD - created by archiving change add-workspace-switcher. Update Purpose after archive.
+Say which checkout a Hub-served workspace page works in, on touch and desktop, and let people move to another checkout or add one from a single dialog without first going back to the Hub's own pages.
 
 ## Requirements
 

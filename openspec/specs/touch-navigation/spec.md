@@ -94,11 +94,16 @@ The `Files` tab's surface SHALL be the existing sidebar pane stack rendered full
 - **AND** a single tap changes nothing
 
 ### Requirement: A preview-bound navigation brings Preview into view
-When the user explicitly navigates to preview content by selecting a filename in the tree or Recent, selecting a search result, or opening a commit or other preview destination, the UI SHALL make sure Preview is visible. If Preview is not visible, the UI SHALL switch to the Preview tab. If Preview is already visible beside the active surface, the UI SHALL show the content there and MUST NOT change the active tab. Directory expansion, Files view/query/filter controls, and media audition actions SHALL NOT switch tabs. A media Play action SHALL stay in Files and retain the current preview destination. Programmatic tree/Recent updates and Follow events MUST NOT switch tabs.
+When the user explicitly navigates to preview content by selecting a filename in the tree or Recent, selecting a search result, or opening a commit or other preview destination, the UI SHALL make sure Preview is visible, switching to the Preview tab only when Preview is not already visible beside the active surface. Files controls and media audition actions SHALL NOT switch tabs. Programmatic tree/Recent updates and Follow events MUST NOT switch tabs.
 
 #### Scenario: Pick lands on Preview
 - **WHEN** the user taps a filename in All, Recent, or Changed while Preview is not visible
 - **THEN** Preview becomes active and shows that file without initiating media playback or interrupting an already active session
+
+#### Scenario: Preview already beside the active surface
+- **WHEN** Preview is visible beside the active surface and the user opens any preview destination
+- **THEN** the UI shows the content there
+- **AND** the active tab does not change
 
 #### Scenario: A pick in a split keeps Files in place
 - **WHEN** Files is active with Preview beside it and the user taps a filename
@@ -112,6 +117,10 @@ When the user explicitly navigates to preview content by selecting a filename in
 #### Scenario: File events do not steal the Files tab
 - **WHEN** Files is active and a file event updates the tree or Recent
 - **THEN** Files remains active without automatic playback
+
+#### Scenario: Files controls keep the active tab
+- **WHEN** the user expands a directory or uses the Files view, query, or filter controls
+- **THEN** the active tab does not change
 
 #### Scenario: Audition stays in Files
 - **WHEN** the user activates a Recent media row's Play action
@@ -195,7 +204,7 @@ Selecting the `Terminal` tab SHALL show the terminal full-screen, spawning or re
 - **THEN** the same PTY is attached and the accumulated output is visible
 
 ### Requirement: The sidebar chrome offers the mode switch — never the tab bar
-On coarse-pointer devices, in windows 900px wide or less, and in touch mode, the UI SHALL offer a single mode toggle in the sidebar header, inside Files in touch mode. Coarse-pointer desktop mode adds a collapsed-sidebar rail variant. The toggle SHALL switch touch/desktop renderings live, remain reachable at every viewport width, and persist the chosen mode per device. The tab bar SHALL contain the four surface tabs, the switcher button and, on a roomy viewport, the split control. It SHALL never contain a UI-mode control.
+On coarse-pointer devices, in windows 900px wide or less, and in touch mode, the UI SHALL offer a single mode toggle in the sidebar header, inside Files in touch mode. Coarse-pointer desktop mode adds a collapsed-sidebar rail variant. The toggle SHALL switch touch/desktop renderings live, remain reachable at every viewport width, and persist the chosen mode per device. The tab bar SHALL never contain a UI-mode control.
 
 #### Scenario: Coarse-pointer desktop mode remains a complete and escapable desktop layout
 - **WHEN** a coarse-pointer device uses desktop mode, including after iPad landscape-to-portrait rotation
@@ -249,7 +258,7 @@ The active tab SHALL default to `Preview` on first use and SHALL persist per dev
 - **THEN** the app boots into touch mode with the Files tab active
 
 ### Requirement: Touch mode shows a tab bar with four surfaces
-In touch mode the UI SHALL render a tab bar: a `<nav>` landmark holding a `role="tablist"` with `aria-selected` on the active tab, containing exactly four surface tabs, `Files`, `Preview`, `Chat`, and `Terminal`. Whenever the switcher is offered (workspace-switcher), the switcher button SHALL follow the tabs, outside the tablist. The bar SHALL sit along the bottom edge, padded by the device's bottom safe-area inset, unless the device reports a side inset wide enough to hold the tabs, in which case it SHALL render as a side rail as the side-rail requirement describes. Exactly one tab SHALL be active at a time. The active tab's surface SHALL fill the usable area left by the bar, except on a roomy viewport with the split on, where Preview is shown beside it. The bar SHALL NOT render in desktop mode.
+In touch mode the UI SHALL render a tab bar: a `<nav>` landmark holding a `role="tablist"` with `aria-selected` on the active tab, containing exactly four surface tabs, `Files`, `Preview`, `Chat`, and `Terminal`. Exactly one tab SHALL be active at a time. The active tab's surface SHALL fill the usable area left by the bar, except on a roomy viewport with the split on, where Preview is shown beside it. The bar SHALL NOT render in desktop mode.
 
 #### Scenario: Software keyboard temporarily covers the navigation bar
 - **WHEN** an input has focus and the software keyboard is visible
@@ -265,6 +274,15 @@ In touch mode the UI SHALL render a tab bar: a `<nav>` landmark holding a `role=
 - **WHEN** the user taps the Chat tab, then the Terminal tab, and then the Preview tab
 - **THEN** each tap makes that tab active (`aria-selected`) and its surface is shown
 - **AND** exactly one tab is selected after each tap
+
+#### Scenario: The bar's edge follows the device's insets
+- **WHEN** touch mode renders on a device without a side inset wide enough to hold the tabs
+- **THEN** the bar sits along the bottom edge, padded by the device's bottom safe-area inset
+- **AND** on a device that reports such a side inset the bar renders as a side rail instead, as the side-rail requirement describes
+
+#### Scenario: The switcher button follows the tabs
+- **WHEN** the switcher is offered (workspace-switcher)
+- **THEN** the tab bar shows the switcher button after the tabs, outside the tablist
 
 #### Scenario: The switcher button is not a tab
 - **WHEN** the tab bar shows the switcher button beside the four tabs

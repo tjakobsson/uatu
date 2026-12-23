@@ -5161,7 +5161,7 @@ Worker presentation SHALL distinguish verified task activity from active-session
 
 ### Requirement: Worker status checks are bounded and recover automatically
 
-Worker recovery SHALL be read-only and automatic, preserving existing probe budgets and backoff. Checking status… SHALL count under Unresolved and end within a finite deadline even when reads fail or hang. A Checking window that ends without a read result SHALL return each row to the evidence it had before the check, and neither Checking status… nor its deadline SHALL grant saved-dismissal eligibility. An unobservable task SHALL show Status unavailable with a truthful last-seen time when known, no live execution animation and no growing execution timer. No worker Check again control SHALL be introduced.
+Worker recovery SHALL be read-only and automatic, preserving existing probe budgets and backoff. Checking status… SHALL count under Unresolved and end within a finite deadline even when reads fail or hang. An unobservable task SHALL show Status unavailable with a truthful last-seen time when known, no live execution animation and no growing execution timer. No worker Check again control SHALL be introduced.
 
 #### Scenario: Verification fails or exhausts its cycle
 - **WHEN** current verification fails, exceeds its deadline or finishes inconclusively within the bounded recovery cycle
