@@ -14,6 +14,7 @@ test("legacy Queue default cannot change Enter or Alt+Enter, including after rel
   await expect(page.locator("#chat-state")).toContainText("Started new conversation");
   const submit = async (text: string, key: string, delivery: string) => {
     await page.locator("#chat-input").fill(text);
+    await expect(page.locator("#chat-send")).toBeEnabled();
     const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
     await page.locator("#chat-input").press(key);
     const response = await accepted;
@@ -57,7 +58,9 @@ for (const fraction of [0.4, 0.8]) test(`desktop density follows pane width (${f
   await expect(page.locator("#chat-compact-workers [data-worker-id]")).toHaveCount(12);
   await openChatWorkers(page);
   for (let i = 0; i < 8; i++) {
-    await input.fill(`Queued review ${i}`); await input.press("Alt+Enter");
+    await input.fill(`Queued review ${i}`);
+    await expect(page.locator("#chat-send")).toBeEnabled();
+    await input.press("Alt+Enter");
     await expect(page.locator(".chat-queued-message")).toHaveCount(i + 1);
   }
   await openChatPending(page);
@@ -112,15 +115,18 @@ for (const fraction of [0.4, 0.8]) test(`desktop density follows pane width (${f
   await page.evaluate(() => localStorage.setItem("uatu:presentation:v1:%2F:chat-delivery", "queue"));
   await input.fill("Ignore the retired keyboard preference");
   await expect(page.locator("#chat-keyboard-hint")).toHaveText("Enter: steer · Alt+Enter: queue");
+  await expect(page.locator("#chat-send")).toBeEnabled();
   await input.press("Enter");
   await expect(page.locator('.chat-queued-message[data-delivery="steer"]')).toHaveCount(1);
   await input.fill("Use the one-time keyboard override");
+  await expect(page.locator("#chat-send")).toBeEnabled();
   await input.press("Alt+Enter");
   await expect(page.locator('.chat-queued-message[data-delivery="queue"]')).toHaveCount(9);
   await page.reload();
   await openChatPanel(page);
   await expect(page.locator("#chat-keyboard-hint")).toHaveText("Enter: steer · Alt+Enter: queue");
   await input.fill("Still steer after reload");
+  await expect(page.locator("#chat-send")).toBeEnabled();
   const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
   await input.press("Enter");
   expect(await (await accepted).json()).toMatchObject({ pending: true, delivery: "steer" });

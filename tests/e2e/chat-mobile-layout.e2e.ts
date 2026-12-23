@@ -3,7 +3,7 @@ import type { ConversationSnapshot } from "../../src/chat/types";
 import type { OpenCodeV2FakeSessionState } from "./opencode-v2-fake";
 import { expect, test as base } from "./fixtures";
 import { attachPageDiagnosticsOnFailure, withEngineBrowsers } from "./page-diagnostics";
-import { evidencePath, recordEvidence, saveEvidence } from "./evidence";
+import { evidencePath, evidenceRequested, recordEvidence, saveEvidence } from "./evidence";
 import { openChatPanel, openChatWorkers } from "./chat-helpers";
 import { expectWorkControlVisible, expectWorkTranscriptBudget } from "./work-panel-assertions";
 
@@ -11,6 +11,7 @@ const test = withEngineBrowsers(base);
 attachPageDiagnosticsOnFailure(test);
 
 async function captureScreenshot(page: Page, testInfo: TestInfo, name: string) {
+  if (!evidenceRequested()) return;
   await page.evaluate(() => document.fonts.ready);
   const target = evidencePath(testInfo, `${name}.png`);
   await page.screenshot({ path: target, animations: "disabled", caret: "hide" });
@@ -70,6 +71,10 @@ async function submit(page: Page, text: string, delivery: "steer" | "queue" = "s
   const touch = await page.locator("html").getAttribute("data-ui-mode") === "touch";
   const activate = async (selector: string) => touch ? page.locator(selector).tap() : page.locator(selector).click();
   await page.locator("#chat-input").fill(text);
+  // The composer drops a submission while it still settles the previous
+  // acceptance, which can outlast the network response this helper awaited.
+  // A tap waits for Send to be enabled; the keyboard path must wait too.
+  await expect(page.locator("#chat-send")).toBeEnabled();
   const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
   if (delivery === "queue") {
     await page.locator("#chat-input").press("Alt+Enter");
@@ -1059,6 +1064,10 @@ async function bootComposer(page: Page, request: APIRequestContext, { chips = fa
   await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
   await page.locator("#touch-tab-chat").tap();
   await expect(page.locator("#chat-conversation-select")).toHaveValue(conversation.id);
+  // The chooser names the conversation before its snapshot arrives, and the
+  // input stays disabled until then: a focus() on it is silently dropped, so
+  // callers that focus or type next need the opened conversation.
+  await expect(page.locator("#chat-input")).toBeEnabled();
   await expect(page.locator("#chat-send")).toHaveText("Send");
   if (chips || fullPlan) await expect(page.locator("#chat-plan-usage-summary")).toContainText(`Session 9% · Week ${planOverride ? 25 : week ?? 25}%`);
   return conversation.id as string;
@@ -1534,21 +1543,22 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
     await expectComposerControlsInside(page, 230, size.width, ["chat-attachment-count", "chat-attach", "chat-configuration-trigger", "chat-send", "chat-stop"]);
   });
 
-  test("a cross-day standing on the action row at 320px keeps Stop inside", async ({ page, request }, testInfo) => {
-    await page.setViewportSize({ width: 320, height: 568 });
+  test("a cross-day standing on the narrow action row at 568x320 keeps Stop inside", async ({ page, request }, testInfo) => {
+    // The narrowest short band with the keyboard closed: the indicator is
+    // hidden whenever the keyboard is open.
+    await page.setViewportSize({ width: 568, height: 320 });
     const id = await bootComposer(page, request);
-    await visualHeight(page, 568);
+    await visualHeight(page, 320);
     const resetsAt = Date.now() + 2 * 86_400_000;
     const item = { id: "notice:rate-limit", type: "notice", createdAt: 3, level: "warning", message: "Approaching your 7-day rate limit (77% used).", code: "rate-limit-warning", resetsAt };
     expect((await request.post("/__e2e/chat", { data: { action: "item", conversationId: id, item } })).ok()).toBe(true);
     await expect(page.locator("#chat-plan-usage-summary")).toBeVisible();
-    await page.locator("#chat-input").focus();
-    await visualHeight(page, 300);
     await expect(page.locator("html")).toHaveAttribute("data-chat-short", "");
+    await expect(page.locator("html")).not.toHaveAttribute("data-chat-keyboard");
     await expect.poll(async () => (await usagePill(page)).inComposer).toBe(true);
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-    await captureScreenshot(page, testInfo, `composer-${engine}-standing-row-320`);
-    await expectComposerControlsInside(page, 300, 320, ["chat-attach", "chat-configuration-trigger", "chat-plan-usage-summary", "chat-send", "chat-stop"]);
+    await captureScreenshot(page, testInfo, `composer-${engine}-standing-row-568`);
+    await expectComposerControlsInside(page, 320, 568, ["chat-attach", "chat-configuration-trigger", "chat-plan-usage-summary", "chat-send", "chat-stop"]);
     // The full words stay in the name.
     await expect(page.locator("#chat-plan-usage-summary")).toHaveAttribute("aria-label", /^Limit: Near rate limit · resets \S+ \d{1,2}:\d{2}$/);
   });
@@ -1746,7 +1756,15 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
   });
 
   test("the indicator's accessible name starts with what it shows, also under a rejection", async ({ page, request }) => {
-    const resetsAt = Date.now() + 3_600_000;
+    // Pin the clock to local 12:30 so the one-hour reset stays on the same day.
+    // Fix Date only; Playwright leaves timers running normally.
+    const now = await page.evaluate(() => {
+      const date = new Date();
+      date.setHours(12, 30, 0, 0);
+      return date.getTime();
+    });
+    await page.clock.setFixedTime(now);
+    const resetsAt = now + 3_600_000;
     const id = await bootComposer(page, request, { planOverride: { fiveHour: { utilization: 9, resetsAt }, sevenDay: { utilization: 25, resetsAt }, modelScoped: [{ label: "Fable", utilization: 83, resetsAt }] } });
     await blurComposer(page);
     const summary = page.locator("#chat-plan-usage-summary");
@@ -1788,7 +1806,7 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
     await expect(page.locator("#chat-plan-usage-summary")).toHaveAttribute("aria-label", /^Limit: Near rate limit · resets \S+ \d{1,2}:\d{2}$/);
   });
 
-  for (const level of ["warning", "rejected"] as const) test(`a ${level} rate-limit standing reads Limit and its reset, and stays visible with the keyboard open`, async ({ page, request }, testInfo) => {
+  for (const level of ["warning", "rejected"] as const) test(`a ${level} rate-limit standing reads Limit and its reset, and is hidden with the keyboard open`, async ({ page, request }, testInfo) => {
     const id = await bootComposer(page, request);
     await expect(page.locator("#chat-plan-usage")).toBeHidden();
     const resetsAt = Date.now() + 3_600_000;
@@ -1811,25 +1829,38 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
     await summary.tap();
     const input = page.locator("#chat-input");
     await input.focus();
-    // A keyboard band over the short line: the workspace line stays, and so
-    // does the standing in it.
+    // With the keyboard open the band belongs to the draft: the standing is
+    // hidden over the workspace line and in a short band alike.
     await visualHeight(page, 460);
     await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
     await expect(page.locator("html")).not.toHaveAttribute("data-chat-short");
-    await expect(summary).toBeVisible();
-    expect(await usagePill(page)).toMatchObject({ inHeader: true });
-    // A short band hides the workspace line: the standing moves to the
-    // composer summary, and a tap there opens the readout keeping focus.
+    await expect(summary).toBeHidden();
     await visualHeight(page, 380);
     await expect(page.locator("html")).toHaveAttribute("data-chat-short", "");
-    await expect.poll(async () => (await usagePill(page)).inComposer).toBe(true);
-    await expect(summary).toBeVisible();
+    await expect(summary).toBeHidden();
     await containedControls(page, 380);
-    const box = (await summary.boundingBox())!;
-    expect(box.height).toBeGreaterThanOrEqual(44);
-    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-    await expect(page.locator("#chat-plan-readout")).toBeVisible();
-    await expect(input).toBeFocused();
+    // Dismissed, it is back in the header.
+    await blurComposer(page);
+    await visualHeight(page, 844);
+    await expect(summary).toBeVisible();
+    expect(await usagePill(page)).toMatchObject({ inHeader: true });
+  });
+
+  test("a keyboard that shrinks the layout viewport with the visible one is still a keyboard", async ({ page, request }) => {
+    const id = await bootComposer(page, request);
+    const item = { id: "notice:rate-limit", type: "notice", createdAt: 3, level: "warning", message: "Approaching your 7-day rate limit (77% used).", code: "rate-limit-warning", resetsAt: Date.now() + 3_600_000 };
+    expect((await request.post("/__e2e/chat", { data: { action: "item", conversationId: id, item } })).ok()).toBe(true);
+    await expect(page.locator("#chat-plan-usage-summary")).toBeVisible();
+    await page.locator("#chat-input").focus();
+    // iOS can resize the layout viewport along with the visible band, so
+    // innerHeight alone reports no keyboard.
+    await page.setViewportSize({ width: 390, height: 420 });
+    await visualHeight(page, 420);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    await expect(page.locator("html")).toHaveAttribute("data-chat-compact", "");
+    await expect(page.locator("#chat-plan-usage-summary")).toBeHidden();
+    // No editing-without-keyboard safe-area padding under the actions.
+    expect(await page.locator("#chat-composer").evaluate(node => getComputedStyle(node).paddingBottom)).toBe("4px");
   });
 
   /** Whether a point is painted by an element (or its descendant). */

@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { createProviderEventMemory, normalizeProviderEvent, normalizeProviderMessage, storedMessageUsage, storedPromptId } from "./normalization";
 import { ConversationReplay } from "../../replay";
 import { ProviderTextReconciler } from "../../text-reconciler";
-import { ConversationProjection } from "../../adapter";
+import { ConversationProjection } from "../../adapter/conversation-projection";
 import { contextReadout } from "../../context-readout";
 import { parseConversationItem } from "../../validation";
 import { visualAdmissionIdentity } from "../../visual-identity";

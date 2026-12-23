@@ -220,6 +220,9 @@ export function initChat(api = new ChatApiClient()): void {
   // programmatic write to the composer ends the query it was tracking, so
   // the next `/` typed counts as a new one.
   let slashQueryActive = false;
+  // Escape dismissed the menu for this query: a catalog read landing later
+  // must not reopen it under the user's next Enter. The next edit clears it.
+  let commandMenuDismissed = false;
   // Rows the stream removed, per conversation, carried across snapshot
   // rebuilds (a resync, a switch away and back) so a late acceptance never
   // recreates a row the stream already retired.
@@ -2707,8 +2710,6 @@ export function initChat(api = new ChatApiClient()): void {
     planUsageSummary.dataset.pillName = pill?.name ?? "";
     planUsageSummary.dataset.pillValue = pill?.value ?? "";
     planUsage.dataset.band = pill?.band ?? "normal";
-    // A standing keeps the indicator visible with the keyboard open.
-    planUsage.toggleAttribute("data-standing", Boolean(standing));
     placeUsageIndicator();
     // The standing is repainted on its own, not only when the report moves:
     // a rate limit can begin and end without the login reporting a window.
@@ -3735,8 +3736,8 @@ export function initChat(api = new ChatApiClient()): void {
     configurationPicker?.open();
   });
   configurationTrigger.addEventListener("mousedown", event => keepTouchComposerFocus(event));
-  // Touch's usage pill can be tapped with the keyboard open (a standing keeps
-  // it in the compact composer): a glance at usage must not end the edit.
+  // Touch's usage pill can be tapped while editing with a hardware keyboard
+  // (the software keyboard hides it): a glance at usage must not end the edit.
   planUsageSummary?.addEventListener("mousedown", event => keepTouchComposerFocus(event));
   renderConfiguration();
   // With one agent there is no choice to offer; with more, creation asks.
@@ -5131,6 +5132,7 @@ export function initChat(api = new ChatApiClient()): void {
     const id = activeConversationId();
     if (id) composer.edit(input.value);
     syncControls();
+    commandMenuDismissed = false;
     renderCommandMenu();
   });
   input.addEventListener("keydown", event => {
@@ -5145,7 +5147,7 @@ export function initChat(api = new ChatApiClient()): void {
       chooseCommand(commandIndex);
       return;
     }
-    if (commandMatch && event.key === "Escape") { event.preventDefault(); closeCommandMenu(); return; }
+    if (commandMatch && event.key === "Escape") { event.preventDefault(); commandMenuDismissed = true; closeCommandMenu(); return; }
     // ⌥Enter explicitly queues, only while
     // the choice exists; otherwise it is an ordinary Enter.
     if (event.key === "Enter" && event.altKey && !event.shiftKey && !event.isComposing && deliveryChoiceOffered()) {
@@ -5913,7 +5915,7 @@ export function initChat(api = new ChatApiClient()): void {
         banked.commandInventoryAvailable = true;
         if (contextAgentId === agentId) {
           commands = list;
-          if (slashQueryActive) renderCommandMenu();
+          if (slashQueryActive && !commandMenuDismissed) renderCommandMenu();
         }
       }).catch(() => { complete = false; }));
     }
