@@ -12,6 +12,10 @@ export interface OutstandingRequestsContext extends Pick<ChatContext, "projectio
   items: HTMLElement;
   /** Whether a drill-down lies over the parent's timeline. */
   covered(): boolean;
+  /** Whether the timeline is still being placed (CoordinatedScrollOwner.placing). */
+  placing(): boolean;
+  /** Whether the chat is the surface in front. */
+  inFront(): boolean;
   /** Takes the reader to the request's card in the parent's timeline. */
   jumpTo(itemId: string): void;
 }
@@ -21,6 +25,8 @@ export interface OutstandingRequestsPill {
   sync(): void;
   /** A drill-down opened over the timeline, or left it. */
   syncVisibility(): void;
+  /** The timeline came to rest where it was placed. */
+  settle(): void;
 }
 
 export function createOutstandingRequestsPill(context: OutstandingRequestsContext): OutstandingRequestsPill {
@@ -43,6 +49,7 @@ export function createOutstandingRequestsPill(context: OutstandingRequestsContex
   let requestObserver: IntersectionObserver | null = null;
   let observedRequestCard: Element | null = null;
   let requestTargetVisible = false;
+  let awaitingRequestReport = false;
   const syncRequestsJumpVisibility = () => {
     if (!requestsJump) return;
     // A parent card keeps intersecting the parent timeline while the
@@ -53,7 +60,9 @@ export function createOutstandingRequestsPill(context: OutstandingRequestsContex
     // observed in the drill-down's own timeline is the layer's own business
     // and is unaffected.
     const buried = context.covered() && Boolean(observedRequestCard && items.contains(observedRequestCard));
-    requestsJump.hidden = outstandingCount === 0 || (requestTargetVisible && !buried);
+    if (outstandingCount === 0) requestsJump.hidden = true;
+    else if (buried) requestsJump.hidden = false;
+    else if (!awaitingRequestReport) requestsJump.hidden = requestTargetVisible;
   };
   /**
    * One observer, on the card the pill currently points at. It is torn down
@@ -71,10 +80,23 @@ export function createOutstandingRequestsPill(context: OutstandingRequestsContex
     requestObserver?.disconnect();
     requestObserver = null;
     requestTargetVisible = false;
+    awaitingRequestReport = false;
     if (!card || typeof IntersectionObserver !== "function") return;
+    // A new observer reports after the next paint. Guessing "off screen" until
+    // then flashed the pill in for a frame whenever the card was on screen —
+    // on load and on every rebuild of the card (#599). The pill keeps what it
+    // shows until the observer has said where the card is, and a report taken
+    // while the timeline is still being placed (a load restoring the reader's
+    // position, or a reveal) does not count: the card is about to move.
+    // Following streamed output is not placement and does not hold reports.
+    awaitingRequestReport = true;
     requestObserver = new IntersectionObserver(entries => {
       const entry = entries.at(-1);
       if (!entry) return;
+      // Behind another tab or a collapsed panel the card reads as off screen.
+      // Keep the pill, and ask again once Chat is back: a card still off
+      // screen then gives the observer no change to report by itself.
+      if (!context.inFront()) { awaitingRequestReport = true; return; }
       // Half the card, or half of what the timeline can show — a sliver of a
       // card crossing the edge leaves its answer field and its Answer/Reject
       // controls off screen, and the pill is the only way back to them. The
@@ -83,9 +105,18 @@ export function createOutstandingRequestsPill(context: OutstandingRequestsContex
       requestTargetVisible = entry.isIntersecting
         && (entry.intersectionRatio >= 0.5
           || (entry.rootBounds ? entry.intersectionRect.height >= entry.rootBounds.height / 2 : false));
+      if (awaitingRequestReport && context.placing() && items.contains(card)) return;
+      awaitingRequestReport = false;
       syncRequestsJumpVisibility();
     }, { root: timeline, threshold: Array.from({ length: 21 }, (_, index) => index / 20) });
     requestObserver.observe(card);
+  };
+  // Once the timeline is placed, ask again: observing anew always reports, so
+  // a card whose intersection the placement did not change still gets one.
+  const settleRequestReport = () => {
+    if (!awaitingRequestReport || !requestObserver || !observedRequestCard || context.placing()) return;
+    requestObserver.unobserve(observedRequestCard);
+    requestObserver.observe(observedRequestCard);
   };
   const syncOutstandingRequests = () => {
     if (!requestsJump) return;
@@ -122,5 +153,5 @@ export function createOutstandingRequestsPill(context: OutstandingRequestsContex
     context.jumpTo(id);
   });
 
-  return { sync: syncOutstandingRequests, syncVisibility: syncRequestsJumpVisibility };
+  return { sync: syncOutstandingRequests, syncVisibility: syncRequestsJumpVisibility, settle: settleRequestReport };
 }

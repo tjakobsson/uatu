@@ -803,6 +803,8 @@ export function initChat(api = new ChatApiClient()): void {
   // reader experiences as dead.
   const extentsOf = (scroller: HTMLElement): AnchorGeometry =>
     ({ scrollTop: scroller.scrollTop, clientHeight: scroller.clientHeight, scrollHeight: scroller.scrollHeight, items: [] });
+  // Set with the requests pill below; the timeline's placement calls it.
+  let settleRequestReport = () => {};
   const parentScroll = new CoordinatedScrollOwner(timeline, {
     anchor, position: anchor, measure: (includeItems, preserveAnchor, preferredItemId) => includeItems ? geometry(preserveAnchor, preferredItemId) : extentsOf(timeline), active: chatSurfaceActive,
     pendingRender: () => renderFrame !== null ? "frame" : incrementalTimer !== null ? "timer" : undefined,
@@ -815,6 +817,7 @@ export function initChat(api = new ChatApiClient()): void {
       }
       latestButton.hidden = !anchor.hasUnseen();
       syncPromptRailActive();
+      settleRequestReport();
     },
   });
   function retainParentPosition(id: string): void {
@@ -1339,11 +1342,13 @@ export function initChat(api = new ChatApiClient()): void {
         && items.contains(focusTarget) && document.activeElement === focusTarget ? card : null;
     }, { align: "center" });
   };
-  const { sync: syncOutstandingRequests, syncVisibility: syncRequestsJumpVisibility } = createOutstandingRequestsPill({
+  const requestsPill = createOutstandingRequestsPill({
     projection: () => projection,
     timeline,
     items,
     covered: () => Boolean(drilldown && !drilldown.hidden),
+    placing: () => parentScroll.placing,
+    inFront: chatSurfaceActive,
     jumpTo: id => {
       // The count is the parent's, so the jump is too: an open drill-down closes
       // first rather than scrolling a timeline the child is covering.
@@ -1355,6 +1360,8 @@ export function initChat(api = new ChatApiClient()): void {
       jumpToRequestCard(id);
     },
   });
+  const { sync: syncOutstandingRequests, syncVisibility: syncRequestsJumpVisibility } = requestsPill;
+  settleRequestReport = requestsPill.settle;
 
   const syncSubagentTitle = () => {
     // The open transcript's title states the same cost as the row: a running

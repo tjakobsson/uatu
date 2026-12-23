@@ -533,6 +533,15 @@ describe("chat outstanding-request pill", () => {
       // Dense thresholds: the rule is re-evaluated as the card scrolls, not
       // only as it enters and leaves.
       expect(latest().options.threshold).toEqual(Array.from({ length: 21 }, (_, index) => index / 20));
+      // Nothing is known of the card until its observer reports, so the pill
+      // keeps what it showed rather than guess "off screen" for a frame (#599).
+      expect(pill.hidden).toBe(true);
+      // A report taken while the timeline is still being placed is not used:
+      // the card is about to move.
+      fire(0);
+      expect(pill.hidden).toBe(true);
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      fire(0);
       expect(pill.hidden).toBe(false);
 
       // Half the card showing is enough to yield to it.
@@ -612,7 +621,9 @@ describe("chat outstanding-request pill", () => {
       const { initChat } = await import(`./ui.ts?requests-pill-drilldown-ui-test=${Date.now()}`);
       initChat(api);
       await waitUntil(() => pill.textContent === "1 request needs your answer", () => `pill ${pill.textContent}`);
-      // The card is on screen in the parent transcript, so the pill yields.
+      // The card is on screen in the parent transcript once the timeline is
+      // placed, so the pill yields.
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
       observers.at(-1)!.callback([seen(200)]);
       expect(pill.hidden).toBe(true);
 
@@ -647,15 +658,38 @@ describe("the pill on its own", () => {
       items.innerHTML = '<div data-chat-item-id="question:q1"></div>';
       let projection = { conversationId: "one", items: [pendingQuestion("q1", 1)] } as unknown as ChatProjection;
       let covered = false;
+      let placing = false;
+      let inFront = true;
       const jumps: string[] = [];
-      const pill = createOutstandingRequestsPill({ projection: () => projection, timeline, items, covered: () => covered, jumpTo: id => jumps.push(id) });
+      const pill = createOutstandingRequestsPill({ projection: () => projection, timeline, items, covered: () => covered, placing: () => placing, inFront: () => inFront, jumpTo: id => jumps.push(id) });
       const element = document.querySelector<HTMLButtonElement>("#chat-requests-jump")!;
       pill.sync();
       expect(element.textContent).toBe("1 request needs your answer");
+      // Until the observer reports, the pill keeps what it showed.
+      expect(element.hidden).toBe(true);
+      observers[0]!.callback([seen(0)]);
       expect(element.hidden).toBe(false);
       element.click();
       expect(jumps).toEqual(["question:q1"]);
 
+      observers[0]!.callback([seen(200)]);
+      expect(element.hidden).toBe(true);
+      // Behind another surface the card reads as off screen: that report, and
+      // one taken while the timeline is being placed, leave the pill alone.
+      inFront = false;
+      observers[0]!.callback([seen(0)]);
+      expect(element.hidden).toBe(true);
+      inFront = true;
+      placing = true;
+      observers[0]!.callback([seen(0)]);
+      expect(element.hidden).toBe(true);
+      // Placed, it observes the card anew and uses the report that brings.
+      observers[0]!.observed.length = 0;
+      pill.settle();
+      expect(observers[0]!.observed).toEqual([]);
+      placing = false;
+      pill.settle();
+      expect(observers[0]!.observed).toEqual([items.firstElementChild!]);
       observers[0]!.callback([seen(200)]);
       expect(element.hidden).toBe(true);
       covered = true;

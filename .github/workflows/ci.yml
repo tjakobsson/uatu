@@ -433,11 +433,21 @@ jobs:
         with:
           bun-version: 1.4.5
 
+      # The OpenSpec CLI runs on Node, not Bun, and needs 22.20 or newer.
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
       - name: Validate OpenSpec specs and changes
-        run: bunx @fission-ai/openspec validate --all --strict
+        run: bun run openspec validate --all --strict
+
+      - name: Check the generated OpenSpec skills
+        run: bun run openspec:skills --check
 
       # A documentation-only change skips the unit job, but can still remove a
       # folder's README.md or its line in CLAUDE.md.

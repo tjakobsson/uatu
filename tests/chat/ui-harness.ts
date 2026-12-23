@@ -144,7 +144,7 @@ export function stubIntersectionObservers(): { observers: StubObserver[]; restor
       observers.push(this as unknown as StubObserver);
     }
     observe(element: Element): void { this.observed.push(element); }
-    unobserve(): void {}
+    unobserve(element: Element): void { this.observed.splice(this.observed.indexOf(element) >>> 0, 1); }
     disconnect(): void { this.disconnected = true; }
   }
   Reflect.set(globalThis, "IntersectionObserver", Stub);
