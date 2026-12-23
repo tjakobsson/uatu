@@ -1039,6 +1039,8 @@ function credentialCard(credential) {
   head.appendChild(state);
   summary.appendChild(head);
   summary.appendChild(el("p", "credential-summary", assignmentSummary(credential.assignments || [])));
+  const restartNotice = credentialRestartNotice((credential.assignments || []).map(item => item.workspaceId));
+  if (restartNotice) summary.appendChild(restartNotice);
   card.appendChild(summary);
   const body = el("div", "credential-body");
   const identifier = credential.type === "token" ? credential.metadata.host : credential.metadata.fingerprint;
@@ -1050,12 +1052,6 @@ function credentialCard(credential) {
   readinessText.setAttribute("aria-live", "polite");
   overview.appendChild(readinessText);
   body.appendChild(overview);
-  const assignments = credential.assignments || [];
-  // The server flags credentialRestartRequired on the RUNNING row, which for a
-  // linked worktree is the child while the assignment names its parent.
-  if (assignments.some(item => dashboardWorkspaces.some(workspace => workspace.credentialRestartRequired && workspacePolicyOwner(workspace).id === item.workspaceId))) {
-    overview.appendChild(el("p", "credential-summary restart-required", "Restart required: assignment changes apply fully when the running workspace session restarts."));
-  }
   const actionSection = el("section", "credential-section");
   actionSection.appendChild(el("h3", null, "Actions"));
   const actions = el("div", "credential-actions");
@@ -1232,7 +1228,7 @@ function renderWorkspaceAssignments() {
     container.appendChild(el("p", "empty", "No workspaces available."));
     return;
   }
-  const assignedWorkspaces = dashboardWorkspaces.filter(workspace => workspaceAssignmentEntries(workspace.id).length > 0);
+  const assignedWorkspaces = dashboardWorkspaces.filter(workspace => workspaceAssignmentEntries(workspace.id).length > 0 || credentialRestartNotice([workspace.id]));
   let list;
   if (assignedWorkspaces.length) list = el("div", "workspace-assignment-list");
   else list = el("p", "empty", "No workspace credentials assigned.");
@@ -1255,6 +1251,8 @@ function renderWorkspaceAssignments() {
       pills.appendChild(pill);
     }
     assignmentMain.appendChild(pills);
+    const restartNotice = credentialRestartNotice([workspace.id]);
+    if (restartNotice) assignmentMain.appendChild(restartNotice);
     assignmentRow.appendChild(assignmentMain);
     list.appendChild(assignmentRow);
   }
@@ -1466,6 +1464,16 @@ function workspaceLabel(w) { return (w.parentId && w.branch) || w.displayName ||
 // fabricated owner.
 function workspacePolicyOwner(workspace) {
   return dashboardWorkspaces.find(entry => entry.id === (workspace.parentId || workspace.id)) || workspace;
+}
+// A running session keeps the credentials projected when it started; the
+// server flags credentialRestartRequired on the RUNNING row once its policy
+// owner's credential configuration changed. For a linked worktree that row is
+// the child while the assignment names its parent. Null when nothing governed
+// by these policy owners needs a restart.
+function credentialRestartNotice(policyOwnerIds) {
+  const sessions = dashboardWorkspaces.filter(entry => entry.credentialRestartRequired && policyOwnerIds.includes(workspacePolicyOwner(entry).id));
+  if (!sessions.length) return null;
+  return el("p", "credential-summary restart-required", "Restart required: restart " + sessions.map(workspaceLabel).join(", ") + " to apply the credential change.");
 }
 function workspaceById(id) {
   return dashboardWorkspaces.find(entry => entry.id === id)

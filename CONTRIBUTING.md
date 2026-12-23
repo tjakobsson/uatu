@@ -74,8 +74,8 @@ before applying the refresh, then repeat it to confirm no changes remain.
 
 Several branches are usually open at once, and the same few files collect
 most of the conflicts: large modules that many features grow
-(`src/chat/ui.ts`, `src/chat/adapter.ts`, `src/styles.css`,
-`src/hub/pages.ts`, `src/index.html`), shared registries (the e2e harness and
+(`src/chat/ui.ts`, `src/styles.css`, `src/hub/pages.ts`,
+`src/index.html`), shared registries (the e2e harness and
 fixtures, union types, validator key lists), and shared documents
 (`CLAUDE.md`, `ARCHITECTURE.md`, `GLOSSARY.md`, `api/CHANGELOG.md`). These
 rules decide where a change lands and how long its branch lives. When a
@@ -112,9 +112,9 @@ Manage the branch:
   branch, and merge that base before stacking further.
 - **Land mechanical moves first and alone.** Announce a file split, move, or
   rename in its issue or pull request and merge it promptly; branches that
-  touch the same files rebase onto it afterwards.
-- **Sync deliberately.** Rebase a short branch nobody else has fetched; merge
-  `main` into a long or shared one. `git config rerere.enabled true` replays
+  touch the same files then sync with `main`.
+- **Sync deliberately.** Rebase only a branch you have not pushed; merge
+  `main` into any pushed one. `git config rerere.enabled true` replays
   conflict resolutions you have already made. After every sync, run
   `bun run test:ci` before pushing, because two changes can merge cleanly and
   still break each other.

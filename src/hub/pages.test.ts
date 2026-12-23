@@ -84,12 +84,13 @@ test("the dashboard's version line is served with no build time for a run from s
   expect(htmlFor.dashboard()).toContain('id="hub-version" class="hub-version" data-built=""');
 });
 
-// Renders the settings page's real credentialCard() — with the credential
-// helpers and the policy-owner lookup it calls — against a given
-// `dashboardWorkspaces` list, so the "Restart required" notice is asserted on
-// the rendered card rather than on source text. Only the card's build path
-// runs; its action handlers are never invoked.
-function credentialCardHarness(workspaces: unknown[]) {
+// Renders the settings page's real credentialCard() and workspace
+// assignment list — with the credential helpers and the policy-owner lookup
+// they call — against a given `dashboardWorkspaces` list (and credential
+// catalog), so the "Restart required" notice is asserted on rendered nodes
+// rather than on source text. Only the build paths run; action handlers are
+// never invoked.
+function settingsCredentialHarness(workspaces: unknown[], catalog: unknown[] = []) {
   const script = clientScript(htmlFor.settings());
   // A moved marker must fail loudly instead of slicing an empty string and
   // making every assertion vacuous.
@@ -101,18 +102,27 @@ function credentialCardHarness(workspaces: unknown[]) {
   const elSource = script.slice(mark("function el(tag, className, text)"), mark("function row({ title"));
   const helpers = script.slice(mark("const capabilityLabels = {"), mark("function credentialCard(credential)"));
   const cardSource = script.slice(mark("function credentialCard(credential)"), mark("function workspaceAssignmentEntries(workspaceId)"));
-  const ownerSource = script.slice(mark("function workspacePolicyOwner(workspace)"), mark("function workspaceById(id)"));
-  const { document } = parseHTML("<html><body></body></html>");
+  const assignmentSource = script.slice(mark("function workspaceAssignmentEntries(workspaceId)"), mark("async function credentialAction("));
+  const ownerSource = script.slice(mark("function workspaceLabel(w)"), mark("function workspaceById(id)"));
+  const { document } = parseHTML('<html><body><div id="workspace-credential-assignments"></div></body></html>');
   const bindings: Record<string, unknown> = {
     document,
     credentialAction: async () => {}, loadCredentials: async () => {}, withBusy: async () => {},
     api: async () => {}, confirm: () => false,
+    // The assignment form builds <select> options with the DOM's Option().
+    Option: function Option(text: string, value: string) {
+      const option = document.createElement("option");
+      option.textContent = text;
+      option.value = value;
+      return option;
+    },
   };
-  const prelude = `const credentialCatalog = []; const dashboardWorkspaces = ${JSON.stringify(workspaces)};`
+  const prelude = `const credentialCatalog = ${JSON.stringify(catalog)}; const dashboardWorkspaces = ${JSON.stringify(workspaces)};`
     + ' const openCredentialIds = new Set(); const credentialPath = "/api/hub/credentials";';
-  return new Function(...Object.keys(bindings), `${prelude} ${elSource} ${helpers} ${ownerSource} ${cardSource} return credentialCard;`)(
+  const page = new Function(...Object.keys(bindings), `${prelude} ${elSource} ${helpers} ${ownerSource} ${cardSource} ${assignmentSource} return { credentialCard, renderWorkspaceAssignments };`)(
     ...Object.values(bindings),
-  ) as (credential: unknown) => Element;
+  ) as { credentialCard: (credential: unknown) => Element; renderWorkspaceAssignments: () => void };
+  return { ...page, document };
 }
 
 function clientScript(html: string): string {
@@ -744,15 +754,61 @@ describe("settings page", () => {
       assignments: [{ workspaceId: "repo", credentialId: "token-a", role: "authentication", host: "github.com" }],
     };
     const notice = (workspaces: unknown[]) => {
-      const card = credentialCardHarness(workspaces)(credential);
-      return card.querySelector(".restart-required")?.textContent ?? null;
+      const card = settingsCredentialHarness(workspaces).credentialCard(credential);
+      // #305: the notice sits in the card's always-visible summary, not in
+      // its collapsed body, so a replacement is never silent.
+      return card.querySelector("summary .restart-required")?.textContent ?? null;
     };
     // The server flags the RUNNING child; the assignment names its parent.
-    expect(notice([parent, child])).toContain("Restart required: assignment changes apply fully");
+    expect(notice([parent, child])).toBe("Restart required: restart feature/x to apply the credential change.");
     // A flagged row governed by some other policy owner, and an unflagged
     // child, both leave the card quiet.
     expect(notice([parent, { ...child, parentId: "elsewhere" }])).toBeNull();
     expect(notice([parent, { ...child, credentialRestartRequired: false }])).toBeNull();
+  });
+
+  // #305: replacing a workspace's credentials in the assignment form, while
+  // the workspace (or a linked worktree inheriting its policy) runs, marks
+  // that workspace's row with the sessions to restart.
+  test("workspace assignment rows name the running sessions a credential change needs restarted", () => {
+    const none = { authentication: [], signing: [] };
+    const workspaces = [
+      { id: "repo", displayName: "Repo", path: "/src/repo", running: true, credentialRestartRequired: true, credentialAssignments: none },
+      { id: "child", parentId: "repo", branch: "feature/x", path: "/src/child", running: true, credentialRestartRequired: true, credentialAssignments: none },
+      { id: "steady", displayName: "Steady", path: "/src/steady", running: true, credentialRestartRequired: false, credentialAssignments: none },
+    ];
+    const credential = (id: string, workspaceId: string) => ({
+      id, name: id, type: "token", enabled: true, capabilities: ["https-git"], metadata: { host: "github.com" }, readiness: [],
+      assignments: [{ workspaceId, credentialId: id, role: "authentication", host: "github.com" }],
+    });
+    const { document, renderWorkspaceAssignments } = settingsCredentialHarness(workspaces, [credential("token-b", "repo"), credential("token-s", "steady")]);
+    renderWorkspaceAssignments();
+    const notices = [...document.querySelectorAll("#workspace-credential-assignments .assignment-row")].map(row => [
+      row.querySelector("strong")!.textContent,
+      row.querySelector(".restart-required")?.textContent ?? null,
+    ]);
+    expect(notices).toEqual([
+      ["Repo", "Restart required: restart Repo, feature/x to apply the credential change."],
+      ["Steady", null],
+    ]);
+  });
+
+  // Removing the last credential leaves no assignment, yet the running session
+  // still holds the old projection: the policy owner's row stays with the notice.
+  test("workspace assignment rows stay after the last credential is removed while a session needs a restart", () => {
+    const none = { authentication: [], signing: [] };
+    const workspaces = [
+      { id: "repo", displayName: "Repo", path: "/src/repo", running: false, credentialRestartRequired: false, credentialAssignments: none },
+      { id: "child", parentId: "repo", branch: "feature/x", path: "/src/child", running: true, credentialRestartRequired: true, credentialAssignments: none },
+      { id: "steady", displayName: "Steady", path: "/src/steady", running: true, credentialRestartRequired: false, credentialAssignments: none },
+    ];
+    const { document, renderWorkspaceAssignments } = settingsCredentialHarness(workspaces, []);
+    renderWorkspaceAssignments();
+    const rows = [...document.querySelectorAll("#workspace-credential-assignments .assignment-row")].map(row => [
+      row.querySelector("strong")!.textContent,
+      row.querySelector(".restart-required")?.textContent ?? null,
+    ]);
+    expect(rows).toEqual([["Repo", "Restart required: restart feature/x to apply the credential change."]]);
   });
 
   test("preserves lifecycle actions, tool probes, and responsive controls", () => {

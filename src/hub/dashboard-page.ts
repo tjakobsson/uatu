@@ -28,6 +28,7 @@ export type DashboardWorkspace = {
   createWorktree?: boolean;
   availability?: "missing" | "replaced";
   credentialAssignments?: { authentication?: string[]; signing?: string[] };
+  credentialRestartRequired?: boolean;
 };
 
 export type DashboardHubState = { version?: string; worktreeApi?: string; workspaces: DashboardWorkspace[] };
@@ -100,8 +101,9 @@ export function createDashboard(page: DashboardPage) {
   // credentials" on a working checkout.
   function workspaceCredentialSummary(w: DashboardWorkspace) {
     const owner = workspacePolicyOwner(w);
-    const summary = credentialAssignmentSummary(owner.credentialAssignments);
-    return owner === w ? summary : summary + " · inherited from " + workspaceLabel(owner);
+    const summary = credentialAssignmentSummary(owner.credentialAssignments)
+      + (owner === w ? "" : " · inherited from " + workspaceLabel(owner));
+    return w.credentialRestartRequired ? summary + " · Restart required" : summary;
   }
   // Rename workspace changes only the mutable display name — safe while the
   // session is running or stopped; the id, URL, and folder are untouched.

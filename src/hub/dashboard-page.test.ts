@@ -244,6 +244,22 @@ test("dashboard rows disclose a linked worktree's inherited parent credentials",
   });
 });
 
+test("dashboard marks a running session whose credentials changed after it started as Restart required", async () => {
+  const none = { authentication: [], signing: [] };
+  const { document, refresh } = dashboardHarness([
+    { id: "repo", displayName: "Repo", running: true, shells: [], credentialRestartRequired: true, credentialAssignments: { authentication: ["key-b"], signing: [] } },
+    { id: "repo-child", parentId: "repo", branch: "feature/live", running: true, shells: [], credentialRestartRequired: true, credentialAssignments: none },
+    { id: "steady", displayName: "Steady", running: true, shells: [], credentialRestartRequired: false, credentialAssignments: none },
+  ]);
+  await refresh();
+  const details = Object.fromEntries([...document.querySelectorAll(".row")].map(node => [node.querySelector(".row-title")!.textContent, node.querySelector(".row-detail")!.textContent]));
+  expect(details).toEqual({
+    "Repo": "🔑 Auth: key-b · Restart required · no shells",
+    "feature/live": "🔑 Auth: key-b · inherited from Repo · Restart required · no shells",
+    "Steady": "⊘ No credentials assigned · no shells",
+  });
+});
+
 describe("worktree dashboard integration (Section 11 UX review)", () => {
   // .row is a row-direction flexbox; .row-main is itself a column flexbox
   // with min-width:0. Appending the warning to .row directly (the bug) makes
