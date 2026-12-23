@@ -1011,6 +1011,11 @@ Routine Claude Code signals SHALL surface where they affect waiting: retry and c
 - **THEN** the stale figures are shown with their age
 - **AND** no session is started until the reader activates the read control
 
+#### Scenario: The touch keyboard hides the composer summary
+- **WHEN** a rate-limit warning or rejection stands and a touch user has the software keyboard open
+- **THEN** the composer summary is hidden while the keyboard is open, with no timeline row in its place
+- **AND** it returns with the standing and its reset when the keyboard closes
+
 ### Requirement: Conversation titles follow Claude Code's own
 A Claude Code conversation's title SHALL follow the title Claude Code
 itself assigns to the session, when one exists, in the conversation
