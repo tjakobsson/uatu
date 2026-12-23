@@ -601,7 +601,6 @@ Chat SHALL keep safe user and assistant content primary and tool activity inspec
 - **AND** popped-out output remains open on the same item until the reader returns it inline, opens another item, switches conversations, closes its owning child transcript, or the item is removed or its view is disposed
 - **AND** the provider-reported outcome remains visible without resetting the reading state
 
-
 #### Scenario: A file-change row joins the run around it
 - **WHEN** a finished turn reports a tool step, a file change for the path that step wrote, and two more tool steps, with no assistant text between them
 - **THEN** those rows collapse behind one group line
@@ -625,6 +624,7 @@ Chat SHALL keep safe user and assistant content primary and tool activity inspec
 #### Scenario: A file-change row alone does not make a group
 - **WHEN** a finished turn reports a single file change between two assistant messages
 - **THEN** the file-change row renders flat, as it did before
+
 ### Requirement: Shell output reads as the terminal would render it
 
 Chat SHALL render terminal escapes safely using the embedded terminal palette and font. Shell tools and command items SHALL retain all available provider output as rendered scrollback, without wrapping tokens or discarding earlier output through a client preview limit.
@@ -5154,11 +5154,14 @@ Worker presentation SHALL distinguish verified task activity from active-session
 - **AND** no old row gains a running animation, growing execution timer, successful outcome or enabled Stop from that fact
 
 ### Requirement: Worker status checks are bounded and recover automatically
-Worker recovery SHALL be read-only and automatic, preserving existing probe budgets and backoff. Checking status… SHALL count under Unresolved and end within a finite deadline even when reads fail or hang. An unobservable task SHALL show Status unavailable with a truthful last-seen time when known, no live execution animation and no growing execution timer. No worker Check again control SHALL be introduced.
+
+Worker recovery SHALL be read-only and automatic, preserving existing probe budgets and backoff. Checking status… SHALL count under Unresolved and end within a finite deadline even when reads fail or hang. A Checking window that ends without a read result SHALL return each row to the evidence it had before the check, and neither Checking status… nor its deadline SHALL grant saved-dismissal eligibility. An unobservable task SHALL show Status unavailable with a truthful last-seen time when known, no live execution animation and no growing execution timer. No worker Check again control SHALL be introduced.
 
 #### Scenario: Verification fails or exhausts its cycle
 - **WHEN** current verification fails, exceeds its deadline or finishes inconclusively within the bounded recovery cycle
-- **THEN** Checking status… ends and the row shows Status unavailable · last seen followed by the last verified observation time, or explicitly states that last-seen time is unavailable
+- **THEN** Checking status… ends and a row whose read failed shows Status unavailable · last seen followed by the last verified observation time, or explicitly states that last-seen time is unavailable
+- **AND** a Checking window that expires or ends inconclusively returns each row to its pre-check evidence: an unverified row of an active session keeps Session active · task unverified, and an unobservable task shows Status unavailable · last seen as before
+- **AND** neither Checking status… nor its deadline makes a row eligible for saved dismissal
 - **AND** neither elapsed waiting time nor a stale launch timestamp is presented as ongoing execution
 
 #### Scenario: Authoritative evidence later returns
@@ -5210,6 +5213,7 @@ Users SHALL be able to dismiss unavailable and ended-without-result rows individ
 - **WHEN** no visible worker rows remain
 - **THEN** the worker card disappears without a dismissed count or Restore action
 - **AND** pending interaction cards and operation-uncertainty guidance remain governed by their own visibility rules
+
 ### Requirement: Receipt token figures read at their scale
 A receipt's token figures SHALL render with compact scale formatting whose
 suffix matches the count's magnitude — billion-scale sums included, with a
@@ -5481,7 +5485,7 @@ Fresh complete owned OpenCode V2 agent history and current execution evidence SH
 
 ### Requirement: Explicit child outcomes settle only their uniquely attributed occurrence
 
-Complete owned child history with an explicit native idle outcome SHALL recover Completed for `succeeded`, Failed for `failed`, and Stopped for `interrupted` only when exactly one unambiguous agent occurrence belongs to that execution interval. Recovery SHALL fabricate neither a parent result ID nor summary nor report timestamp, and SHALL NOT override an explicit parent report.
+Complete owned child history with an explicit native idle outcome SHALL recover Completed for `succeeded`, Failed for `failed`, and Stopped for `interrupted` only for one unambiguous occurrence with unchanged parent/child counters through publication. Changed counters SHALL leave that inferred outcome Unresolved without retrying or failing the parent read. Recovery SHALL fabricate no parent result ID, summary or report timestamp and SHALL NOT override an explicit parent report.
 
 #### Scenario: Every outcome attribution enforces execution boundaries
 - **WHEN** a child outcome is evaluated for attribution
@@ -5491,7 +5495,7 @@ Complete owned child history with an explicit native idle outcome SHALL recover 
 - **AND** bare idle, unknown outcomes and aggregate session activity SHALL NOT prove a task result
 
 #### Scenario: Parent notification is missing
-- **WHEN** complete owned child history uniquely attributes an explicit succeeded, failed or interrupted outcome to a launcher with no parent notification
+- **WHEN** complete owned child history uniquely attributes an explicit succeeded, failed or interrupted outcome to a launcher with no parent notification and its recorded parent/child counters remain unchanged through publication
 - **THEN** reload and reconnect recover its corresponding terminal status without an extra unresolved row or invented report content
 
 #### Scenario: Attribution is ambiguous
@@ -5499,6 +5503,25 @@ Complete owned child history with an explicit native idle outcome SHALL recover 
 - **THEN** the outcome does not settle that occurrence
 
 #### Scenario: Child has separate executions
-- **WHEN** native admission windows and idle boundaries uniquely separate multiple executions of one child
+- **WHEN** native admission windows and idle boundaries uniquely separate multiple executions of one child and its recorded parent/child counters remain unchanged through publication
 - **THEN** each explicit outcome settles only its matching occurrence
 - **AND** a later clock-incomplete invocation with a proven later native start remains unresolved without blocking the earlier outcome
+
+#### Scenario: A resumed child keeps changing during recovery
+- **WHEN** a resumed child has an older uniquely attributable finished run and new native observations change that child's counter during recovery
+- **THEN** the older inferred outcome SHALL remain Unresolved until a separate read spans an unchanged interval
+- **AND** the parent history read SHALL finish without retrying that outcome or waiting for the child to become quiet
+- **AND** independently verified activity for the current run SHALL remain unaffected
+
+#### Scenario: A missing report precedes later reported runs of a reused child
+- **WHEN** complete owned native history uniquely separates three runs, the first has an explicit succeeded outcome but no parent report, and the later completed reports uniquely match terminal child responses in their proven execution intervals
+- **THEN** recovery across unchanged counters SHALL produce one canonical finished row for each run without a cascading unresolved launch or duplicate notification row
+- **AND** later explicit report IDs and summaries SHALL remain attached to their matching runs
+- **AND** no parent report ID, summary or timestamp SHALL be invented for the native-only outcome
+- **AND** ambiguous or overlapping execution intervals SHALL remain conservative regardless of matching descriptions
+
+#### Scenario: A stored report is delivered after later executions
+- **WHEN** an earlier run's parent report is delivered only after later executions have ended
+- **THEN** delivery time and the count of preceding idle boundaries SHALL NOT exclude the earlier run or assign its report to a later run
+- **AND** exact terminal-response correlation SHALL require a unique match and an unambiguous owned execution interval
+- **AND** missing or duplicate response matches SHALL remain uncorrelated rather than guessed
