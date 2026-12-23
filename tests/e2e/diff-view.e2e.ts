@@ -285,6 +285,28 @@ test("Diff view shows the 'no git history' card in a non-git workspace", async (
   expect(pierreLoaded).toBe(false);
 });
 
+test("a reset into a Git workspace forgets the no-Git answer an earlier Diff view got", async ({ page, request }) => {
+  // The harness: each reset stands for a new session, which in production is
+  // a new process with empty diff caches. The default workspace has no Git,
+  // so this Diff view caches "no repository" for the root folder; the Git
+  // reset that follows must not inherit it (a test running within the cache's
+  // 30 s lifetime would otherwise see "No git history available.").
+  await openTreeFile(page, "README.md");
+  await page.locator("#view-diff").click();
+  await expect(page.locator(".uatu-diff-host .uatu-diff-state")).toContainText("No git history available");
+
+  await request.post("/__e2e/reset", {
+    data: { git: true, dirty: { "feature.md": "# Feature\n\nCommitted branch change.\n\nAdded review-time edit.\n" } },
+  });
+  await page.reload();
+  await revealTreeRow(page, "feature.md");
+  await openTreeFile(page, "feature.md");
+  await expect(page.locator("#preview-path")).toHaveText("feature.md");
+  await page.locator("#view-diff").click();
+  await expect(page.locator(".uatu-diff-host diffs-container")).toBeAttached();
+  await expect(page.locator(".uatu-diff-host .uatu-diff-state")).toHaveCount(0);
+});
+
 test("Diff view exposes a Unified / Split layout toggle that persists across reload", async ({ page, request }) => {
   await request.post("/__e2e/reset", {
     data: {

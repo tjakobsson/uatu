@@ -406,6 +406,17 @@ On a touch-screen device, Chat and Terminal SHALL treat the software keyboard as
 - **WHEN** the device rotates or folds while the keyboard is open
 - **THEN** the keyboard-open state is judged against the new viewport, not the old one
 
+#### Scenario: Rotation where the keyboard shortened the window
+- **WHEN** the chat composer has focus in a 390 by 844 installed app whose keyboard shortened the window, and the phone turns to 844 by 390 with the field still focused, the window at its whole height and 180 px visible above the keyboard
+- **THEN** Chat is in its keyboard-open state
+- **AND** the composer and its send control end above the keyboard
+
+#### Scenario: The keyboard carried through a rotation goes
+- **WHEN** that field then loses focus and its keyboard goes, the visual viewport still reports 180 px, and a script focuses the field 350 ms later
+- **THEN** Chat is not in its keyboard-open state
+- **AND** turning the phone again with that field focused and 180 px still reported does not put it in that state
+- **AND** focus moved straight from one text field to another with the keyboard up keeps it in that state
+
 #### Scenario: A hardware keyboard
 - **WHEN** a text control has focus and the visible height does not drop
 - **THEN** Chat is not in its keyboard-open state
@@ -507,7 +518,7 @@ When the page is zoomed, by a pinch or by the platform, every surface SHALL keep
 - **THEN** the layout is the one a fresh load of the same viewport would show
 
 ### Requirement: Typing gives the transcript the room
-While a keyboard in Chat would leave the transcript under 240 CSS px, the conversation header SHALL hide, unless its rename form is open, and the transcript SHALL reach the top of the visible area, fading where its text scrolls under the top inset. The composer, its send control and attachments SHALL stay visible. When the keyboard dismisses, the header SHALL return and the transcript SHALL keep its place relative to its last message. The draft and the selected conversation SHALL NOT change.
+While a keyboard in Chat would leave the transcript under 240 CSS px, the conversation header SHALL hide and the transcript SHALL reach the top of the visible area, fading under the top inset. The header SHALL stay while its rename form or the status line under it shows. The composer, Send and attachments SHALL stay visible. When the keyboard dismisses, the header SHALL return and the transcript SHALL keep its place relative to its last message. The draft and the conversation SHALL NOT change.
 
 #### Scenario: Unfolded iPhone Duo in landscape
 - **WHEN** the chat composer has focus on a 951 by 669 viewport with a 73 px top inset and 389 px visible above the keyboard
@@ -522,6 +533,17 @@ While a keyboard in Chat would leave the transcript under 240 CSS px, the conver
 - **WHEN** the rename form is open with the keyboard up and the transcript is left with less than 240 px
 - **THEN** the conversation header stays, with the form under it and clear of the top inset
 - **AND** once the form is closed, typing in the composer hides the header as before
+
+#### Scenario: An empty conversation
+- **WHEN** the composer of a conversation with no messages has focus on a 390 by 844 installed app with a 47 point top inset and 380 px visible above the keyboard
+- **THEN** the conversation header stays, clear of the top inset
+- **AND** the line asking for a first message stays under it
+- **AND** the composer and its send control are above the keyboard
+
+#### Scenario: A short conversation and the day's label
+- **WHEN** the header has yielded over a conversation of one question and its reply on a phone with a 47 point top inset
+- **THEN** the day's label and the question start below the top inset, as they did below the header
+- **AND** in a long conversation read at its latest message, its text runs under the top inset and the pinned day's label stays below it
 
 #### Scenario: Finding in Chat
 - **WHEN** Find is opened in Chat in touch mode
