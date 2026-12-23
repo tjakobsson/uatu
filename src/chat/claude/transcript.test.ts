@@ -518,6 +518,34 @@ describe("enumerating a workspace's sessions", () => {
     });
   });
 
+  test.each([
+    ["with its identity settled", "typed prompt"],
+    ["while its head scan is unfinished", undefined],
+  ] as const)("a rewrite in place past the first bytes that records a foreign directory is refused, %s", async (_state, prompt) => {
+    const { workspace, configDir, projectDir } = fixture();
+    const file = path.join(projectDir, "deep.jsonl");
+    // The first record outgrows the 4 KiB prefix before it names a directory.
+    const opening = (cwd: string) => assistantLine("a0", "é".repeat(4_000), "2026-08-22T10:00:00.000Z", { cwd })
+      + (prompt ? userLine("u1", prompt, "2026-08-22T10:00:01.000Z", { cwd }) + assistantLine("a2", "x".repeat(300_000), "2026-08-22T10:00:01.500Z") : "");
+    const read = () => readTranscriptSession(workspace, "deep", configDir);
+    writeFileSync(file, opening(workspace));
+    const inode = statSync(file).ino;
+    expect(await read()).not.toBeNull();
+    await withChatWork(async work => {
+      const scanned = () => work.counts["claude-scan-bytes"] ?? 0;
+      // Growth rereads the prefix per cache and the recorded directory, not the head.
+      const appended = assistantLine("a1", "more", "2026-08-22T10:00:02.000Z", { cwd: workspace });
+      const before = scanned();
+      appendFileSync(file, appended);
+      expect(await read()).not.toBeNull();
+      const recorded = Buffer.byteLength(`"cwd":${JSON.stringify(workspace)}`);
+      expect(scanned() - before).toBe((prompt ? 1 : 2) * Buffer.byteLength(appended) + 2 * 4096 + recorded);
+    });
+    writeFileSync(file, opening(`${workspace}-elsewhere`) + assistantLine("a1", "x".repeat(1_000), "2026-08-22T10:00:03.000Z"));
+    expect(statSync(file).ino).toBe(inode);
+    expect(await read()).toBeNull();
+  });
+
   test("a project with more transcripts than the caches hold keeps the active one's scan position", async () => {
     const { workspace, configDir, projectDir } = fixture();
     const active = path.join(projectDir, "active.jsonl");

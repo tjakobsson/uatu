@@ -394,8 +394,8 @@ export type TranscriptTitles = { generatedTitle?: string; customTitle?: string }
 // Anything else — shrunk, replaced, rewritten at the same size — rescans.
 // So does growth whose first bytes are no longer the ones the entry was built
 // from: a rewrite in place keeps the inode, so each entry remembers a hash of
-// its file's first 4 KiB (all of it, if shorter) and growth rereads that prefix (one positional read)
-// before trusting the cache.
+// its file's first 4 KiB (all of it, if shorter) and growth rereads that
+// prefix (one positional read) before trusting the cache.
 const TITLE_MARKERS: Array<[Buffer, "generatedTitle" | "customTitle", string]> = [
   [Buffer.from('"type":"ai-title"'), "generatedTitle", "aiTitle"],
   [Buffer.from('"type":"custom-title"'), "customTitle", "customTitle"],
@@ -419,8 +419,11 @@ const prefixOf = (bytes: Buffer): Prefix => {
  * `prefixHolds` always accepts. A literal, not `prefixOf`, so loading this
  * module never calls a Bun-only API (Playwright imports it under Node). */
 const EMPTY_PREFIX: Prefix = { prefixLength: 0, prefixHash: 0 };
-/** Whether `file` still begins with the bytes `entry` was built from. */
-async function prefixHolds(file: string, entry: Prefix): Promise<boolean> {
+/** Where a transcript recorded its working directory: the exact bytes and their offset. */
+type RecordedCwdBytes = { at: number; bytes: Buffer };
+/** Whether `file` still begins with the bytes `entry` was built from and, for
+ * a directory recorded past them, still records it in the same place. */
+async function prefixHolds(file: string, entry: Prefix, recordedCwd?: RecordedCwdBytes): Promise<boolean> {
   if (entry.prefixLength === 0) return true;
   try {
     const handle = await fs.open(file, "r");
@@ -429,7 +432,12 @@ async function prefixHolds(file: string, entry: Prefix): Promise<boolean> {
       const buffer = Buffer.alloc(entry.prefixLength);
       const { bytesRead } = await handle.read(buffer, 0, entry.prefixLength, 0);
       countChatWork("claude-scan-bytes", bytesRead);
-      return bytesRead === entry.prefixLength && prefixOf(buffer).prefixHash === entry.prefixHash;
+      if (bytesRead !== entry.prefixLength || prefixOf(buffer).prefixHash !== entry.prefixHash) return false;
+      if (!recordedCwd || recordedCwd.at + recordedCwd.bytes.length <= entry.prefixLength) return true;
+      const current = Buffer.alloc(recordedCwd.bytes.length);
+      const read = await handle.read(current, 0, current.length, recordedCwd.at);
+      countChatWork("claude-scan-bytes", read.bytesRead);
+      return read.bytesRead === current.length && current.equals(recordedCwd.bytes);
     } finally {
       await handle.close();
     }
@@ -632,7 +640,7 @@ async function summarizeTranscript(file: string, id: string, canonicalWorkspace:
 
 type SummaryFacts = { recordedCwd: string | undefined; firstPrompt: string | null; createdAt: number; updatedAt: number };
 /** What the head scan gathered from the mainline entries it parsed. */
-type HeadFacts = { entries: number; createdAt: number; lastAt: number; recordedCwd?: string; firstPrompt?: string };
+type HeadFacts = { entries: number; createdAt: number; lastAt: number; recordedCwd?: string; recordedCwdBytes?: RecordedCwdBytes; firstPrompt?: string };
 type SummaryScan = FileStamp & Prefix & {
   /** Null for a file with no mainline entry. */
   facts: SummaryFacts | null;
@@ -645,6 +653,9 @@ type SummaryScan = FileStamp & Prefix & {
   /** Set when the scan read the whole file: the facts of the complete lines
    * before `offset`, from which a scan of the same file grown continues. */
   resume: { offset: number; head: HeadFacts } | undefined;
+  /** What growth rereads besides the prefix: the recorded directory decides
+   * confinement, and a long first record puts it past the prefix. */
+  recordedCwdBytes: RecordedCwdBytes | undefined;
 };
 // The head scan's answer per file. An unchanged file is not read. A file that
 // only grew (same device and inode) past `settledAt` keeps its facts — they
@@ -652,9 +663,10 @@ type SummaryScan = FileStamp & Prefix & {
 // exactly what a fresh scan would answer. One that grew while its identity is
 // still incomplete (an image-only first prompt, only CLI-authored records so
 // far) continues the scan from its last complete line rather than byte 0, so
-// a streaming session pays for what it appended. Growth rereads the entry's
-// 4 KiB prefix first; a file that no longer begins with it was rewritten in
-// place, and scans again from byte 0, like anything else.
+// a streaming session pays for what it appended. Growth first rereads the
+// entry's 4 KiB prefix, and the recorded directory where that lies past it; a
+// file that no longer holds them was rewritten in place, and scans again from
+// byte 0, like anything else.
 const summaryCache = new Map<string, SummaryScan>();
 
 async function readSummaryFacts(file: string): Promise<SummaryFacts | null> {
@@ -662,7 +674,7 @@ async function readSummaryFacts(file: string): Promise<SummaryFacts | null> {
   const cached = cacheGet(summaryCache, file);
   if (cached && sameFile(cached, info)) {
     if (unchanged(cached, info)) return cached.facts;
-    const grown = info.size > cached.size && await prefixHolds(file, cached);
+    const grown = info.size > cached.size && await prefixHolds(file, cached, cached.recordedCwdBytes);
     if (grown && cached.settledAt !== undefined && info.size > cached.settledAt) {
       const facts = cached.facts && { ...cached.facts, updatedAt: Math.round(info.mtimeMs) };
       cacheSet(summaryCache, file, { ...cached, size: info.size, mtimeMs: info.mtimeMs, facts });
@@ -676,9 +688,13 @@ async function readSummaryFacts(file: string): Promise<SummaryFacts | null> {
 const identityComplete = (head: HeadFacts): boolean =>
   head.entries > 0 && Boolean(head.recordedCwd) && head.firstPrompt !== undefined;
 
-/** Folds the mainline entries among `text`'s lines into `head`. */
-function foldSummaryLines(head: HeadFacts, text: string): void {
+/** Folds the mainline entries among the lines of `bytes`, which start at `offset` in the file, into `head`. */
+function foldSummaryLines(head: HeadFacts, bytes: Buffer, offset: number): void {
+  const text = bytes.toString("utf8");
+  let next = 0;
   for (const line of text.split("\n")) {
+    const lineStart = next;
+    next += line.length + 1;
     // Admitted as every transcript reader admits a line; blank, unparseable
     // and unrecognized lines contribute nothing to a summary.
     const parsed = parseTranscriptLine(line);
@@ -688,7 +704,12 @@ function foldSummaryLines(head: HeadFacts, text: string): void {
     if (head.entries === 0) head.createdAt = entry.timestamp;
     head.entries += 1;
     head.lastAt = entry.timestamp;
-    if (!head.recordedCwd && entry.cwd) head.recordedCwd = entry.cwd;
+    if (!head.recordedCwd && entry.cwd) {
+      head.recordedCwd = entry.cwd;
+      const field = `"cwd":${JSON.stringify(entry.cwd)}`;
+      const at = line.lastIndexOf(field);
+      if (at >= 0) head.recordedCwdBytes = { at: offset + Buffer.byteLength(text.slice(0, lineStart + at)), bytes: Buffer.from(field) };
+    }
     if (head.firstPrompt === undefined && entry.kind === "user") {
       const prompt = promptText(entry);
       if (prompt !== null) head.firstPrompt = prompt;
@@ -756,12 +777,12 @@ async function scanSummaryHead(file: string, info: FileStamp, from?: { offset: n
       const combined = residualParts.length ? Buffer.concat([...residualParts, chunk]) : chunk;
       const complete = combined.subarray(0, combined.lastIndexOf(0x0a) + 1);
       const rest = combined.subarray(complete.length);
-      foldSummaryLines(head, complete.toString("utf8"));
+      foldSummaryLines(head, complete, lineStart);
       lineStart += complete.length;
       residualParts = rest.length ? [rest] : [];
       if (atEnd) {
         atEndFacts = { ...head };
-        foldSummaryLines(atEndFacts, rest.toString("utf8"));
+        foldSummaryLines(atEndFacts, rest, lineStart);
       }
       // The first chunk parses in full so a small file keeps its
       // deterministic timestamps; beyond it, stop once the identity facts are
@@ -784,7 +805,15 @@ async function scanSummaryHead(file: string, info: FileStamp, from?: { offset: n
     // needs, and reading the tail would defeat the bound.
     updatedAt: atEndFacts ? atEndFacts.lastAt : Math.round(info.mtimeMs),
   };
-  cacheSet(summaryCache, file, { ...stampOf(info), ...(prefix ?? EMPTY_PREFIX), facts, settledAt, resume: atEndFacts ? { offset: lineStart, head } : undefined });
+  // A directory written in a form whose bytes were not located cannot be
+  // checked again after growth, so growth rescans that file from byte 0.
+  const checkable = !found.recordedCwd || found.recordedCwdBytes !== undefined;
+  cacheSet(summaryCache, file, {
+    ...stampOf(info), ...(prefix ?? EMPTY_PREFIX), facts,
+    settledAt: checkable ? settledAt : undefined,
+    resume: checkable && atEndFacts ? { offset: lineStart, head } : undefined,
+    recordedCwdBytes: found.recordedCwdBytes,
+  });
   return facts;
 }
 
