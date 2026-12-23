@@ -790,12 +790,16 @@ for (const pointer of ["coarse", "fine"] as const) {
   test.describe(`the media viewer's chrome across short views, without a caption, on a ${pointer} pointer`, () => {
     if (pointer === "coarse") test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
-    for (const { rootFont, inset, height } of SHORT_VIEWS) {
-      test(`320×${height}, ${inset}px inset, ${rootFont}px root font`, async ({ page, request }) => {
-        await openLinkedPhotoViewer(page, request, pointer);
-        await expectShortViewerInvariants(page, { rootFont, inset, height, pointer });
-      });
-    }
+    // One page and one open viewer: each view only changes the viewport, the
+    // inset and the root font, which the helper replaces on every call.
+    test("every short view, root font and inset keeps the chrome whole", async ({ page, request }) => {
+      await openLinkedPhotoViewer(page, request, pointer);
+      for (const { rootFont, inset, height } of SHORT_VIEWS) {
+        await test.step(`320×${height}, ${inset}px inset, ${rootFont}px root font`, async () => {
+          await expectShortViewerInvariants(page, { rootFont, inset, height, pointer });
+        });
+      }
+    });
   });
 }
 
