@@ -51,8 +51,10 @@ listed in the proposal and design D4. The Antigravity pull request (`add-antigra
 
 ## 6. Integration
 
-- [ ] 6.1 Run `bun run typecheck`, `bun run test:ci`, `bun run test:api`, `bun run check:licenses`, `bun run build`, `bun run smoke`, and the chat e2e files on the final head. Verify that all pass and record the results in the PR body.
+- [x] 6.1 Run `bun run typecheck`, `bun run test:ci`, `bun run test:api`, `bun run check:licenses`, `bun run build`, `bun run smoke`, and the chat e2e files on the final head. Verify that all pass and record the results in the PR body.
+  - Archive note (2026-12-23): all of these passed in CI on the merged head `a3ed6755`. The PR body does not list the license, build and smoke results.
 - [ ] 6.2 Manually check one OpenCode and one Claude Code conversation in `bun run dev`: streaming, an inline image reply, a permission card, and the login notice. Verify that they behave as before.
+  - Archive note (2026-12-23): left open. No record of this manual check was found.
 
 ## Workflow follow-up
 
