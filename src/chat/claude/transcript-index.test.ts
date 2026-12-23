@@ -304,11 +304,17 @@ test("a forgotten parent no longer rides with its subagent in front", async () =
   const sub = transcriptFile(row("s", "s".repeat(3_000)));
   const parent = transcriptFile(row("p", "p".repeat(1_000)));
   const indexes = new TranscriptIndexes(1_500, 10);
-  await indexes.read("sub:parent:1", source(sub!, { sidechains: true }), "parent", "front");
-  indexes.forget("sub:parent:1");
-  await indexes.read("parent", source(parent!), undefined, "background");
-  await indexes.read("other", source(parent!), undefined, "background");
-  expect(indexes.size).toBe(1);
+  await indexes.read("parent", source(parent), undefined, "background");
+  await indexes.read("sub:parent:1", source(sub, { sidechains: true }), "parent", "front");
+  indexes.forget("parent");
+  // A new index under the forgotten key is trimmed like any other, while the
+  // subagent in front stays.
+  await indexes.read("parent", source(parent), undefined, "background");
+  await indexes.read("other", source(parent), undefined, "background");
+  expect(indexes.size).toBe(2);
+  const rebuilds = indexes.work.rebuilds;
+  await indexes.read("sub:parent:1", source(sub, { sidechains: true }), "parent", "front");
+  expect(indexes.work.rebuilds).toBe(rebuilds);
 });
 
 test("a forgotten conversation no longer holds the exemption", async () => {
