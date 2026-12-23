@@ -34,9 +34,10 @@ export const STALE_REF_MESSAGE = (ref: string) =>
   `Reference ${ref} is not on the current render page (the page changed, reloaded or was reopened); take a fresh render_snapshot.`;
 
 function randomPrefix(): string {
-  const alphabet = "abcdefghijklmnopqrstuvwxyz";
+  // 16 letters, so every byte value maps to them evenly.
+  const alphabet = "abcdefghijklmnop";
   let prefix = "";
-  const bytes = crypto.getRandomValues(new Uint8Array(4));
+  const bytes = crypto.getRandomValues(new Uint8Array(5));
   for (const byte of bytes) prefix += alphabet[byte % alphabet.length];
   return prefix;
 }

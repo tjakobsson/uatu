@@ -10774,6 +10774,21 @@ html[data-ui-mode="touch"] .preview-header {
   top: var(--surface-top);
 }
 
+/* The touch toolbar's 44px buttons do not shrink. Beside them the heading
+   could be left a sliver (a Duo's stacked pane, with the status cluster's
+   width kept free too), so the toolbar takes its own row instead. Phone
+   widths are a column already. */
+@media (min-width: 641px) {
+  html[data-ui-mode="touch"]:not([data-split-preview="narrow"]) .preview-header {
+    flex-wrap: wrap;
+    row-gap: 0.6rem;
+  }
+
+  html[data-ui-mode="touch"]:not([data-split-preview="narrow"]) .preview-heading {
+    flex: 1 1 18rem;
+  }
+}
+
 /* The find bar hangs from its slot. Under a status cluster the slot stops at
    the cluster's lower edge, so the bar has the pane's whole width below it
    and none of it is beside the cluster, where a narrow pane leaves too little. */

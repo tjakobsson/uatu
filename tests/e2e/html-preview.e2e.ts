@@ -462,13 +462,46 @@ for (const size of SIZES) {
         page.locator("#html-open-tab").click(),
       ]);
       try {
-        await tab.waitForLoadState("domcontentloaded");
-        expect(tab.url()).toMatch(/\/html-view\/[^/]+\/wn\/\d+\/site\/index\.html$/);
+        await tab.waitForURL(/\/html-view\/[^/]+\/wn\/\d+\/site\/index\.html$/);
         expect(new URL(tab.url()).pathname).not.toBe(frameSrc);
         await expect(tab.locator("#heading")).toHaveText("Static heading");
-        expect(await tab.evaluate(() => [window.origin, window.opener === null])).toEqual(["null", true]);
+        expect(await tab.evaluate(() => [window.origin, window.opener === null, document.referrer])).toEqual(["null", true, ""]);
       } finally {
         await tab.close();
+      }
+    });
+
+    test("Open in new tab takes its tab at the click, before a slow token answers, and closes it when none comes", async ({ page }) => {
+      await openFile(page, PAGE);
+      await expect(frame(page).locator("#heading")).toHaveText("Script ran");
+      for (const outcome of ["answers", "fails"] as const) {
+        let release = (): void => {};
+        const held = new Promise<void>(resolve => { release = resolve; });
+        await page.route(url => url.pathname.endsWith("/api/html-view/tokens"), async route => {
+          await held;
+          await (outcome === "answers" ? route.continue() : route.fulfill({ status: 500, body: "mint refused" }));
+        });
+        try {
+          // The tab is there while the token request is still held.
+          const [tab] = await Promise.all([
+            page.context().waitForEvent("page"),
+            page.locator("#html-open-tab").click(),
+          ]);
+          expect(tab.url()).toBe("about:blank");
+          if (outcome === "answers") {
+            release();
+            await tab.waitForURL(/\/html-view\/[^/]+\/w\/\d+\/site\/index\.html$/);
+            await expect(tab.locator("#heading")).toHaveText("Script ran");
+            await tab.close();
+          } else {
+            const closed = tab.waitForEvent("close");
+            release();
+            await closed;
+          }
+        } finally {
+          release();
+          await page.unrouteAll({ behavior: "ignoreErrors" });
+        }
       }
     });
 
@@ -634,8 +667,7 @@ for (const size of SIZES) {
         press(page, page.locator("#html-open-tab")),
       ]);
       try {
-        await tab.waitForLoadState("domcontentloaded");
-        expect(tab.url()).toMatch(/\/html-view\/[^/]+\/wn\/\d+\/site\/deeper\/linked-page-with-a-long-name-f\.html$/);
+        await tab.waitForURL(/\/html-view\/[^/]+\/wn\/\d+\/site\/deeper\/linked-page-with-a-long-name-f\.html$/);
         await expect(tab.locator("#f")).toHaveText("Page F");
         await expect(tab.locator("#f")).not.toHaveAttribute("data-ran", "yes");
       } finally {
@@ -656,8 +688,7 @@ for (const size of SIZES) {
         press(page, page.locator("#html-open-tab")),
       ]);
       try {
-        await again.waitForLoadState("domcontentloaded");
-        expect(again.url()).toMatch(/\/site\/linked-e\.html$/);
+        await again.waitForURL(/\/site\/linked-e\.html$/);
       } finally {
         await again.close();
       }

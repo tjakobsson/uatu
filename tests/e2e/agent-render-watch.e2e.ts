@@ -89,7 +89,7 @@ setTimeout(() => { parent.postMessage({ channel: "uatu-frame-bridge", v: 1, kind
       await expect(panel).toBeHidden();
       await expect(page.locator("#render-frames iframe.uatu-render-frame")).not.toHaveClass(/is-watched/);
       // Nothing more is sent into the frame, even after a forged ready.
-      const outside = page.frames().find(frame => frame.url().startsWith(externalOrigin))!;
+      const outside = page.frames().find(frame => frame.url().startsWith(`${externalOrigin}/`))!;
       await expect(outside.locator("body")).toHaveAttribute("data-forged", "1", { timeout: 10_000 });
       await page.waitForTimeout(500);
       const received = (await outside.locator("#received").textContent() ?? "").split("\n").filter(Boolean).map(line => JSON.parse(line) as { kind: string });

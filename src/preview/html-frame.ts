@@ -509,9 +509,33 @@ linkedBack.addEventListener("click", () => {
 openTabButton.addEventListener("click", async () => {
   const frame = current;
   if (!frame) return;
+  const tab = reserveTab();
   const frameUrl = await mintFrameUrl(pageDocumentId(frame), frame.prefs);
-  if (!frameUrl) return;
-  window.open(new URL(frameUrl, window.location.href).href, "_blank", "noopener,noreferrer");
+  if (!frameUrl) {
+    tab?.close();
+    return;
+  }
+  const href = new URL(frameUrl, window.location.href).href;
+  if (!tab) window.open(href, "_blank", "noopener,noreferrer");
+  else if (!tab.closed) {
+    // Followed as a link in the blank tab, so the page gets no referrer.
+    const link = tab.document.createElement("a");
+    link.href = href;
+    link.referrerPolicy = "no-referrer";
+    tab.document.body.append(link);
+    link.click();
+  }
 });
+
+// A blank tab opened while the click still counts as the user's: a popup
+// blocker refuses one opened after a slow token request. Null where none can
+// be had, and in the desktop app, which hands the URL of a new window to its
+// own browser and so needs the real one.
+function reserveTab(): Window | null {
+  if (document.documentElement.classList.contains("uatu-desktop-host")) return null;
+  const tab = window.open("", "_blank");
+  if (tab) tab.opener = null;
+  return tab;
+}
 
 syncControls();

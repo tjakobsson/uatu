@@ -140,6 +140,10 @@ The preview header SHALL offer "Open in new tab" for a rendered HTML document. I
 - **WHEN** the user has followed a link inside the page to `site/details.html` and chooses "Open in new tab"
 - **THEN** the new tab shows `site/details.html`, not the opened file, in the same modes
 
+#### Scenario: The link token answers slowly
+- **WHEN** the user chooses "Open in new tab" in a browser and the request for the page's link token takes several seconds
+- **THEN** a blank tab opens at once, so a popup blocker does not refuse it, and shows the page when the token arrives; if no token arrives, the tab closes
+
 ### Requirement: A page reached by a followed link is named, with a way back
 When a link followed inside a rendered HTML page shows a workspace page other than the opened file, the preview header SHALL keep naming the opened file and SHALL show a compact notice "Showing <path> · Back" with the root-relative path of the page shown. Back SHALL open the opened file again, at its top, with the same per-file switches. A page reached by a link SHALL start at its top. The notice SHALL fit the header at 640px and narrower.
 

@@ -89,6 +89,14 @@ for (const { name, display, layout } of PLATFORMS) {
       const frame = frameLocator(page);
       await expect(frame.locator("#title")).toBeVisible();
 
+      // The header leaves the path room for one line.
+      const pathLines = await page.locator("#preview-path").evaluate(element => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        return new Set(Array.from(range.getClientRects(), rect => Math.round(rect.top))).size;
+      });
+      expect(pathLines, "the file path stays on one line").toBe(1);
+
       const shell = (await page.locator(".preview-shell").boundingBox())!;
       // A few pixels of slack: a sheet or bar on the folded display ends at the
       // bottom inset, which rounds a little differently from the shell's own edge.

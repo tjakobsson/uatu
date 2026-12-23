@@ -231,10 +231,18 @@ function traceSourceLines(doc: Document, source: string): void {
     return line;
   };
   const walk = (blocks: TracedBlock[], parentEnd: number): void => {
+    const starts = blocks.map(block => block.getSourceLocation()?.getLineNumber());
+    // The start of the nearest later sibling that has one, found from the end
+    // in one pass: a long section has thousands of siblings.
+    const nextStarts: Array<number | undefined> = [];
+    for (let index = blocks.length - 1, next: number | undefined; index >= 0; index -= 1) {
+      nextStarts[index] = next;
+      next = starts[index] ?? next;
+    }
     blocks.forEach((block, index) => {
-      const start = block.getSourceLocation()?.getLineNumber();
+      const start = starts[index];
       if (start === undefined) return;
-      const next = blocks.slice(index + 1).map(sibling => sibling.getSourceLocation()?.getLineNumber()).find(n => n !== undefined);
+      const next = nextStarts[index];
       const end = next === undefined ? trimEnd(start, parentEnd, false) : trimEnd(start, next - 1, true);
       const context = block.getContext();
       if (!UNTRACED_CONTEXTS.has(context)) block.addRole(`uatu-lines-${start}-${Math.max(start, end)}`);

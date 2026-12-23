@@ -2,9 +2,9 @@
 
 Entries are ordered newest first. Every entry has Hub and workspace revisions, a compatibility classification, and migration guidance. Use `None` when no migration is required. An entry is headed `Unreleased` until the release that ships it; the release-prep step replaces that with the version tag (`v0.7.0`), so a consumer can tell which revision pair a given uatu version speaks. An additive change that lands after a pair has shipped gets its own entry under the same pair, stamped with its own release, rather than being appended to the shipped entry.
 
-## Hub 15 / Workspace 40 - Unreleased (render requests)
+## Hub 16 / Workspace 40 - Unreleased (render requests)
 
-Compatibility: breaking (workspace)
+Compatibility: breaking (Hub and workspace)
 
 ### Changes
 
@@ -14,9 +14,9 @@ Compatibility: breaking (workspace)
 
 ### Migration
 
-Regenerate strict workspace validators for revision 40: the closed `ChatEvent` union rejects `render.page`. A lenient client may ignore an unknown event type. Hub revision remains 15; the new topic is opt-in.
+Regenerate strict workspace validators for revision 40: the closed `ChatEvent` union rejects `render.page`. A lenient client may ignore an unknown event type. Regenerate strict Hub live-stream validators for Hub revision 16: the closed `LiveEnvelope.topic` enum and the subscription schemas gain `render`. The topic is opt-in, so a client that never subscribes to it receives no `render` envelope.
 
-## Hub 15 / Workspace 40 - Unreleased (review comments)
+## Hub 16 / Workspace 40 - Unreleased (review comments)
 
 Compatibility: additive
 
@@ -28,9 +28,9 @@ Compatibility: additive
 
 None.
 
-## Hub 15 / Workspace 40 - Unreleased (HTML document kind)
+## Hub 16 / Workspace 40 - Unreleased (HTML document kind)
 
-Compatibility: breaking (workspace)
+Compatibility: breaking (Hub and workspace)
 
 ### Changes
 
@@ -40,7 +40,7 @@ Compatibility: breaking (workspace)
 
 ### Migration
 
-Regenerate strict workspace validators for revision 40: the closed tool item rejects `images` and `imagesOmitted`, and revision 39's closed `kind` enum rejects `html`. Treat an unknown kind as text if a validator must be lenient. Hub revision remains 15. Bundled-web revision 7 refreshes cached web clients that do not know the new kind.
+Regenerate strict workspace validators for revision 40: the closed tool item rejects `images` and `imagesOmitted`, and revision 39's closed `kind` enum rejects `html`. Treat an unknown kind as text if a validator must be lenient. The Hub's live stream carries these payloads, so strict Hub stream validators need revision 16. Bundled-web revision 7 refreshes cached web clients that do not know the new kind.
 
 ## Hub 15 / Workspace 39 - Unreleased (OpenCode context meter)
 

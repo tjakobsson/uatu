@@ -1,3 +1,4 @@
+import { AbstractBlock } from "@asciidoctor/core";
 import { describe, expect, test } from "bun:test";
 
 import { normalizeAsciidoctorListings, renderAsciidocToHtml, rewriteInPageAnchors } from "./asciidoc";
@@ -487,6 +488,26 @@ describe("source line tracing", () => {
       "div:19-21",
       "div:21-21",
     ]);
+  });
+
+  test("tracing a long section reads each block's location a bounded number of times", async () => {
+    const count = 400;
+    const { prototype } = AbstractBlock as unknown as { prototype: { getSourceLocation: () => unknown } };
+    const original = prototype.getSourceLocation;
+    let reads = 0;
+    prototype.getSourceLocation = function (this: unknown) {
+      reads += 1;
+      return original.call(this);
+    };
+    try {
+      const lines = await traced(Array.from({ length: count }, (_, index) => `Paragraph ${index}.`).join("\n\n"));
+      expect(lines).toHaveLength(count);
+      expect(lines.at(-1)).toBe(`div:${count * 2 - 1}-${count * 2 - 1}`);
+    } finally {
+      prototype.getSourceLocation = original;
+    }
+    expect(reads).toBeGreaterThan(0);
+    expect(reads).toBeLessThanOrEqual(count * 4);
   });
 
   test("the role used for tracing does not reach the output", async () => {

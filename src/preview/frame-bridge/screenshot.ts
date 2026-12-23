@@ -52,36 +52,99 @@ function backgroundOf(doc: Document): string {
   return "#ffffff";
 }
 
-// Whether html-to-image's web-font embedding could embed anything here.
-// It reads every stylesheet's rules for @font-face. This frame is sandboxed
-// to an opaque origin, so a stylesheet it links from its own server is
-// cross-origin to it: reading its rules throws a SecurityError, and the
-// fallback fetch is refused too (that server sends no CORS headers), each
-// failure logged to the console. When every stylesheet it cannot read comes
-// from the page's own host and those it can read declare no @font-face or
-// @import, there is no font to embed, so embedding is skipped; otherwise it
-// runs as before (a font host that allows CORS can still be embedded).
-// Styles themselves are captured from computed styles either way.
-export function fontEmbeddingPossible(doc: Document): boolean {
-  const host = doc.location?.host ?? "";
-  for (const sheet of Array.from(doc.styleSheets)) {
-    let rules: CSSRuleList;
-    try {
-      rules = sheet.cssRules;
-    } catch {
-      if (!sheet.href) return true;
-      try {
-        if (new URL(sheet.href, doc.baseURI).host !== host) return true;
-      } catch {
-        return true;
-      }
-      continue;
-    }
-    for (const rule of Array.from(rules)) {
-      if (rule.type === CSSRule.FONT_FACE_RULE || rule.type === CSSRule.IMPORT_RULE) return true;
-    }
+// The @font-face rules of the fonts the page has loaded, with their files
+// inlined, for the captured image to draw with. html-to-image can collect
+// these itself, but this frame is sandboxed to an opaque origin, where a
+// stylesheet the page links is cross-origin and its rules unreadable;
+// html-to-image then copies that whole sheet into one of the page's own,
+// changing the page the agent is looking at. The token route (and a font
+// host) allows CORS, so an unreadable sheet is fetched and parsed apart from
+// the page instead. A sheet or file that cannot be fetched is left out: the
+// image falls back to another font there.
+const MAX_IMPORT_DEPTH = 3;
+// A font host that does not answer costs the image its font, not the image.
+const FONT_FETCH_TIMEOUT_MS = 5_000;
+
+const fetchFontResource = (url: string): Promise<Response> => fetch(url, { signal: AbortSignal.timeout(FONT_FETCH_TIMEOUT_MS) });
+
+const faceKey = (family: string, range: string): string =>
+  `${family.trim().replace(/["']/g, "").toLowerCase()}|${(range || "U+0-10FFFF").replace(/\s+/g, "").toUpperCase()}`;
+
+function readableRules(sheet: CSSStyleSheet | null): CSSRule[] | null {
+  try {
+    return sheet ? Array.from(sheet.cssRules) : null;
+  } catch {
+    return null;
   }
-  return false;
+}
+
+async function fileAsDataUrl(url: string): Promise<string | null> {
+  try {
+    const response = await fetchFontResource(url);
+    if (!response.ok) return null;
+    const blob = await response.blob();
+    return await new Promise(resolve => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as string);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function inlineFontFiles(rule: CSSRule, base: string): Promise<string> {
+  let css = rule.cssText;
+  for (const [reference, quoted, bare] of rule.cssText.matchAll(/url\(\s*(?:"([^"]*)"|([^)"]*))\s*\)/g)) {
+    const target = quoted ?? bare ?? "";
+    if (target.startsWith("data:") || !URL.canParse(target, base)) continue;
+    const data = await fileAsDataUrl(new URL(target, base).href);
+    if (data) css = css.replace(reference, () => `url("${data}")`);
+  }
+  return css;
+}
+
+export async function loadedFontCss(doc: Document): Promise<string> {
+  const loaded = new Set(Array.from(doc.fonts).filter(face => face.status === "loaded").map(face => faceKey(face.family, face.unicodeRange)));
+  if (loaded.size === 0) return "";
+  const faces: Array<{ rule: CSSRule; base: string }> = [];
+  const visit = async (rules: CSSRule[], base: string, depth: number): Promise<void> => {
+    for (const rule of rules) {
+      if (rule.type === CSSRule.FONT_FACE_RULE) {
+        const { style } = rule as CSSFontFaceRule;
+        if (loaded.has(faceKey(style.getPropertyValue("font-family"), style.getPropertyValue("unicode-range")))) faces.push({ rule, base });
+      } else if (rule.type === CSSRule.IMPORT_RULE) {
+        const imported = rule as CSSImportRule;
+        if (URL.canParse(imported.href, base)) await visitSheet(imported.styleSheet, new URL(imported.href, base).href, depth + 1);
+      } else if ("cssRules" in rule) {
+        await visit(Array.from((rule as CSSGroupingRule).cssRules), base, depth);
+      }
+    }
+  };
+  const visitSheet = async (sheet: CSSStyleSheet | null, href: string, depth: number): Promise<void> => {
+    if (depth > MAX_IMPORT_DEPTH) return;
+    const rules = readableRules(sheet);
+    if (rules) return visit(rules, href, depth);
+    let text: string;
+    try {
+      const response = await fetchFontResource(href);
+      if (!response.ok) return;
+      text = await response.text();
+    } catch {
+      return;
+    }
+    // A constructed sheet drops @import rules, so they are followed by hand.
+    for (const [, quoted, bare] of text.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/@import\s+(?:url\(\s*)?(?:["']([^"']+)["']|([^\s"');]+))/g)) {
+      const target = quoted ?? bare ?? "";
+      if (URL.canParse(target, href)) await visitSheet(null, new URL(target, href).href, depth + 1);
+    }
+    const parsed = new CSSStyleSheet();
+    parsed.replaceSync(text);
+    await visit(Array.from(parsed.cssRules), href, depth);
+  };
+  for (const sheet of Array.from(doc.styleSheets)) await visitSheet(sheet, sheet.href ?? doc.baseURI, 0);
+  return (await Promise.all(faces.map(({ rule, base }) => inlineFontFiles(rule, base)))).join("\n");
 }
 
 export type ScreenshotResult = {
@@ -130,7 +193,7 @@ export async function captureScreenshot(win: Window, mode: RenderScreenshotMode,
     pixelRatio: scale,
     backgroundColor: backgroundOf(doc),
     skipAutoScale: true,
-    skipFonts: !fontEmbeddingPossible(doc),
+    fontEmbedCSS: await loadedFontCss(doc),
     ...(style ? { style } : {}),
     filter: candidate => !(candidate instanceof Element && candidate.hasAttribute("data-uatu-picker")),
   });

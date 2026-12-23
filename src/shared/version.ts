@@ -43,7 +43,7 @@ export const BUNDLED_WEB_REVISION = 7;
 
 // Public wire-contract compatibility identities. Breaking changes increment
 // only the affected domain; product and bundled-web changes do not.
-export const HUB_API_REVISION = 15;
+export const HUB_API_REVISION = 16;
 export const WORKSPACE_API_REVISION = 40;
 
 function runGit(args: string[]): string | null {
