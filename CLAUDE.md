@@ -419,6 +419,10 @@ is path-filtered (`.github/workflows/desktop-ci.yml`); it builds with plain
   `--base-path` (which the hub relies on). Hub-level URLs go through
   `hubUrl()`, and a workspace's Hub page (`/s/<id>/`) through
   `hubWorkspaceUrl()`.
+- **Run OpenSpec as `bun run openspec …`**, the version `package.json` pins.
+  Where a generated OpenSpec skill says `openspec …`, use this command instead:
+  a global install may be older. Refresh the skills with
+  `bun run openspec:skills`, never by hand; CI checks them.
 - **Tests never write into `openspec/`.** E2E screenshots and evidence
   reports go to Playwright's `test-results/` and the HTML report through
   `tests/e2e/evidence.ts`. Screenshots are opt-in: `captureScreenshot` and
