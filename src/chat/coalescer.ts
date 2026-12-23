@@ -16,6 +16,18 @@ export type CoalescerOptions = {
   // adapter passes the projection's own merge, so the window folds exactly
   // as the projection would have applied the two frames one after another.
   mergeUpsert?: (current: ConversationItem, incoming: ConversationItem) => ConversationItem;
+  // Whether a status may go ahead of the flushes queued for a conversation,
+  // in a flush of its own. The adapter answers yes while a flush deferred to
+  // a covered history read holds the conversation's chain: the read covers
+  // the rows queued behind it, but not the turn's status, which must apply
+  // in the order it arrived, before a rewrite that commits later and before
+  // a local action taken after it, rather than wait for the read. Statuses
+  // still queued in the chain go ahead with it, first, and when a flush that
+  // starts makes the answer yes, the statuses queued behind it go ahead at
+  // once, so none waits in the chain for a rewrite to drop. Once a covered
+  // read has committed a replacement or the unstaged view, the answer is no:
+  // the read no longer covers what arrives.
+  statusesAhead?: (conversationId: string) => boolean;
 };
 
 const DEFAULT_WINDOW_MS = 50;
@@ -30,10 +42,16 @@ export class ProviderUpdateCoalescer {
   private readonly windowMs: number;
   private readonly onFlush: CoalescerOptions["onFlush"];
   private readonly mergeUpsert: CoalescerOptions["mergeUpsert"];
+  private readonly statusesAhead: CoalescerOptions["statusesAhead"];
   private readonly taskScheduler: ChatTaskScheduler | undefined;
   private readonly buffers = new Map<string, NormalizedProviderUpdate[]>();
   private readonly tails = new Map<string, Promise<void>>();
   private readonly epochs = new Map<string, number>();
+  // Status flushes that went ahead of a held chain (`statusesAhead`).
+  private readonly ahead = new Set<Promise<void>>();
+  // Each conversation's chain flushes not yet started, in order, with the
+  // rewrite epoch each was queued in.
+  private readonly queued = new Map<string, Array<{ epoch: number; updates: NormalizedProviderUpdate[] }>>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
 
@@ -41,6 +59,7 @@ export class ProviderUpdateCoalescer {
     this.windowMs = options.windowMs ?? DEFAULT_WINDOW_MS;
     this.onFlush = options.onFlush;
     this.mergeUpsert = options.mergeUpsert;
+    this.statusesAhead = options.statusesAhead;
     this.taskScheduler = options.taskScheduler;
   }
 
@@ -89,24 +108,52 @@ export class ProviderUpdateCoalescer {
     this.disposed = true;
   }
 
-  /** Resolves when every flush issued so far has been applied. */
+  /**
+   * Resolves when every flush issued so far has been applied, including the
+   * status flushes a chain flush sends ahead once it starts.
+   */
   async settled(): Promise<void> {
-    await Promise.all([...this.tails.values()]);
+    for (let pending = [...this.tails.values(), ...this.ahead]; pending.length; pending = [...this.tails.values(), ...this.ahead]) {
+      await Promise.all(pending);
+    }
   }
 
   private flushConversation(conversationId: string): void {
-    const buffer = this.buffers.get(conversationId);
+    let buffer = this.buffers.get(conversationId);
     if (!buffer || buffer.length === 0) return;
     this.buffers.delete(conversationId);
     const epoch = this.epochs.get(conversationId) ?? 0;
+    const queued = this.queued.get(conversationId) ?? [];
+    if (this.tails.has(conversationId) && this.statusesAhead?.(conversationId) && buffer.some(update => update.kind === "status")) {
+      this.sendStatusesAhead(conversationId, buffer.filter(update => update.kind === "status"));
+      buffer = buffer.filter(update => update.kind !== "status");
+      if (!buffer.length) return;
+    }
+    const pending = { epoch, updates: buffer };
+    queued.push(pending);
+    this.queued.set(conversationId, queued);
+    // Once started, a flush's statuses are its own to apply.
+    const started = () => {
+      const index = queued.indexOf(pending);
+      if (index >= 0) queued.splice(index, 1);
+      if (!queued.length && this.queued.get(conversationId) === queued) this.queued.delete(conversationId);
+    };
     const tail = this.tails.get(conversationId) ?? Promise.resolve();
     const next = tail.then(() => {
       const flush = () => {
-        if ((this.epochs.get(conversationId) ?? 0) !== epoch) return;
-        return this.onFlush(conversationId, buffer);
+        started();
+        if ((this.epochs.get(conversationId) ?? 0) !== epoch || !pending.updates.length) return;
+        const applying = this.onFlush(conversationId, pending.updates);
+        // This flush may now hold the chain (a deferred read). A status queued
+        // behind it arrived while nothing held it; it goes ahead now, as one
+        // arriving during the hold would, rather than wait for a rewrite to
+        // drop it with the rows.
+        if (this.statusesAhead?.(conversationId)) this.sendStatusesAhead(conversationId, []);
+        return applying;
       };
       return this.taskScheduler ? this.taskScheduler.run(`coalescer.flush:${conversationId}`, flush) : flush();
     }).catch(() => undefined).then(() => {
+      started();
       // Release the chain once it is the last one queued for this conversation.
       if (this.tails.get(conversationId) === next) {
         this.tails.delete(conversationId);
@@ -114,6 +161,28 @@ export class ProviderUpdateCoalescer {
       }
     });
     this.tails.set(conversationId, next);
+  }
+
+  // Applies, in a flush of their own, the statuses still queued in the
+  // conversation's current-epoch chain flushes (they arrived first), then
+  // `arriving`, removing them from those flushes. A rewrite's stale flushes
+  // keep theirs, to be dropped with them.
+  private sendStatusesAhead(conversationId: string, arriving: NormalizedProviderUpdate[]): void {
+    const epoch = this.epochs.get(conversationId) ?? 0;
+    const statuses: NormalizedProviderUpdate[] = [];
+    for (const pending of this.queued.get(conversationId) ?? []) {
+      if (pending.epoch !== epoch) continue;
+      statuses.push(...pending.updates.filter(update => update.kind === "status"));
+      pending.updates = pending.updates.filter(update => update.kind !== "status");
+    }
+    statuses.push(...arriving);
+    if (!statuses.length) return;
+    const flush = () => this.onFlush(conversationId, statuses);
+    // Applied now, outside the chain and its rewrite epoch: these statuses
+    // arrived before any rewrite that has not committed yet.
+    const applied: Promise<void> = new Promise<void>(resolve => resolve(this.taskScheduler ? this.taskScheduler.run(`coalescer.flush:${conversationId}`, flush) : flush()))
+      .catch(() => undefined).finally(() => { this.ahead.delete(applied); });
+    this.ahead.add(applied);
   }
 }
 

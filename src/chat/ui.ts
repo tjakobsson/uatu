@@ -213,6 +213,9 @@ export function initChat(api = new ChatApiClient()): void {
   // programmatic write to the composer ends the query it was tracking, so
   // the next `/` typed counts as a new one.
   let slashQueryActive = false;
+  // Escape dismissed the menu for this query: a catalog read landing later
+  // must not reopen it under the user's next Enter. The next edit clears it.
+  let commandMenuDismissed = false;
   // Rows the stream removed, per conversation, carried across snapshot
   // rebuilds (a resync, a switch away and back) so a late acceptance never
   // recreates a row the stream already retired.
@@ -905,6 +908,8 @@ export function initChat(api = new ChatApiClient()): void {
   // reader experiences as dead.
   const extentsOf = (scroller: HTMLElement): AnchorGeometry =>
     ({ scrollTop: scroller.scrollTop, clientHeight: scroller.clientHeight, scrollHeight: scroller.scrollHeight, items: [] });
+  // Set with the requests pill below; the timeline's placement calls it.
+  let settleRequestReport = () => {};
   const parentScroll = new CoordinatedScrollOwner(timeline, {
     anchor, position: anchor, measure: (includeItems, preserveAnchor, preferredItemId) => includeItems ? geometry(preserveAnchor, preferredItemId) : extentsOf(timeline), active: chatSurfaceActive,
     pendingRender: () => renderFrame !== null ? "frame" : incrementalTimer !== null ? "timer" : undefined,
@@ -917,6 +922,7 @@ export function initChat(api = new ChatApiClient()): void {
       }
       latestButton.hidden = !anchor.hasUnseen();
       syncPromptRailActive();
+      settleRequestReport();
     },
   });
   function retainParentPosition(id: string): void {
@@ -1542,6 +1548,7 @@ export function initChat(api = new ChatApiClient()): void {
   let requestObserver: IntersectionObserver | null = null;
   let observedRequestCard: Element | null = null;
   let requestTargetVisible = false;
+  let awaitingRequestReport = false;
   const syncRequestsJumpVisibility = () => {
     if (!requestsJump) return;
     // A parent card keeps intersecting the parent timeline while the
@@ -1552,7 +1559,9 @@ export function initChat(api = new ChatApiClient()): void {
     // observed in the drill-down's own timeline is the layer's own business
     // and is unaffected.
     const buried = Boolean(drilldown && !drilldown.hidden) && Boolean(observedRequestCard && items.contains(observedRequestCard));
-    requestsJump.hidden = outstandingCount === 0 || (requestTargetVisible && !buried);
+    if (outstandingCount === 0) requestsJump.hidden = true;
+    else if (buried) requestsJump.hidden = false;
+    else if (!awaitingRequestReport) requestsJump.hidden = requestTargetVisible;
   };
   /**
    * One observer, on the card the pill currently points at. It is torn down
@@ -1570,10 +1579,23 @@ export function initChat(api = new ChatApiClient()): void {
     requestObserver?.disconnect();
     requestObserver = null;
     requestTargetVisible = false;
+    awaitingRequestReport = false;
     if (!card || typeof IntersectionObserver !== "function") return;
+    // A new observer reports after the next paint. Guessing "off screen" until
+    // then flashed the pill in for a frame whenever the card was on screen —
+    // on load and on every rebuild of the card (#599). The pill keeps what it
+    // shows until the observer has said where the card is, and a report taken
+    // while the timeline is still being placed (a load restoring the reader's
+    // position, or a reveal) does not count: the card is about to move.
+    // Following streamed output is not placement and does not hold reports.
+    awaitingRequestReport = true;
     requestObserver = new IntersectionObserver(entries => {
       const entry = entries.at(-1);
       if (!entry) return;
+      // Behind another tab or a collapsed panel the card reads as off screen.
+      // Keep the pill, and ask again once Chat is back: a card still off
+      // screen then gives the observer no change to report by itself.
+      if (!chatSurfaceActive()) { awaitingRequestReport = true; return; }
       // Half the card, or half of what the timeline can show — a sliver of a
       // card crossing the edge leaves its answer field and its Answer/Reject
       // controls off screen, and the pill is the only way back to them. The
@@ -1582,9 +1604,18 @@ export function initChat(api = new ChatApiClient()): void {
       requestTargetVisible = entry.isIntersecting
         && (entry.intersectionRatio >= 0.5
           || (entry.rootBounds ? entry.intersectionRect.height >= entry.rootBounds.height / 2 : false));
+      if (awaitingRequestReport && parentScroll.placing && items.contains(card)) return;
+      awaitingRequestReport = false;
       syncRequestsJumpVisibility();
     }, { root: timeline, threshold: Array.from({ length: 21 }, (_, index) => index / 20) });
     requestObserver.observe(card);
+  };
+  // Once the timeline is placed, ask again: observing anew always reports, so
+  // a card whose intersection the placement did not change still gets one.
+  settleRequestReport = () => {
+    if (!awaitingRequestReport || !requestObserver || !observedRequestCard || parentScroll.placing) return;
+    requestObserver.unobserve(observedRequestCard);
+    requestObserver.observe(observedRequestCard);
   };
   const syncOutstandingRequests = () => {
     if (!requestsJump) return;
@@ -2655,8 +2686,6 @@ export function initChat(api = new ChatApiClient()): void {
     planUsageSummary.dataset.pillName = pill?.name ?? "";
     planUsageSummary.dataset.pillValue = pill?.value ?? "";
     planUsage.dataset.band = pill?.band ?? "normal";
-    // A standing keeps the indicator visible with the keyboard open.
-    planUsage.toggleAttribute("data-standing", Boolean(standing));
     placeUsageIndicator();
     // The standing is repainted on its own, not only when the report moves:
     // a rate limit can begin and end without the login reporting a window.
@@ -3683,8 +3712,8 @@ export function initChat(api = new ChatApiClient()): void {
     configurationPicker?.open();
   });
   configurationTrigger.addEventListener("mousedown", event => keepTouchComposerFocus(event));
-  // Touch's usage pill can be tapped with the keyboard open (a standing keeps
-  // it in the compact composer): a glance at usage must not end the edit.
+  // Touch's usage pill can be tapped while editing with a hardware keyboard
+  // (the software keyboard hides it): a glance at usage must not end the edit.
   planUsageSummary?.addEventListener("mousedown", event => keepTouchComposerFocus(event));
   renderConfiguration();
   // With one agent there is no choice to offer; with more, creation asks.
@@ -4949,6 +4978,7 @@ export function initChat(api = new ChatApiClient()): void {
     const id = activeConversationId();
     if (id) composer.edit(input.value);
     syncControls();
+    commandMenuDismissed = false;
     renderCommandMenu();
   });
   input.addEventListener("keydown", event => {
@@ -4963,7 +4993,7 @@ export function initChat(api = new ChatApiClient()): void {
       chooseCommand(commandIndex);
       return;
     }
-    if (commandMatch && event.key === "Escape") { event.preventDefault(); closeCommandMenu(); return; }
+    if (commandMatch && event.key === "Escape") { event.preventDefault(); commandMenuDismissed = true; closeCommandMenu(); return; }
     // ⌥Enter explicitly queues, only while
     // the choice exists; otherwise it is an ordinary Enter.
     if (event.key === "Enter" && event.altKey && !event.shiftKey && !event.isComposing && deliveryChoiceOffered()) {
@@ -5724,7 +5754,7 @@ export function initChat(api = new ChatApiClient()): void {
         banked.commandInventoryAvailable = true;
         if (contextAgentId === agentId) {
           commands = list;
-          if (slashQueryActive) renderCommandMenu();
+          if (slashQueryActive && !commandMenuDismissed) renderCommandMenu();
         }
       }).catch(() => { complete = false; }));
     }

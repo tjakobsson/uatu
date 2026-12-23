@@ -28,6 +28,7 @@ async function control(request: APIRequestContext, body: Record<string, unknown>
 async function send(page: Page, text: string): Promise<void> {
   const input = page.locator("#chat-input");
   await input.fill(text);
+  await expect(page.locator("#chat-send")).toBeEnabled();
   const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
   await input.press("Enter");
   await accepted;
@@ -191,6 +192,7 @@ for (const engine of ["chromium", "webkit"] as const) for (const touch of [false
       const input = page.locator("#chat-input");
       const submit = async (text: string) => {
         await input.fill(text);
+        await expect(page.locator("#chat-send")).toBeEnabled();
         const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
         if (touch) await page.locator("#chat-send").tap();
         else await input.press("Enter");

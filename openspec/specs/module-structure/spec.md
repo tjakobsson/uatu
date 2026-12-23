@@ -3,7 +3,9 @@
 ## Purpose
 
 Define how the uatu codebase is physically organized so that contributors — human and AI — can locate each subsystem without grepping, and so the structural decisions that keep `src/app.ts` from regrowing into a 4000-line monolith remain enforceable across future changes. This capability is structural rather than behavioral: it constrains *where* code lives, *how many places* declare a given thing, and *how* the source tree is documented. It does not pin any user-visible behavior.
+
 ## Requirements
+
 ### Requirement: src/ is organized into feature folders that mirror the running app
 
 The `src/` tree SHALL use application-region or coherent-domain folders, not technology categories (`hooks/`, `services/`, `utils/`). `shell/`, `preview/`, `sidebar/`, `terminal/` and `server/` SHALL exist and own their regions/subsystems. Document data (including the repository-level git sweep), rendering, ignore policy, watchdog and debug instrumentation SHALL each have their own folder.
@@ -12,10 +14,11 @@ The `src/` tree SHALL use application-region or coherent-domain folders, not tec
 - **WHEN** the checked-out `src/` tree and its module responsibilities are inspected
 - **THEN** `shell/`, `preview/`, `sidebar/`, `terminal/` and `server/` each own the corresponding region or subsystem
 - **AND** document data, including the repository-level git data sweep, rendering, ignore policy, watchdog and debug instrumentation each occupy their own domain folder rather than technology-category folders
+- **AND** the session contract between the Hub and a workspace session occupies `session-contract/`
 
 #### Scenario: Required feature folders exist
 - **WHEN** the `src/` directory is listed
-- **THEN** it contains `shell/`, `preview/`, `sidebar/`, `terminal/`, `server/`, `document/`, `render/`, `ignore/`, `watchdog/`, `debug/`, and `shared/` subdirectories
+- **THEN** it contains `shell/`, `preview/`, `sidebar/`, `terminal/`, `server/`, `document/`, `render/`, `ignore/`, `watchdog/`, `debug/`, `session-contract/`, and `shared/` subdirectories
 - **AND** the `src/` root contains only entrypoints (`app.ts`, `cli.ts`), shared HTML/CSS (`index.html`, `styles.css`, `styles.d.ts`), and the `assets/` directory
 
 #### Scenario: New feature code is placed in an existing or new feature folder
@@ -47,10 +50,16 @@ All HTTP routes SHALL be declared once in `src/server/routes.ts` through `buildR
 - **AND** neither entrypoint redeclares route paths or implements the terminal upgrade, auth GET/POST or terminal-session inventory fallback inline
 
 #### Scenario: Route literals are not duplicated across server entry points
-- **WHEN** the codebase is searched for production API route literals such as `"/api/state"`, `"/api/document"`, `"/api/events"`, `"/api/scope"`, and `"/api/document/diff"`
-- **THEN** each route literal appears as a top-level route-table key in `src/server/routes.ts` only
+- **WHEN** the codebase is searched for production API route literals such as `"/api/state"`, `"/api/document"`, `"/api/scope"`, and `"/api/document/diff"`
+- **THEN** the route table that serves them is assembled once, in `src/server/routes.ts`
 - **AND** `src/cli.ts` does not redeclare these route literals as `Bun.serve` route keys
 - **AND** `tests/e2e/server.ts` does not redeclare these route literals as `Bun.serve` route keys
+
+#### Scenario: Internal Hub-facing paths come from the session contract
+- **WHEN** `src/server/routes.ts` registers a path that only the Hub calls, such as `/api/events`, `/api/activity`, `/api/chat/accounts-changed` or `/api/internal/hub-policy-proof`
+- **THEN** the route key is built from a constant exported by `src/session-contract/`, not from a string literal
+- **AND** the route-coverage test reads the same constants to check that each internal path is an explicit non-public exclusion
+- **AND** browser routes the Hub intercepts while proxying, such as `/api/media`, stay literal, with a test that the contract's path classification still matches the registered shapes
 
 #### Scenario: Fetch-fallback handlers are not duplicated across server entry points
 - **WHEN** the codebase is searched for the fallback path literals `"/api/terminal"`, `"/api/auth"`, and `"/api/terminal/sessions"`
@@ -232,3 +241,65 @@ Server building blocks SHALL have one responsibility each. CLI parsing, usage/ve
 - **WHEN** the full unit and E2E suites are run after the split
 - **THEN** all tests pass without changes to their assertions (import paths aside)
 - **AND** `bun run build` produces a working binary whose `--help`, startup output, and routes are unchanged
+
+### Requirement: The session contract is a server-only module shared by the Hub and the workspace session
+
+`src/session-contract/` SHALL hold the one declaration of how the Hub starts, verifies, addresses and trusts a workspace session. Hub and session code SHALL import it rather than each other: session code (`src/cli.ts`, `src/cli/`, `src/server/`, `src/terminal/`, `src/chat/`) SHALL NOT import `src/hub/` for any part of that agreement. No module reachable from the browser entry SHALL import the contract.
+
+#### Scenario: Session code does not import the Hub for the contract
+- **WHEN** imports in `src/cli.ts`, `src/server/routes.ts` and the rest of the session's serve assembly are inspected
+- **THEN** policy bootstrap, policy verification, ready-line formatting and internal path constants come from `src/session-contract/`
+- **AND** none of those files imports `src/hub/child-policy.ts`, `src/hub/child-policy-bootstrap.ts` or another `src/hub/` module for them
+
+#### Scenario: The browser bundle never reaches the contract
+- **WHEN** the static import graph is walked from the page entry `src/app.ts`
+- **THEN** no reachable module imports anything under `src/session-contract/`
+- **AND** the existing browser-bundle discipline test fails if one does
+
+#### Scenario: The contract is declared once
+- **WHEN** the codebase is searched for the ready-line pattern, the `/s/<id>/` base-path builder, the fd-3 readiness marker or the refused-path set
+- **THEN** each is declared in `src/session-contract/` only, and the Hub, the session and the E2E harness import it from there
+
+### Requirement: The chat adapter is a coordinator over cohesive modules
+
+`src/chat/adapter.ts` SHALL hold the `ChatAdapter` coordinator and only the state shared across its concerns. Errors, the conversation projection, reversible history, interactions, background recovery, worker accounting, the Dock and history reading SHALL each live in their own module under `src/chat/adapter/`, with a colocated unit test. The split SHALL NOT change the wire contract and SHALL preserve behaviour, apart from deliberate bug fixes with regression tests.
+
+#### Scenario: Each adapter responsibility has its own module
+- **WHEN** `src/chat/adapter/` is inspected
+- **THEN** it contains `errors.ts`, `conversation-projection.ts`, `reversible-history.ts`, `interactions.ts`, `background-recovery.ts`, `worker-accounting.ts`, `dock.ts` and `history-reader.ts`
+- **AND** each of these files has a sibling `*.test.ts`
+
+#### Scenario: The coordinator no longer declares moved code
+- **WHEN** `src/chat/adapter.ts` is inspected
+- **THEN** it declares neither `ConversationProjection` nor any of the adapter's exported error classes
+- **AND** it does not re-export them
+- **AND** it still exports `ChatAdapter`
+
+#### Scenario: The revert-in-flight test has one owner
+- **WHEN** `src/chat/` is searched for code that tests whether a reversible-history mutation or revert reconciliation is in flight for a conversation
+- **THEN** that test is implemented once, in `src/chat/adapter/reversible-history.ts`
+- **AND** every other caller asks that module rather than reading its state
+
+#### Scenario: The split preserves behaviour and the wire contract
+- **WHEN** typecheck, the full unit suite (`bun run test:ci`) and the whole Playwright suite (`bun run test:e2e`) run on the finished change
+- **THEN** they all pass
+- **AND** `api/contract.json`, `api/openapi.yaml` and `WORKSPACE_API_REVISION` are unchanged from the change's base
+
+### Requirement: The chat adapter exposes no test-only reach-through hooks
+
+`ChatAdapter` SHALL NOT declare members that exist only so tests can read or drive its private state. Tests SHALL exercise each module through its interface, or the coordinator through provider events. Tests that inject faults into a conversation's projection SHALL do so through the projection store that `ChatAdapter` accepts as an option, and production SHALL use the default store. Shared chat test harnesses SHALL live under `tests/`.
+
+#### Scenario: The test hooks are gone
+- **WHEN** `src/` and `tests/` are searched for `projectionForTests`, `pendingSteersForTests` and `retainedSettlementsForTests`
+- **THEN** none is declared or called
+- **AND** no test casts a `ChatAdapter` to reach one of its private members
+
+#### Scenario: Fault injection goes through the projection store
+- **WHEN** the E2E harness, the provider tests or the chat UI tests force a resync, hold a history read or evict a projection
+- **THEN** they do so through a projection store passed in `ChatAdapter`'s options
+- **AND** production code constructs `ChatAdapter` without a projection store, so it uses the default store
+
+#### Scenario: The fake provider is a test harness
+- **WHEN** the codebase is searched for the shared chat `FakeProvider`
+- **THEN** it is declared in `tests/chat/fake-provider.ts`
+- **AND** it is not declared in any file under `src/`

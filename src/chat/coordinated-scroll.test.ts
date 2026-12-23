@@ -77,6 +77,21 @@ function withVisibleBand(band: { height: number; offsetTop: number; width?: numb
   }
 }
 
+/** The scroller's computed padding, which LinkeDOM does not compute.
+ * `reads` counts the style reads. */
+function withBottomPadding(padding: number, run: (reads: { count: number }) => void): void {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "getComputedStyle");
+  const reads = { count: 0 };
+  Object.defineProperty(globalThis, "getComputedStyle", { configurable: true, writable: true, value: () => {
+    reads.count++;
+    return { paddingBottom: `${padding}px` };
+  } });
+  try { run(reads); } finally {
+    if (previous) Object.defineProperty(globalThis, "getComputedStyle", previous);
+    else Reflect.deleteProperty(globalThis, "getComputedStyle");
+  }
+}
+
 describe("coordinated scrolling", () => {
   test("pending position capture survives empty layout, cancellation and hide until an actual render", () => {
     const f = fixture();
@@ -138,6 +153,28 @@ describe("coordinated scrolling", () => {
       expect(f.anchor.isPinned()).toBe(false);
     }
   });
+
+  test("a short clamp of the outgoing bottom does not supersede pending saved restoration", () => withBottomPadding(16, () => {
+    const f = fixture();
+    f.grow(1300); f.owner.request(); f.flush(0);
+    expect(f.element.scrollTop).toBe(1000);
+    const saved = { kind: "anchor" as const, anchor: { itemId: "line", offset: -100 } };
+    f.owner.restorePosition(saved);
+    // Before the incoming transcript renders, WebKit clamps the outgoing
+    // bottom 1000 to 984 and restores the extent, with no reader input.
+    f.move(984); f.event("scroll");
+    expect(f.owner.capturePosition()).toEqual(saved);
+    f.flush(16);
+    f.shift(50); f.owner.flush(32, { rendered: true });
+    expect({ top: f.element.scrollTop, following: f.anchor.isPinned() }).toEqual({ top: 150, following: false });
+  }));
+  test("a reader's input during staging still wins where the short clamp would land", () => withBottomPadding(16, () => {
+    const f = fixture();
+    f.grow(1300); f.owner.request(); f.flush(0);
+    f.owner.restorePosition({ kind: "anchor", anchor: { itemId: "line", offset: -100 } });
+    f.event("wheel", { deltaY: -1 }); f.move(984); f.event("scroll");
+    expect(f.owner.capturePosition()).toEqual({ kind: "paused", top: 984 });
+  }));
 
   test("Latest and native downward arrival supersede pending saved restoration", () => {
     for (const input of ["latest", "native"] as const) {
@@ -1942,6 +1979,110 @@ describe("coordinated scrolling", () => {
     f.grow(700); f.owner.request(true); f.flush();
     expect(f.element.scrollTop).toBe(280);
   });
+  test("a shrink that clamps a following reader short of the new bottom keeps following", () => withBottomPadding(16, () => {
+    const f = fixture();
+    f.grow(1300); f.owner.request(); f.flush(0);
+    expect(f.element.scrollTop).toBe(1000);
+    // A disclosure collapsing below the end takes 118px. WebKit can clamp the
+    // unreachable 1000 to 866, 16px (the scroller's bottom padding) short of
+    // the new bottom 882, with no reader input at all.
+    f.grow(1182); f.move(866); f.event("scroll");
+    expect(f.anchor.isPinned()).toBe(true);
+    f.flush(16);
+    expect(f.element.scrollTop).toBe(882);
+  }));
+  // The steady state while a reply streams: scroll events at an unchanged
+  // bottom. They are on the path the @perf follow budgets measure.
+  test("scroll events at an unchanged bottom read no computed style", () => withBottomPadding(16, reads => {
+    const f = fixture();
+    f.grow(1300); f.owner.request(); f.flush(0);
+    expect(f.element.scrollTop).toBe(1000);
+    reads.count = 0;
+    for (let i = 0; i < 5; i++) f.event("scroll");
+    expect({ reads: reads.count, following: f.anchor.isPinned() }).toEqual({ reads: 0, following: true });
+  }));
+  test("a short clamp whose shrink is undone before the scroll event keeps following", () => withBottomPadding(16, () => {
+    const f = fixture();
+    f.grow(1300); f.owner.request(); f.flush(0);
+    expect(f.element.scrollTop).toBe(1000);
+    // WebKit can clamp the bottom 1000 against a layout that briefly lacks the
+    // trailing 16px and restore the extent before the scroll event: the
+    // reader lands at 984 with an unchanged extent and no input at all.
+    f.move(984); f.event("scroll");
+    expect(f.anchor.isPinned()).toBe(true);
+    f.flush(16);
+    expect(f.element.scrollTop).toBe(1000);
+  }));
+  for (const order of ["before", "after"] as const) test(`a Shift+Tab reveal landing where that clamp would is not a clamp, with focusin ${order} native placement`, () => withBottomPadding(16, () => {
+    const f = fixture();
+    stubRect(f.element, () => ({ top: 0, bottom: 300 }));
+    const button = f.document.createElement("button");
+    const next = f.document.createElement("button");
+    f.element.append(button, next);
+    let active: Element = next;
+    Object.defineProperty(f.document, "activeElement", { configurable: true, get: () => active });
+    stubRect(button, () => ({ top: 984 - f.element.scrollTop, bottom: 1014 - f.element.scrollTop }));
+    f.grow(1300); f.owner.request(); f.flush(0);
+    // The bottom 1000 clips the control's top; the browser reveals it at 984.
+    f.eventAt(next, "keydown", { key: "Tab", shiftKey: true });
+    active = button;
+    if (order === "before") f.eventAt(button, "focusin");
+    f.move(984);
+    if (order === "after") f.eventAt(button, "focusin");
+    f.event("scroll");
+    for (const time of [16, 32, 64]) f.flush(time);
+    expect({ top: button.getBoundingClientRect().top, following: f.anchor.isPinned() }).toEqual({ top: 0, following: false });
+  }));
+  // Other unexplained upward movement from the bottom is still the reader's.
+  for (const landing of [990, 900]) test(`an unchanged extent's move from the bottom to ${landing} still pauses following`, () => withBottomPadding(16, () => {
+    const f = fixture();
+    f.grow(1300); f.owner.request(); f.flush(0);
+    f.move(landing); f.event("scroll");
+    f.flush(16);
+    expect({ top: f.element.scrollTop, following: f.anchor.isPinned() }).toEqual({ top: landing, following: false });
+  }));
+  // Far above the new bottom 882, and just above it: inside the band where
+  // WebKit's short clamp lands (the 16px bottom padding).
+  for (const reveal of [300, 870]) for (const origin of ["Shift+Tab", "accessibility"] as const) for (const order of ["before", "after"] as const) test(`a ${origin} focus reveal to ${reveal} during a shrink is not a clamp, with focusin ${order} native placement`, () => withBottomPadding(16, () => {
+    const f = fixture();
+    stubRect(f.element, () => ({ top: 0, bottom: 300 }));
+    const button = f.document.createElement("button");
+    const next = f.document.createElement("button");
+    f.element.append(button, next);
+    let active: Element = next;
+    Object.defineProperty(f.document, "activeElement", { configurable: true, get: () => active });
+    stubRect(button, () => ({ top: reveal - f.element.scrollTop, bottom: reveal + 30 - f.element.scrollTop }));
+    f.grow(1300); f.owner.request(); f.flush(0);
+    expect(f.element.scrollTop).toBe(1000);
+    // The transcript shrinks below the end while focus moves back to a
+    // control above the new bottom 882; the browser reveals it at its top.
+    if (origin === "Shift+Tab") f.eventAt(next, "keydown", { key: "Tab", shiftKey: true });
+    active = button;
+    f.grow(1182);
+    if (order === "before") f.eventAt(button, "focusin");
+    f.move(reveal);
+    if (order === "after") f.eventAt(button, "focusin");
+    f.event("scroll");
+    for (const time of [16, 32, 64]) f.flush(time);
+    expect({ top: button.getBoundingClientRect().top, following: f.anchor.isPinned() }).toEqual({ top: 0, following: false });
+  }));
+  for (const order of ["before", "after"] as const) test(`a short clamp is still a clamp when focus moves to a control the new bottom shows, with focusin ${order} it`, () => withBottomPadding(16, () => {
+    const f = fixture();
+    stubRect(f.element, () => ({ top: 0, bottom: 300 }));
+    const button = f.document.createElement("button");
+    f.element.append(button);
+    Object.defineProperty(f.document, "activeElement", { configurable: true, get: () => button });
+    stubRect(button, () => ({ top: 1000 - f.element.scrollTop, bottom: 1030 - f.element.scrollTop }));
+    f.grow(1300); f.owner.request(); f.flush(0);
+    // Focus explains no landing: the control is in view at 882 and at 866.
+    f.grow(1182);
+    if (order === "before") f.eventAt(button, "focusin");
+    f.move(866);
+    if (order === "after") f.eventAt(button, "focusin");
+    f.event("scroll");
+    for (const time of [16, 32, 64]) f.flush(time);
+    expect({ top: f.element.scrollTop, following: f.anchor.isPinned() }).toEqual({ top: 882, following: true });
+  }));
   test("clamping a paused reader to bottom does not resume on delayed echoes or regrowth", () => {
     const f = fixture();
     f.owner.pause(); f.move(296); f.event("scroll");

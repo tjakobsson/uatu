@@ -12,7 +12,7 @@ import type { ChatActionContext, AutomaticBackgroundFeedback } from "./types";
 import { qualifyNotificationEvent } from "./notifications";
 import type { WorkspaceChatService } from "./service";
 import { ConversationNotFoundError } from "./workspace";
-import { BackgroundTasksUnsupportedError, SideGenerationUnsupportedError } from "./adapter";
+import { BackgroundTasksUnsupportedError, SideGenerationUnsupportedError } from "./adapter/errors";
 import type {
   AgentChatStatus,
   BackgroundTaskOutput,
