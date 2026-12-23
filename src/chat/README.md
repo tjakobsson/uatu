@@ -16,29 +16,37 @@ The agent chat surface — shared seam + machinery at the root; agent-specific s
 - `ansi.ts` — renders tool output as terminal text against the terminal's palette.
 - `antigravity/` — the Antigravity stack; see [its README](./antigravity/README.md).
 - `attachment-view.ts` — the one contract for the attributes that let an attachment open in the media viewer.
+- `capability-control.ts` — takes a control off the page while the agent lacks its capability and puts it back in place.
+- `chat-context.ts` — what a feature module may read from `initChat`: the projection, the capabilities and the models. A new feature takes the members it needs and adds its own.
 - `claude/` — the Claude Code stack; see [its README](./claude/README.md).
 - `client.ts` — client transport.
 - `composer.ts` — the browser Composer workflow.
+- `context-meter.ts` — the context-occupancy meter and its readout.
 - `conversation-totals.ts` — folds priced usage carriers and task rows into the cost receipt.
 - `history-position.ts` — names where an older-history page continues, valid while the conversation only grows.
 - `loaded-range.ts` — re-reads a conversation's loaded history as one consistent snapshot while it streams.
 - `login-action.ts` — says where a missing login is fixed: the Hub's Settings, or the agent's own command outside a Hub.
+- `login-guidance.ts` — the "not logged in" notice and the status polling behind it.
 - `managed-process.ts` — stops a runtime's child process group (SIGTERM, grace, SIGKILL) and keeps a bounded copy of its output.
 - `media-viewer.ts` — opens attachments and visuals in `zoom/`'s shared viewer behind the blob:/same-origin source guard.
 - `opencode/` — the OpenCode stack; see [its README](./opencode/README.md).
+- `outstanding-requests-pill.ts` — counts the permissions and questions waiting for an answer and leads to the first.
 - `path-agent-runtime.ts` — the runtime for an agent found on PATH, discovery plus one version probe that answers at its 10 s deadline and reaps its process group in the background, which Claude Code and Antigravity configure.
 - `pending-interactions.ts` — holds the permission and question requests an agent waits on through callbacks (settle once, cancellation, abandonment, reconnect lists).
+- `plan-usage-readout.ts` — the plan-usage chip, its rate limits and the cost receipt.
+- `prompt-rail.ts` — the rail of the reader's prompts beside the timeline.
 - `provider.ts` — the seam (with `types.ts`).
 - `push-queue.ts` — the async queue behind a provider's `events()`.
 - `receipt-view.ts` — itemizes the cost receipt by agent, type, or model.
 - `receipts.ts` — shared machinery.
 - `registered-agents.ts` — lists the offered agents in picker order, which `cli.ts` registers.
 - `replay.ts` — shared machinery.
+- `scheduled-wakeups-pane.ts` — the pending and paused wakeups above the composer, with cancel and release.
 - `service.ts` — the lazy service.
 - `surface.ts` — says whether the chat is the surface in front, which the hub switcher's viewed acknowledgement also reads.
 - `task-inspection.ts` — drives the running-task drill-down: an agent task's live child transcript, a shell task's output tail, and the re-read from disk that follows a run which streams nothing.
 - `timeline-renderer.ts` — the timeline renderer.
 - `turn-liveness.ts` — holds the agent-neutral facts each normalizer writes so image capture knows when a reply's text is final and its turn has ended.
 - `types.ts` — the seam types (with `provider.ts`).
-- `ui.ts` — the Composer's DOM presentation.
+- `ui.ts` — `initChat`, which coordinates the feature modules, and the Composer's DOM presentation.
 - `validation.ts` — client validation.
