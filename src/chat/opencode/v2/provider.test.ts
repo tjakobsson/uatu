@@ -20,6 +20,7 @@ import { workerState, workerExecutionClockRuns, workerCanStop, workerStateLabel 
 import { workerDismissalIdentities } from "../../worker-dismissal-identity";
 import { visibleWorkers } from "../../worker-dismissal-client";
 import { startOpenCodeV2Fake } from "../../../../tests/e2e/opencode-v2-fake";
+import { backgroundRecoveryGate } from "../../../../tests/background-recovery-gate";
 import { MultiAgentChatService } from "../../agents";
 import { VisualReadError, VisualStore } from "../../visual-store";
 import type { WorkspaceChatService } from "../../service";
@@ -4016,9 +4017,15 @@ test(`deep cohort parent binding stays fenced (${outcome}/${surface})`, async ()
       wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ ...event, location: { directory: WORKSPACE } })}\n\n`));
     await ready;
   };
+  // The live renewal event also schedules background recovery of the leaf's
+  // parent, which rereads its children on its own. Hold it for the rest of the
+  // test: it would add to the read count, or refill the grandchild record that
+  // the later degraded read must fetch.
+  const recoveries = outcome === "renewed-leaf-live" ? backgroundRecoveryGate() : undefined;
   const projectionStore = new LruProjectionStore(eviction ? 2 : undefined);
   const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: WORKSPACE, coalesceWindowMs: coalesced ? 25 : 0,
-    ...(expiredRenewal ? { historyReadTimeoutMs: 500 } : {}) });
+    ...(expiredRenewal ? { historyReadTimeoutMs: 500 } : {}),
+    ...(recoveries ? { taskScheduler: recoveries.taskScheduler } : {}) });
   const history = adapter.history.bind(adapter);
   let reconnectReads: Array<ReturnType<ChatAdapter["history"]>> | undefined;
   if (retiredGeneration) adapter.history = (...args) => {
@@ -4054,6 +4061,7 @@ test(`deep cohort parent binding stays fenced (${outcome}/${surface})`, async ()
       const firstRow = tools(initialChild.items).find(row => row.id === "tool:first")!;
       priorLine = firstRow.descendants!.find(line => line.id === "tool:leaf")!;
       if (outcome === "renewed-leaf-read-fence") proofReadFence = projectionStore.open("ses_child").beginHistoryRead();
+      await recoveries?.hold();
       const reads = ["ses_grandchild", "ses_leaf"].map(id => server.requests("GET", `/api/session/${id}/message`).length);
       // Both authoritative histories observe the new occurrence. Its parent,
       // public description and known amount are unchanged, so no wire frame
@@ -4310,7 +4318,7 @@ test(`deep cohort parent binding stays fenced (${outcome}/${surface})`, async ()
     }
     expect(opened).toBe(generation || retiredGeneration ? 2 : 1);
     if (renewedProof && !noRenewal && outcome !== "renewed-leaf-unchanged") expect(projectedLine).not.toBe(priorLine);
-  } finally { releaseRenewal(); await renewing?.catch(() => undefined); proofReadFence?.release(); observer?.events.cancel(); pinnedRoot?.events.cancel(); pinnedNative?.events.cancel(); clock?.mockRestore(); await adapter.dispose(); expect(closed).toBe(opened); }
+  } finally { releaseRenewal(); recoveries?.release(); await renewing?.catch(() => undefined); proofReadFence?.release(); observer?.events.cancel(); pinnedRoot?.events.cancel(); pinnedNative?.events.cancel(); clock?.mockRestore(); await adapter.dispose(); expect(closed).toBe(opened); }
 });
 
 for (const outcome of ["second-input", "first-input", "second-occurrence", "first-occurrence", "healthy", "fresh-recovery", "zero-recovery", "root-only-recovery", "root-only-zero-recovery", "root-only-held-recovery", "root-only-tied-delivery-recovery",
