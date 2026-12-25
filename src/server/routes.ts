@@ -933,7 +933,7 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string) {
         if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)) {
           return chatError(400, "limit must be an integer from 1 to 100");
         }
-        return run(() => deps.chatService.history(id, { cursor, limit }));
+        return run(() => deps.chatService.history(id, { cursor, limit, intent: "front" }));
       },
       PATCH: async (request: RouteRequest) => chatMutation(request, ["requestId", "title"], async (id, body) => {
         const requestId = bodyIdentity(body, "requestId");

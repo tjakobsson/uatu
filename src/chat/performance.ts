@@ -3,7 +3,10 @@
 export type ChatPerformanceLabel = "transcript-render" | "markdown" | "item-geometry" | "claude-read" | "claude-normalize" | "opencode-read"
   // Amounts, not calls: transcript bytes a Claude transcript index read, and
   // transcript entries it normalized (see countChatWork).
-  | "claude-transcript-bytes" | "claude-transcript-entries";
+  | "claude-transcript-bytes" | "claude-transcript-entries"
+  // Transcript bytes the session-summary and title scans read, and the
+  // transcript files they opened.
+  | "claude-scan-bytes" | "claude-scan-opens";
 export type ChatPerformanceData = { counts: Partial<Record<ChatPerformanceLabel, number>>; durations: Partial<Record<ChatPerformanceLabel, number>> };
 declare global { var __uatuChatPerformance: ChatPerformanceData | undefined; }
 

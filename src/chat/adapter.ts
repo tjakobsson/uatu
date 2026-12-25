@@ -6,7 +6,7 @@ import { boundedSet } from "../shared/bounded-map";
 import { ProviderUpdateCoalescer } from "./coalescer";
 import { chatTask, type ChatTaskScheduler } from "./task-scheduler";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
-import type { NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle } from "./provider";
+import type { NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle, TranscriptReadIntent } from "./provider";
 import { InterruptNotAppliedError, UnsupportedVariantSelectionError, type ChatProvider, type ProviderAttachment, type ProviderSession } from "./provider";
 import { IdempotencyReceipts } from "./receipts";
 import { CommandAttachmentsError, ConversationRenameUnsupportedError, InvalidConversationTitleError, InvalidModelSelectionError, InvalidModeSelectionError, InvalidVariantSelectionError, SideGenerationUnsupportedError, UnknownAttachmentError, UsageUnsupportedError } from "./adapter/errors";
@@ -233,7 +233,7 @@ export class ChatAdapter {
       locateAttachments: attachments => this.locateAttachments(attachments),
       reversibleHistory: {
         pausesDelivery: conversationId => this.reversibleHistory.pausesDelivery(conversationId),
-        reconcile: (conversationId, isCurrent) => this.reversibleHistory.reconcile(conversationId, isCurrent),
+        reconcile: (conversationId, isCurrent, intent) => this.reversibleHistory.reconcile(conversationId, isCurrent, intent),
       },
       background: this.background,
       streamController: () => this.pumpController,
@@ -248,11 +248,11 @@ export class ChatAdapter {
       requireSession: conversationId => this.requireSession(conversationId),
       projection: conversationId => this.projection(conversationId),
       turnActive: conversationId => this.turnActive(conversationId, this.projection(conversationId)),
-      readCoveredHistory: (conversationId, isCurrent) => {
+      readCoveredHistory: (conversationId, isCurrent, intent) => {
         if (!this.pumpPromise) void this.startEventPump().catch(() => undefined);
-        return this.historyReader.replacement(conversationId, isCurrent);
+        return this.historyReader.replacement(conversationId, isCurrent, intent);
       },
-      readVisibleHistory: (conversationId, isCurrent) => this.historyReader.visible(conversationId, isCurrent),
+      readVisibleHistory: (conversationId, isCurrent, intent) => this.historyReader.visible(conversationId, isCurrent, intent),
       discardBufferedUpdates: conversationId => this.eventCoalescer?.discard(conversationId),
       attributeLaunchers: (conversationId, items) => this.accounting.attributeLaunchers(conversationId, items, items),
       rebuildChildAttribution: conversationId => this.accounting.rebuildChildAttribution(conversationId),
@@ -293,10 +293,10 @@ export class ChatAdapter {
       if (metadata.parentId) continue;
       if (this.provider.renameSession && isDefaultConversationTitle(session.title)) {
         try {
-          let page = await this.provider.listMessages(session.id, { limit: 100, timeline: true });
+          let page = await this.provider.listMessages(session.id, { limit: 100, timeline: true, intent: "background" });
           let items = [...(page.timeline ?? page.items)];
           while (!page.timeline && page.nextCursor) {
-            page = await this.provider.listMessages(session.id, { cursor: page.nextCursor, limit: 100 });
+            page = await this.provider.listMessages(session.id, { cursor: page.nextCursor, limit: 100, intent: "background" });
             if (page.timeline) items = [...page.timeline];
             else items.push(...page.items);
           }
@@ -386,7 +386,7 @@ export class ChatAdapter {
     return { version: 1, conversationId: id, complete: true, entries: compactWorkerEvidence(snapshot.items) };
   }
 
-  async history(id: string, options: { cursor?: string; limit?: number } = {}): Promise<ConversationSnapshot> {
+  async history(id: string, options: { cursor?: string; limit?: number; intent?: TranscriptReadIntent } = {}): Promise<ConversationSnapshot> {
     if (this.provider.waitForEventStream && !this.pumpPromise) void this.startEventPump().catch(() => undefined);
     return this.historyReader.history(id, options);
   }
@@ -653,7 +653,8 @@ export class ChatAdapter {
     // from a message that was never accepted.
     let renameToFirstPrompt = false;
     if (this.provider.renameSession && isDefaultConversationTitle(session.title)) {
-      const page = await this.provider.listMessages(conversationId, { limit: 1 });
+      // Background: queued delivery dispatches for conversations nobody views.
+      const page = await this.provider.listMessages(conversationId, { limit: 1, intent: "background" });
       renameToFirstPrompt = page.items.length === 0;
     }
     let conversation: ConversationSummary | undefined;

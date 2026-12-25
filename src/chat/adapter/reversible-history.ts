@@ -6,7 +6,7 @@
 import { ReversibleHistoryUnsupportedError } from "./errors";
 import { sameConversationItems, type ConversationProjection } from "./conversation-projection";
 import type { Dock } from "./dock";
-import { ReversibleHistoryTargetError, type ChatProvider } from "../provider";
+import { ReversibleHistoryTargetError, type ChatProvider, type TranscriptReadIntent } from "../provider";
 import { chatTask, chatTimeout, clearChatTimeout, type ChatTaskScheduler } from "../task-scheduler";
 import type { ConversationItem, ConversationSnapshot, MessageAttachment, RestoredDraft, ReversibleHistoryResult, ReversibleHistoryState } from "../types";
 
@@ -39,9 +39,9 @@ export type ReversibleHistoryContext = {
   projection(conversationId: string): ConversationProjection;
   turnActive(conversationId: string): boolean;
   /** A covered native history read, which commits the state it reads. */
-  readCoveredHistory(conversationId: string, isCurrent?: () => boolean): Promise<ConversationSnapshot>;
+  readCoveredHistory(conversationId: string, isCurrent: (() => boolean) | undefined, intent: TranscriptReadIntent): Promise<ConversationSnapshot>;
   /** The provider's whole visible history, for providers without a native stream. */
-  readVisibleHistory(conversationId: string, isCurrent?: () => boolean): Promise<ConversationItem[]>;
+  readVisibleHistory(conversationId: string, isCurrent: (() => boolean) | undefined, intent: TranscriptReadIntent): Promise<ConversationItem[]>;
   discardBufferedUpdates(conversationId: string): void;
   attributeLaunchers(conversationId: string, items: ConversationItem[]): Promise<void>;
   rebuildChildAttribution(conversationId: string): Promise<void>;
@@ -117,7 +117,7 @@ export class ReversibleHistory {
         const provider = this.requireProvider();
         await this.ctx.requireSession(conversationId);
         const before = operation === "revert" || operation === "restore"
-          ? await this.reconcile(conversationId)
+          ? await this.reconcile(conversationId, undefined, "front")
           : await provider.getReversibleHistoryState(conversationId);
         this.remember(conversationId, before);
         if (operation === "undo" && !before.canUndo) {
@@ -153,7 +153,7 @@ export class ReversibleHistory {
           const normalized = await this.normalizeRestoredDraft(result);
           let state = normalized.state;
           try {
-            state = await this.reconcile(conversationId);
+            state = await this.reconcile(conversationId, undefined, "front");
           } catch {
             // The boundary already moved. Keep its receipt idempotent and the
             // queue conservatively paused from the provider's returned state;
@@ -174,7 +174,7 @@ export class ReversibleHistory {
   }
 
   /** Re-reads the authoritative history and state, replacing the projection when either moved. */
-  async reconcile(conversationId: string, isCurrent?: () => boolean): Promise<ReversibleHistoryState> {
+  async reconcile(conversationId: string, isCurrent: (() => boolean) | undefined, intent: TranscriptReadIntent): Promise<ReversibleHistoryState> {
     if (this.ctx.provider.waitForEventStream) {
       const projection = this.ctx.projection(conversationId);
       const before = projection.items();
@@ -182,14 +182,14 @@ export class ReversibleHistory {
       // Native replacement consumes the same bounded, generation-covered
       // history reconciliation as navigation. Optional page omissions cannot
       // discard known workers or renew their control authority.
-      const snapshot = await this.ctx.readCoveredHistory(conversationId, isCurrent);
+      const snapshot = await this.ctx.readCoveredHistory(conversationId, isCurrent, intent);
       const state = snapshot.reversibleHistory!;
       if (!sameReversibleHistory(previous, state) || !sameConversationItems(before, snapshot.items)) await this.ctx.rebuildChildAttribution(conversationId);
       return state;
     }
     const provider = this.requireProvider();
     const [items, state] = await Promise.all([
-      this.ctx.readVisibleHistory(conversationId, isCurrent),
+      this.ctx.readVisibleHistory(conversationId, isCurrent, intent),
       provider.getReversibleHistoryState(conversationId),
     ]);
     if (this.disposed || (isCurrent && !isCurrent())) throw new Error("reversible history reconciliation was cancelled");
@@ -267,7 +267,8 @@ export class ReversibleHistory {
         if (!isCurrent()) return;
         await this.ctx.requireSession(conversationId);
         if (!isCurrent()) return;
-        await this.reconcile(conversationId, isCurrent);
+        // A lifecycle event's read, not one for the conversation in front.
+        await this.reconcile(conversationId, isCurrent, "background");
       });
       pending.running = false;
       pending.failures = 0;

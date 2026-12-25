@@ -193,51 +193,142 @@ test("crons, launchers and accounting come from the same pass", async () => {
 test("retention drops the least recently used indexes beyond its bounds, never the one just read", async () => {
   const files = ["a", "b", "c"].map(name => transcriptFile(row(name, name.repeat(1_000))));
   const indexes = new TranscriptIndexes(2_500, 10);
-  for (const [i, file] of files.entries()) await indexes.read(String(i), source(file));
+  for (const [i, file] of files.entries()) await indexes.read(String(i), source(file), undefined, "front");
   expect(indexes.size).toBe(2);
   const before = indexes.work.rebuilds;
-  await indexes.read("2", source(files[2]!));
+  await indexes.read("2", source(files[2]!), undefined, "front");
   expect(indexes.work.rebuilds).toBe(before);
-  await indexes.read("0", source(files[0]!));
+  await indexes.read("0", source(files[0]!), undefined, "front");
   expect(indexes.work.rebuilds).toBe(before + 1);
 
   const single = new TranscriptIndexes(10, 10);
-  await single.read("big", source(files[0]!));
-  await single.read("big", source(files[0]!));
+  await single.read("big", source(files[0]!), undefined, "background");
+  await single.read("big", source(files[0]!), undefined, "background");
   expect(single.size).toBe(1);
   expect(single.work.rebuilds).toBe(1);
 
   // Reading a subagent transcript keeps its parent's reading retained.
   const family = new TranscriptIndexes(1_500, 10);
-  await family.read("parent", source(files[0]!));
-  await family.read("sub:1", source(files[1]!, { sidechains: true }), "parent");
-  await family.read("sub:2", source(files[2]!, { sidechains: true }), "parent");
+  await family.read("parent", source(files[0]!), undefined, "background");
+  await family.read("sub:1", source(files[1]!, { sidechains: true }), "parent", "background");
+  await family.read("sub:2", source(files[2]!, { sidechains: true }), "parent", "background");
   const familyRebuilds = family.work.rebuilds;
-  await family.read("parent", source(files[0]!));
+  await family.read("parent", source(files[0]!), undefined, "background");
   expect(family.work.rebuilds).toBe(familyRebuilds);
 
   const counted = new TranscriptIndexes(1_000_000, 2);
-  for (const [i, file] of files.entries()) await counted.read(String(i), source(file));
+  for (const [i, file] of files.entries()) await counted.read(String(i), source(file), undefined, "background");
   expect(counted.size).toBe(2);
 
   counted.dispose();
-  await expect(counted.read("0", source(files[0]!))).rejects.toThrow("disposed");
+  await expect(counted.read("0", source(files[0]!), undefined, "background")).rejects.toThrow("disposed");
 });
 
 test("a parent larger than the budget keeps the subagent just read retained", async () => {
   const parent = transcriptFile(row("p", "p".repeat(3_000)));
   const [first, second] = ["x", "y"].map(name => transcriptFile(row(name, name.repeat(500))));
   const indexes = new TranscriptIndexes(1_500, 10);
-  await indexes.read("parent", source(parent));
-  await indexes.read("sub:1", source(first!, { sidechains: true }), "parent");
+  await indexes.read("parent", source(parent), undefined, "front");
+  await indexes.read("sub:1", source(first!, { sidechains: true }), "parent", "front");
   const rebuilds = indexes.work.rebuilds;
   // A history read reads a subagent twice in a row (session, then page).
-  await indexes.read("sub:1", source(first!, { sidechains: true }), "parent");
-  await indexes.read("parent", source(parent));
+  await indexes.read("sub:1", source(first!, { sidechains: true }), "parent", "front");
+  await indexes.read("parent", source(parent), undefined, "front");
   expect(indexes.work.rebuilds).toBe(rebuilds);
-  await indexes.read("sub:2", source(second!, { sidechains: true }), "parent");
-  await indexes.read("sub:2", source(second!, { sidechains: true }), "parent");
+  await indexes.read("sub:2", source(second!, { sidechains: true }), "parent", "front");
+  await indexes.read("sub:2", source(second!, { sidechains: true }), "parent", "front");
   expect(indexes.work.rebuilds).toBe(rebuilds + 1);
+});
+
+test("a conversation larger than the budget stays retained while transcripts read for others come and go", async () => {
+  const big = transcriptFile(row("p", "p".repeat(3_000)));
+  const [child, other] = ["x", "y"].map(name => transcriptFile(row(name, name.repeat(500))));
+  const indexes = new TranscriptIndexes(1_500, 10);
+  await indexes.read("big", source(big), undefined, "front");
+  const rebuilds = indexes.work.rebuilds;
+  // A subagent transcript read in the background on behalf of another
+  // conversation does not evict the conversation in front.
+  await indexes.read("sub:other:1", source(child!, { sidechains: true }), "other", "background");
+  await indexes.read("big", source(big), undefined, "front");
+  expect(indexes.work.rebuilds).toBe(rebuilds + 1);
+  // Reading another conversation for itself moves that exemption to it.
+  await indexes.read("other", source(other!), undefined, "front");
+  await indexes.read("big", source(big), undefined, "front");
+  expect(indexes.work.rebuilds).toBe(rebuilds + 3);
+});
+
+test("a background read of another conversation leaves the one in front retained", async () => {
+  const front = transcriptFile(row("p", "p".repeat(3_000)));
+  const other = transcriptFile(row("o", "o".repeat(3_000)));
+  const indexes = new TranscriptIndexes(1_500, 10);
+  await indexes.read("front", source(front), undefined, "front");
+  // Title repair and worker reconstruction read other conversations in the
+  // background; neither moves the exemption from the conversation in front.
+  await indexes.read("other", source(other), undefined, "background");
+  const rebuilds = indexes.work.rebuilds;
+  const bytes = indexes.work.bytesRead;
+  await indexes.read("front", source(front), undefined, "front");
+  expect(indexes.work.rebuilds).toBe(rebuilds);
+  expect(indexes.work.bytesRead).toBe(bytes);
+  // The background index itself was trimmed like any other.
+  await indexes.read("other", source(other), undefined, "background");
+  expect(indexes.work.rebuilds).toBe(rebuilds + 1);
+  await indexes.read("front", source(front), undefined, "front");
+  expect(indexes.work.rebuilds).toBe(rebuilds + 1);
+});
+
+test("an opened subagent transcript holds the exemption, with its parent kept beside it", async () => {
+  const sub = transcriptFile(row("s", "s".repeat(3_000)));
+  const [parent, other] = ["p", "o"].map(name => transcriptFile(row(name, name.repeat(500))));
+  const indexes = new TranscriptIndexes(1_500, 10);
+  const foreground = "front";
+  await indexes.read("parent", source(parent!), undefined, foreground);
+  // Opening the subagent's own transcript reads it on its parent's behalf.
+  await indexes.read("sub:parent:1", source(sub!, { sidechains: true }), "parent", foreground);
+  // A background read of another conversation trims to what is exempt, and
+  // the parent is exempt while its subagent is in front.
+  await indexes.read("other", source(other!), undefined, "background");
+  const rebuilds = indexes.work.rebuilds;
+  await indexes.read("sub:parent:1", source(sub!, { sidechains: true }), "parent", foreground);
+  await indexes.read("parent", source(parent!), undefined, "background");
+  expect(indexes.work.rebuilds).toBe(rebuilds);
+  // Once the front moves to a read naming no parent, the parent is trimmed.
+  await indexes.read("other", source(other!), undefined, foreground);
+  await indexes.read("x", source(other!), undefined, "background");
+  const before = indexes.work.rebuilds;
+  await indexes.read("parent", source(parent!), undefined, "background");
+  expect(indexes.work.rebuilds).toBe(before + 1);
+});
+
+test("a forgotten parent no longer rides with its subagent in front", async () => {
+  const sub = transcriptFile(row("s", "s".repeat(3_000)));
+  const parent = transcriptFile(row("p", "p".repeat(1_000)));
+  const indexes = new TranscriptIndexes(1_500, 10);
+  await indexes.read("parent", source(parent), undefined, "background");
+  await indexes.read("sub:parent:1", source(sub, { sidechains: true }), "parent", "front");
+  indexes.forget("parent");
+  // A new index under the forgotten key is trimmed like any other, while the
+  // subagent in front stays.
+  await indexes.read("parent", source(parent), undefined, "background");
+  await indexes.read("other", source(parent), undefined, "background");
+  expect(indexes.size).toBe(2);
+  const rebuilds = indexes.work.rebuilds;
+  await indexes.read("sub:parent:1", source(sub, { sidechains: true }), "parent", "front");
+  expect(indexes.work.rebuilds).toBe(rebuilds);
+});
+
+test("a forgotten conversation no longer holds the exemption", async () => {
+  const front = transcriptFile(row("p", "p".repeat(3_000)));
+  const [first, second] = ["x", "y"].map(name => transcriptFile(row(name, name.repeat(1_000))));
+  const indexes = new TranscriptIndexes(1_500, 10);
+  await indexes.read("front", source(front), undefined, "front");
+  indexes.forget("front");
+  // A new index under the forgotten key starts unexempt: read in the
+  // background, it is trimmed like any other.
+  await indexes.read("front", source(front), undefined, "background");
+  await indexes.read("a", source(first!), undefined, "background");
+  await indexes.read("b", source(second!), undefined, "background");
+  expect(indexes.size).toBe(1);
 });
 
 test("same-size and early in-place rewrites rebuild the reading", async () => {

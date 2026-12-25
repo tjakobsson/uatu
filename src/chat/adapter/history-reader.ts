@@ -29,7 +29,7 @@ import type { Dock } from "./dock";
 import type { Interactions, QuestionSetRead } from "./interactions";
 import { sameReversibleHistory, type ReversibleHistory } from "./reversible-history";
 import { RECONSTRUCTION_READ_LIMIT, type AssociationRead, type CachedAssociationCounterproof, type WorkerAccounting, type WorkerSourceRead } from "./worker-accounting";
-import type { ChatProvider, ConversationHistoryFacts, NormalizedProviderUpdate, ProviderHistoryPage, ProviderSession } from "../provider";
+import type { ChatProvider, ConversationHistoryFacts, NormalizedProviderUpdate, ProviderHistoryPage, ProviderSession, TranscriptReadIntent } from "../provider";
 import { decodeReplayCursor } from "../replay";
 import type { ChatTaskScheduler } from "../task-scheduler";
 import { CONTEXT_COMPACTED_NOTICE_CODE } from "../types";
@@ -40,8 +40,9 @@ import { unverifyWorkerTask } from "../worker-state";
 
 const DEFAULT_PAGE_SIZE = 50;
 
-/** What a read asks for: a page (by cursor and size) or compact worker evidence. */
-export type HistoryReadOptions = { cursor?: string; limit?: number; workers?: true };
+/** What a read asks for: a page (by cursor and size) or compact worker evidence.
+ * `intent` says whom the read is for; absent means a background read. */
+export type HistoryReadOptions = { cursor?: string; limit?: number; workers?: true; intent?: TranscriptReadIntent };
 
 /** One covered attempt's fences and read-owned evidence, as a native stream supplies them. */
 type HistoryCoverage = { signal: AbortSignal; projection: ConversationProjection; workerSources: WorkerSourceRead; cachedAssociations: readonly CachedAssociationCounterproof[]; refreshAttribution: boolean; assertCurrent: () => void; dirty: () => boolean; revertExclusions: Set<string>; merge: (items: ConversationItem[]) => ConversationItem[]; changed: (id: string) => boolean; conversation: () => ConversationSummary | undefined; inboxReconciled: boolean; markInboxReconciled: () => void; steerCorrelations: ReadonlyMap<string, string>; questionTick: number; replacement?: true };
@@ -92,7 +93,7 @@ export class HistoryReader {
   constructor(private readonly ctx: HistoryReaderContext) {}
 
   /** A display page. Without a cursor or size, concurrent callers on one stream share one read. */
-  history(id: string, options: { cursor?: string; limit?: number } = {}): Promise<ConversationSnapshot> {
+  history(id: string, options: Omit<HistoryReadOptions, "workers"> = {}): Promise<ConversationSnapshot> {
     if (!this.ctx.provider.waitForEventStream) return this.read(id, options);
     const stream = this.ctx.streamController();
     const reusable = !options.cursor && options.limit === undefined;
@@ -115,17 +116,17 @@ export class HistoryReader {
   }
 
   /** Reversible history's replacement read: the whole visible transcript, committed by replacement when it moved. */
-  replacement(id: string, isCurrent?: () => boolean): Promise<ConversationSnapshot> {
-    return this.readCovered(id, { limit: RECONSTRUCTION_READ_LIMIT }, { dirty: false }, { isCurrent });
+  replacement(id: string, isCurrent: (() => boolean) | undefined, intent: TranscriptReadIntent): Promise<ConversationSnapshot> {
+    return this.readCovered(id, { limit: RECONSTRUCTION_READ_LIMIT, intent }, { dirty: false }, { isCurrent });
   }
 
   /** The provider's whole visible history, for providers without a native stream. Publishes nothing. */
-  async visible(id: string, isCurrent?: () => boolean): Promise<ConversationItem[]> {
+  async visible(id: string, isCurrent: (() => boolean) | undefined, intent: TranscriptReadIntent): Promise<ConversationItem[]> {
     const items: ConversationItem[] = [];
     let cursor: string | undefined;
     do {
       if (isCurrent && !isCurrent()) throw new Error("reversible history reconciliation was cancelled");
-      const page = await this.ctx.provider.listMessages(id, { cursor, limit: RECONSTRUCTION_READ_LIMIT });
+      const page = await this.ctx.provider.listMessages(id, { cursor, limit: RECONSTRUCTION_READ_LIMIT, intent });
       items.push(...page.items);
       cursor = page.nextCursor;
     } while (cursor !== undefined);
@@ -357,7 +358,7 @@ export class HistoryReader {
     const knownVisibility = coverage?.projection.reconciledHistoryVisibility;
     const revertInPlay = coverage !== undefined && (!knownVisibility || knownVisibility.boundaryId !== null || knownVisibility.state.staged);
     const timeline = Boolean(options.workers || coverage?.replacement || revertInPlay);
-    let page = await this.ctx.provider.listMessages(id, { cursor: cursor?.provider, limit: options.limit ?? DEFAULT_PAGE_SIZE, ...(coverage ? { signal: coverage.signal } : {}), ...(timeline ? { timeline } : {}) });
+    let page = await this.ctx.provider.listMessages(id, { cursor: cursor?.provider, limit: options.limit ?? DEFAULT_PAGE_SIZE, intent: options.intent ?? "background", ...(coverage ? { signal: coverage.signal } : {}), ...(timeline ? { timeline } : {}) });
     coverage?.assertCurrent();
     // A separate provider veto is not the guard's replaceable outcome scope.
     // Preserve it even when continuity/inventory supplies a qualified view.
@@ -395,7 +396,7 @@ export class HistoryReader {
       for (let count = 1; next !== undefined; count++) {
         if (count >= 20 || cursors.has(next)) throw new WorkerEvidenceError("unavailable", "authoritative worker history exceeds read budget");
         cursors.add(next);
-        const older = await this.ctx.provider.listMessages(id, { cursor: next, limit: DEFAULT_PAGE_SIZE, ...(coverage ? { signal: coverage.signal } : {}) });
+        const older = await this.ctx.provider.listMessages(id, { cursor: next, limit: DEFAULT_PAGE_SIZE, intent: options.intent ?? "background", ...(coverage ? { signal: coverage.signal } : {}) });
         coverage?.assertCurrent();
         requireRowOnlyPage(older);
         if (older.isWorkerSourceCurrent && !older.isWorkerSourceCurrent()) throw new HistoryReadChangedError();
@@ -419,7 +420,7 @@ export class HistoryReader {
         ...(page.revertVisibility ? { revertVisibility: { ...page.revertVisibility, excludedItemIds: [...page.revertVisibility.excludedItemIds] } } : {}) };
       let next = page.nextCursor;
       while (next !== undefined) {
-        const older = await this.ctx.provider.listMessages(id, { cursor: next, limit: RECONSTRUCTION_READ_LIMIT, signal: coverage.signal });
+        const older = await this.ctx.provider.listMessages(id, { cursor: next, limit: RECONSTRUCTION_READ_LIMIT, signal: coverage.signal, intent: options.intent ?? "background" });
         coverage.assertCurrent();
         if (older.revertVisibility?.boundaryId !== page.revertVisibility?.boundaryId) throw new HistoryReadChangedError();
         page.items.unshift(...older.items);
@@ -691,7 +692,7 @@ export class HistoryReader {
     let visibleTimeline = page.timeline;
     let wholeSourceCurrent: (() => boolean) | undefined;
     if (coverage && !visibleTimeline && changedVisibility()) {
-      const whole = await this.ctx.provider.listMessages(id, { limit: 1, signal: coverage.signal, timeline: true });
+      const whole = await this.ctx.provider.listMessages(id, { limit: 1, signal: coverage.signal, timeline: true, intent: options.intent ?? "background" });
       coverage.assertCurrent();
       const independentWhole = whole.isWorkerSourceCurrent && whole.isWorkerSourceCurrent !== whole.workerSource?.isCurrent
         ? whole.isWorkerSourceCurrent.bind(whole) : undefined;
