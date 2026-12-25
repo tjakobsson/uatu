@@ -10,7 +10,9 @@ import { OPENCODE_COMPLETION_ALIAS } from "../normalization-types";
 import { OpenCodeNotificationLifecycle } from "../notification-lifecycle";
 import { McpServerNames, annotateMcpPermission, looksLikeMcpPermission, mcpToolFromAction } from "../mcp-tools";
 import { measureChatWork } from "../../performance";
-import { HistoryReuse, historyPageCursor, historyPageEnd, historyVersion } from "../../history-reuse";
+import { HistoryReuse } from "../../history-reuse";
+import { TimelinePositions, messageRowsIdentity } from "../../history-position";
+import { historyFacts } from "../../provider";
 import { ReversibleHistoryTargetError, UnsupportedVariantSelectionError } from "../../provider";
 import type {
   NormalizedProviderEvent,
@@ -134,7 +136,7 @@ export class OpenCodeV1Provider implements ChatProvider {
     return {
       id: "opencode",
       name: "OpenCode",
-      capabilities: ["modes", "models", "commands", "questions", "permissions", "subagents", "variants", "context", "conversation-rename", "attachments", "reversible-history"],
+      capabilities: ["modes", "models", "commands", "questions", "permissions", "subagents", "variants", "context", "context-total", "conversation-rename", "attachments", "reversible-history"],
       permissionScopeNote: OPENCODE_PERMISSION_SCOPE_NOTE,
     };
   }
@@ -342,7 +344,7 @@ export class OpenCodeV1Provider implements ChatProvider {
    * one shows an empty transcript for half the user's conversations, so both
    * are merged, deduplicated by message id, and paged locally.
   */
-  async listMessages(sessionId: string, options: { cursor?: string; limit: number }): Promise<ProviderHistoryPage> {
+  async listMessages(sessionId: string, options: { cursor?: string; limit: number; timeline?: boolean }): Promise<ProviderHistoryPage> {
     const complete = await this.allMessages(sessionId);
     const session = await this.lookupSession(sessionId);
     const boundaryId = stringValue(asRecord(asRecord(session?.raw).revert).messageID);
@@ -351,10 +353,13 @@ export class OpenCodeV1Provider implements ChatProvider {
     // session still names a boundary absent from that response, the returned
     // messages are the only visible history we can preserve safely.
     const visible = boundaryIndex >= 0 ? complete.slice(0, boundaryIndex) : complete;
-    const version = historyVersion([visible, boundaryId]);
-    const end = historyPageEnd(options.cursor, version, visible.length);
+    // Pages count messages, so a history position counts messages too, but
+    // fingerprints the timeline rows they yield: a cursor survives appended
+    // messages and edited rows, not a removed or replaced earlier row.
+    const rows = visible.map(message => normalizeProviderMessage(message));
+    const positions = TimelinePositions.of(visible.map((message, index) => messageRowsIdentity(messageIdentity(message), rows[index]!)));
+    const end = positions.resolve(options.cursor);
     const start = Math.max(0, end - Math.max(1, options.limit));
-    const page = visible.slice(start, end);
     // Neither 1.x store persists an execution id/end marker. Classic parentID
     // names a user message, not an execution (a steer can change that parent).
     // Do not infer capture liveness from the newest user or finish:tool-calls;
@@ -373,12 +378,12 @@ export class OpenCodeV1Provider implements ChatProvider {
       if (reported) accounting.push(reported.promptId === undefined && newestPrompt !== undefined ? { ...reported, promptId: newestPrompt } : reported);
     }
     return {
-      items: page.flatMap(message => normalizeProviderMessage(message)),
+      items: rows.slice(start, end).flat(),
       accounting,
-      // Paged locally over a fully refetched merge (see allMessages), so the
-      // complete transcript is free here — walkers use it instead of paging.
-      completeItems: visible.flatMap(message => normalizeProviderMessage(message)),
-      nextCursor: historyPageCursor(start, version),
+      // Paged locally over a fully refetched merge (see allMessages): the
+      // facts come from the whole timeline, which crosses only on request.
+      ...historyFacts(rows.flat(), options.timeline),
+      ...(positions.cursor(start) ? { nextCursor: positions.cursor(start) } : {}),
     };
   }
 

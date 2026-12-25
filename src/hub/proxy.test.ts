@@ -566,6 +566,38 @@ describe("proxied stream diagnostics", () => {
   });
 });
 
+describe("proxied session HTML metadata", () => {
+  test("injects uatu-hub, uatu-hub-user, and escaped uatu-hub-path metas into HTML responses", async () => {
+    const child = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response("<!doctype html><html><head><title>doc</title></head><body></body></html>", {
+        headers: { "content-type": "text/html; charset=utf-8" },
+      }),
+    });
+    try {
+      const session: RunningSession = testRunningSession({
+        workspaceId: "project",
+        basePath: "/s/project/",
+        port: child.port!,
+        token: "child-secret",
+      });
+      const response = await proxyHttp(
+        new Request("http://hub.example/s/project/"),
+        session,
+        undefined,
+        { hubUserScope: "YWxpY2U", hubWorkspacePath: '/tmp/a&b"c/project' },
+      );
+      const html = await response.text();
+      expect(html).toContain('<meta name="uatu-hub" content="true">');
+      expect(html).toContain('<meta name="uatu-hub-user" content="YWxpY2U">');
+      expect(html).toContain('<meta name="uatu-hub-path" content="/tmp/a&amp;b&quot;c/project">');
+    } finally {
+      await child.stop(true);
+    }
+  });
+});
+
 // A child that reports whether its own response stream was cancelled, so
 // the test asserts on the child's view rather than on the hub's bookkeeping.
 function streamingChild() {

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Composer, steersWhileBusy, type ComposerConversation, type ComposerPresentation, type ComposerTransport } from "./composer";
 import { ChatTransportError } from "./client";
-import { ConversationProjection } from "./adapter";
+import { ConversationProjection } from "./adapter/conversation-projection";
 import { ConversationReplay } from "./replay";
 import { IdempotencyReceipts } from "./receipts";
 import { applyChatEvent } from "./projection";
@@ -44,7 +44,7 @@ function fixture(overrides: Partial<ComposerTransport> = {}) {
     cancelling: () => cancelling, declares: capability => capability !== "immediate-steering" && (capability !== "steering" || (steering.get(selected) ?? true)), commands: () => [], commandsAvailable: () => true,
     reloadCommands: async () => true, agentId: () => "agent", refreshCommands: () => {},
     configuration: () => ({ value: {}, stage: undefined }), consumeConfiguration: () => {},
-    imageSupport: () => ({ supported: true }), refresh: (id, pending) => refresh(id, pending),
+    imageSupport: () => ({ supported: true }), refresh: (id, pending) => refresh(id, pending), historyEnded: () => {},
   };
   const presentation: ComposerPresentation = {
     changed: () => {}, error: (text, id) => { errors.push([text, id]); }, note: text => { notes.push(text); },

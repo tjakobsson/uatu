@@ -1,6 +1,7 @@
 import { test as base, expect } from "./fixtures";
 import { withEngineBrowsers } from "./page-diagnostics";
 import { writeFile } from "node:fs/promises";
+import { evidenceRequested } from "./evidence";
 
 const test = withEngineBrowsers(base);
 for (const engine of ["chromium", "webkit"] as const) test.describe(`hold and sparse queue ${engine}`, () => {
@@ -30,6 +31,7 @@ test("sparse pending entries grow from one to two to five beside busy workers", 
     const sizes: number[] = [];
     for (let count = 1; count <= 5; count++) {
       await page.locator("#chat-input").fill(`Follow-up ${count}`);
+      await expect(page.locator("#chat-send")).toBeEnabled();
       await page.locator("#chat-input").press("Alt+Enter");
       await expect(page.locator(".chat-queued-message")).toHaveCount(count);
       const toggle = page.locator("[data-pending-toggle]");
@@ -40,7 +42,7 @@ test("sparse pending entries grow from one to two to five beside busy workers", 
         return Math.min(node.clientHeight, node.scrollHeight) >= Math.min(node.scrollHeight, row.height * Math.min(node.querySelectorAll(".chat-queued-message").length, 2));
       })).toBe(true);
       sizes.push(await page.locator("#chat-queue").evaluate(node => node.getBoundingClientRect().height));
-      await page.screenshot({ path: info.outputPath(`sparse-${count}.png`) });
+      if (evidenceRequested()) await page.screenshot({ path: info.outputPath(`sparse-${count}.png`) });
     }
     expect(sizes[1]).toBeGreaterThan(sizes[0]! + 30);
     expect(sizes[2]).toBeGreaterThan(sizes[1]! + 30);
@@ -81,6 +83,17 @@ test("hold portal matches Send when the fixed viewport origin differs from clien
   // Synthetic WebKit-style fixed/client origin mismatch. This is not native
   // iPhone verification: the transform models the paint-space displacement.
   await page.addStyleTag({ content: "body { transform: translate(13px, 11px) } .chat-hold-upward, .chat-hold-origin { transform: translate(var(--test-fixed-x, -17px), var(--test-fixed-y, -240px)) }" });
+  // The displaced body overflows, and a phone browser then shows the whole
+  // content width at rest. The stand-in viewport reports that width too, and
+  // announces it as a real one does. Chromium's own resize for the wider
+  // window can already have sized Chat against the old width (a zoomed page,
+  // 873 px tall); only a later pass reads the new one. Wait for that pass:
+  // left pending, it lands mid-hold, moves Send, and the hold rightly cancels.
+  await page.evaluate(() => {
+    Object.assign(window.visualViewport!, { width: innerWidth });
+    window.visualViewport!.dispatchEvent(new Event("resize"));
+  });
+  await expect.poll(() => page.locator("#chat-surface").evaluate(node => node.getBoundingClientRect().height)).toBe(844);
   expect(await page.locator(".chat-hold-origin").evaluate(node => {
     const box = node.getBoundingClientRect(), css = getComputedStyle(node);
     return { inert: (node as HTMLElement).inert, hidden: node.getAttribute("aria-hidden"), width: box.width, height: box.height, pointer: css.pointerEvents, tabIndex: (node as HTMLElement).tabIndex };
@@ -92,7 +105,7 @@ test("hold portal matches Send when the fixed viewport origin differs from clien
   await page.clock.runFor(499);
   await expect(page.locator(".chat-hold-upward")).toBeHidden();
   await page.clock.runFor(1);
-  await page.screenshot({ path: info.outputPath("hold-offset.png") });
+  if (evidenceRequested()) await page.screenshot({ path: info.outputPath("hold-offset.png") });
   const visual = (await page.locator(".chat-hold-upward").boundingBox())!;
   expect(visual.x).toBeCloseTo(send.x, 0);
   expect(visual.y + visual.height).toBeCloseTo(send.y + send.height, 0);
@@ -103,7 +116,10 @@ test("hold portal matches Send when the fixed viewport origin differs from clien
   await page.evaluate(() => {
     document.documentElement.style.setProperty("--test-fixed-x", "-23px");
     document.documentElement.style.setProperty("--test-fixed-y", "-180px");
-    Object.assign(window.visualViewport!, { offsetTop: 0, scale: 1.5 });
+    // A zoomed page reports its window in zoomed units: the same screen at
+    // 1.5x is two thirds the size. The layout is measured through that, so
+    // the fake has to report what a device does or it describes a new screen.
+    Object.assign(window.visualViewport!, { offsetTop: 0, scale: 1.5, width: innerWidth / 1.5, height: 844 / 1.5 });
     window.visualViewport!.dispatchEvent(new Event("scroll"));
   });
   await page.clock.runFor(200);
@@ -124,7 +140,7 @@ test("hold portal matches Send when the fixed viewport origin differs from clien
   await expect(page.locator(".chat-queued-message")).toHaveCount(1);
   for (const change of ["keyboard opens", "keyboard closes", "viewport pans", "toolbar grows"] as const) {
     await page.evaluate(() => {
-      Object.assign(window.visualViewport!, { height: 380, offsetTop: 48, scale: 1 });
+      Object.assign(window.visualViewport!, { width: innerWidth, height: 380, offsetTop: 48, scale: 1 });
       window.visualViewport!.dispatchEvent(new Event("resize"));
     });
     if (change === "keyboard opens") await page.evaluate(() => {

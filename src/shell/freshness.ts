@@ -133,10 +133,19 @@ function removeStaleClientNotice(): void {
   document.getElementById(NOTICE_ID)?.remove();
 }
 
+// What the server last said it is: the workspace switcher shows it where the
+// bundle has no identity of its own.
+let serverIdentifier: string | null = null;
+
+export function serverBuildIdentifier(): string | null {
+  return serverIdentifier;
+}
+
 // Entry point, called from the SSE state reducer for every payload (boot
 // applies its initial payload through the same funnel). `server` is
 // undefined when a pre-handshake server sent a payload with no build field.
 export function checkBuildFreshness(server: BuildSummary | undefined): void {
+  if (server?.identifier) serverIdentifier = server.identifier;
   const decision = evaluateFreshness(CLIENT_BUILD_IDENTITY, server, readReloadMarker());
   if (decision === "in-sync") {
     clearReloadMarker();

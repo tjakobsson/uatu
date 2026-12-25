@@ -12,78 +12,37 @@
 // hub-served e2e added for task 8.1 of hub-brokered-live-stream.
 //
 // This file deliberately imports from @playwright/test directly: it owns its
-// own server child (the compiled-from-source CLI) instead of the worker
-// fixture's harness server.
+// own server child (the CLI run from source, real-cli.ts) instead of the
+// worker fixture's harness server.
 
 import { test, expect } from "@playwright/test";
-import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { execFileSync } from "node:child_process";
-import os from "node:os";
-import path from "node:path";
 
-import { createReadyLineScanner } from "../../src/session-contract/spawn";
+import { startRealCli, type RealCli } from "./real-cli";
 import { revealTreeRow, treeRow } from "./tree-helpers";
 
 const BASE_PATH = "/s/e2e/";
 
-let child: ChildProcess | null = null;
-let workspace = "";
+let cli: RealCli | null = null;
 let sessionUrl = "";
 let origin = "";
 
 test.beforeAll(async () => {
-  workspace = await mkdtemp(path.join(os.tmpdir(), "uatu-base-path-e2e-"));
-  execFileSync("git", ["init"], { cwd: workspace, stdio: "ignore" });
-  await writeFile(path.join(workspace, "README.md"), "# Base Path\n\nhello from the prefix\n");
-  await writeFile(path.join(workspace, "other.md"), "# Other\n\nsecond document\n");
-
-  child = spawn(
-    "bun",
-    ["run", "src/cli.ts", "serve", workspace, "--no-open", "--no-watchdog", "--port", "0", "--base-path", BASE_PATH],
-    // NODE_ENV=production: with no `development` key at its Bun.serve call,
-    // a source run of the CLI otherwise serves Bun's dev bundle (HMR socket,
-    // /_bun/ asset refs) rather than the chunked bundle the binary ships.
-    { cwd: process.cwd(), env: { ...process.env, NODE_ENV: "production" }, stdio: ["ignore", "pipe", "pipe"] },
-  );
-
-  sessionUrl = await new Promise<string>((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error("uatu serve did not print a URL within 30s")), 30_000);
-    const scanner = createReadyLineScanner();
-    child!.stdout!.on("data", (chunk: Buffer) => {
-      const ready = scanner.push(chunk.toString());
-      if (ready) {
-        clearTimeout(timeout);
-        resolve(ready.text);
-      }
-    });
-    child!.on("error", reject);
-    child!.on("exit", code => {
-      clearTimeout(timeout);
-      reject(new Error(`uatu serve exited early (code ${code})`));
-    });
+  cli = await startRealCli({
+    name: "uatu-base-path-e2e",
+    files: {
+      "README.md": "# Base Path\n\nhello from the prefix\n",
+      "other.md": "# Other\n\nsecond document\n",
+    },
+    // The chunked bundle the binary ships, whose relocation is under test.
+    bundle: "production",
+    args: ["--base-path", BASE_PATH],
   });
-
+  sessionUrl = cli.url;
   origin = new URL(sessionUrl).origin;
 });
 
 test.afterAll(async () => {
-  child?.kill("SIGTERM");
-  if (child) {
-    await new Promise<void>(resolve => {
-      const timeout = setTimeout(() => {
-        child?.kill("SIGKILL");
-        resolve();
-      }, 2_000);
-      child!.on("exit", () => {
-        clearTimeout(timeout);
-        resolve();
-      });
-    });
-  }
-  if (workspace) {
-    await rm(workspace, { recursive: true, force: true });
-  }
+  await cli?.stop();
 });
 
 test("the printed session URL carries the base path", () => {

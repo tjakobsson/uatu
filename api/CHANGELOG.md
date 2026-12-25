@@ -2,6 +2,19 @@
 
 Entries are ordered newest first. Every entry has Hub and workspace revisions, a compatibility classification, and migration guidance. Use `None` when no migration is required. An entry is headed `Unreleased` until the release that ships it; the release-prep step replaces that with the version tag (`v0.7.0`), so a consumer can tell which revision pair a given uatu version speaks. An additive change that lands after a pair has shipped gets its own entry under the same pair, stamped with its own release, rather than being appended to the shipped entry.
 
+## Hub 15 / Workspace 39 - Unreleased (OpenCode context meter)
+
+Compatibility: additive
+
+### Changes
+
+- OpenCode declares `context-total`. Its meter divides the latest call's input, cache reads and writes, output and reasoning by total model capacity. The internal model catalog reports `inputLimit` and `outputLimit` separately from `contextLimit`.
+- A `notice` with code `context-compacted` marks a completed compaction. Earlier usage no longer describes the current context.
+
+### Migration
+
+Bundled-web revision 6 refreshes cached clients whose model validators reject the new fields. Clients displaying a total meter should wait for fresh usage after a completed compaction and omit the percentage when capacity is unknown.
+
 ## Hub 15 / Workspace 39 - Unreleased (refused immediate steers)
 
 Compatibility: additive

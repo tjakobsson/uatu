@@ -23,8 +23,8 @@ Authenticated GET/PUT `/api/hub/settings/chat-preferences` select identity only
 from the verified session, use no-store responses and a closed versioned body,
 and reject stale updates with current own-account state. Cookie PUTs retain
 same-origin checks. Settings refreshes on focus/visibility/reconnect and confirms
-saves only after persistence. The workspace Hub menu links to the personal
-section. Eligible workspace mutations resolve the initiating account's current
+saves only after persistence. The workspace switcher links to Settings.
+Eligible workspace mutations resolve the initiating account's current
 policy server-side; browser storage/display is not policy authority.
 
 The local backend now generates an independent 256-bit policy secret and fresh
@@ -220,7 +220,10 @@ with no fetch handler or offline content cache. `notification-client.js` is a
 shared browser module, bundled into the SPA and served directly to hub pages;
 its declaration file supplies the TypeScript interface. Hosts inject URLs, and
 workspace boot requires the proxy's explicit `uatu-hub` marker before using
-`hubUrl()`. Legacy cleanup preserves active, waiting, and installing push workers.
+`hubUrl()`. Enrollment (the dialog and its trigger) lives in the navigation of the
+Hub's Settings page only; the Hub's other pages and a workspace page offer no
+trigger and only reconcile an existing enrollment's worker registration
+(`reconcileNotifications`). Legacy cleanup preserves active, waiting, and installing push workers.
 
 The 192px and 512px Home Screen icons have opaque white backgrounds and keep
 the complete mark inside the maskable safe circle. Regenerate them from the
@@ -253,7 +256,12 @@ is occluded, without changing its persisted size. Xterm refits through its
 existing host ResizeObserver.
 
 The narrow desktop layout remains a scrolling stack with a safe-area-aware
-sticky preview header. Native macOS hosting retains its existing titlebar and
+sticky preview header. A desktop-layout window resized to phone width while a preview
+is open keeps the preview's top in view and offers touch layout with one small,
+non-blocking bar (`src/shell/narrow-layout-offer.ts`); a stored desktop choice
+suppresses it. Taking the offer switches to touch for the page without storing a
+choice (`setUiMode(mode, { persist: false })`), so widening the window, or a
+reload, returns to desktop. Native macOS hosting retains its existing titlebar and
 frost stacking contract. During pinch zoom, the desktop controller retains the
 last normal-scale layout and lets the browser pan it. Switching to touch clears
 the desktop measurements and hands sizing back to the touch chat/terminal
@@ -263,6 +271,128 @@ Browser regressions inject safe areas and visual-viewport changes and assert
 header/composer bounds in Chromium and WebKit. They do not reproduce iPadOS's
 native glass or Magic Keyboard accessory UI. Those platform behaviors require
 physical-device acceptance in addition to the browser checks.
+
+## Touch layout: insets, screen edges and the split
+
+Touch mode lays out from what the platform reports, never from a device name.
+Four pieces own it.
+
+**Insets.** `env(safe-area-inset-*)` appears in two places only, the `:root`
+definitions of `--device-safe-*` in `src/styles.css` and in the Hub's page
+styles (`shared/inset-discipline.test.ts`). A page can rest below scale 1 (the
+iPhone Duo rests at 0.75), where the platform's insets and its 16 point
+zoom-on-focus threshold are in screen points and CSS pixels are not.
+`shared/zoom-free-text.ts` measures the resting scale and writes
+`--rest-scale` and `--zoom-free-text` on the root. The insets are divided by
+the first, and every text control's size floor reads the second. Rules read
+`--usable-top/right/bottom/left`, which are the device insets plus what
+`screen-edges` adds.
+
+**Screen edges.** `shell/screen-edges.ts` is one pure function from viewport,
+insets, resting scale and whether the page is an installed app to three
+answers, and `shell/screen-edges-stamp.ts` is its one writer:
+
+- Where the tab bar goes (`data-tab-bar` on `<html>`): `bottom`, or a rail
+  inside a side inset 72 points or wider. `index.html` stamps the same answer
+  before first paint, from a script at the top of `<body>`, because the bundler
+  links the stylesheet after the head's script. As a rail the bar takes no
+  bottom strip: `tabBarBottomInset()` reports only the bottom inset.
+- The corner allowance (`--corner-top`, part of `--usable-top`): 18 points
+  where a rounded top corner has no inset over it. iOS reports no radius, so
+  the rule in `shared/corner-allowance.ts` is a constant with conditions. It is
+  self-contained because the Hub's pages embed its source.
+- The status corner (`data-status-corner`, `--surface-top`,
+  `--status-corner-width/height`): where a tall top inset holds only a status
+  cluster in its right corner, the four surfaces start at `--surface-top`
+  and their headers keep the cluster's box free. Overlays keep
+  `--usable-top`.
+- The screen's values again (`--screen-usable-*`), for a dialog whose element
+  is a child of a pane and which opens over the screen: a pane in a split
+  sets `--usable-*` to 0 on the sides another pane clears, and Chat's side
+  answer and action confirmation take the screen's back.
+
+The same writer marks an installed app with `data-installed` on `<html>`. In
+touch mode that makes the root clip, so the body scrolls Preview and the
+terminal's transcript and the window never moves: after a fold or an unfold
+iOS can stop moving what is fixed with the window's scroll, and the tab bar
+then leaves with the document. Code that needs the element that scrolls the
+page asks `pageScroller()` in `shared/page-scroller.ts`, never `window`.
+- Points again (`--media-viewer-safe-*`), for the media viewer's toolbar and
+  caption: they are scaled back by the page's scale, so their rules are in
+  points, and `--usable-*` times `--rest-scale` is the inset in points.
+
+**The visible viewport.** `shared/visual-viewport.ts` turns
+`window.visualViewport` into screen terms for every consumer (Chat, the
+terminal panel, the desktop shell, the media dock, the sheets):
+`screenViewport()` gives the visible rectangle, the keyboard's height and
+whether the page is magnified, judged from widths so a page resting at 0.75 is
+at rest. A keyboard is one height however the platform reports it: the layout
+height less the visible height where the keyboard overlays the page, and the
+drop from the last unfocused height where the platform shrinks both, with
+the root's client height as a floor while a field has focus.
+`restLayoutHeight` is the layout height with no keyboard up, and it is what
+says which display this is: the split and the screen edges judge by it, so
+typing never changes the arrangement, the rail or the corner allowance. While
+the keyboard is up in Chat and the transcript would be under 240 px, the
+conversation header yields to it (`chatHeaderYields`,
+`data-chat-typing-room`), and it returns when the keyboard goes.
+Two WebKit faults are absorbed there. A reading that is not a positive
+finite size is ignored (`isUsableReading`), and after the layout width changes
+a keyboard is believed only while a text field has focus (`mayBeTyping`), and
+where the keyboard is known to shorten the window, only while the window is
+shortened. The height a viewport has with no keyboard is compared only on a
+device with a touch screen (`mayRaiseKeyboard`): a computer's window made
+shorter with a field in focus is a shorter window.
+`visibleBand()` is for scrolling a control into view: the screen at rest, and
+on a zoomed page the part the reader zoomed to, which is where Chat's reveal
+puts a question's field.
+`shell/scroll-clamp.ts` puts back a window the platform left scrolled past its
+document, and the installed app's root is `100lvh` tall so the layout reaches
+the screen's bottom edge.
+
+**The split.** `shell/split-layout.ts` is the pure layout: from the usable
+area, the tab bar's placement, the stored choice and ratios, the visible
+height and the active tab, it returns `off`, `side` or `stacked` and the two
+pane rectangles. `shell/split.ts` writes them to `<html>` (`data-split`, the
+pane properties), owns the control in the tab bar, the divider and the
+reading-position carry, and announces changes through
+`onSplitLayoutChange`. A viewport is roomy enough for a split by its size in
+points, with the tab bar counted whether or not Chat has hidden it for a
+focused input. Preview-bound navigation leaves the active tab alone while
+Preview is showing in a pane (`previewShowsBesideActiveTab()`). A navigation
+and Find both need Preview on screen at once (`revealPreviewSurface()`), as
+Project Search needs Files (`revealFilesSurface()`) and the terminal's new-pane
+shortcut needs Terminal (`revealTerminalSurface()`): where the keyboard, open
+for the other pane, has hidden the one asked for, that field gives up focus so
+the pane is there for the new one, and a change to another tab in that state
+shows it the same way. A drag of the divider ends, storing nothing, when the
+layout takes the divider away, holds it on a fold or swaps the arrangement
+under it. The arrangement is judged with the bar a screen has at rest
+(`--tab-bar-height-rest`), not the slim one a keyboard that shortens the
+window brings on. The media dock
+stays one bar under both panes, its height an input to the layout so the panes
+keep their floors above it, and a video's picture stays in Preview while a
+pane shows it: the dock holds it while the pane is gone, and
+`media/preview.ts` takes it back when Preview is on screen again, in a pane
+or on its own tab. Where the platform
+reports two segments, the panes take one each and the lower pane of a stack
+starts after the hinge (`--split-primary-top`). At rest a hinge with less
+than a pane's minimum on either side of it, a short or narrow segment or one
+a docked player has taken, leaves one surface (`single: "fold"`): no pane
+crosses a hinge. With a keyboard up the panes
+are laid out in the visible area and follow it down the page
+(`--split-visual-top`), and Files, which has no viewport controller, ends at
+the keyboard with them (`--split-primary-bottom`). The viewport reader says
+when the keyboard has gone. Focus says only which pane it is for, and that
+pane is kept while a keyboard outlasts its field's focus. A surface hidden under
+Preview while its find field is typed in (`data-split-primary="hidden"`) is
+still the active tab: `chatSurfaceInView()` and the terminal's fit read the
+stamp, so Chat is not marked seen and the PTY keeps its grid.
+
+The e2e stand-ins for the iPhone Duo's displays are in
+`tests/e2e/foldable-helpers.ts`. Emulation does not reproduce the phone's
+resting scale handling, its status cluster or its rotation, so those need the
+device.
 
 ## Folder tour
 
@@ -289,15 +419,35 @@ src/
 │                         side-effect-free so the unit suite can import them
 ├── chat/                 The agent chat surface, shared across agents:
 │                         seam types (provider.ts, types.ts), the adapter
-│                         (queue/replay/receipts/recovery), the multi-agent
-│                         registry + router (agents.ts — qualified
+│                         coordinator (adapter.ts: the provider handle, the
+│                         event pump's one dispatch order, the admission
+│                         lane, receipts, live turns, configurations and the
+│                         activity signal) over its modules in adapter/:
+│                         errors.ts (the errors it throws to callers),
+│                         conversation-projection.ts (one conversation's
+│                         timeline, the projection store, worker-result
+│                         provenance), reversible-history.ts (Undo, Redo,
+│                         Revert, Restore), interactions.ts (permission and
+│                         question requests, notifications),
+│                         background-recovery.ts (background tasks and
+│                         wakeups, their recovery cycles and actions),
+│                         worker-accounting.ts (subagent spend attributed to
+│                         launcher rows), dock.ts (the Dock: the Composer's
+│                         pending steers and held messages, the submission
+│                         decision) and history-reader.ts (Native history
+│                         pages into the displayed conversation), the history
+│                         position an older-history page continues from
+│                         (history-position.ts), the
+│                         multi-agent registry + router (agents.ts — qualified
 │                         conversation ids, per-agent status, merged
 │                         inventory), client transport + validation, the
 │                         timeline renderer, the browser Composer workflow
-│                         (composer.ts), and its DOM presentation (ui.ts),
-│                         plus the shared runtime parts: the lazy service
-│                         (service.ts), the runtime for agents found on
-│                         PATH (path-agent-runtime.ts), child-process
+│                         (composer.ts), its DOM presentation (ui.ts), and
+│                         media-viewer.ts (attachments and visuals into
+│                         zoom/'s shared viewer, behind the blob:/same-origin
+│                         source guard), plus the shared runtime parts: the
+│                         lazy service (service.ts), the runtime for agents
+│                         found on PATH (path-agent-runtime.ts), child-process
 │                         stopping and output capture (managed-process.ts),
 │                         the agent-neutral facts each normalizer writes so
 │                         image capture knows when a reply's text is final
@@ -318,6 +468,7 @@ src/
 │                         core — see "OpenCode generations") and chat/claude/
 │                         (its PATH runtime configuration, per-conversation Claude
 │                         Agent SDK sessions, native-transcript reader,
+│                         transcript index (incremental history reads),
 │                         model catalog (control-channel probe, manifest fallback), its own normalization)
 ├── shell/                App-wide chrome and the appState singleton: boot,
 │                         the page's one live stream (live-channel.ts) and
@@ -326,8 +477,23 @@ src/
 │                         capability, connection chip, PWA registration
 ├── preview/              The right pane — every renderer that mounts HTML
 │                         into #preview: rendered / source / diff views,
-│                         layout chooser, mermaid, anchors, image/binary
-│                         fallbacks, metadata card, code-block decorations
+│                         layout chooser, mermaid, media-zoom (inline zoom
+│                         and the viewer wired to preview images and
+│                         diagrams, kept across edits of the shown file),
+│                         anchors, image/binary fallbacks,
+│                         metadata card, code-block decorations
+├── zoom/                 Media zoom shared by the preview and chat: the
+│                         engine (transform.ts — fit, clamp, anchored zoom,
+│                         keep-visible and cover pan bounds, actual pixels;
+│                         gestures.ts — pan/pinch/tap state machine over
+│                         plain points from Pointer or Touch events;
+│                         motion.ts — intents to transforms, arrow-key pan,
+│                         commit at rest), the
+│                         media descriptor (media.ts), zoom-level
+│                         announcements (announce.ts), the inline
+│                         controller (inline.ts), and the one shared
+│                         fullscreen viewer (viewer.ts). Imports nothing from
+│                         preview/, chat/ or shell/ (boundary.test.ts)
 ├── sidebar/              The left pane — sidebar shell, pane visibility/
 │                         sizing, the @pierre/trees-backed Files tree,
 │                         Change Overview, Git Log, Files-pane filter
@@ -429,7 +595,8 @@ server injects into the shell (`relocateShellHtml` in
 `server/navigation.ts`, which also rewrites the HTMLBundle's root-absolute
 chunk references). A structural test (`shared/app-url-discipline.test.ts`)
 fails any module that builds a root-relative `/api`/`/assets` URL outside
-the helper.
+the helper, or a workspace's Hub page (`/s/<id>/`) outside
+`hubWorkspaceUrl()` beside it.
 
 The consumer of that relocatability is **the hub** (`uatu hub`, `src/hub/`):
 a self-hostable daemon that keeps a workspace registry of absolute folder
@@ -523,8 +690,10 @@ docs folder), and it explains
 a main workspace's registered worktrees up front rather than offering a
 confirmation the Hub would refuse. `src/shell/worktree-dialog.ts`
 is the one client for that family — a shadow-DOM dialog embedded both in
-the in-workspace picker (`shell/hub-nav.ts`) and the hub dashboard
-(`hub/pages.ts`) — and `shell/worktree-live.ts` refreshes an open
+the in-workspace switcher (its **+ New** and each Checkouts row's More
+actions, `shell/switcher-checkouts.ts`) and the hub dashboard (`hub/pages.ts`), which
+decide a row's Delete worktree, Remove from Uatu and Retry refresh by its one
+rule, `worktreeRowActions` — and `shell/worktree-live.ts` refreshes an open
 register list (the fork menu's `Register worktree…`, the checkouts Git lists
 that Uatu has not registered) from the live stream's cursor-free `worktrees`
 topic without touching the page's own document or conversation selection. Design rationale (safety
@@ -565,6 +734,20 @@ ignored files without force), and `buildWorktreeRemoveArguments` refuses any
 argument list with more than that one force (`-ff` counts as two), so a lock
 is never overridden. The removal runs with its own ten-minute timeout, since
 deleting a large ignored `node_modules/` can take far longer than a probe.
+
+### The workspace switcher
+
+The capability is specified in `openspec/specs/workspace-switcher/`. The switcher names the checkout the page is *working in* (its files, terminal and agent) in the same words everywhere, and is the way to another checkout. It is offered only in a Hub.
+
+| Piece | Where |
+|---|---|
+| Faces: the touch tab bar's fifth control `#switcher-button` (outside the tablist, about 1.5 cells; branch glyph, the checkout's name cut in the middle, the attention badge; one line on a short screen) the desktop chip `#hub-control` (hidden on touch), and the collapsed sidebar rail's glyph `#rail-switcher`, which opens the panel beside the rail | `src/shell/switcher.ts`, `src/index.html` |
+| The dialog `#hub-menu`: a body-level `role="dialog"` (not a modal `<dialog>`, which would make the worktree fork menu inert; + New mounts that menu inside the panel, within its `aria-modal` boundary), a full-height sheet on touch (two columns on a short screen), a panel under the chip on desktop, its left edge held inside the viewport. Status card (Working in, Start while stopped), one search combobox over the Checkouts listbox (`aria-activedescendant`), footer; the Checkouts section folds away, heading and all, while it has no row and no **+ New** to carry (a search that matches nothing, or a Hub whose only workspace is this plain folder); Escape closes and focus returns to the opener. While it is open the find and terminal shortcuts are held (`holdShortcutsWhile(switcherOpen)` from `src/shared/shortcut-hold.ts`, wired in `app.ts`), so ⌘F, ⇧⌘F and Ctrl+` cannot change the surfaces behind it | `src/shell/switcher.ts` |
+| The Hub's part, on a page with the proxy's `uatu-hub` marker and a `/s/<id>/` base path (its Hub URLs built with `hubUrl()`), registered through `registerSwitcherHub` once the Hub answers (a first read that gets no answer, or a 5xx, 408 or 429, is asked again on a backoff, `HUB_PROBE_RETRY_DELAYS_MS`; any other refusal means no Hub): the Hub list and live activity (the attention badge counts each workspace by the state its row shows, `classifyCheckoutState`), the status card's facts and Start, Checkouts rows (two lines, ordered by `checkoutRank`, sharing one `classifyCheckoutState` classifier with `checkoutStateWord`; `<a role="option">` and row wrappers kept as the same DOM nodes and updated in place across refreshes, regrouping and disambiguation by `switcher-checkouts.ts` and `reconcileCheckoutEntries`, with live renders deferred while a pointer press is in flight so a newly inserted heading never swallows release; with more than one repository, `groupCheckouts` puts them in one `role="group"` per repository under a small sticky heading, the current repository first, folders outside any repository last as "Other folders"; without headings, `layoutCheckouts` keeps one list in `checkoutRank` order across the repository and plain folders; repositories sharing a name carry the shortest distinguishing tail of their path in the heading, the whole path in the group's name). One family rule (`checkoutRepositoryKey`: a child's parent, or a top-level Git checkout itself) groups the rows and names the status card's repository; fork eligibility (`createWorktree`) stays separate. A stopped row starts on a plain click or Enter only, so a modified or middle click opens its session URL elsewhere; a missing or conflicting row has no `href`, and a click on a row the Hub no longer lists or now reports unavailable is cancelled (a refresh deferred by the press may leave the old `href` until release). Each row sits in a `role="none"` item; its **More actions for <name>** button (32px, 44px on touch; a Tab stop) is no option, so it lives outside the listbox, which owns only options and repository groups: in the row actions layer after it (`.switcher-row-actions`), in row order, laid over its row's right end after every render and whenever the listbox's size changes (a `ResizeObserver`), and present when `worktreeRowActions` allows anything: Delete worktree, Remove from Uatu (both open the worktree dialog over the switcher, which stays open) and Retry refresh (`retryWorktreeRefresh`, which the dashboard's inline Retry refresh runs too: an authoritative worktree inventory read for linked/conflicting checkouts, then a Hub list read) for a missing or replaced row. The item, its link and its button keep their nodes for as long as the workspace is listed, so an active press, an open menu and focus survive live refreshes; an open row menu follows the facts (`setItems`, keyed by stable item ids) and closes with focus restored inside the switcher if its row is filtered out. A start of the current session keeps the card at `Starting…` until the Hub reports it running (or confirmation times out so recovery stays possible). **+ New** for the current repository opens the worktree menu; both menus are `openWorktreeMenu`'s, mounted in the panel and handed to `onOpen` before they take focus, so the dialog's focus guard already knows its own popup from the page behind; Escape or Tab closes a menu onto its button, a worktree dialog gives focus back to it (or, when its row went, to where the dialog starts focus: `focusSwitcherControl`), and Escape never reaches a surface behind (the Outline or the terminal panel's capture listener, whose Ctrl/⌘+` shortcuts yield to the open switcher as well); the footer holds Hub dashboard and Settings. Sign out stays on the Hub's own pages | `src/shell/hub-nav.ts`, `src/shell/switcher-checkouts.ts`, `src/shell/checkout-model.ts` |
+| Pure rules: the spoken name, middle truncation, search matching, arrow-key movement, the start words, the distinguishing path tails | `src/shell/switcher-model.ts` |
+| Back from the Hub's pages: a session page remembers where it is (workspace slug and registered folder, path with query and fragment, a label such as `uatu · docs/hub.md`) in `localStorage` under `uatu.hub.return-v1:<base64url user>`, written only while shown (on the Hub's answer, on a stopped registered workspace page via `recordStoppedHubReturn`, after every in-app URL change: each site that pushes or replaces the session URL does so through `setSessionUrl()` (`shell/history.ts`, `preview/anchors.ts`, `chat/ui.ts`, `terminal/client.ts`), which remembers the location after the history call, Back/Forward, `pageshow`, `pagehide`, becoming visible), never as it is hidden, so event order between tabs cannot let a background tab win. The Hub's proxy adds `<meta name="uatu-hub-user">` with that scope and `<meta name="uatu-hub-path">` with the serving folder path to session HTML, pinning the page to its serving registration from HTML serve time so a stale tab whose slug is later reused for another folder never overwrites Back with the replacement. The dashboard, Settings and Add workspace show `← Back to <label>` in one bar pinned to the top of the viewport (a compact pill on desktop, a full-width 44px row at 600px and below; `scroll-padding-top` keeps anchored panes clear of it) only while `/api/hub/state` lists the workspace present at the remembered folder (accepting valid session URLs with or without a trailing slash; a forgotten slug minted again for another folder hides it); `Stopped` when it is, whose session URL already offers Start and reloads onto the same location. The bar reads the state at mount, on a page-cache restore, on a `storage` event for its key and when its tab becomes visible, and the pages announce each of their own reads (`uatu:hub-state`, through `readHubState`: the dashboard's refresh, Add workspace's after a folder change, Settings'), so a stop or removal there, or a location another tab remembers, updates it without a reload; a read that fails (no answer, or an error answer) leaves the bar as the last good read showed it | `src/shell/hub-return.ts`, `src/shared/hub-return.ts`, `src/hub/hub-return.ts`, `src/hub/proxy.ts` |
+
+End to end, `tests/e2e/workspace-switcher.e2e.ts` and `hub-switcher.e2e.ts` drive the switcher through a real Hub at 1440×1000, 390×844 and 844×390, `tests/e2e/worktree-ui.e2e.ts` ("the switcher's row actions") its rows' More actions with real worktrees, and `tests/e2e/hub-return.e2e.ts` the Back control; the shared hit-test and 44px checks are in `tests/e2e/touch-target-helpers.ts`.
 
 The session child is `uatu serve`, and it is no longer a user command. A
 user-shaped invocation (`uatu serve`, the removed `watch` alias, a bare
@@ -611,7 +794,7 @@ sequenceDiagram
 
 **Fan-out at the hub.** `hub/live-broker.ts` holds one upstream subscription per (workspace, topic, key). The first interested client stream opens it and every later one shares it. The upstreams are the child's own SSE routes: `/api/events` for document state, `/api/chat/conversations/events` for the inventory, `/api/chat/conversations/<id>/events` for one conversation, and `/api/activity` for the workspace's content-free activity facts (`hub/live-sse.ts` parses them). When the last subscriber leaves, the upstream lingers for 3 s (`LIVE_LINGER_MS`), so a reload or a quick A→B→A switch doesn't churn the child. After that the broker aborts it explicitly, which cancels the request at the child. Each upstream keeps a 256 KB replay buffer (`LIVE_REPLAY_BUFFER_BYTES`). A client cursor inside the buffer replays from the hub; one behind it falls back to the child's own replay, or its resync. An upstream failure sends `unavailable` to each subscriber, leaves every client stream open, and retries with capped backoff while anyone is still subscribed. The `activity` topic is computed per user: the hub merges its own session state (`running`) with each running child's `/api/activity` summary, which the broker subscribes to on its own account rather than on a client's (below). Working includes a live parent turn or independently verified background activity. Providers without the new activity observation retain their existing authoritative background-status behavior.
 
-**Bulk conversation recovery is a bounded commit.** The adapter's validated history and background-worker recovery use `ConversationProjection.recover()`: stage merged rows and provenance hooks against the old view, recheck source/mutation ownership, then synchronously commit the complete projection and replay boundary. `ConversationReplay.prepareBatch()` retains candidate events within 1 MiB minus a 64 KiB reserve, including a 256-byte allowance per event for framing. A fitting batch is delivered in order; an oversized batch emits one existing `conversation-rewritten` resync, with no incremental prefix. A subscriber whose existing backlog cannot accommodate a fitting batch receives resync instead. This is read-only snapshot recovery, not a provider history mutation. The client fetches the complete state and reattaches from its cursor on the same page channel. Equivalent effective rows still refresh private proof/hooks but emit no event or cursor change, so unchanged rereads do not repeat resync. Ordinary updates retain the exact 1 MiB stalled-subscriber limit; replay retention and Hub 64 KiB pacing are unchanged. The regression reproduces child overflow from clustered worker recovery; the exact producer of the observed live interruption remains unproven.
+**Bulk conversation recovery is a bounded commit.** The adapter's validated history and background-worker recovery use `ConversationProjection.recover()` (`src/chat/adapter/conversation-projection.ts`): stage merged rows and provenance hooks against the old view, recheck source/mutation ownership, then synchronously commit the complete projection and replay boundary. `ConversationReplay.prepareBatch()` retains candidate events within 1 MiB minus a 64 KiB reserve, including a 256-byte allowance per event for framing. A fitting batch is delivered in order; an oversized batch emits one existing `conversation-rewritten` resync, with no incremental prefix. A subscriber whose existing backlog cannot accommodate a fitting batch receives resync instead. This is read-only snapshot recovery, not a provider history mutation. The client fetches the complete state and reattaches from its cursor on the same page channel. Equivalent effective rows still refresh private proof/hooks but emit no event or cursor change, so unchanged rereads do not repeat resync. Ordinary updates retain the exact 1 MiB stalled-subscriber limit; replay retention and Hub 64 KiB pacing are unchanged. The regression reproduces child overflow from clustered worker recovery; the exact producer of the observed live interruption remains unproven.
 
 History exclusions and request retirements join the same validated commit. Complete native history replacement uses `replace(items, removals?, admit?)`, staging a fresh map and text reconciler before the final admission check; its required removals and terminal marker share one bounded publication. Native buffered updates are discarded only after successful replacement. Required visibility invalidation is included in the publication decision, not appended afterward. Deliberate remove/reinsert operations retain an ordered reset pair even when the final row looks unchanged: a sparse upsert alone could preserve revoked authority fields in a client's merge. Ordinary equivalent rereads without such a reset remain silent.
 
@@ -627,7 +810,7 @@ The clearing signal comes from the page that is looking: `POST /s/<id>/api/activ
 
 **Child routes are internal.** The child's SSE routes are the hub↔child protocol, and the hub does not proxy them. A browser request for `/s/<id>/api/events` or either chat events route gets a non-cached error naming `/api/hub/live`. The child never learns the hub's address and holds no credential for it; the hub reaches the child through the endpoint and token it already brokers.
 
-**One channel in the page.** `shell/live-channel.ts` owns the stream: capped-exponential reconnect, a generation per attempt so events from a superseded stream are dropped, per-topic cursors, and subscription changes. `shell/live.ts` holds that one channel for the page and runs the one lifecycle recovery. A `pageshow`, `visibilitychange`, or `online` wake-up reconnects the stream and runs the reconciliation each consumer registered, in one coalesced pass. A hide (`visibilitychange` to hidden, or `pagehide` whatever `persisted` says) only *suspends* the channel — socket closed, subscriptions and cursors kept, listeners still armed — because iOS fires an unpersisted `pagehide` for a home-screen page it then keeps alive; nothing disposes the channel from a lifecycle event. Each recovery task is bounded (the state fetch has a timeout, and the coalescer releases its in-flight slot after a ceiling) so one hung request cannot swallow every later wake-up. `requestManualRecovery()` is the user's escape hatch behind Chat's interruption-line Reconnect and the shell's connection indicator: the same recovery in place, then a reload if the channel does not confirm live within a bounded window. The consumers keep their own callbacks. `shell/events.ts` handles `document` and confirms the shell's connection indicator once the current generation has applied state. The chat client handles `inventory` and `conversation` and reports topic-scoped trouble as chat-surface status, never as shell status. `shell/hub-nav.ts` shows `activity` in the workspace switcher.
+**One channel in the page.** `shell/live-channel.ts` owns the stream: capped-exponential reconnect, a generation per attempt so events from a superseded stream are dropped, per-topic cursors, and subscription changes. `shell/live.ts` holds that one channel for the page and runs the one lifecycle recovery. A `pageshow`, `visibilitychange`, or `online` wake-up reconnects the stream and runs the reconciliation each consumer registered, in one coalesced pass. A hide (`visibilitychange` to hidden, or `pagehide` whatever `persisted` says) only *suspends* the channel — socket closed, subscriptions and cursors kept, listeners still armed — because iOS fires an unpersisted `pagehide` for a home-screen page it then keeps alive; nothing disposes the channel from a lifecycle event. Each recovery task is bounded (the state fetch has a timeout, and the coalescer releases its in-flight slot after a ceiling) so one hung request cannot swallow every later wake-up. `requestManualRecovery()` is the user's escape hatch behind Chat's interruption-line Reconnect and the shell's connection indicator: the same recovery in place, then a reload if the channel does not confirm live within a bounded window. The consumers keep their own callbacks. `shell/events.ts` handles `document` and confirms the shell's connection indicator once the current generation has applied state. The chat client handles `inventory` and `conversation` and reports topic-scoped trouble as chat-surface status, never as shell status. `shell/hub-nav.ts` shows `activity` in the workspace switcher (`shell/switcher.ts`).
 
 ## Request lifecycle
 
@@ -852,7 +1035,7 @@ Failure paths:
 - File no longer resolves to a readable file (the id is not indexed, or the read fails with `ENOENT`, `ENOTDIR`, `EISDIR`, `ELOOP` or `ENAMETOOLONG`) → Routes returns 404 `{ error: "document not found" }`, unlogged → `preview/mount.ts` shows the "may have been removed or excluded" notice without retrying. The `document` topic re-fetches when the file comes back.
 - File cannot be read (`EACCES`, `EPERM`) → Routes returns 403 `{ error: "document not readable" }`, unlogged → `preview/mount.ts` shows the permission notice without retrying. A `chmod` is not reliably reported by the watcher, so the notice asks the user to select the file again, which makes one request.
 - File is binary → Session throws `"document is binary"` → Routes returns 415 → `preview/binary.ts` or `preview/image.ts` renders the appropriate fallback (image for `.png` / `.jpg` / etc., a "not viewable" notice otherwise).
-- Anything else (a renderer that throws, `EMFILE`, `ENFILE`, `EAGAIN`, `EBUSY`, `EIO`, an unrecognized error) → Routes returns 500 `{ error: "document render failed" }` and logs the document and cause (`documentErrorStatus` in `server/render-dispatch.ts`) → `preview/mount.ts` says the file couldn't be loaded and retries on its bounded schedule (`preview/load-retry.ts`).
+- Anything else (a renderer that throws, `EMFILE`, `ENFILE`, `EAGAIN`, `EBUSY`, `EIO`, an unrecognized error) → Routes returns 500 `{ error: "document render failed" }` and logs the document and cause (`documentErrorStatus` in `server/render-dispatch.ts`) → `preview/mount.ts` says the file couldn't be loaded and retries on its bounded schedule (`preview/load-retry.ts`). When the failed load is a reload of the render already on screen (tracked by `preview/presented-render.ts`), that render, its outline and its facts strip stay in place and a header chip says "This file couldn't be reloaded. Retrying…" while retries remain. A reload of a split on screen, or of the pane it fell back to, fetches the other view before mounting, so a failure of either request keeps what is on screen and retries. A split that fell back to one pane is tracked as a single-pane render, and a failed load in that split layout keeps it too. A split on screen covers both views in either orientation and in Single (`rendersCover`), so a layout or view switch during the outage keeps it rather than blanking. Once the schedule is used up the chip stays with a Retry button that makes one new request, as selecting the file again would; the status region announces "Retry is available.", and the chip says "Retrying…" without the button while that request is in flight. The same request runs once on its own when the live stream reconnects after an interruption (`shell/events.ts`). Fragment scrolls after a load (cross-document links, history) run only when that load presented the document. A final 4xx (404 gone, 403 not readable, 415 not viewable) still replaces the render with its notice: the server has said the old content no longer stands.
 
 On the client, `preview/load-retry.ts` classifies each failed load as a `DocumentLoadFailure`: no complete answer (`fetch()` threw, or an OK answer's body stream broke), any 5xx, and a 408 or 429 (a proxy's timeout or rate limit; `Retry-After` is not read) are transient and retried; every other 4xx, and an OK answer whose body does not parse as a document payload, is final. `classifyDocumentResponse` turns a status and body text (or `null` when the body read threw) into a failure; a non-JSON error body (a proxy's HTML page) or a non-OK body that broke mid-read yields no tag, so it is classified by status alone (`mount.ts` reads the body in its own `try` after `fetch()` resolves, so a 404 whose body breaks stays final). `documentFailureMessage` picks the notice; the permission text requires both the 403 and the `document not readable` tag (`DOCUMENT_NOT_READABLE_ERROR` in `shared/document-errors.ts`, imported by both `server/routes.ts` and `load-retry.ts` so the two sides cannot drift), so another 403 gets the generic "select it again" notice.
 
@@ -892,10 +1075,23 @@ the configured root, then rechecks the directory's type and identity after
 the awaited validation. Stale directory generations and closed observers
 discard pending handoffs. The configured root and its ancestors remain trusted;
 these metadata checks are not atomic containment for concurrent filesystem
-replacement or later content reads (the broader read-time containment work is
-separate). Checks use one-shot timers per reported state, with at most 16 paths
-checked concurrently across batches, not periodic whole-tree rescans. A path
+replacement or later content reads. Checks use one-shot timers per reported
+state, with at most 16 paths checked concurrently across batches, not
+periodic whole-tree rescans. A path
 replaced during validation is scheduled for another check.
+
+The index reuses discovery stats but checks live writes again because
+Chokidar's poller (`fs.watchFile`) follows links. `document/contained-file.ts`
+checks those writes, render, file facts, the diff's worktree side, project
+search, unknown-type sniffing, and untracked line counts. A configured
+directory root may itself be a symlink. Below it, no path segment may be a
+link, and the target must be a regular file. Reads check each component
+before opening the normalized path without following a final link. If an
+atomic save changed the file's identity, a second walk must match the open
+handle before any read. A refusal behaves like a missing file: the index
+drops the path, `/api/document` answers a final 404, and search skips the
+file. Static fallback serving checks real-path containment separately, which
+also allows an in-root directory link.
 
 A native rename notification may name only the temporary source. The observer
 coalesces those notifications into a shallow metadata check of the containing
@@ -996,7 +1192,7 @@ Every `appState` field has exactly one owning module: direct assignment (`appSta
 | `viewMode`, `wrap` | `preview/view-mode.ts` |
 | `viewLayout`, `splitRatio` | `preview/layout.ts` |
 | `diffStyle` | `preview/diff.ts` |
-| `panes` | `sidebar/panes.ts` |
+| `panes` | `sidebar/panes.ts` (heights fitted by `allocatePaneHeights` in `sidebar/pane-stack.ts` into the DOM only, so the stored heights stay the user's, every expanded pane keeping its header, toolbar and `MIN_PANE_CONTENT_PX`; both resize gestures share one drag, `tradePaneHeight`, that moves only the two panes at the boundary and stores the heights the next fit maps back to the same layout (`requestsForFittedHeights`); touch mode is an accordion whose one expanded pane is its own per-device key, `uatu:touch-expanded-pane`, apart from the desktop collapsed flags and heights; the expanded pane keeps a few rows' height and the stack scrolls when the folded headers leave less) |
 | `filesPaneFilter` | `sidebar/files-filter.ts` |
 | `gitLogLimit` | `sidebar/git-log.ts` |
 | `compareTarget` | `sidebar/change-overview.ts` (`adoptCompareTarget`) |
@@ -1026,11 +1222,11 @@ sequenceDiagram
 The four authoritative rules of the `follow-mode` capability — defined in `openspec/specs/follow-mode/spec.md` — are the only paths that change `appState.followEnabled` or `appState.selectedId`:
 
 - **Rule A** (user clicks a tree row): selection moves to that file; follow turns off. Guarded by `TreeView.duringProgrammaticUpdate` so library-fired callbacks during mount or `resetPaths` are not mistaken for user input.
-- **Rule B** (user clicks the Follow toggle): `followEnabled` flips. Turning on jumps to the newest-mtime document in the current session (images are not candidates).
+- **Rule B** (user clicks the Follow toggle — in touch mode it sits in the sidebar header's menu, `#sidebar-menu-toggle` in `src/shell/follow.ts`, whose dot marks Follow on): `followEnabled` flips. Turning on jumps to the newest-mtime document in the current session (images are not candidates).
 - **Rule C** (file event + follow on): selection moves to the changed file when the preview can show it — a document, or an image it renders inline (`isFollowableFile` in `src/shared/types.ts`, used by the server's `changedId` nomination in `src/server/file-index.ts` and by the client). Other binaries are ignored. The exception is an image embedded in the document on screen: its change keeps the selection and the embedded image refreshes in place. The embedded images come from the document's rendered payload (`src/preview/embedded-images.ts`), never from the live preview DOM, so the exception holds in Rendered, Source, Diff, and split views; a document shown only as Source or Diff has its rendered payload looked up once per revision for this. What a document embeds is known only for its current revision; until then an image change is held, not guessed (`imageChangeOutcome` in `src/shell/follow-rules.ts` answers select, stay, or defer). `src/shell/image-follow.ts` holds that one decision and settles it when the lookup answers — embedded stays, otherwise, or if the lookup fails or goes unanswered for 10 s, the image is followed — but only while Follow is on and the selection, user activation, Follow switches, and the document's revision are unchanged; any newer file change cancels it. All three selection paths in `events.ts` (incremental patch, full frame, reconcile) apply it through one helper, `followableChange`.
 - **Rule D** (file event + follow off): selection unchanged; if the changed file equals the current selection, the preview reloads in place; otherwise just the tree refreshes.
 
-Images in the preview — an opened image or one embedded in a rendered document — that resolve to a watched file carry that file's change revision as a `?revision=` query (`documentRevisionKey`, applied by `src/preview/image-revision.ts`), updated in place on mount and on every applied state update. A browser reuses an already-decoded image for an unchanged URL whatever the cache headers say, so this is what makes a changed image show its new content without re-rendering the document around it; the static-file fallback matches on the path and ignores the query. An image Follow switched to is an ordinary destination afterwards: reload, workspace-root resume, and Back restore it (`boot.ts`, `history.ts` accept any `isFollowableFile`).
+Images in the preview — an opened image or one embedded in a rendered document — that resolve to a watched file carry that file's change revision as a `?revision=` query (`documentRevisionKey`, applied by `src/preview/image-revision.ts` to an `<img>`'s `src`), updated in place on mount and on every applied state update. A browser reuses an already-decoded image for an unchanged URL whatever the cache headers say, so this is what makes a changed image show its new content without re-rendering the document around it; the static-file fallback matches on the path and ignores the query. A `<source>`'s `srcset` carries no revision, so a responsive image whose changed file only a `<source>` names is not refreshed live (the document-watch-index `srcset`/`<picture>` exclusion). An image Follow switched to is an ordinary destination afterwards: reload, workspace-root resume, and Back restore it (`boot.ts`, `history.ts` accept any `isFollowableFile`).
 
 ## Chat surface
 
@@ -1044,10 +1240,10 @@ The chat surface speaks one timeline model for every agent (`src/chat/types.ts`)
 | `permission`, `question` | Interactions the user must answer. A `question` with `source` is a tool-driven dialog or an MCP elicitation, answered through the same operations. The persistent-approval sentence on a permission card is the owning agent's own (`ChatAgent.permissionScopeNote`). | Cards |
 | `task_progress` | The agent's todo list, one presentation updated in place | Pinned track |
 | `background_task` | A task the agent runs in the background, updated in place from start to settling. Running ones are listed above the composer with a stop control and open for inspection; settled ones are rows. A `foreground` one is the run a typed command launched, listed with the subagents only. | Composer list, drill-down, timeline |
-| `context_report` | The agent's own statement of window occupancy (total, max, categories, plan utilization). Data for the readout, never a row; the readout uses whichever of a report or a usage carrier is newest. | Context meter |
+| `context_report` | The agent's own statement of window occupancy (total, max, categories, plan utilization). The meter uses the newest report or usage carrier since the last `context-compacted` notice. A finished native OpenCode step reporting zero tokens hides the reading. | Context meter |
 | `context_window` | A limit-only observation, scoped by model and execution `contextKey`, with source and freshness. Replayed and recovered as data, never a row or an occupancy sample. | Context meter |
 | `compaction` | Where the agent compacted its context, with before/after figures | Timeline marker |
-| `turn_status`, `notice` | A turn's outcome; warnings and errors. A `notice.code` (`rate-limit-*`, `refusal-fallback`) drives the composer's badge. `login-failed` marks a turn that failed on the agent's login and renders with the way to log in; `reauthenticating` is the one item an agent occupies while it signs in again. | Timeline, composer |
+| `turn_status`, `notice` | A turn's outcome; warnings and errors. A `notice.code` (`rate-limit-*`, `refusal-fallback`) drives the composer's badge. `context-compacted` clears the OpenCode meter until the next usage report and preserves earlier costs. `login-failed` marks a turn that failed on the agent's login and renders with the way to log in; `reauthenticating` is the one item an agent occupies while it signs in again. | Timeline, composer |
 
 **Pending interactions**
 
@@ -1069,7 +1265,7 @@ The liveness contract is an obligation on each normalizer, checked by its confor
 
 The projection applies these rules after the update coalescer merges a window: within one window a later text update's item is merged over the buffered one by the projection's own sparse rule (`withRetainedReplyFacts` in `turn-liveness.ts`), so facts it carries reach a row that window creates and facts it omits keep the buffered values; an upsert for the row buffered in between is a barrier for reply facts only (text seal, `completedAt`, turn token): the later item still replaces the earlier one as at base, keeping the earlier entry's facts or none. That is the coalescer's whole guarantee; two inherited orderings still depend on the window: consecutive upserts for a row in one window fold together, so a text delta between them sees the later upsert's facts (Claude Code's block start, delta and block stop in one window publish the row already completed), and a later text still merges into the earlier entry across an upsert. Outside the contract the adapter deterministically ignores, never throwing, exactly these: a text update's facts for an existing row; an authoritative token on ordered `apply` input (treated as no token); an open provisional or unannotated row reopening a closed provisional token; a `CHAT_STATUS_REPEAT` flag on any status other than completed (stripped, the status processed normally); and `CHAT_TURN_CONTINUES` on any status other than failed, a completed repeat included (stripped, the status or repeat applies as usual). The flag invalid for a status is dropped first, then the other is evaluated: on `failed` the repeat flag is dropped and `CHAT_TURN_CONTINUES` is honoured (so both flags keep the turn live, the repeat flag alone ends it); on `completed` the continues flag is dropped and the repeat applies; on `interrupted` both are dropped. Mixing token kinds on one reply is not on that list and not accepted either: its handling is unspecified (rule 2). Every other input is within the contract.
 
-The projection in `adapter.ts` is the only place that freezes, copies, seals, preserves or compares tokens: snapshots capture a frozen copy with their text and cursor, ordered terminal statuses replace open rows with closed ones, an open provisional or unannotated row never reopens a closed provisional token at any entry point, and covered-history recovery stages an equal-JSON row only when its turn token appears or changes open/closed state (same kind); a staged row is merged over the projected one (as every sparse merge is, with a token, text seal or `completedAt` written as an explicit undefined counting as absent), so facts it carries (a text seal included) replace the projected ones and facts it omits (such as a text seal seen live) are kept, while a text-seal-only change is returned by that read but not staged. It also derives `CHAT_REPEAT_CONTINUES`, the continuation a repeat leaves on a turn that was still live, as its own state, for a completed status, in the live stream and in the snapshots a reloading client reads. Inherited from base: background reconciliation can end that continuation, since the `background` status reported for a still-running worker is not live. `isVisualTurnLive` reads `CHAT_TURN_CONTINUES` and that continuation, never the repeat flag, so an idle alias after a genuine end does not make the turn live again. The live subscription router keeps a capture it has finished; a later row with open evidence does not reopen it. Capture identity is agent-neutral (`src/chat/visual-identity.ts`): admission is shared per `<agentId>:message:<id>`, and `CHAT_TEXT_BLOCKS` makes a capture relative to its native text block. Stored captures are keyed by hashes of these strings, so a shipped agent's identities never change.
+The projection in `src/chat/adapter/conversation-projection.ts` is the only place that freezes, copies, seals, preserves or compares tokens: snapshots capture a frozen copy with their text and cursor, ordered terminal statuses replace open rows with closed ones (statuses apply in the order they arrive: under a staged native revert, a flush deferred to a covered history read holds the coalescer's flush chain until the read ends, so the rows queued behind it wait for the read, which covers them, while a status arriving meanwhile goes ahead in a flush of its own (`statusesAhead`), and one already queued behind the flush when its read began goes ahead then; no status waits behind a read or applies after a rewrite that commits later, and a rewrite's discard drops only the waiting rows; once a covered read has committed a replacement or the unstaged view (by replacement or recovery), the older read no longer covers what arrives, so later statuses wait in arrival order behind the rows that arrived first), an open provisional or unannotated row never reopens a closed provisional token at any entry point, and covered-history recovery stages an equal-JSON row only when its turn token appears or changes open/closed state (same kind); a staged row is merged over the projected one (as every sparse merge is, with a token, text seal or `completedAt` written as an explicit undefined counting as absent), so facts it carries (a text seal included) replace the projected ones and facts it omits (such as a text seal seen live) are kept, while a text-seal-only change is returned by that read but not staged. It also derives `CHAT_REPEAT_CONTINUES`, the continuation a repeat leaves on a turn that was still live, as its own state, for a completed status, in the live stream and in the snapshots a reloading client reads. Inherited from base: background reconciliation can end that continuation, since the `background` status reported for a still-running worker is not live. `isVisualTurnLive` reads `CHAT_TURN_CONTINUES` and that continuation, never the repeat flag, so an idle alias after a genuine end does not make the turn live again. The live subscription router keeps a capture it has finished; a later row with open evidence does not reopen it. Capture identity is agent-neutral (`src/chat/visual-identity.ts`): admission is shared per `<agentId>:message:<id>`, and `CHAT_TEXT_BLOCKS` makes a capture relative to its native text block. Stored captures are keyed by hashes of these strings, so a shipped agent's identities never change.
 
 **Composer ownership**
 
@@ -1224,16 +1420,26 @@ A steer that wakes an idle/interrupted conversation marks admission as
 sending/running before releasing the admission lane; clearing the revert
 must not drain the held queue before the provider's running event arrives.
 
-**Pending messages are one dock with two owners** (`opencode-v2-steering`). Busy
-prompts are either workspace-held (`heldQueues` in `src/chat/adapter.ts`) or,
-on OpenCode 2.x, sent as steers to the native inbox with `resume: true`.
-Held messages deliver in submission order, one per completed turn, under their
-frozen model/mode/variant; skills, commands and `/reload` always take that path.
-Steers use session configuration at delivery, avoiding mid-turn retargeting.
-The adapter tracks pending user steers from inbox pending/settled/delivery
-updates and replaces them from `inbox.list` on attach/reconnect. Only native
-delivery puts a steer in the transcript. One bound covers both owners:
-20 messages / 256 KiB, with steers listed before the held queue.
+**Pending messages are one Dock with two owners** (`opencode-v2-steering`). The
+Dock is a conversation's one ordered list of pending messages: steers waiting in
+the agent's inbox first, then the queued messages Uatu holds, in submission
+order. `src/chat/adapter/dock.ts` owns both halves, the steer lifecycle, held
+delivery and immediate steering. The coordinator in `src/chat/adapter.ts` lends
+it the admission lane, dispatch, projections, configuration, receipts and
+reversible history's paused-delivery predicate, and reports status changes,
+dispatch, Stop and conversation removal to it. Removal (deleted, or out of the
+workspace) clears the conversation's admission fences, settlement marker and
+refusal notices; projection eviction clears nothing, so settlement markers
+survive it within a bounded retention. Busy prompts are either queued messages
+Uatu holds or, on OpenCode 2.x, steers sent to the native inbox with
+`resume: true`. Queued messages deliver in submission order, one per completed
+turn, under their frozen model/mode/variant; skills, commands and `/reload`
+always take that path. Steers use session configuration at delivery, avoiding
+mid-turn retargeting. The Dock tracks pending user steers from inbox
+pending/settled/delivery updates and replaces them from `inbox.list` on
+attach/reconnect. Only native delivery puts a steer in the transcript. One bound
+covers the whole Dock: 20 messages / 256 KiB, with steers listed before the
+queued messages.
 
 An agent declaring `immediate-steering` instead of `steering`
 (`add-antigravity-chat` D9) has no inbox and no Steer entries. A busy steer goes
@@ -1244,20 +1450,24 @@ than `OperationOutcomeUnknownError` is a definite refusal (`SteerRefusedError`,
 answered as a 409 `steer-refused` carrying the agent's reason) that publishes
 nothing, so the composer restores the draft. A provider that learns the
 outcome later (Antigravity, whose steer is confirmed only by its own prompt's
-answer) returns a confirmation promise: the adapter answers the client
+answer) returns a confirmation promise: the Dock answers the client
 `awaitingConfirmation` and frees the admission lane at once, and the client
 keeps the steer as an unconfirmed draft. When the confirmation settles,
 acceptance puts the row in, carrying the request id, which settles the draft;
 a refusal upserts the notice `notice:steer-refused:<requestId>` (code
 `steer-refused`, the agent's reason as its message), which returns the draft
-to the composer; an unknown outcome leaves the draft unconfirmed. An admission
+to the composer; an unknown outcome, and a confirmation that fails, leaves the
+draft unconfirmed. An admission
 that answers after the steer admission bound goes through the same
 settlement. The composer keeps refusals it has seen until the draft they name
 is settled, so a refusal before the receipt, or one read from history when
 the conversation is shown again, still restores the draft. It also remembers
 each request whose row it has seen, so a confirmed steer stays settled
 whether its row comes before or after the receipt, and when a reopen's newest
-page no longer holds that row. Nothing is ever resent. The provider reports the turn's end once, after the steered
+page no longer holds that row. Nothing is ever resent. Removing the
+conversation (deleted, or out of the workspace) retires its steers: one not
+yet handed to the agent is never sent and answers 404 `conversation not
+found`, and an outcome arriving later settles nothing. The provider reports the turn's end once, after the steered
 part, so held messages still wait for the carried turn.
 
 Paused held messages reflect dormancy/revert. Pending steers stay paused after
@@ -1318,6 +1528,12 @@ Dock growth reserves its final bounded height and reveals the added area over
 animated scroll clamps with prompt echo removal; the coordinated scroll owner
 preserves transcript position across the single geometry change.
 
+**History pages and positions.** A provider answers `listMessages` with one bounded page ending at a *history position* (`src/chat/history-position.ts`): the number of timeline rows (OpenCode: messages) before the page, plus a fingerprint of the row ids before it (OpenCode: each message with the rows it yields). A conversation's timeline only grows at its end or updates rows in place, so a position stays valid while the agent works; only a removed, added or replaced row before it (a truncated or replaced transcript, a revert, a part dropped from an earlier message) makes the older-page cursor answer 409, and the client then refreshes. Beside the page the provider hands named conversation-wide facts (`facts.launchers`, `facts.pricedCarriers`, `facts.compactions` (completed-compaction notices, so a price carried from an older page cannot bring back a pre-compaction context reading), `facts.backgroundTasks`, and `facts.item(id)`, a lookup of any visible row); the whole visible timeline crosses the seam only when a read asks for it (`timeline: true`). The adapter asks in these places: the history reader (`src/chat/adapter/history-reader.ts`) for worker evidence, covered replacement, and covered OpenCode 2.x reads while a revert may change which rows are visible; the Dock for background reconciliation; the coordinator for title repair; and worker accounting for accounting reconstruction.
+
+**Claude transcript index.** Claude history is read through `src/chat/claude/transcript-index.ts`, one index per conversation (session or subagent transcript). The index remembers the byte offset it has consumed, an incomplete last line it already read, the file's device, inode, size and times, its first 64 bytes, and the 64 bytes before the offset. A read whose stat shows nothing changed does no I/O; otherwise it parses and normalizes only the bytes after what it holds (8 MiB chunks; a partial last line waits in memory for its newline unless it is already a whole JSON object). It rebuilds from byte 0 when the file shrank, was replaced, changed times at the same size, or no longer begins or continues with the bytes it read, when a staged revert boundary moved, or when model attribution changed. Normalization upserts through an id→position map, so rows keep their first position and positions stay stable. History pages, subagent launcher rows, the reversible turns behind undo/revert, paused crons, and a finished subagent's session timestamps all come from that one pass. A read reflects the file up to the size it found; it never waits for the writer to pause. Concurrent reads share one catch-up. `TranscriptIndexes` retains indexes up to 128 MiB of consumed transcript bytes or 256 indexes, dropping the least recently used first but never the one just read nor the parent a subagent transcript was read for. The bound counts source bytes, not heap.
+
+**Loaded-range refresh.** `readLoadedConversationRange` (`chat/ui.ts`) reads the reader's loaded range once, takes its head read's stream position as the range's, and remembers each row's read position. It then replays the events the page's conversation streams delivered (`ChatEventLog`, `catchUpLoadedRange` in `chat/projection.ts`) up to the live position, skipping events a row's own read already holds, so the view never goes back to an older state. A read without a change fence (every agent but OpenCode 2.x) answers at the cursor taken before its provider read, so its rows may already hold events published while it read; its snapshot then names where it finished (`readThrough`). A text delta between a row's read position and that point cannot be placed without risking appending it twice, so catch-up refuses it and the refresh reads once more. With the stream lost and the server's replay ring still retaining the head's cursor (`headSequence >= replayFloor`), and no read finished past its own position, it installs at the head's position and the subscription's server replay does the same, the projection carrying the per-row positions until it passes them; the cursor it settles at, the head's or one caught up past it, must still reach `replayFloor`: if older-page reads, or a legacy provider publishing during the head read itself, evicted it from the server's replay ring, it retries once on the warmed adapter rather than subscribing from an expired cursor. If neither can bring the range current it installs nothing and the backoff retry runs. Recovery (`recoverSelectedConversation`) coalesces a request that arrives while it runs; after a coalesced `resync` its current read installs nothing and it reads again after its backoff. Another refresh that installs ends recovery only if it started after the latest resync. The log cannot replay a resync, and a visual's resync shares its terminal event's sequence, so event coverage alone would install the head's pending visual metadata. During undo, redo, revert or restore the composer takes resyncs instead of recovery (`Composer.historyResync` in `chat/composer.ts`), and reads once after the rewrite. That refresh answers any resync before it and, once it installs, the rewrite's own resync (ahead of the newest received position) during it. The stream owner places each resync against the newest position the page received for that conversation and generation, the applied view or a received event an open sequence gap holds back, not the applied view alone. Any other resync, such as a finished visual's (at or behind that position, or without a position to compare) during the refresh, goes to recovery when the operation ends, as if it had arrived then, unless the conversation is no longer selected or a reconnect error after a failed refresh already asks for a retry. Recovery starts no read while a history operation is busy, so it never aborts that operation's refresh; the operation's end wakes only a recovery waiting for it, never one in its backoff.
+
 Chat scrolling is tested at three seams: the coordinated scroll owner's
 public interface (controlled frames and geometry), the rendered chat UI
 (submission and view-state wiring), and browser E2E (real layout and motion).
@@ -1341,7 +1557,12 @@ cannot take that priority.
 Native keyboard and accessibility focus navigation remains authoritative; a
 focused button alone does not establish a temporary handoff. A focus transition
 can place several ancestor scrollports; each retires smooth catch-up only for
-its own actual reveal, with range clamps excluded. The observation expires at
+its own actual reveal, with range clamps excluded; a following landing within
+the bottom padding of a shrunk bottom is a clamp unless it reveals the focused
+control the bottom would clip. So is a landing exactly that padding short of an
+unchanged bottom the reader was at, while following or while a staged
+restoration awaits its render (WebKit moves there without any input). The
+observation expires at
 the next correction frame or newer reader input.
 Request-pill jumps retain their logical target until queued rendering finishes,
 then center the current card through the owner without a second native scroll.
@@ -2230,6 +2451,380 @@ rendered DOM. So the result lands in whatever view the reader is already using
 and falls back to Source only when the match cannot be found there — Source
 being where the searched text always exists.
 
+## Media zoom
+
+Images, SVGs, Mermaid diagrams and chat media zoom and pan the same way
+everywhere because one folder owns the behaviour and the surfaces only plug
+into it. The contract is `openspec/specs/media-zoom/spec.md`.
+
+**Engine and adapter seam.** `src/zoom/` holds the engine — pure transform
+math in `transform.ts` (clamp, anchored zoom, fit, the viewer's keep-visible
+pan bound and the inline cover bound, actual pixels), the pointer state
+machine in `gestures.ts`, fed plain points from Pointer or Touch events, and
+`motion.ts`, which both surfaces use to turn pan and pinch intents and arrow
+keys into transforms and to commit at rest, keeping their own bounds and taps —
+plus the media descriptor (`media.ts`), the polite zoom-level announcements
+(`announce.ts`), the inline controller (`inline.ts`) and the one shared
+fullscreen viewer (`viewer.ts`). It imports nothing from
+`preview/`, `chat/` or `shell/`; `src/zoom/boundary.test.ts` enforces that.
+Surfaces pass in what only they know: the real image source (the preview's
+`previewImageSource`, never the off-screen SVG placeholder), the link around
+the media, where focus returns, and for chat a `blob:`/same-origin source
+guard and a caption (the attachment's name). Focus returns from the viewer to
+the opener, or for framed media to its activator and on to expand when expand
+opened it (`viewerFocusReturn`, `inline.ts`), since a hidden toolbar control
+cannot take focus first. The adapters are `src/preview/media-zoom.ts` (document images, the
+image file preview, Mermaid as it renders), `src/chat/visual-ui.ts` (inline
+zoom on assistant visuals) and `src/chat/media-viewer.ts` (chat's way into the
+viewer).
+
+Inline zoom stays inside the media's at-fit box: a frame takes the media's
+layout, so nothing around it moves, and is held at that box while zoomed. The
+media sits in a clip inside the frame (`display: contents` at fit, the frame's
+box once zoomed), and the toolbar beside the clip is never clipped: on media
+narrower than 200 CSS px (`COMPACT_MEDIA_PX`) it sits outside the frame
+(where exactly, and the scroll watch that keeps it there, is
+`zoom/toolbar-placement.ts`; the inline controller says when),
+above it or, where that space is out of view (a sticky header, the top of the
+scroller), below it, moved left as far as it would otherwise run past the
+visible area (a right-aligned image), the visible area being the viewport
+cut to every ancestor that clips its overflow (an AsciiDoc admonition), and
+placed again on each scroll, page or pinch-zoomed visual viewport, while it shows; media running past both edges of the view gets it beside it at the
+top of the part in view, wrapped to that side's room where it needs to be,
+or over that top as a last resort; each place is taken only if the
+toolbar's whole measured box fits the visible area, in that order, and
+where none does the one showing the most visible square pixels of it (the
+box within the visible area, less the union of the page chrome boxes over
+it), a tie going to the larger share of it, then to the controls less
+squeezed (`betterPlacement`, `visiblePixels`). Page chrome is bounded: the
+rendered sticky and fixed elements, each covering its border box cut to the
+visible area, with the browser's hit test at the sample points as a second
+check; no paint beyond the box and no paint order is read (known limits:
+shadows, outlines and pseudo-elements beyond the box, restyles with no DOM
+change until the next scroll, resize or mutation, and chrome painted beneath
+the content counting as covering). The list is read with one pass over the
+page when stale (and reused while unchanged, or while a rescan is throttled);
+a toolbar is watched exactly while the surface owns the media and the toolbar
+shows, and then
+scrolls, resizes and any page mutation (other than changes to the frame's own
+`class`, `style`, `data-zoom-state`, and `data-zoom-pending` attributes, or
+anything inside its toolbar, `ownWrite`) mark the list stale and
+re-place it through its one frame queue, and a page that keeps changing (a
+streaming chat reply) is read at most every 250 ms; while none shows,
+nothing is observed and hidden placements neither scan page chrome nor
+hit-test the page (`pageChrome`, `observeChrome`). It
+registers no `wheel` listener, so it never holds up a scroll. Touch gets a
+pinch through `touch-action: pan-x pan-y` at fit plus a non-passive listener
+that claims a second finger, and `touch-action: none` once zoomed; media a
+touch zoomed shows fit and expand even where the primary pointer hovers (a
+touchscreen laptop, `is-touch-zoomed`, kept through a width change and a
+re-render). A
+one-finger pan that reaches the media's top or bottom edge scrolls the page
+with the rest of its movement, counting only what the page really moved
+(`panOverflow`, `motion.ts`); so does a finger left on the media after a
+pinch back to fit, which the browser will not take back mid-gesture. Arrow keys pan
+focused zoomed media and keep their default at fit; chat's transcript takes
+neither a key nor a touch move the media consumed as the reader scrolling,
+so following continues (`coordinated-scroll.ts`). The scroll a pan hands on
+at the edge goes through the surface's `scrollForReader` where it gives one:
+chat's passes it to the transcript's coordinated scroll owner
+(`readerScrollBy`), which stays its one position writer, active or not, and
+counts it as the reader's movement (upward pauses following, arrival near
+the bottom resumes it), never as placement the way `revealBy` does; only a
+scroller with no owner scrolls itself. A preview that changes
+width (a sidebar drag, a rotation, a window resize) lays zoomed media out at
+fit again and keeps its zoom against the new fit box, the same level with
+the same media point centred, unless its shape changed (a hidden container,
+of zero width, changes nothing, and a zoom carried to a copy not yet laid out
+waits for its box); the image file preview, which caps the image at 75vh,
+also lays it out again when the window's height changes
+(`fitFollowsViewHeight`); the width watched is
+the nearest ancestor with a box of its own, since an inline parent (an image
+in `*emphasis*`) never reports one. Zoomed, the
+media's margins (an image's `hspace`) move from inside the frame onto it, so
+the frame clips to the media's own box and its outer box stays put; a fluid
+frame (a percentage-width image) holds the image's side margins at fit too,
+so its outer box is the bare image's. Media under
+96 CSS px on a side (the media's own box, not its frame's margins) gets no
+inline controls, only the viewer; a frame counts as small until its
+controller has measured it. Chat attachment thumbnails are
+viewer-only at any size (they preview a larger image) and get no frame. An image that shares its link
+with other content stays a plain link, unframed. `imageKind` (`media.ts`)
+decides raster against vector (an image inside a disclosure's
+`<summary>`, the one interactive element besides a link that sanitizing
+keeps, is left plain like one in a link with other content, and so is a
+server-side image map, `ismap` in a link, whose native click carries the
+point clicked and which `anchors.ts` leaves to the browser; a Mermaid
+syntax-error drawing gets no viewer trigger and no zoom; `src/render/`
+only draws and sizes a diagram and reports every outcome to `media-zoom.ts`,
+which makes the viewer button with its frame, for a body the preview
+presents, and treats an error drawing or no drawing as the diagram gone: its
+carried inline zoom is dropped and an open viewer stays on the last valid
+drawing, at fit): only an image whose URL names a raster
+extension (or a raster `data:` URL) is raster; any other, of whatever origin,
+is treated as vector, so it gets no "1:1 actual pixels" or pixelation. Chat
+is the documented exception: its URLs (`blob:` previews, extensionless
+serving routes) name no format, so it passes the kind from the MIME type it
+recorded for the attachment or the captured visual (`chatMediaKind`,
+`src/chat/media-viewer.ts`, through `isRasterMimeType` in `media.ts`,
+whose one table of raster formats, every JPEG extension, JPEG XL, TIFF,
+HEIC/HEIF and the `.cur` icon included, also gives
+the raster extensions), unknown being vector. A responsive image's own
+bitmap is measured only for raster media zoomed past fit, so zooming never
+loads an SVG again. The inline controller has one gate
+(`guardCallback`, reading `InlineZoomOptions.active`): every entry point of its own,
+each event listener (Enter and Space included), both ResizeObservers, every
+deferred frame, the scroll listener's placement, the bitmap probe's load and
+the commit timer, runs through it, and while the frame is out of the
+document (it is released then) or the surface does not present the media,
+writes nothing to the frame and calls nothing on the surface; only
+the surface's own commands (`fit`, `restore`, `relayout`, `dispose`) are
+not gated, and disposal is terminal (its abort signal removes every element
+listener; adopting a kept body makes each retained controller measure again
+with `relayout`). A frame taken out of the document releases its observers
+and listeners at their next call; chat does not wait for that: it disposes
+the zoom of every visual it discards there and then (`releaseChatVisuals`,
+for a re-render's unused visual, a removed or rebuilt entry and a reset
+timeline), so a conversation switch leaves nothing watching its visuals.
+
+**Zoom session and identity.** Preview zoom lives for one session: the
+selected document, view mode and layout. A watched-file edit re-renders the
+same session, so `media-zoom.ts` saves each media's zoom before the body is
+replaced and restores it once the new copy knows its size (an image's load, a
+diagram's render; an image still on its placeholder or loading keeps what
+was saved for it). Images match by resolved URL without its `revision`
+(removed as text, every other byte kept; the revision refresh sets it as
+text too, so the identity sees the query as authored)
+parameter and by the link they open, copies of one image by their order
+among those copies (`occurrenceIdentities`); a responsive image matches by
+every `<source>` before its `<img>`, the ones the browser considers. Diagrams match by position, and a changed diagram
+count resets them all. A changed shape (beyond 1%: the aspect ratio of the
+media's content box at fit, its border and padding left out, or an image's
+intrinsic one, which a fixed `width` and `height` hide from the box)
+resets to fit, while the pan carried scales with the border box the media is
+laid out at (`InlineZoomState.box`; the shape is `content`), and so does a copy now under the small-media size. An
+intrinsic size is known only from a real source (`showsRealSource`: the
+preview's off-screen SVG placeholder is none), nor is a box laid out around
+a stand-in a shape: the zoom keeps the last real one (`InlineZoomState.realBox`
+and `intrinsic`), which a stand-in never overwrites, and none known compares
+nothing. What the reader chose on a copy before its first load (a zoom, a
+pan, Fit: `readerChoseZoom`, tracked apart from being zoomed) supersedes
+the zoom carried to it and is what the next edit carries. A body
+about to be replaced has its controllers disposed once their zoom is saved,
+or without saving (`releasePreviewZoom`) when a binary notice, commit, diff,
+empty state or media player replaces it. A diagram a theme change queued to
+render again in place keeps the zoom its last frame had, for an edit that
+comes first. An open viewer
+follows its media to the new copy even when that copy is off-screen: it loads
+an image's real source itself (`syncPreviewViewer`, after a mount or an
+in-place revision refresh), and its diagram is queued for rendering without
+waiting to come near the viewport, in the same first-in, first-out queue as
+the rest (`setMermaidSkipViewportDeferral`). When the media is gone it stays on what it
+shows, at fit, without its "Open link". Each viewer load is owned by
+what it would show: the latest replacement request wins (one for the source
+already shown included), and losing the media abandons only a pending
+replacement, never the content the open is still loading. Any other
+session closes the viewer and drops all zoom, and so does selecting another
+file, at once, before that file has loaded
+(`executeLoadDocument`). Such a close is the preview's, not the reader's: no
+focus goes back to the media (Follow never moves focus), and the preview is
+inert while the dialog closes, so the browser's own focus return cannot land
+on its media (`closePreviewViewer`); only the reader's dismissal returns
+focus. Preview media state has one owner, the body the last mount attached
+while its session is presented (`presents`): zoom markup (a diagram's frame
+is added by `media-zoom.ts` when it renders, not by `src/render/`), zoom
+input, the carry, the viewer, image loads and diagram renders act only
+inside it, so a late load or render of an
+earlier revision, or of another file's body while the next one loads, does
+nothing, and until the next file mounts the old body's media neither zooms
+nor opens the viewer (`InlineZoomOptions.active`). The one thing a load or
+an error leaves behind outside the presented body is element-local: the
+image observes it (`observePickOutcome`, always, since an error does not
+fire again), and it is admitted to that selection's settled pick only while
+the body is presented, or on adoption (`admitPickOutcome`, through
+`notePickOutcome`); an outcome for a URL the current selection does not
+offer is stale and recorded nowhere (an error then fails nothing, a load
+changes no zoom state; for an image not in a `<picture>`, any URL but its
+current source or the loader's placeholder), and a wait
+for a pick ends only on an outcome that settles the current selection. A responsive image is framed as its whole `<picture>`, and the viewer
+shows the source the browser picked (`currentSrc`), following a new copy
+once its pick is named or settled for its current selection
+(`preview/responsive-pick.ts`: `namedPick`, which records each pick it
+names with its selection, so one named before it loaded is no pick of the
+next selection either; `awaitPick`; never on
+`complete` alone) rather than requesting its fallback, and never a
+placeholder: a picture showing its SVG fallback's placeholder gets the
+fallback's real source (`showsPreviewPlaceholder`, which knows the
+placeholder by a marker of its own, never by the shape any SVG `data:` URL
+shares); a `<picture>` with no fallback source is media only while a
+`<source>` matching its `media` offers a usable candidate, and is framed or
+unframed (`releaseInlineFrame`) as resizes change that (`watchPicture`); a new source the
+viewer swaps in brings its own format's actions (a picked SVG drops "1:1
+actual pixels"). A changed file only a `<source>` names is not refreshed
+live (see the `?revision=` paragraph above).
+Every fresh mount of zoomable preview content goes through
+`mountPreviewMedia` (save, replace, then the visibility loader and inline
+zoom, which splits image setup into a style-read pass and a DOM-write pass
+and shares one per-document `ResizeObserver` with a read-then-write pass so
+large image galleries avoid per-image forced layouts); the other paths are a body replaced by content with nothing to zoom
+(`releasePreviewZoom`) and a body kept for a file selected again
+(`adoptPreviewMedia`). Chat visuals keep their zoom
+across streamed text because the retained visual node keeps its frame: it is
+matched by its occurrence in the reply (`data-visual-occurrence`), its captured image kept only while its snapshot (`data-visual-key`), its state, and its mode (`data-visual-plain`: plain in a `<summary>` or framed) are the same (`reconcileChatVisuals`). Zoom is never persisted:
+no `appState`, storage or URL.
+
+**Commit at rest.** While input runs, the stage moves only through
+`transform`. About 120 ms (`COMMIT_DELAY_MS`) after input stops, the stage is
+laid out at its scaled size with only a `translate()` left, so SVG and Mermaid
+are redrawn sharp at the displayed scale. The committed state is
+`data-zoom-state` (on the viewer's stage, and on the inline frame relative to
+fit), with `data-zoom-pending` marking a commit still to come; tests read
+those instead of parsing `style.transform`. Raster media renders
+`image-rendering: pixelated` only once the reader has zoomed it in past fit
+and its pixels are then enlarged past native size on either axis (`rasterEnlarged` in
+`media.ts`, for both surfaces); at fit it is smoothed, even when fitting
+enlarges it. Inline, a visual-viewport resize (a page pinch) re-decides it
+while zoomed, and what counts is the media's content: the scaled box less
+its unscaled border and padding (the image file preview's border).
+
+**Viewer details.** Fit keeps the media between the caption and the toolbar
+(`fitBandsOf`), unless together they would take more than half its height (a
+short landscape phone), where the media is fitted larger beneath them, and panning keeps at least 96 CSS px of it in view on each axis, or all of it or of the stretch where that is less, in the largest stretch of the view's height the caption and the toolbar leave uncovered (`panArea`, also where fit ignores them), never only behind them
+(`PAN_KEEP_VISIBLE`, `boundKeepVisible`); in a very short view the toolbar
+takes at most three fifths of the height between its and the caption's
+margins (never less than a row) and the caption at most a third (never more
+than the toolbar leaves, never less than one full line), each scrolling
+inside itself past that share; where that minimum does not fit, the
+toolbar's bottom margin gives way, down to nothing, and past that the
+toolbar stays in view over the caption
+(`is-overflowing`, which also lets a plain wheel scroll it); a drag that
+starts on the toolbar between its controls pans, like one from the backdrop
+(the tracker's `chrome` target, also the caption's; an overflowing caption
+is a tab stop whose scroll keys scroll it, and a mouse drag from it pans;
+on an overflowing toolbar or caption a touch press that is the only one
+down waits 8 px for its direction: mostly vertical, it is that element's
+scroll and never reaches the tracker, otherwise it pans from where it began;
+a second touch, anywhere, makes every waiting touch part of the gesture, so
+two fingers pinch, while one the browser has already taken for the chrome's
+scroll stays the chrome's; such a press is part of the gesture state, which
+`endGesture` clears);
+the area the margin is kept in is the largest stretch of the view's height
+the caption and toolbar leave uncovered (`panArea`: between them, or above
+the caption or below the toolbar where those are larger), capped to that
+stretch, so some media always shows outside the chrome (the whole view only
+where the chrome covers all of it); the toolbar's bottom margin gives way in
+a very short view, never the safe-area inset below it, and a fit is bounded by the
+bands it fitted between, so a short view's centred fit is never pushed; the media has an edge and a shadow so it never melts
+into the backdrop. Zoom levels are relative to fit, inline and in the
+viewer: the viewer's toolbar shows the level, zoom in and out are
+`aria-disabled` (still focusable) at their limits, and a level a control or a
+key sets is announced through a polite status region (`announce.ts`; inline
+uses one region on `<body>`, outside every Find surface, mounted empty with
+the first controller, since some screen readers miss a change to a region
+inserted with it), never a gesture. A
+backdrop tap closes only once it has settled (no second press within
+`DOUBLE_TAP_MAX_GAP_MS`, the window mouse clicks also pair in, rather than
+the native `dblclick`, measured from the first release to the second press), so a double-click or double-tap on the media or
+the backdrop fits; the toolbar's controls are controls, so pressing one twice
+runs it twice. The
+viewport cancels every `touchend`, so the click a closing tap would end in
+never reaches the page. Closing, Escape included (the dialog's `cancel`,
+taken through the close control's path), tears the open down at once rather
+than on the dialog's queued `close` event, which would otherwise clear a viewer
+opened again in between. While open, the viewer owns the keyboard: a
+capture listener on the window, ahead of every page-level shortcut (the
+document capture listeners of the terminal and Find included), acts on the
+keys it consumes and stops every key there, defaults left to the browser.
+Closing to follow Open link returns no focus: the
+navigation places it (`afterClose(focusReturned)` tells the surface), and the
+element that had focus before `showModal()` is made inert for the close, so
+the browser's own dialog focus return passes over it too.
+Opened by a click or a tap, the close control the viewer focuses on
+opening shows no ring until a key is pressed in the viewer
+(`data-pointer-opened`; focus restored on close is the page's own and keeps
+its usual ring), judged by the activation
+itself (`viaKeyboard`: a key, or a click with no pointer detail), passed by
+the surface, and otherwise by the focus the viewer was opened from, read
+before `showModal()` moves it. The zoom
+level holds its place in the toolbar before the first fit writes it, and
+fitted media fits again whenever the toolbar or the caption changes size (a
+toolbar wrapping into a second row), so outside that exception the toolbar
+never covers it; zoomed media keeps its scale then and shows its level
+against the new fit (`fitChanged`). A press on the caption's text is a target of its own in
+the gesture tracker (`chrome`, as is the toolbar between its controls): it never dismisses and pairs with no other
+tap, so it never fits. Any further press in the viewer, a toolbar control's too,
+keeps a backdrop tap from closing it and from pairing with the next one
+(`forgetTap` for a press the tracker does not see), and a Safari trackpad pinch (WebKit
+`gesture*` events), like the wheel anywhere in the dialog except over a
+caption or toolbar scrolling its own overflow (where a plain wheel scrolls
+it; Ctrl+wheel still zooms), zooms the media rather than the page. A wheel's
+distance is read in pixels whatever unit it scrolls in
+(`wheelDeltaToPixels` in `zoom/wheel.ts`, `deltaMode` read before `deltaY`
+as Firefox needs: 16px a line, the viewport's height a page; the terminal keeps
+its own conversion, unchanged). A `<picture>` activated before the
+browser has picked its source opens the viewer once it has, on what it
+picked (`openOnceSourcePicked`), as soon as `currentSrc` names it
+(`awaitPick`, which also confirms an open viewer's replacement); a pick that
+fails opens on the candidate the browser names, failed as it is, and nothing
+when it names none (a pick settled for one selection says nothing once the
+picture selects again, the viewport's width and height and the device pixel
+ratio counting as part of the selection; no density choice is predicted:
+where the browser names nothing new and nothing loads within 500 ms, the
+image it shows is taken as the pick if the current selection may pick it,
+`PICK_SETTLE_MS` in `preview/responsive-pick.ts`); the open is cancelled once the Preview is no longer the surface in front
+(`previewIsFrontSurface` in `shell/front-surface.ts`, the shell's one answer
+with its change event: another touch tab, the terminal fullscreen or the
+notification chat on desktop, another modal open (a modal `<dialog>` or a
+rendered `aria-modal` element such as the terminal's confirmation), the Preview inert,
+the page hidden; an open modal removed from the page uncovers it, which is
+announced too); at most one such open waits, and it acts
+only if the viewer has neither opened nor closed since (`viewerLifecycleGeneration`)
+and the picture is still in the frame it was activated from (releasing that
+frame cancels it). A replacement the viewer keeps across a
+`retarget` waits for a copy to confirm its source before it is shown.
+Chat lets go of the zoom of every visual it discards (`releaseChatVisuals`:
+a re-render's unused visual, a removed or rebuilt entry, a reset timeline),
+since a controller otherwise lets go only at its next event. Coarse-pointer controls are never under
+44px: one size rule, `clamp(floor, row room, ideal)`, the row room being the
+dialog's height less the safe areas and, while a caption shows, the
+caption's band (its margin, one line, the gap below), with
+the toolbar's padding, gaps and border giving way to what is left, so root
+font, insets and view height are one calculation; and media a touch zoomed shows fit and expand,
+not the zoom steps, while nothing hovers it and keyboard focus is not inside
+it, on any device (the steps stay while either is). A compact
+toolbar's place counts as fitting it only with its controls at full size. A step
+that cannot change the scale (zoom out at the minimum), from a control, a
+key or the wheel, changes nothing (`zoomStepAt`): it does not apply the pan
+bound again, so the media does not move, and it leaves fitted media
+fitted, and the zoom keys with Ctrl, Cmd or Alt stay the browser's. Both toolbars draw one
+CSS icon per action from `data-zoom-action`.
+Device pixels are counted as `devicePixelRatio` times the page's pinch zoom
+(`devicePixelScale` in `media.ts`), for pixelation and "1:1 actual pixels"
+alike; the viewer's zoom range always reaches down to the actual-pixels
+scale. When the viewer's viewport changes size (a rotation, a resize), fitted
+media fits again and zoomed media keeps its scale within the pan bound; a
+relative zoom from a scale the new range no longer holds never moves against
+its direction (`zoomAt`, `pinchTransform`). A tap's slop is 12 px for a
+finger and 4 px for a mouse (`movedPastSlop`, shared by the tracker and
+every toolbar control: each acts on a settled click only, judged by its
+own pointer's press, which a drag past the slop or a second pointer
+physically down meanwhile (`pointersDown`, not the tracker's baseline; a
+finger the browser took for scrolling counts until no touch is left)
+unsettles, and a drag that starts on one pans), so a slow, short mouse drag never
+dismisses. A release counts as the press's last move (the
+tracker's `up`), so a drag ends where it is released and a flick reported
+only by its release still pans. Whatever changes the inline controls shown
+(a touch zoom marking `is-touch-zoomed`, through `setTouchZoomed`) places a
+compact toolbar again for them. In the viewer every command that sets the
+transform from outside a gesture owns ending the active gesture, first
+thing, before any early return for media with no size: `fitToViewport`,
+`zoomByStep`, `showActualPixels`, `swapContent`, a key pan and a viewport
+change (`fitChanged`); `apply` itself ends none. The inline controller ends
+it in `fit` (the preview's discard), `restore` and its own "now" `apply`.
+Content opened, closed or cleared ends it through `endGesture`, so no
+caller can leave a gesture measuring from a stale baseline. The caption shows the name the surface gives,
+unchanged: spaces kept (`pre-wrap`), a long name wrapped in full.
+
 ## How to extend
 
 ### Add a new sidebar pane
@@ -2283,12 +2878,22 @@ one that matches what actually broke.
 
 1. Pick the right feature file under `tests/e2e/` (look at the existing file names — they mirror the `src/` folder taxonomy). If your test doesn't fit any existing file, create a new one named after the feature.
 2. Import the shared setup: `import { standardBeforeEach } from "./fixtures";`.
-   Chat tests (`chat-*.e2e.ts`) are the exception: `standardBeforeEach` opens the
-   desktop file-tree page without the chat token, so each chat file uses its own
-   tokenized chat setup instead.
-   Specs that go through a real Hub are the other exception: they import
-   `{ test, expect }` from `./hub-fixtures`, which spawns a worker's Hub and
-   signs a browser context in to it.
+   It boots whichever UI mode the project's device gives (desktop, or touch,
+   where it passes through the Files tab and lands on Preview). Three
+   kinds of suite are the exception. Chat tests (`chat-*.e2e.ts`):
+   `standardBeforeEach` opens the file-tree page without the chat
+   token, so each chat file uses its own tokenized chat setup instead. And
+   suites that test what only the real CLI serves (`base-path.e2e.ts`, the
+   relocated production bundle; `dev-bundle.e2e.ts`, Bun's dev bundle): they
+   own a `uatu serve` child run from source through `tests/e2e/real-cli.ts`,
+   which says which bundle it serves, and import from `@playwright/test`
+   directly instead of the worker fixture. A test that also needs the
+   terminal composes the shared setup: `standardBeforeEach`, then
+   `authorizeTerminal` (`tests/e2e/terminal-helpers.ts`), since the reset
+   ends an earlier authorization.
+   Specs that go through a real Hub import `{ test, expect }` from
+   `./hub-fixtures`, which spawns a worker's Hub and signs a browser context in
+   to it.
 3. The harness reset (`/__e2e/reset`) is in `tests/e2e/config.ts`; the workspace fixture lives at `testdata/watch-docs/`.
 4. Chat specs drive fake agents through `POST /__e2e/chat` (`handleE2EChat` in `tests/e2e/server.ts`). The harness lists its fakes once, in `E2E_FAKE_AGENTS`, each registered under the agent's shared descriptor (`src/chat/<agent>/descriptor.ts`). One rule covers every id field (a top-level `conversationId`, a `usageRead`'s `outcome.conversationId`, a `usageReport`'s `report.conversationId`, and the addressable ids of items in the fields a control reads, `seed`'s `items` and `older`, `item`'s `item` and `recoverItems`' `items` (any other item field is left untouched), which are the fields `ADDRESSABLE_ITEM_ID_FIELDS` in `src/chat/agents.ts` lists and production's `mapAddressableItemIds` maps: a permission or question's `conversationId`, a tool or background task's `childConversationId`; opaque payloads are left alone): ids must be strings, a leading segment that names a registered agent is a qualifier (`<agentId>:<providerId>`), and any other id, such as `sub:s1:worker`, is a raw provider id. A registered prefix with no provider id after it (`opencode:`) is rejected with 400, and so is a qualifier that disagrees with the selected agent. A control's agent is chosen in this order: its `agent` field, which must name a registered id (any other value, `null` included, is rejected with 400); else the qualifier of the top-level `conversationId`; else that of the usage id; else the first fake. This unknown-prefix guard covers only those owner-selecting ids (the top-level and usage ids): only when none of them names an owner is one with a colon but no registered qualifier, such as `claud:conversation-1`, rejected with 400 rather than sent to the first fake, and a raw top-level id such as `sub:s1:worker` beside a qualified usage id goes to the usage id's owner. Nested item ids never select the fake, so an unregistered prefix there is always a raw provider id. A registered agent id is therefore a reserved leading segment: a raw fixture id that starts with one is read as that agent's qualifier. On a top-level id with no `agent` it selects that agent; it is rejected only when an owner selected independently (by `agent`, by another id's qualifier, or for a nested item id by the control's selected agent) is a different agent; and when it names the selected agent it is stripped as the qualifier. The remedy for such a prefix collision is to send the fixture id fully qualified with its owning agent (`sub:sub:s1:worker` for a raw `sub:s1:worker` under a fake registered as `sub`); the harness then strips exactly one qualifier. The harness strips qualifiers before the fake sees them, except that a `usageReport`'s report is stored and served exactly as supplied, and returns snapshots, summaries and events through production's own wire mappers (`qualifyAgentSnapshot`, `qualifyAgentSummary` and `qualifyAgentEvent` in `src/chat/agents.ts`), so a control qualifies exactly the ids the chat routes do. Every control acts on that selected fake, and every conversation it returns is qualified with that agent; only `stats`' `usageReads` lists the reads of all fakes. `{ action: "agents", count: n }` offers the first `n` fakes (`n` an integer from 1 to the number of fakes, otherwise 400); the second is the `claude-fixture` fake, registered as `claude`, and the third the `antigravity-fixture` fake, registered as `antigravity` with Antigravity's own declaration. `{ action: "agents", stack: "opencode-v2" }` instead swaps in the real OpenCode 2.x stack over a scripted fake server (the only stack; any other `stack`, `null` included, is a 400, and a `count` beside it may only be 1); its `{ action: "opencode", op }` controls (`launchWorker`, `settleWorker` and the rest) go straight to that scripted server, ignore `agent` (even an invalid one), and work in bare session ids (a qualified `conversationId` is stripped first, and an empty one such as `opencode:`, or one another registered agent owns such as `claude:…`, is rejected with 400). To give specs another agent, append a fake to the list.
 
@@ -2297,7 +2902,7 @@ one that matches what actually broke.
 ```bash
 bun run dev               # dev hub on :4702 with testdata/watch-docs (user dev / dev)
 bun test                  # unit + integration suite (~18s)
-bun run test:e2e          # Playwright (~5min, workers: 1, serial)
+bun run test:e2e          # Playwright (one worker per core up to 8; UATU_TEST_WORKERS overrides)
 bun run build             # compile single-file dist/uatu binary
 bun run check:licenses    # audit npm dependencies
 bun run bench:render      # informational render baseline

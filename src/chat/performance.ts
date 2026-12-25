@@ -1,6 +1,9 @@
 // Opt-in benchmark counters. Labels are fixed; payloads and identifiers never
 // enter the measurements. Normal sessions allocate no measurement records.
-export type ChatPerformanceLabel = "transcript-render" | "markdown" | "item-geometry" | "claude-read" | "claude-normalize" | "opencode-read";
+export type ChatPerformanceLabel = "transcript-render" | "markdown" | "item-geometry" | "claude-read" | "claude-normalize" | "opencode-read"
+  // Amounts, not calls: transcript bytes a Claude transcript index read, and
+  // transcript entries it normalized (see countChatWork).
+  | "claude-transcript-bytes" | "claude-transcript-entries";
 export type ChatPerformanceData = { counts: Partial<Record<ChatPerformanceLabel, number>>; durations: Partial<Record<ChatPerformanceLabel, number>> };
 declare global { var __uatuChatPerformance: ChatPerformanceData | undefined; }
 
@@ -10,5 +13,11 @@ export function measureChatWork(label: ChatPerformanceLabel): () => void {
   data.counts[label] = (data.counts[label] ?? 0) + 1;
   const start = performance.now();
   return () => { data.durations[label] = (data.durations[label] ?? 0) + performance.now() - start; };
+}
+
+/** Adds an amount of work (bytes, entries) to a counter, with no duration. */
+export function countChatWork(label: ChatPerformanceLabel, amount: number): void {
+  const data = globalThis.__uatuChatPerformance;
+  if (data && amount) data.counts[label] = (data.counts[label] ?? 0) + amount;
 }
 function noop(): void {}

@@ -2269,6 +2269,7 @@ describe("chat reversible-history composer", () => {
     const { createOpenCodeV2Provider } = await import("./opencode/v2/provider");
     const { assistantContentUpdates } = await import("./opencode/v2/normalization");
     const { ChatAdapter } = await import("./adapter");
+    const { LruProjectionStore } = await import("./adapter/conversation-projection");
     const { TimelineRenderer } = await import("./timeline-renderer");
     const { TimelineAnchorController } = await import("./anchor");
     const id = surface === "main" ? "one" : "child", itemsId = surface === "main" ? "chat-items" : "chat-drilldown-items";
@@ -2307,7 +2308,8 @@ describe("chat reversible-history composer", () => {
       return Response.json({ _tag: "NotFoundError", message: `Unexpected fixture route ${pathname}` }, { status: 404 });
     }) as typeof globalThis.fetch;
     const provider = createOpenCodeV2Provider({ endpoint: "http://frontier.test", password: "fixture-only", directory, fetch: fetcher });
-    const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+    const projectionStore = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: directory, coalesceWindowMs: 0 });
     let armed = false, injected = false, streams = 0;
     const heads: ConversationSnapshot[] = [];
     const messages = provider.listMessages.bind(provider);
@@ -2322,7 +2324,7 @@ describe("chat reversible-history composer", () => {
         // page, because the requested provider slice starts at msg100.
         wire!.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ id: "evt_oldest", created: 51, type: "session.message.content.updated",
           durable: { aggregateID: id, seq: 1, version: 1 }, data: { sessionID: id, messageID: "msg50", content: records[50]!.content } })}\n\n`));
-        await waitUntil(() => { const row = adapter.projectionForTests(id).get(answerIds[50]!); return row?.type === "assistant_message" && row.markdown === freshText; });
+        await waitUntil(() => { const row = projectionStore.open(id).get(answerIds[50]!); return row?.type === "assistant_message" && row.markdown === freshText; });
       }
       return messages(...args);
     };
@@ -2354,7 +2356,7 @@ describe("chat reversible-history composer", () => {
       document.querySelector<HTMLButtonElement>(`#${olderId}`)!.click();
       await waitUntil(() => document.querySelector(`#${itemsId} [data-chat-item-id="${answerIds[50]}"]`) !== null);
       expect(document.querySelectorAll(`#${itemsId} [data-chat-item-id^="part:"]`)).toHaveLength(100);
-      expect(adapter.projectionForTests(id).get(answerIds[50]!)).toEqual(expect.objectContaining({ markdown: "Native answer 50" }));
+      expect(projectionStore.open(id).get(answerIds[50]!)).toEqual(expect.objectContaining({ markdown: "Native answer 50" }));
       const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
       type(input, "Native frontier draft");
       const reading = { itemId: answerIds[50]!, offset: -12 };
@@ -2465,6 +2467,7 @@ describe("chat reversible-history composer", () => {
     document.documentElement.setAttribute("data-chat-panel", "open");
     stubConversationSelect(document);
     const { ChatAdapter } = await import("./adapter");
+    const { LruProjectionStore } = await import("./adapter/conversation-projection");
     const { decodeReplayCursor, encodeReplayCursor } = await import("./replay");
     const id = surface === "main" ? "one" : "child";
     const itemsSelector = surface === "main" ? "#chat-items" : "#chat-drilldown-items";
@@ -2478,7 +2481,8 @@ describe("chat reversible-history composer", () => {
         return { items: answers.slice(start, end), nextCursor: start ? String(start) : undefined };
       },
     } as unknown as import("./provider").ChatProvider;
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), maxProjections: 1 });
+    const projectionStore = new LruProjectionStore(1);
+    const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: process.cwd() });
     const gate = deferred<void>();
     let recovering = false, reads = 0, streams = 0, attached = 0;
     const controllers = new Set<AbortController>();
@@ -2516,7 +2520,7 @@ describe("chat reversible-history composer", () => {
       document.querySelector<HTMLButtonElement>(surface === "main" ? "#chat-load-older" : "#chat-drilldown-older")!.click();
       await waitUntil(() => document.querySelector(`${itemsSelector} [data-chat-item-id="answer:5"]`) !== null);
       type(document.querySelector<HTMLTextAreaElement>("#chat-input")!, "Eviction-safe draft");
-      const original = adapter.projectionForTests(id);
+      const original = projectionStore.open(id);
       for (let n = 1; n <= 10; n++) {
         answers[59] = { ...answers[59]!, markdown: `Live revision ${n}` };
         original.upsert(answers[59]!);
@@ -2527,8 +2531,8 @@ describe("chat reversible-history composer", () => {
       original.recover(Array.from({ length: 318 }, (_, n) => ({ kind: "upsert" as const, item: { id: `worker:${n}`, type: "background_task" as const, createdAt: 100 + n, taskId: `worker:${n}`, description: `Worker ${n}`, status: "completed" as const, summary: "x".repeat(4096) } })));
       await waitUntil(() => reads === 1);
       expect(original.replay.subscriberCount()).toBe(0);
-      adapter.projectionForTests("other");
-      const replacement = adapter.projectionForTests(id);
+      projectionStore.open("other");
+      const replacement = projectionStore.open(id);
       expect(replacement).not.toBe(original);
       const reset = decodeReplayCursor(replacement.replay.latestCursor())!;
       gate.resolve();
@@ -2556,7 +2560,16 @@ describe("chat reversible-history composer", () => {
     stubConversationSelect(document);
     const { ChatAdapter } = await import("./adapter");
     const { ChatApiClient } = await import("./client");
-    const { historyPageCursor, historyPageEnd } = await import("./history-reuse");
+    const { HistoryChangedError } = await import("./history-position");
+    // This fake rewrites its history (a version change), which is what
+    // makes an older-page cursor refuse with 409.
+    const historyPageEnd = (cursor: string | undefined, current: string, length: number) => {
+      if (cursor === undefined) return length;
+      const value = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as { version: string; end: number };
+      if (value.version !== current) throw new HistoryChangedError();
+      return value.end;
+    };
+    const historyPageCursor = (end: number, current: string) => end > 0 ? Buffer.from(JSON.stringify({ version: current, end })).toString("base64url") : undefined;
     const { buildRoutes } = await import("../server/routes");
     let recovering = false, invalidated = false, version = "v1", heads = 0, streams = 0;
     let handlers: Parameters<ChatApiClient["stream"]>[2];
@@ -2841,14 +2854,16 @@ describe("chat reversible-history composer", () => {
     } finally { window.dispatchEvent(new Event("pagehide")); }
   });
 
-  for (const surface of ["main", "child"] as const) for (const change of ["unchanged", "during-warmup", "during-verification"] as const) test(`${surface} bulk resync recovers a cold native adapter's loaded pages in linear reads at the final publication cursor: ${change}`, async () => {
+  for (const surface of ["main", "child"] as const) for (const change of ["unchanged", "during-read"] as const) test(`${surface} bulk resync recovers a cold native adapter's loaded pages in one traversal, installed at its first read and replayed from there: ${change}`, async () => {
     const { document, window } = parseHTML(html);
     installDomGlobals(document, window);
     document.documentElement.setAttribute("data-ui-mode", "desktop");
     document.documentElement.setAttribute("data-chat-panel", "open");
     stubConversationSelect(document);
     const { ChatAdapter } = await import("./adapter");
-    const { decodeReplayCursor } = await import("./replay");
+    const { LruProjectionStore } = await import("./adapter/conversation-projection");
+    const { decodeReplayCursor, encodeReplayCursor } = await import("./replay");
+    let replaying: { cancel(): void } | undefined;
     const id = surface === "main" ? "one" : "child";
     const itemsSelector = surface === "main" ? "#chat-items" : "#chat-drilldown-items";
     const answers = Array.from({ length: 200 }, (_, i) => ({ id: `answer:${i}`, type: "assistant_message" as const, createdAt: i + 1, completedAt: i + 2, markdown: `Cold answer ${i}` }));
@@ -2861,10 +2876,12 @@ describe("chat reversible-history composer", () => {
       listMessages: async (_id: string, options: { cursor?: string }) => {
         if (active === cold) {
           providerReads++;
-          if (providerReads === (change === "during-warmup" ? 2 : change === "during-verification" ? 6 : -1)) {
-            answers[199] = { ...answers[199]!, markdown: "New native answer during range recovery" };
+          // A native update lands while the range is being read.
+          const changes: number[] = { "unchanged": [], "during-read": [2] }[change];
+          if (changes.includes(providerReads)) {
+            answers[199] = { ...answers[199]!, markdown: `New native answer during range recovery ${providerReads}` };
             deliver!({ conversationId: id, updates: [{ kind: "upsert", item: answers[199] }], outcome: "handled", eventType: "test.native" });
-            await waitUntil(() => (cold.projectionForTests(id).get("answer:199") as { markdown?: string })?.markdown === answers[199]!.markdown);
+            await waitUntil(() => (coldProjections.open(id).get("answer:199") as { markdown?: string })?.markdown === answers[199]!.markdown);
           }
         }
         const end = Number(options.cursor ?? answers.length), start = Math.max(0, end - 50);
@@ -2882,7 +2899,8 @@ describe("chat reversible-history composer", () => {
       },
     } as unknown as import("./provider").ChatProvider;
     const warm = new ChatAdapter({ provider, workspacePath: process.cwd(), coalesceWindowMs: 0 });
-    const cold = new ChatAdapter({ provider, workspacePath: process.cwd(), coalesceWindowMs: 0 });
+    const coldProjections = new LruProjectionStore();
+    const cold = new ChatAdapter({ projectionStore: coldProjections, provider, workspacePath: process.cwd(), coalesceWindowMs: 0 });
     let active = warm;
     const recoveryReads: ConversationSnapshot[] = [];
     let streams = 0, installedCursor = "";
@@ -2894,7 +2912,18 @@ describe("chat reversible-history composer", () => {
       if (active === cold) recoveryReads.push(page);
       return page;
     };
-    api.stream = (streamId, cursor, next) => { if (streamId === id) { handlers = next; streams++; installedCursor = cursor; } return { close() {} }; };
+    api.stream = (streamId, cursor, next) => {
+      if (streamId !== id) return { close() {} };
+      handlers = next; streams++; installedCursor = cursor;
+      if (active === cold) {
+        // As the server does: replay what the cold adapter published after
+        // the installed cursor, then follow live.
+        const { subscription } = coldProjections.open(id).replay.handoff(() => undefined, cursor);
+        replaying = subscription;
+        void (async () => { for await (const event of subscription) next.event(event, encodeReplayCursor({ generation: event.generation, sequence: event.sequence })); })();
+      }
+      return { close() {} };
+    };
     try {
       const { initChat } = await import(`./ui.ts?cold-native-pages=${surface}-${change}-${Date.now()}`);
       initChat(api);
@@ -2913,14 +2942,142 @@ describe("chat reversible-history composer", () => {
       handlers!.resync();
       await waitUntil(() => streams === 2);
       await flush();
-      expect(recoveryReads).toHaveLength(change === "during-verification" ? 10 : 8);
-      if (change === "unchanged") expect(recoveryReads.map(page => decodeReplayCursor(page.cursor)!.sequence)).toEqual([50, 100, 150, 200, 200, 200, 200, 200]);
-      expect(installedCursor).toBe(cold.projectionForTests(id).replay.latestCursor());
-      expect(document.querySelectorAll(`${itemsSelector} [data-chat-item-id^="answer:"]`)).toHaveLength(200);
+      // One traversal. The cold adapter publishes each page it reads, so the
+      // reads answer at advancing positions; the range installs at the first
+      // one, and the subscription's replay brings it to the last.
+      expect(recoveryReads).toHaveLength(4);
+      if (change === "unchanged") expect(recoveryReads.map(page => decodeReplayCursor(page.cursor)!.sequence)).toEqual([50, 100, 150, 200]);
+      expect(installedCursor).toBe(recoveryReads[0]!.cursor);
+      await waitUntil(() => document.querySelectorAll(`${itemsSelector} [data-chat-item-id^="answer:"]`).length === 200);
+      await flush();
       expect(document.querySelector(`${itemsSelector} [data-chat-item-id="answer:5"]`)?.textContent).toContain("Cold answer 5");
       expect(document.querySelector<HTMLTextAreaElement>("#chat-input")!.value).toBe("Cold recovery draft");
       if (change !== "unchanged") expect(document.querySelector(`${itemsSelector} [data-chat-item-id="answer:199"]`)?.textContent).toContain("New native answer during range recovery");
-    } finally { window.dispatchEvent(new Event("pagehide")); await warm.dispose(); await cold.dispose(); }
+    } finally { replaying?.cancel(); window.dispatchEvent(new Event("pagehide")); await warm.dispose(); await cold.dispose(); }
+  });
+
+  test("bulk resync does not subscribe from a head cursor evicted by large cold-adapter older pages", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const { ChatAdapter } = await import("./adapter");
+    const { LruProjectionStore } = await import("./adapter/conversation-projection");
+    const { decodeReplayCursor, encodeReplayCursor } = await import("./replay");
+    // Large answers so warming 4 pages (200 items) exceeds the 256 KiB replay ring,
+    // evicting the first page's cursor before the traversal finishes.
+    const body = "Large cold answer payload. ".repeat(120);
+    const items = Array.from({ length: 200 }, (_, i) => ({
+      id: `answer:${i}`, type: "assistant_message" as const, createdAt: i + 1, completedAt: i + 2, markdown: `Cold answer ${i} ${body}`,
+    }));
+    const provider = {
+      describe: () => ({ id: "test", name: "Test", capabilities: [] }),
+      getSession: async (id: string) => ({ id, title: id, directory: process.cwd(), createdAt: 1, updatedAt: 1 }),
+      getConversationConfiguration: async () => ({}),
+      listMessages: async (_id: string, { cursor, limit }: { cursor?: string; limit: number }) => {
+        const end = cursor ? Number(cursor) : items.length;
+        const start = Math.max(0, end - limit);
+        return { items: items.slice(start, end), accounting: [], facts: { launchers: [], pricedCarriers: [], item: () => undefined }, ...(start > 0 ? { nextCursor: String(start) } : {}) };
+      },
+      waitForEventStream: async () => {},
+      events: async function* (signal: AbortSignal) {
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      },
+    } as unknown as import("./provider").ChatProvider;
+    const warm = new ChatAdapter({ provider, workspacePath: process.cwd(), coalesceWindowMs: 0 });
+    const coldProjections = new LruProjectionStore();
+    const cold = new ChatAdapter({ projectionStore: coldProjections, provider, workspacePath: process.cwd(), coalesceWindowMs: 0 });
+    let active = warm;
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    let streams = 0;
+    const coldSubscribedCursors: string[] = [];
+    let retentionGaps = 0;
+    let replaying: { cancel(): void } | undefined;
+    const api = questionApi(document);
+    api.snapshot = async (id, cursor) => active.history(id, { cursor, limit: 50 });
+    api.stream = (streamId, cursor, next) => {
+      if (streamId !== "one") return { close() {} };
+      handlers = next; streams++;
+      if (active === cold) {
+        coldSubscribedCursors.push(cursor);
+        const { subscription } = coldProjections.open("one").replay.handoff(() => undefined, cursor);
+        replaying = subscription;
+        void (async () => {
+          for await (const event of subscription) {
+            if (event.type === "resync") { retentionGaps++; next.resync(); return; }
+            next.event(event, encodeReplayCursor({ generation: event.generation, sequence: event.sequence }));
+          }
+        })();
+      }
+      return { close() {} };
+    };
+    try {
+      const { initChat } = await import(`./ui.ts?cold-evicted-head=${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => streams === 1);
+      for (const oldest of [100, 50, 0]) {
+        document.querySelector<HTMLButtonElement>("#chat-load-older")!.click();
+        await waitUntil(() => document.querySelector(`#chat-items [data-chat-item-id="answer:${oldest}"]`) !== null);
+      }
+      await warm.dispose();
+      active = cold;
+      handlers!.resync();
+      await waitUntil(() => streams === 2);
+      await flush();
+      // The first traversal warmed the cold adapter and detected headSequence < replayFloor,
+      // so it retried once on the now-warm adapter and subscribed with zero retention-gap resyncs.
+      expect(retentionGaps).toBe(0);
+      expect(coldSubscribedCursors).toHaveLength(1);
+      expect(decodeReplayCursor(coldSubscribedCursors[0]!)!.sequence).toBeGreaterThanOrEqual(coldProjections.open("one").replay.replayFloor());
+      expect(document.querySelectorAll('#chat-items [data-chat-item-id^="answer:"]')).toHaveLength(200);
+    } finally { replaying?.cancel(); window.dispatchEvent(new Event("pagehide")); await warm.dispose(); await cold.dispose(); }
+  });
+
+  // A legacy provider can publish enough during the head read itself to
+  // evict that read's own cursor. Whether nothing is ahead of the head or
+  // the page's events catch the range up, the resulting cursor must still
+  // reach the floor; otherwise the range is read once more.
+  for (const ahead of ["nothing", "caught-up"] as const) test(`range recovery re-reads a head whose cursor its own read let expire: ${ahead} ahead`, async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const { decodeReplayCursor } = await import("./replay");
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
+    const answer = { id: "answer:one", type: "assistant_message" as const, createdAt: 1, completedAt: 1, markdown: "First answer" };
+    const live = { id: "answer:live", type: "assistant_message" as const, createdAt: 2, completedAt: 2, markdown: "Live answer" };
+    const floor = ahead === "nothing" ? 1 : 2;
+    const expiredHead = deferred<ConversationSnapshot>();
+    let recovering = false, recoveryReads = 0;
+    const subscribed: string[] = [];
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    const api = questionApi(document);
+    api.snapshot = async () => {
+      if (!recovering) return { ...snapshot("one"), cursor: cursorAt(0), items: [answer] };
+      return ++recoveryReads === 1 ? expiredHead.promise
+        : { ...snapshot("one"), cursor: cursorAt(floor), replayFloor: floor, items: [answer, live] };
+    };
+    api.stream = (_id, cursor, next) => { handlers = next; subscribed.push(cursor); return { close() {} }; };
+    try {
+      const { initChat } = await import(`./ui.ts?expired-head-cursor=${ahead}-${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => subscribed.length === 1);
+      recovering = true;
+      handlers!.resync();
+      await waitUntil(() => recoveryReads === 1);
+      // The page's stream delivers event 1 while the head read is pending.
+      if (ahead === "caught-up") handlers!.event({ type: "item.upsert", generation: "g", sequence: 1, conversationId: "one", item: live }, cursorAt(1));
+      // The head read answers at the cursor taken before it read, which its
+      // own publishing has already pushed below the floor.
+      expiredHead.resolve({ ...snapshot("one"), cursor: cursorAt(0), replayFloor: floor, items: [answer] });
+      await waitUntil(() => subscribed.length === 2, () => `subscribed ${JSON.stringify(subscribed.map(cursor => decodeReplayCursor(cursor)))}`);
+      await flush();
+      expect(recoveryReads).toBe(2);
+      expect(decodeReplayCursor(subscribed[1]!)!.sequence).toBe(floor);
+      expect(document.querySelector('[data-chat-item-id="answer:live"]')?.textContent).toContain("Live answer");
+    } finally { window.dispatchEvent(new Event("pagehide")); }
   });
 
   test("an uncertain steer status check accepts a snapshot covering live events delivered during its read", async () => {
@@ -2959,6 +3116,368 @@ describe("chat reversible-history composer", () => {
       expect(document.querySelector('[data-chat-item-id="answer:latest"]')?.textContent).toContain("Latest answer");
       expect(document.querySelector('[data-chat-queued-id="steer"]')).not.toBeNull();
       expect(input.value).toBe("Keep the editable draft");
+    } finally { window.dispatchEvent(new Event("pagehide")); }
+  });
+
+  test("an uncertain steer status check catches up when live events arrive during its snapshot", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const stale = deferred<ConversationSnapshot>();
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
+    const running = (id: string) => ({ ...snapshot(id), conversation: { ...conversation(id), status: "running" as const } });
+    const queued: QueuedMessage[] = [{ id: "steer", text: "Steer with uncertain outcome", queuedAt: 1, delivery: "steer" }];
+    const worker = { id: "answer:worker", type: "assistant_message" as const, createdAt: 2, markdown: "Worker launched" };
+    let reads = 0, streams = 0;
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    const api = questionApi(document, { capabilities: ["steering"] });
+    // The status check's snapshot was taken before the live events below;
+    // loaded-range catch-up replays the delivered events without a second read.
+    api.snapshot = async id => ++reads === 1 ? { ...running(id), cursor: cursorAt(0) } : stale.promise;
+    api.stream = (_id, _cursor, next) => { handlers = next; streams++; return { close() {} }; };
+    api.prompt = async () => ({ messageId: "steer", pending: true, delivery: "steer", configuration: {}, automaticBackground: "unknown" });
+    try {
+      const { initChat } = await import(`./ui.ts?superseded-live-status-check=${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => streams === 1);
+      const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
+      submit(document.querySelector<HTMLFormElement>("#chat-composer")!, input, "Steer with uncertain outcome");
+      await waitUntil(() => reads === 2);
+      handlers!.event({ type: "conversation.queue", generation: "g", sequence: 1, conversationId: "one", queued, change: { kind: "steered", messageId: "steer" } }, cursorAt(1));
+      handlers!.event({ type: "item.upsert", generation: "g", sequence: 2, conversationId: "one", item: worker }, cursorAt(2));
+      stale.resolve({ ...running("one"), cursor: cursorAt(0) });
+      const warning = document.querySelector("#chat-action-feedback")!;
+      await waitUntil(() => warning.textContent!.includes("Status checked; automatic backgrounding still unconfirmed"));
+      await flush();
+      expect(reads).toBe(2);
+      expect(streams).toBe(2);
+      expect(warning.textContent).not.toContain("Status check unavailable");
+      expect(document.querySelector('[data-chat-item-id="answer:worker"]')?.textContent).toContain("Worker launched");
+    } finally { window.dispatchEvent(new Event("pagehide")); }
+  });
+
+  // The delta reaches the page before the read answers (catch-up), or after
+  // it (where installing at the head would let the subscription replay it).
+  for (const arrival of ["before", "after"] as const) test(`an uncertain steer status check does not append a text delta its legacy snapshot already holds: ${arrival}`, async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const stale = deferred<ConversationSnapshot>();
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
+    const running = (id: string) => ({ ...snapshot(id), conversation: { ...conversation(id), status: "running" as const } });
+    const queued: QueuedMessage[] = [{ id: "steer", text: "Steer with uncertain outcome", queuedAt: 1, delivery: "steer" }];
+    const answer = (markdown: string) => ({ id: "answer:live", type: "assistant_message" as const, createdAt: 2, markdown });
+    let reads = 0, streams = 0;
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    const api = questionApi(document, { capabilities: ["steering"] });
+    // A legacy read answers at the cursor captured before its provider read
+    // (0) but finished after delta 2, which its row already holds.
+    api.snapshot = async id => {
+      const read = ++reads;
+      if (read === 1) return { ...running(id), cursor: cursorAt(0), items: [answer("Streaming")] };
+      if (read === 2) return stale.promise;
+      return { ...running(id), cursor: cursorAt(2), items: [answer("Streaming more")], queued };
+    };
+    api.stream = (_id, _cursor, next) => { handlers = next; streams++; return { close() {} }; };
+    api.prompt = async () => ({ messageId: "steer", pending: true, delivery: "steer", configuration: {}, automaticBackground: "unknown" });
+    try {
+      const { initChat } = await import(`./ui.ts?legacy-delta-status-check=${arrival}-${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => streams === 1);
+      const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
+      submit(document.querySelector<HTMLFormElement>("#chat-composer")!, input, "Steer with uncertain outcome");
+      await waitUntil(() => reads === 2);
+      const deliver = () => {
+        handlers!.event({ type: "conversation.queue", generation: "g", sequence: 1, conversationId: "one", queued, change: { kind: "steered", messageId: "steer" } }, cursorAt(1));
+        handlers!.event({ type: "item.text_delta", generation: "g", sequence: 2, conversationId: "one", itemId: "answer:live", delta: " more" }, cursorAt(2));
+      };
+      if (arrival === "before") deliver();
+      stale.resolve({ ...running("one"), cursor: cursorAt(0), readThrough: 2, items: [answer("Streaming more")] });
+      if (arrival === "after") { await flush(); deliver(); }
+      const warning = document.querySelector("#chat-action-feedback")!;
+      await waitUntil(() => /Status (checked|check unavailable)/.test(warning.textContent!), () => warning.textContent ?? "");
+      await flush();
+      expect(document.querySelector('[data-chat-item-id="answer:live"]')?.textContent).not.toContain("more more");
+      expect(document.querySelector('[data-chat-item-id="answer:live"]')?.textContent).toContain("Streaming more");
+      // The ambiguous read is read again rather than refused outright.
+      expect(reads).toBe(3);
+      expect(warning.textContent).toContain("Status checked; automatic backgrounding still unconfirmed");
+    } finally { window.dispatchEvent(new Event("pagehide")); }
+  });
+
+  test("an uncertain steer status check finishes in one paging pass when a live event advances the cursor mid-range", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const olderPage = deferred<ConversationSnapshot>();
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
+    const running = (id: string) => ({ ...snapshot(id), conversation: { ...conversation(id), status: "running" as const } });
+    const worker = { id: "answer:worker", type: "assistant_message" as const, createdAt: 3, markdown: "Worker launched" };
+    const calls: Array<string | undefined> = [];
+    let streams = 0;
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    const api = questionApi(document, { capabilities: ["steering"] });
+    // One traversal: the head read answers at 0, a live event arrives at 1,
+    // and the older page answers at 1. Catch-up replays event 1 cleanly.
+    api.snapshot = async (id, cursor) => {
+      calls.push(cursor);
+      const read = calls.length;
+      if (read === 1) return { ...running(id), cursor: cursorAt(0) };
+      if (read === 2) return { ...running(id), cursor: cursorAt(0), olderCursor: "older-a" };
+      return olderPage.promise;
+    };
+    api.stream = (_id, _cursor, next) => { handlers = next; streams++; return { close() {} }; };
+    api.prompt = async () => ({ messageId: "steer", pending: true, delivery: "steer", configuration: {}, automaticBackground: "unknown" });
+    try {
+      const { initChat } = await import(`./ui.ts?paging-superseded-status-check=${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => streams === 1);
+      const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
+      submit(document.querySelector<HTMLFormElement>("#chat-composer")!, input, "Steer with uncertain outcome");
+      await waitUntil(() => calls.length === 3, () => `snapshot calls ${JSON.stringify(calls)}`);
+      expect(calls).toEqual([undefined, undefined, "older-a"]);
+      handlers!.event({ type: "item.upsert", generation: "g", sequence: 1, conversationId: "one", item: worker }, cursorAt(1));
+      olderPage.resolve({ ...running("one"), cursor: cursorAt(1), items: [] });
+      const warning = document.querySelector("#chat-action-feedback")!;
+      await waitUntil(() => /Status (checked|check unavailable)/.test(warning.textContent!), () => warning.textContent ?? "");
+      await flush();
+      expect(calls.length, JSON.stringify(calls)).toBe(3);
+      expect(warning.textContent).toContain("Status checked; automatic backgrounding still unconfirmed");
+      expect(warning.textContent).not.toContain("Status check unavailable");
+      expect(document.querySelector('[data-chat-item-id="answer:worker"]')?.textContent).toContain("Worker launched");
+    } finally { window.dispatchEvent(new Event("pagehide")); }
+  });
+
+  test("a rewrite resync during undo's refresh read leaves that refresh owning its read", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
+    const answer = (markdown: string) => ({ id: "answer:one", type: "assistant_message" as const, createdAt: 1, completedAt: 1, markdown });
+    const undo = deferred<ReversibleHistoryResult>();
+    const refreshHead = deferred<ConversationSnapshot>();
+    let undone = false, heads = 0, undos = 0, streams = 0;
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    const api = questionApi(document, { capabilities: ["reversible-history"] });
+    api.commands = async () => [{ name: "undo", description: "Undo", argumentHint: "", kind: "local-operation" }];
+    api.undo = async () => { undos++; return undo.promise; };
+    api.snapshot = async () => {
+      heads++;
+      return undone ? refreshHead.promise : { ...snapshot("one"), cursor: cursorAt(0), items: [answer("Before undo")] };
+    };
+    api.stream = (_id, _cursor, next) => { handlers = next; streams++; return { close() {} }; };
+    try {
+      const { initChat } = await import(`./ui.ts?undo-refresh-resync=${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => streams === 1 && document.querySelector('[data-chat-item-id="answer:one"]') !== null);
+      const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
+      submit(document.querySelector<HTMLFormElement>("#chat-composer")!, input, "/undo");
+      await waitUntil(() => undos === 1);
+      undone = true;
+      const before = heads;
+      undo.resolve({ outcome: "changed", state: { staged: true, canUndo: true, canRedo: true, revertedMessages: [] }, restoredDraft: { text: "Undo draft" } });
+      await waitUntil(() => heads === before + 1, () => `heads ${heads}`);
+      // The rewrite's resync arrives while the refresh reads the head; the
+      // composer suppresses recovery, so this read is the only one.
+      handlers!.resync({ type: "resync", generation: "g", sequence: 1, conversationId: "one", reason: "conversation-rewritten" });
+      refreshHead.resolve({ ...snapshot("one"), cursor: cursorAt(1), items: [answer("After undo")] });
+      await waitUntil(() => input.value === "Undo draft"
+        || document.querySelector("#chat-composer-error")?.textContent?.includes("could not be refreshed") === true,
+        () => `input ${input.value}; error ${document.querySelector("#chat-composer-error")?.textContent}`);
+      expect(document.querySelector("#chat-composer-error")?.textContent ?? "").not.toContain("could not be refreshed");
+      expect(input.value).toBe("Undo draft");
+      await waitUntil(() => document.querySelector('[data-chat-item-id="answer:one"]')?.textContent?.includes("After undo") === true,
+        () => `answer ${document.querySelector('[data-chat-item-id="answer:one"]')?.textContent}`);
+      expect(streams).toBe(2);
+    } finally { window.dispatchEvent(new Event("pagehide")); }
+  });
+
+  test("undo's refresh re-reads a legacy head that finished past its cursor once the rewrite closed the stream", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
+    const answer = (markdown: string) => ({ id: "answer:one", type: "assistant_message" as const, createdAt: 1, completedAt: 1, markdown });
+    const undo = deferred<ReversibleHistoryResult>();
+    const refreshHead = deferred<ConversationSnapshot>();
+    let phase: "initial" | "refreshing" | "exact" = "initial", heads = 0, undos = 0, streams = 0;
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    const api = questionApi(document, { capabilities: ["reversible-history"] });
+    api.commands = async () => [{ name: "undo", description: "Undo", argumentHint: "", kind: "local-operation" }];
+    api.undo = async () => { undos++; return undo.promise; };
+    api.snapshot = async () => {
+      heads++;
+      if (phase === "initial") return { ...snapshot("one"), cursor: cursorAt(0), items: [answer("Before undo")] };
+      if (phase === "refreshing") { phase = "exact"; return refreshHead.promise; }
+      return { ...snapshot("one"), cursor: cursorAt(2), items: [answer("After undo")] };
+    };
+    api.stream = (_id, _cursor, next) => { handlers = next; streams++; return { close() {} }; };
+    try {
+      const { initChat } = await import(`./ui.ts?undo-refresh-read-through=${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => streams === 1 && document.querySelector('[data-chat-item-id="answer:one"]') !== null);
+      const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
+      submit(document.querySelector<HTMLFormElement>("#chat-composer")!, input, "/undo");
+      await waitUntil(() => undos === 1);
+      phase = "refreshing";
+      const before = heads;
+      undo.resolve({ outcome: "changed", state: { staged: true, canUndo: true, canRedo: true, revertedMessages: [] }, restoredDraft: { text: "Undo draft" } });
+      await waitUntil(() => heads === before + 1, () => `heads ${heads}`);
+      // The rewrite's resync closes the stream, so nothing will deliver the
+      // event the legacy read finished past.
+      handlers!.resync({ type: "resync", generation: "g", sequence: 1, conversationId: "one", reason: "conversation-rewritten" });
+      refreshHead.resolve({ ...snapshot("one"), cursor: cursorAt(1), readThrough: 2, items: [answer("After undo")] });
+      // Past the range catch-up wait (1 s), which the closed stream cannot end.
+      for (let waited = 0; waited < 5_000 && input.value !== "Undo draft"
+        && document.querySelector("#chat-composer-error")?.textContent?.includes("could not be refreshed") !== true; waited += 20) await Bun.sleep(20);
+      expect(document.querySelector("#chat-composer-error")?.textContent ?? "").not.toContain("could not be refreshed");
+      expect(input.value).toBe("Undo draft");
+      expect(heads).toBe(before + 2);
+      await waitUntil(() => document.querySelector('[data-chat-item-id="answer:one"]')?.textContent?.includes("After undo") === true,
+        () => `answer ${document.querySelector('[data-chat-item-id="answer:one"]')?.textContent}`);
+    } finally { window.dispatchEvent(new Event("pagehide")); }
+  });
+
+  test("undo hands a visual's resync during its refresh to recovery, which retries a failed read", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
+    const answer = (markdown: string) => ({ id: "answer:image", type: "assistant_message" as const, createdAt: 1, markdown });
+    const undo = deferred<ReversibleHistoryResult>();
+    const refreshHead = deferred<ConversationSnapshot>();
+    let phase: "initial" | "refreshing" | "failing" | "final" = "initial";
+    let heads = 0, undos = 0;
+    const live: boolean[] = [];
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    const api = questionApi(document, { capabilities: ["reversible-history"] });
+    api.commands = async () => [{ name: "undo", description: "Undo", argumentHint: "", kind: "local-operation" }];
+    api.undo = async () => { undos++; return undo.promise; };
+    api.snapshot = async () => {
+      heads++;
+      if (phase === "initial") return { ...snapshot("one"), cursor: cursorAt(0), items: [answer("Before undo")] };
+      if (phase === "refreshing") return refreshHead.promise;
+      if (phase === "failing") {
+        phase = "final";
+        throw new Error("recovery read failed");
+      }
+      return { ...snapshot("one"), cursor: cursorAt(1), items: [answer("Image final")] };
+    };
+    api.stream = (_id, _cursor, next) => {
+      const index = live.push(true) - 1;
+      handlers = next;
+      return { close() { live[index] = false; } };
+    };
+    try {
+      const { initChat } = await import(`./ui.ts?undo-refresh-visual-resync=${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => live.length === 1 && document.querySelector('[data-chat-item-id="answer:image"]') !== null);
+      const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
+      submit(document.querySelector<HTMLFormElement>("#chat-composer")!, input, "/undo");
+      await waitUntil(() => undos === 1);
+      phase = "refreshing";
+      const before = heads;
+      undo.resolve({ outcome: "changed", state: { staged: true, canUndo: true, canRedo: true, revertedMessages: [] }, restoredDraft: { text: "Undo draft" } });
+      await waitUntil(() => heads === before + 1, () => `heads ${heads}`);
+      // A visual finishes while the refresh reads the head: its terminal
+      // event and a same-sequence resync arrive, and the head answers from
+      // before the visual was finalized. Catch-up replays the terminal event
+      // over that pending metadata, so undo installs the pending visual and
+      // hands the resync to recovery. Recovery's first read fails; its retry
+      // shows the final visual, and the undo still counts as refreshed.
+      handlers!.event({ type: "conversation.status", generation: "g", sequence: 1, conversationId: "one", status: "idle" }, cursorAt(1));
+      handlers!.resync({ type: "resync", generation: "g", sequence: 1, conversationId: "one", reason: "conversation-rewritten" });
+      phase = "failing";
+      refreshHead.resolve({ ...snapshot("one"), cursor: cursorAt(0), items: [answer("Image pending")] });
+      await waitUntil(() => document.querySelector('[data-chat-item-id="answer:image"]')?.textContent?.includes("Image final") === true,
+        () => `answer ${document.querySelector('[data-chat-item-id="answer:image"]')?.textContent}; heads ${heads}`);
+      expect(document.querySelector("#chat-composer-error")?.textContent ?? "").not.toContain("could not be refreshed");
+      expect(input.value).toBe("Undo draft");
+      expect(heads).toBe(before + 3);
+      expect(live).toEqual([false, false, true]);
+    } finally { window.dispatchEvent(new Event("pagehide")); }
+  });
+
+  test("undo hands recovery a visual's resync that a sequence gap left past the applied view", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
+    const older = { id: "answer:older", type: "assistant_message" as const, createdAt: 1, completedAt: 1, markdown: "Older answer" };
+    const answer = (markdown: string) => ({ id: "answer:image", type: "assistant_message" as const, createdAt: 2, markdown });
+    const head = (sequence: number, markdown: string): ConversationSnapshot => ({ ...snapshot("one"), cursor: cursorAt(sequence),
+      items: [answer(markdown)], olderCursor: "older", historyStart: { id: "answer:image", createdAt: 2 } });
+    const page = (sequence: number): ConversationSnapshot => ({ ...snapshot("one"), cursor: cursorAt(sequence), items: [older],
+      historyStart: { id: older.id, createdAt: older.createdAt } });
+    const undo = deferred<ReversibleHistoryResult>();
+    const refreshHead = deferred<ConversationSnapshot>();
+    const refreshPage = deferred<ConversationSnapshot>();
+    let phase: "initial" | "refreshing" | "final" = "initial";
+    const calls: Array<string | undefined> = [];
+    let undos = 0;
+    const live: boolean[] = [];
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    const api = questionApi(document, { capabilities: ["reversible-history"] });
+    api.commands = async () => [{ name: "undo", description: "Undo", argumentHint: "", kind: "local-operation" }];
+    api.undo = async () => { undos++; return undo.promise; };
+    api.snapshot = async (_id, cursor) => {
+      calls.push(cursor);
+      if (phase === "initial") return cursor ? page(0) : head(0, "Image pending");
+      if (phase === "refreshing") return cursor ? refreshPage.promise : refreshHead.promise;
+      return cursor ? page(3) : head(3, "Image final");
+    };
+    api.stream = (_id, _cursor, next) => {
+      const index = live.push(true) - 1;
+      handlers = next;
+      return { close() { live[index] = false; } };
+    };
+    try {
+      const { initChat } = await import(`./ui.ts?undo-gap-visual-resync=${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => live.length === 1);
+      document.querySelector<HTMLButtonElement>("#chat-load-older")!.click();
+      await waitUntil(() => document.querySelector('[data-chat-item-id="answer:older"]') !== null);
+      const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
+      submit(document.querySelector<HTMLFormElement>("#chat-composer")!, input, "/undo");
+      await waitUntil(() => undos === 1);
+      phase = "refreshing";
+      const before = calls.length;
+      undo.resolve({ outcome: "changed", state: { staged: true, canUndo: true, canRedo: true, revertedMessages: [] }, restoredDraft: { text: "Undo draft" } });
+      await waitUntil(() => calls.length === before + 1, () => `snapshot calls ${JSON.stringify(calls)}`);
+      // Event 1 was missed: event 2 is a gap, so the applied view stays at 0
+      // while recovery waits for the undo.
+      handlers!.event({ type: "item.upsert", generation: "g", sequence: 2, conversationId: "one", item: answer("Image pending") }, cursorAt(2));
+      refreshHead.resolve(head(1, "Image pending"));
+      await waitUntil(() => calls.length === before + 2, () => `snapshot calls ${JSON.stringify(calls)}`);
+      // The visual finishes during the older-page read: its terminal event
+      // and a same-sequence resync arrive, past the applied view but not past
+      // what the page received. The page answers at that terminal position,
+      // so catch-up installs the head's pending metadata.
+      handlers!.event({ type: "conversation.status", generation: "g", sequence: 3, conversationId: "one", status: "idle" }, cursorAt(3));
+      handlers!.resync({ type: "resync", generation: "g", sequence: 3, conversationId: "one", reason: "conversation-rewritten" });
+      phase = "final";
+      refreshPage.resolve(page(3));
+      await waitUntil(() => document.querySelector('[data-chat-item-id="answer:image"]')?.textContent?.includes("Image final") === true,
+        () => `answer ${document.querySelector('[data-chat-item-id="answer:image"]')?.textContent}; snapshot calls ${JSON.stringify(calls)}`);
+      expect(document.querySelector("#chat-composer-error")?.textContent ?? "").not.toContain("could not be refreshed");
+      expect(input.value).toBe("Undo draft");
+      await flush();
+      expect(live.at(-1)).toBe(true);
+      expect(live.filter(Boolean)).toHaveLength(1);
     } finally { window.dispatchEvent(new Event("pagehide")); }
   });
 
@@ -3020,6 +3539,71 @@ describe("chat reversible-history composer", () => {
         expect(reads.at(-1)).toBe(range === "partial" ? "30" : "10");
       }
     } finally { TimelineAnchorController.prototype.restore = restore; window.dispatchEvent(new Event("pagehide")); }
+  });
+
+  for (const surface of ["main", "child"] as const) test(`${surface} range refresh while the conversation streams replays delivered events instead of rereading, without regressing the view`, async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const id = surface === "main" ? "one" : "child";
+    const itemsSelector = surface === "main" ? "#chat-items" : "#chat-drilldown-items";
+    const answers = Array.from({ length: 80 }, (_, i) => ({ id: `answer:${i}`, type: "assistant_message" as const, createdAt: i + 1, completedAt: i + 2, markdown: `Loaded answer ${i}` }));
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, s: sequence }));
+    // The running answer streams one delta between every read the refresh
+    // makes; each read answers at the position of the events it includes.
+    let sequence = 0, text = "Streaming", recovering = false, recoveryHeads = 0, streams = 0, installedCursor = "";
+    const streamed = () => ({ id: "running", type: "assistant_message" as const, createdAt: 100, markdown: text });
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    const deliver = () => {
+      sequence++;
+      text += ` ${sequence}`;
+      handlers!.event({ type: "item.text_delta", conversationId: id, generation: "g", sequence, itemId: "running", delta: ` ${sequence}` }, cursorAt(sequence));
+    };
+    const api = surface === "main" ? questionApi(document) : taskApi(document, { items: () => [] });
+    api.snapshot = async (requested, cursor) => {
+      if (surface === "child" && requested === "one") return { ...snapshot(requested), items: [{ id: "task:child", type: "background_task", taskId: "child", taskType: "local_agent", description: "Streaming child", status: "running", createdAt: 1, childConversationId: "child", foreground: true }] };
+      if (recovering && !cursor) recoveryHeads++;
+      const offset = cursor ? Number(cursor) : 80, start = Math.max(0, offset - 30);
+      const items = answers.slice(start, offset);
+      const page = { ...snapshot(requested), cursor: cursorAt(sequence), items: [...items, ...(!cursor ? [streamed()] : [])],
+        olderCursor: start ? String(start) : undefined, historyStart: items[0] && { id: items[0].id, createdAt: items[0].createdAt } };
+      // The delta lands after this read answered and before the next one.
+      if (recovering) queueMicrotask(deliver);
+      return page;
+    };
+    api.stream = (streamId, cursor, next) => { if (streamId === id) { handlers = next; streams++; installedCursor = cursor; } return { close() {} }; };
+    try {
+      const { initChat } = await import(`./ui.ts?streaming-range=${surface}-${Date.now()}`);
+      initChat(api);
+      if (surface === "child") {
+        await waitUntil(() => document.querySelector('[data-inspect-task="child"]') !== null);
+        document.querySelector<HTMLButtonElement>('[data-inspect-task="child"]')!.click();
+      }
+      await waitUntil(() => streams === 1);
+      document.querySelector<HTMLButtonElement>(surface === "main" ? "#chat-load-older" : "#chat-drilldown-older")!.click();
+      await waitUntil(() => document.querySelector(`${itemsSelector} [data-chat-item-id="answer:20"]`) !== null);
+      // Watch every text the running answer shows: it must only ever grow.
+      const shown: string[] = [];
+      const observer = new window.MutationObserver(() => {
+        const current = document.querySelector(`${itemsSelector} [data-chat-item-id="running"]`)?.textContent;
+        if (current && shown.at(-1) !== current) shown.push(current);
+      });
+      observer.observe(document.querySelector(itemsSelector)!, { subtree: true, childList: true, characterData: true });
+      recovering = true;
+      handlers!.resync();
+      await waitUntil(() => streams === 2);
+      await flush();
+      observer.disconnect();
+      // One traversal (a head and two older pages), no second pass and no retry.
+      expect(recoveryHeads).toBe(1);
+      // Installed where the live view already was: nothing is replayed twice.
+      expect(installedCursor).toBe(cursorAt(sequence));
+      expect(document.querySelector(`${itemsSelector} [data-chat-item-id="running"]`)?.textContent).toContain(text);
+      expect(document.querySelectorAll(`${itemsSelector} [data-chat-item-id^="answer:"]`)).toHaveLength(60);
+      for (let index = 1; index < shown.length; index++) expect(shown[index]!.length).toBeGreaterThanOrEqual(shown[index - 1]!.length);
+    } finally { window.dispatchEvent(new window.Event("pagehide")); }
   });
 
   for (const overlap of ["switch", "live-update", "stale-head", "history-mutation", "page-generation", "page-cursor", "cursor-cycle"] as const) test(`bulk resync fences a held older page: ${overlap}`, async () => {
@@ -3110,7 +3694,8 @@ describe("chat reversible-history composer", () => {
         expect(document.querySelectorAll('#chat-items [data-chat-item-id^="answer:"]')).toHaveLength(79);
         if (live) expect(document.querySelector('[data-chat-item-id="native:new"]')?.textContent).toContain("Newest native answer");
       }
-      expect(recoveryHeads).toBe(overlap === "switch" ? 1 : 2);
+      // A live update during the read is replayed from what the stream delivered: one head.
+      expect(recoveryHeads).toBe(overlap === "switch" || overlap === "live-update" ? 1 : 2);
     } finally { window.dispatchEvent(new window.Event("pagehide")); }
   });
 
@@ -4926,6 +5511,319 @@ describe("chat reversible-history composer", () => {
       await Bun.sleep(20);
       window.dispatchEvent(new Event("pagehide"));
       URL.revokeObjectURL = originalRevoke;
+    }
+  });
+});
+
+describe("chat conversation recovery", () => {
+  test("gap recovery re-reads when a same-sequence resync arrives during its range catch-up", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
+    const older = { id: "answer:older", type: "assistant_message" as const, createdAt: 1, completedAt: 1, markdown: "Older answer" };
+    const answer = (markdown: string) => ({ id: "answer:image", type: "assistant_message" as const, createdAt: 2, markdown });
+    const head = (sequence: number, markdown: string): ConversationSnapshot => ({ ...snapshot("one"), cursor: cursorAt(sequence),
+      items: [answer(markdown)], olderCursor: "older", historyStart: { id: "answer:image", createdAt: 2 } });
+    const page = (sequence: number): ConversationSnapshot => ({ ...snapshot("one"), cursor: cursorAt(sequence), items: [older],
+      historyStart: { id: older.id, createdAt: older.createdAt } });
+    const recoveryHead = deferred<ConversationSnapshot>();
+    const recoveryPage = deferred<ConversationSnapshot>();
+    let phase: "initial" | "recovering" | "final" = "initial";
+    const calls: Array<string | undefined> = [];
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    let streams = 0;
+    const api = questionApi(document);
+    api.snapshot = async (_id, cursor) => {
+      calls.push(cursor);
+      if (phase === "initial") return cursor ? page(0) : head(0, "Image pending");
+      if (phase === "recovering") return cursor ? recoveryPage.promise : recoveryHead.promise;
+      return cursor ? page(3) : head(3, "Image final");
+    };
+    api.stream = (_id, _cursor, next) => { handlers = next; streams++; return { close() {} }; };
+    try {
+      const { initChat } = await import(`./ui.ts?same-sequence-resync-range=${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => streams === 1);
+      document.querySelector<HTMLButtonElement>("#chat-load-older")!.click();
+      await waitUntil(() => document.querySelector('[data-chat-item-id="answer:older"]') !== null);
+      phase = "recovering";
+      const before = calls.length;
+      // Event 1 was missed: event 2 is a gap, so recovery reads the range.
+      handlers!.event({ type: "item.upsert", generation: "g", sequence: 2, conversationId: "one", item: answer("Image pending") }, cursorAt(2));
+      await waitUntil(() => calls.length === before + 1, () => `snapshot calls ${JSON.stringify(calls)}`);
+      recoveryHead.resolve(head(1, "Image pending"));
+      await waitUntil(() => calls.length === before + 2, () => `snapshot calls ${JSON.stringify(calls)}`);
+      // The visual finishes after the head read: its terminal event and a
+      // same-sequence resync arrive on the still-open old stream, and the
+      // older page answers at that terminal position.
+      handlers!.event({ type: "conversation.status", generation: "g", sequence: 3, conversationId: "one", status: "idle" }, cursorAt(3));
+      handlers!.resync({ type: "resync", generation: "g", sequence: 3, conversationId: "one", reason: "conversation-rewritten" });
+      phase = "final";
+      recoveryPage.resolve(page(3));
+      await waitUntil(() => document.querySelector('[data-chat-item-id="answer:image"]')?.textContent?.includes("Image final") === true,
+        () => `answer ${document.querySelector('[data-chat-item-id="answer:image"]')?.textContent}; snapshot calls ${JSON.stringify(calls)}`);
+    } finally { window.dispatchEvent(new Event("pagehide")); }
+  });
+
+  test("a recovery waiting for an undo reads once the undo ends", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
+    const answer = (markdown: string) => ({ id: "answer:one", type: "assistant_message" as const, createdAt: 1, completedAt: 1, markdown });
+    const head = (sequence: number, markdown: string): ConversationSnapshot => ({ ...snapshot("one"), cursor: cursorAt(sequence), items: [answer(markdown)] });
+    const undo = deferred<ReversibleHistoryResult>();
+    let phase: "initial" | "final" = "initial";
+    let heads = 0, undos = 0;
+    const live: boolean[] = [];
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    const api = questionApi(document, { capabilities: ["reversible-history"] });
+    api.commands = async () => [{ name: "undo", description: "Undo", argumentHint: "", kind: "local-operation" }];
+    api.undo = async () => { undos++; return undo.promise; };
+    api.snapshot = async () => {
+      heads++;
+      return phase === "initial" ? head(0, "Before") : head(2, "Recovered");
+    };
+    api.stream = (_id, _cursor, next) => {
+      const index = live.push(true) - 1;
+      handlers = next;
+      return { close() { live[index] = false; } };
+    };
+    try {
+      const { initChat } = await import(`./ui.ts?recovery-waits-for-history=${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => live.length === 1 && document.querySelector('[data-chat-item-id="answer:one"]') !== null);
+      const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
+      submit(document.querySelector<HTMLFormElement>("#chat-composer")!, input, "/undo");
+      await waitUntil(() => undos === 1);
+      phase = "final";
+      const before = heads;
+      // Event 1 was missed: event 2 is a gap. The undo is running, so
+      // recovery waits for it instead of reading.
+      handlers!.event({ type: "item.upsert", generation: "g", sequence: 2, conversationId: "one", item: answer("Recovered") }, cursorAt(2));
+      await flush();
+      expect(heads).toBe(before);
+      // Nothing to undo: the operation reads nothing, and its end must wake
+      // the waiting recovery.
+      undo.resolve({ outcome: "nothing-to-undo", state: { staged: false, canUndo: false, canRedo: false, revertedMessages: [] } });
+      await waitUntil(() => heads === before + 1, () => `heads ${heads}`);
+      await waitUntil(() => document.querySelector('[data-chat-item-id="answer:one"]')?.textContent?.includes("Recovered") === true,
+        () => `answer ${document.querySelector('[data-chat-item-id="answer:one"]')?.textContent}`);
+      await flush();
+      expect(heads).toBe(before + 1);
+      expect(live.at(-1)).toBe(true);
+      expect(live.filter(Boolean)).toHaveLength(1);
+    } finally { window.dispatchEvent(new Event("pagehide")); }
+  });
+
+  test("a stale recovery waits while undo's refresh reads instead of aborting it", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
+    const answer = (markdown: string) => ({ id: "answer:one", type: "assistant_message" as const, createdAt: 1, completedAt: 1, markdown });
+    const head = (sequence: number, markdown: string): ConversationSnapshot => ({ ...snapshot("one"), cursor: cursorAt(sequence), items: [answer(markdown)] });
+    // Reads honour their signal, as fetch does: the read lane's abort fails them.
+    const abortable = <T>(promise: Promise<T>, signal?: AbortSignal) => new Promise<T>((resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+      promise.then(resolve, reject);
+    });
+    const undo = deferred<ReversibleHistoryResult>();
+    const recoveryHead = deferred<ConversationSnapshot>();
+    const undoHead = deferred<ConversationSnapshot>();
+    let phase: "initial" | "recovering" | "undoing" | "final" = "initial";
+    let heads = 0, undos = 0;
+    const live: boolean[] = [];
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    const api = questionApi(document, { capabilities: ["reversible-history"] });
+    api.commands = async () => [{ name: "undo", description: "Undo", argumentHint: "", kind: "local-operation" }];
+    api.undo = async () => { undos++; return undo.promise; };
+    api.snapshot = async (_id, _cursor, signal) => {
+      heads++;
+      if (phase === "initial") return head(0, "Before undo");
+      if (phase === "recovering") return abortable(recoveryHead.promise, signal);
+      if (phase === "undoing") return abortable(undoHead.promise, signal);
+      return head(2, "After undo");
+    };
+    api.stream = (_id, _cursor, next) => {
+      const index = live.push(true) - 1;
+      handlers = next;
+      return { close() { live[index] = false; } };
+    };
+    try {
+      const { initChat } = await import(`./ui.ts?recovery-yields-to-history=${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => live.length === 1 && document.querySelector('[data-chat-item-id="answer:one"]') !== null);
+      phase = "recovering";
+      let before = heads;
+      // Event 1 was missed: event 2 is a gap, so recovery reads; a resync
+      // during that read makes the recovery stale.
+      handlers!.event({ type: "item.upsert", generation: "g", sequence: 2, conversationId: "one", item: answer("Before undo") }, cursorAt(2));
+      await waitUntil(() => heads === before + 1, () => `heads ${heads}`);
+      handlers!.resync({ type: "resync", generation: "g", sequence: 2, conversationId: "one", reason: "conversation-rewritten" });
+      const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
+      submit(document.querySelector<HTMLFormElement>("#chat-composer")!, input, "/undo");
+      await waitUntil(() => undos === 1);
+      phase = "undoing";
+      before = heads;
+      undo.resolve({ outcome: "changed", state: { staged: true, canUndo: true, canRedo: true, revertedMessages: [] }, restoredDraft: { text: "Undo draft" } });
+      // Undo's refresh aborts recovery's read; recovery must not take the
+      // lane back while the undo is still refreshing.
+      await waitUntil(() => heads >= before + 1, () => `heads ${heads}`);
+      phase = "final";
+      undoHead.resolve(head(2, "After undo"));
+      await waitUntil(() => input.value === "Undo draft"
+        || document.querySelector("#chat-composer-error")?.textContent?.includes("could not be refreshed") === true,
+        () => `input ${input.value}; error ${document.querySelector("#chat-composer-error")?.textContent}`);
+      expect(document.querySelector("#chat-composer-error")?.textContent ?? "").not.toContain("could not be refreshed");
+      expect(input.value).toBe("Undo draft");
+      await waitUntil(() => document.querySelector('[data-chat-item-id="answer:one"]')?.textContent?.includes("After undo") === true,
+        () => `answer ${document.querySelector('[data-chat-item-id="answer:one"]')?.textContent}`);
+      await flush();
+      expect(live.at(-1)).toBe(true);
+      expect(live.filter(Boolean)).toHaveLength(1);
+    } finally { window.dispatchEvent(new Event("pagehide")); }
+  });
+
+  // A refresh that started after recovery's latest resync covers it; one that
+  // started before does not. `coveringStartsFirst` puts the refresh first.
+  const recoveryAfterRefresh = async (coveringStartsFirst: boolean) => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
+    const answer = (markdown: string) => ({ id: "answer:one", type: "assistant_message" as const, createdAt: 1, completedAt: 1, markdown });
+    const head = (sequence: number, markdown: string): ConversationSnapshot => ({ ...snapshot("one"), cursor: cursorAt(sequence), items: [answer(markdown)] });
+    // Reads honour their signal, as fetch does: the read lane's abort fails them.
+    const abortable = <T>(promise: Promise<T>, signal?: AbortSignal) => new Promise<T>((resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+      promise.then(resolve, reject);
+    });
+    const recoveryHead = deferred<ConversationSnapshot>();
+    const coveringHead = deferred<ConversationSnapshot>();
+    let phase: "initial" | "recovering" | "covering" | "final" = "initial";
+    let heads = 0, prompts = 0;
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    const { ChatTransportError } = await import("./client");
+    const api = questionApi(document);
+    // An unknown send outcome makes the composer reread the conversation.
+    api.prompt = async () => { prompts++; throw new ChatTransportError("Operation outcome unknown", 409, "operation_outcome_unknown"); };
+    api.snapshot = async (_id, _cursor, signal) => {
+      heads++;
+      if (phase === "initial") return head(0, "Before");
+      if (phase === "recovering") return abortable(recoveryHead.promise, signal);
+      if (phase === "covering") return abortable(coveringHead.promise, signal);
+      return head(2, "Final");
+    };
+    api.stream = (_id, _cursor, next) => { handlers = next; return { close() {} }; };
+    const backoffs = holdRecoveryBackoffs();
+    try {
+      const { initChat } = await import(`./ui.ts?covering-refresh-${coveringStartsFirst}=${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => document.querySelector('[data-chat-item-id="answer:one"]') !== null);
+      const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
+      await waitUntil(() => !input.disabled);
+      phase = "recovering";
+      // Event 1 was missed: event 2 is a gap, so recovery reads.
+      handlers!.event({ type: "item.upsert", generation: "g", sequence: 2, conversationId: "one", item: answer("Before") }, cursorAt(2));
+      await waitUntil(() => heads === 2, () => `heads ${heads}`);
+      const resync = () => handlers!.resync({ type: "resync", generation: "g", sequence: 2, conversationId: "one", reason: "conversation-rewritten" });
+      const startCoveringRefresh = async () => {
+        phase = "covering";
+        submit(document.querySelector<HTMLFormElement>("#chat-composer")!, input, "Hello");
+        await waitUntil(() => prompts === 1 && heads === 3, () => `prompts ${prompts}; heads ${heads}`);
+      };
+      if (coveringStartsFirst) {
+        // The refresh aborts recovery's read, and recovery backs off; the
+        // resync arrives while the refresh reads.
+        await startCoveringRefresh();
+        await waitUntil(() => backoffs.pending === 1, () => `backoffs ${backoffs.pending}`);
+        resync();
+      } else {
+        // The resync makes recovery's read stale, so it installs nothing and
+        // backs off; the refresh starts during that backoff.
+        resync();
+        recoveryHead.resolve(head(2, "Stale"));
+        await waitUntil(() => backoffs.pending === 1, () => `backoffs ${backoffs.pending}`);
+        await startCoveringRefresh();
+      }
+      coveringHead.resolve(head(2, "Covered"));
+      await waitUntil(() => document.querySelector('[data-chat-item-id="answer:one"]')?.textContent?.includes("Covered") === true,
+        () => `answer ${document.querySelector('[data-chat-item-id="answer:one"]')?.textContent}`);
+      phase = "final";
+      backoffs.fire();
+      await flush();
+      return heads;
+    } finally {
+      backoffs.restore();
+      window.dispatchEvent(new Event("pagehide"));
+    }
+  };
+
+  test("a refresh that started after recovery's resync ends the recovery", async () => {
+    // Recovery would read again only to abort whatever else is in the lane.
+    expect(await recoveryAfterRefresh(false)).toBe(3);
+  });
+
+  test("a refresh that started before recovery's resync leaves the recovery to read again", async () => {
+    expect(await recoveryAfterRefresh(true)).toBe(4);
+  });
+});
+
+/**
+ * Holds every 100 ms timer (a recovery's first backoff) until the test fires
+ * it, so a test can step past the backoff without waiting; other timers run.
+ */
+function holdRecoveryBackoffs() {
+  const realSetTimeout = globalThis.setTimeout, realClearTimeout = globalThis.clearTimeout;
+  const held = new Set<{ run: () => void }>();
+  globalThis.setTimeout = ((callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    if (delay !== 100) return realSetTimeout(callback, delay, ...args);
+    const timer = { run: () => { held.delete(timer); callback(...args); } };
+    held.add(timer);
+    return timer;
+  }) as unknown as typeof setTimeout;
+  globalThis.clearTimeout = ((timer: unknown) => {
+    if (!held.delete(timer as { run: () => void })) realClearTimeout(timer as Parameters<typeof clearTimeout>[0]);
+  }) as typeof clearTimeout;
+  return {
+    get pending() { return held.size; },
+    fire: () => { for (const timer of [...held]) timer.run(); },
+    restore: () => { globalThis.setTimeout = realSetTimeout; globalThis.clearTimeout = realClearTimeout; },
+  };
+}
+
+describe("composer autosize", () => {
+  test("grows to the touch cap, and to a fixed 192px on desktop whatever the root font", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    const { autosize } = await import(`./ui.ts?autosize=${Date.now()}`);
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "getComputedStyle");
+    let cap = "";
+    // Desktop's 12rem max-height at a 20px root: the cap must not follow it.
+    Object.defineProperty(globalThis, "getComputedStyle", { configurable: true, value: () => ({ maxHeight: "240px", getPropertyValue: (name: string) => name === "--chat-input-max" ? cap : "" }) });
+    try {
+      const input = { style: { height: "" }, scrollHeight: 400 } as unknown as HTMLTextAreaElement;
+      autosize(input);
+      expect(input.style.height).toBe("192px");
+      cap = "152px"; // touch: the viewport controller's --chat-input-max
+      autosize(input);
+      expect(input.style.height).toBe("152px");
+      Object.assign(input, { scrollHeight: 60 });
+      autosize(input);
+      expect(input.style.height).toBe("60px");
+    } finally {
+      if (previous) Object.defineProperty(globalThis, "getComputedStyle", previous);
+      else Reflect.deleteProperty(globalThis, "getComputedStyle");
     }
   });
 });
@@ -7060,6 +7958,15 @@ describe("chat outstanding-request pill", () => {
       // Dense thresholds: the rule is re-evaluated as the card scrolls, not
       // only as it enters and leaves.
       expect(latest().options.threshold).toEqual(Array.from({ length: 21 }, (_, index) => index / 20));
+      // Nothing is known of the card until its observer reports, so the pill
+      // keeps what it showed rather than guess "off screen" for a frame (#599).
+      expect(pill.hidden).toBe(true);
+      // A report taken while the timeline is still being placed is not used:
+      // the card is about to move.
+      fire(0);
+      expect(pill.hidden).toBe(true);
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      fire(0);
       expect(pill.hidden).toBe(false);
 
       // Half the card showing is enough to yield to it.
@@ -7139,7 +8046,9 @@ describe("chat outstanding-request pill", () => {
       const { initChat } = await import(`./ui.ts?requests-pill-drilldown-ui-test=${Date.now()}`);
       initChat(api);
       await waitUntil(() => pill.textContent === "1 request needs your answer", () => `pill ${pill.textContent}`);
-      // The card is on screen in the parent transcript, so the pill yields.
+      // The card is on screen in the parent transcript once the timeline is
+      // placed, so the pill yields.
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
       observers.at(-1)!.callback([seen(200)]);
       expect(pill.hidden).toBe(true);
 
@@ -8732,7 +9641,7 @@ function stubIntersectionObservers(): { observers: StubObserver[]; restore(): vo
       observers.push(this as unknown as StubObserver);
     }
     observe(element: Element): void { this.observed.push(element); }
-    unobserve(): void {}
+    unobserve(element: Element): void { this.observed.splice(this.observed.indexOf(element) >>> 0, 1); }
     disconnect(): void { this.disconnected = true; }
   }
   Reflect.set(globalThis, "IntersectionObserver", Stub);

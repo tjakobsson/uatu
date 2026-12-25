@@ -18,6 +18,7 @@ import { appState } from "./state";
 import { clearDocumentSelection, resumeDocumentSelection, setPreviewMode, setSelectedId, getSelectionGeneration, getSelectionActivation } from "./selection";
 import { persistPersonalWorkspaceState } from "./personal-state";
 import { revealPreviewSurface } from "./tab-bar";
+import { onUiModeChange } from "./ui-mode";
 import { isFollowEligible } from "../shared/file-visibility";
 
 export { chooseSelectionForFileEvent };
@@ -45,6 +46,26 @@ const followToggleElement: HTMLButtonElement = followToggleElementMaybe;
 // so `followEnabled` keeps a single visible representation at any moment.
 const railFollowToggleElement = document.querySelector<HTMLButtonElement>("#rail-follow-toggle");
 
+// Touch mode's sidebar menu: the Follow row opens from a header button
+// instead of taking a full-width row (styles.css hides the button on
+// desktop, where the row stays). The menu stays open while Follow is
+// switched, so the change is seen; a tap elsewhere or Escape closes it.
+const sidebarMenuToggleElement = document.querySelector<HTMLButtonElement>("#sidebar-menu-toggle");
+const sidebarModeRowElement = document.querySelector<HTMLElement>("#sidebar-mode-row");
+
+function setSidebarMenuOpen(open: boolean): void {
+  if (!sidebarMenuToggleElement || !sidebarModeRowElement) return;
+  // Shown first: a closed touch menu is display:none and has no offsetParent.
+  sidebarModeRowElement.toggleAttribute("data-open", open);
+  if (open) {
+    // Anchored under the button, inside the sidebar (the Files surface).
+    const sidebar = sidebarModeRowElement.offsetParent?.getBoundingClientRect();
+    const button = sidebarMenuToggleElement.getBoundingClientRect();
+    if (sidebar) sidebarModeRowElement.style.setProperty("--sidebar-menu-top", `${Math.round(button.bottom - sidebar.top + 4)}px`);
+  }
+  sidebarMenuToggleElement.setAttribute("aria-expanded", String(open));
+}
+
 export function initFollowToggle(): void {
   followToggleElement.addEventListener("click", () => {
     applyChipClick();
@@ -52,6 +73,30 @@ export function initFollowToggle(): void {
   railFollowToggleElement?.addEventListener("click", () => {
     applyChipClick();
   });
+  sidebarMenuToggleElement?.addEventListener("click", event => {
+    const open = sidebarMenuToggleElement.getAttribute("aria-expanded") !== "true";
+    setSidebarMenuOpen(open);
+    // From the keyboard, focus goes to the switch (the row is elsewhere in
+    // the tab order); a tap leaves focus where it is.
+    if (open && event.detail === 0) followToggleElement.focus();
+  });
+  document.addEventListener("pointerdown", event => {
+    const target = event.target as Node | null;
+    if (sidebarMenuToggleElement?.getAttribute("aria-expanded") !== "true") return;
+    if (target && (sidebarMenuToggleElement.contains(target) || sidebarModeRowElement?.contains(target))) return;
+    setSidebarMenuOpen(false);
+  });
+  // Escape closes the open menu wherever focus went meanwhile (Tab moves it
+  // out of the menu without closing it), unless another control already
+  // answered that Escape; focus returns to the menu's button.
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.defaultPrevented || sidebarMenuToggleElement?.getAttribute("aria-expanded") !== "true") return;
+    event.preventDefault();
+    event.stopPropagation();
+    setSidebarMenuOpen(false);
+    sidebarMenuToggleElement.focus();
+  });
+  onUiModeChange(() => setSidebarMenuOpen(false));
 }
 
 // Counts Follow switches, so a decision Follow deferred while it was on
@@ -117,7 +162,7 @@ export function applyChipClick(): void {
 // one chokepoint — rather than in each caller. Doing it before the load
 // also means the reveal logic downstream (search's match jump) measures a
 // visible surface.
-export function applyUserRowClick(documentId: string): Promise<void> {
+export async function applyUserRowClick(documentId: string): Promise<boolean> {
   revealPreviewSurface();
   setFollowEnabled(false);
   setSelectedId(documentId, "navigation");
@@ -128,9 +173,12 @@ export function applyUserRowClick(documentId: string): Promise<void> {
   }
   syncFollowToggle();
   renderSidebar();
-  // Returns the load so callers that need to act on the mounted document —
-  // project search jumping to a match — can await it. Callers that don't
-  // simply ignore it, as the tree's selection handler does.
+  // Resolves once the load is done, to whether it presented the document.
+  // Callers that act on the mounted content (project search jumping to a
+  // match, a chat reference marking a line) must not act on false: the
+  // preview may be keeping an older render after a failed load. Callers that
+  // don't act on it simply ignore the result, as the tree's selection
+  // handler does.
   return loadDocument(documentId);
 }
 
@@ -165,5 +213,11 @@ export function syncFollowToggle(): void {
     railFollowToggleElement.setAttribute("aria-pressed", String(pressed));
     railFollowToggleElement.disabled = pinned;
     railFollowToggleElement.title = followToggleElement.title;
+  }
+  if (sidebarMenuToggleElement) {
+    const label = `Sidebar menu, Follow ${pressed ? "on" : "off"}`;
+    sidebarMenuToggleElement.toggleAttribute("data-follow-on", pressed);
+    sidebarMenuToggleElement.setAttribute("aria-label", label);
+    sidebarMenuToggleElement.title = label;
   }
 }

@@ -1,0 +1,113 @@
+<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest">
+<title>Duo probe</title>
+<script>
+// maximum-scale=1 in the viewport, to see whether that alone stops the focus
+// zoom and whether a pinch still works with it. The switch on the page turns
+// it on and remembers it, because an installed app opens the manifest's start
+// URL and drops a ?max=1 query. The query still works in Safari.
+const VIEWPORT = 'width=device-width, initial-scale=1, viewport-fit=cover';
+let maxScale = new URLSearchParams(location.search).get('max') === '1' || localStorage.getItem('probe-max') === '1';
+function applyMaxScale() {
+  document.querySelector('meta[name=viewport]').setAttribute('content', maxScale ? VIEWPORT.replace('initial-scale=1', 'initial-scale=1, maximum-scale=1') : VIEWPORT);
+}
+applyMaxScale();
+</script>
+<style>
+html,body{margin:0;background:#cde;font:12px/1.3 ui-monospace,monospace}
+#safe{position:fixed;inset:0;border:0 solid rgba(255,0,0,.35);border-width:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);pointer-events:none}
+#p{position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
+#u{position:fixed;top:0;left:0;visibility:hidden}
+#fields{margin:0;padding:calc(env(safe-area-inset-top) + 8px) calc(env(safe-area-inset-right) + 8px) 0 8px;display:grid;gap:6px}
+#fields>*{box-sizing:border-box;width:100%;padding:8px;font-family:system-ui}
+#fields>button{font-weight:700;border:2px solid #246;border-radius:8px;background:#fff}
+#fields>button[aria-pressed=true]{background:#246;color:#fff}
+#verdict{margin:6px 8px 0;padding:6px 8px;font:700 14px system-ui;border-radius:6px;background:#fff}
+#verdict[data-zoomed=true]{background:#fbb}
+#verdict[data-zoomed=false]{background:#bfb}
+#now{margin:6px 8px 0;font-weight:700}
+#log{margin:4px 8px 0;padding:0;list-style:none}
+pre{margin:0;padding:4px 8px 8px;white-space:pre-wrap}
+</style></head><body><div id="safe"></div><div id="p"></div>
+<div id="u"><i id="svh" style="display:block;height:100svh"></i><i id="lvh" style="display:block;height:100lvh"></i><i id="dvh" style="display:block;height:100dvh"></i></div>
+<div id="fields">
+<button id="max" type="button" aria-pressed="false">maximum-scale=1: off</button>
+<input data-name="input-rest" id="rest-field" placeholder="field sized for this screen">
+<input data-name="input-22" placeholder="22 px field" style="font-size:22px">
+<input data-name="input-20" placeholder="20 px field" style="font-size:20px">
+<input data-name="input-16" placeholder="16 px field" style="font-size:16px">
+<input data-name="input-17" placeholder="17 px field" style="font-size:17px">
+<input data-name="input-13" placeholder="13 px field (iOS should zoom)" style="font-size:13px">
+<textarea data-name="textarea-16" rows="1" placeholder="16 px text area" style="font-size:16px"></textarea>
+<select data-name="select-13" style="font-size:13px"><option>13 px dropdown</option><option>second</option></select>
+<input data-name="search-16" type="search" placeholder="16 px search field" style="font-size:16px">
+</div>
+<p id="verdict">Focus a field: this line says whether the page zoomed.</p>
+<p id="now"></p>
+<ul id="log"></ul>
+<pre id="out"></pre>
+<script>
+const $ = id => document.getElementById(id);
+const round = n => Math.round(n * 100) / 100;
+function mm(q){try{return matchMedia(q).matches}catch(e){return 'err'}}
+let focused = 'none';
+// The scale the page rests at: the scale at which the whole layout width is
+// visible. 1 on most devices, 0.75 on the iPhone Duo. The size that should
+// not zoom is 16 points on the glass, which is 16 / rest CSS pixels.
+function magnification(){const vv=window.visualViewport;return vv&&vv.width?document.documentElement.clientWidth/vv.width:1}
+function restScale(){const vv=window.visualViewport;return vv?vv.scale/magnification():1}
+// Read whenever the page is at rest, not once: the scale is still 1 while the
+// script first runs, and iOS reports 0.75 a moment later.
+let restAtLoad = 1, restSize = 16;
+function readRest(){
+ if(Math.abs(magnification()-1)>0.01)return;
+ restAtLoad=round(restScale());
+ restSize=Math.ceil(1600/restAtLoad)/100;
+ $('rest-field').style.fontSize=restSize+'px';
+ $('rest-field').placeholder=restSize+' px field (16 / '+restAtLoad+', should not zoom)';
+}
+readRest();
+addEventListener('load',readRest);addEventListener('pageshow',readRest);addEventListener('resize',readRest);
+if(window.visualViewport)visualViewport.addEventListener('resize',readRest);
+function showMax(){$('max').textContent='maximum-scale=1: '+(maxScale?'on':'off');$('max').setAttribute('aria-pressed',String(maxScale))}
+showMax();
+$('max').addEventListener('click',()=>{maxScale=!maxScale;localStorage.setItem('probe-max',maxScale?'1':'0');applyMaxScale();showMax();snap('max-switch')});
+function snap(why){
+ const cs=getComputedStyle($('p'));
+ const vv=window.visualViewport;
+ const seg=(()=>{try{const v=window.viewport&&window.viewport.segments;return v?Array.from(v).map(r=>[r.x,r.y,r.width,r.height]):(window.viewport?'viewport-no-segments':'no-window.viewport')}catch(e){return 'err '+e}})();
+ const vvseg=(()=>{try{const v=vv&&vv.segments;return v?Array.from(v).map(r=>[r.x,r.y,r.width,r.height]):'none'}catch(e){return 'err'}})();
+ const d={why,focused,maxScaleVariant:maxScale,restAtLoad,restSize,magnification:round(magnification()),
+  inner:[innerWidth,innerHeight],client:[document.documentElement.clientWidth,document.documentElement.clientHeight],
+  outer:[outerWidth,outerHeight],screen:[screen.width,screen.height,screen.availWidth,screen.availHeight],dpr:devicePixelRatio,
+  vv:vv?{width:round(vv.width),height:round(vv.height),offsetLeft:round(vv.offsetLeft),offsetTop:round(vv.offsetTop),scale:round(vv.scale),heightTimesScale:round(vv.height*vv.scale)}:null,
+  safe:{top:cs.paddingTop,right:cs.paddingRight,bottom:cs.paddingBottom,left:cs.paddingLeft},
+  svh:$('svh').offsetHeight,lvh:$('lvh').offsetHeight,dvh:$('dvh').offsetHeight,
+  standaloneNav:navigator.standalone,displayStandalone:mm('(display-mode: standalone)'),
+  orientation:(screen.orientation&&screen.orientation.type)||'n/a',
+  posture:('devicePosture' in navigator)?navigator.devicePosture.type:'no-devicePosture',
+  segments:seg,vvSegments:vvseg,
+  mq:{postureFolded:mm('(device-posture: folded)'),postureCont:mm('(device-posture: continuous)'),h2:mm('(horizontal-viewport-segments: 2)'),v2:mm('(vertical-viewport-segments: 2)'),h1:mm('(horizontal-viewport-segments: 1)'),coarse:mm('(pointer: coarse)'),anyCoarse:mm('(any-pointer: coarse)'),hoverNone:mm('(hover: none)'),min901:mm('(min-width: 901px)'),min600:mm('(min-width: 600px)'),portrait:mm('(orientation: portrait)')},
+  ua:navigator.userAgent,maxTouch:navigator.maxTouchPoints,platform:navigator.platform};
+ // One line per event, newest first, so a screenshot of a zoomed page still
+ // shows what happened.
+ const line=`${why} · ${focused} · scale ${d.vv?d.vv.scale:'?'} · visual ${d.vv?d.vv.height:'?'} · inner ${innerHeight} · client ${d.client[1]}`;
+ if(why==='focus+800ms'){const zoomed=Math.abs(magnification()-1)>0.01;$('verdict').dataset.zoomed=String(zoomed);
+  $('verdict').textContent=(zoomed?'ZOOMED':'No zoom')+' · '+focused+' · maximum-scale=1 '+(maxScale?'on':'off')+' · scale '+(d.vv?d.vv.scale:'?')+' (rests at '+restAtLoad+')';}
+ $('now').textContent=line;
+ const item=document.createElement('li');item.textContent=line;$('log').prepend(item);
+ while($('log').children.length>14)$('log').lastChild.remove();
+ $('out').textContent=JSON.stringify(d,null,1);
+ fetch('report',{method:'POST',body:JSON.stringify(d)}).catch(()=>{});
+}
+addEventListener('load',()=>snap('load'));
+for(const field of document.querySelectorAll('#fields>:not(button)')){
+ field.addEventListener('focus',()=>{focused=field.dataset.name;snap('focus');setTimeout(()=>snap('focus+800ms'),800)});
+ field.addEventListener('blur',()=>{setTimeout(()=>{snap('blur+800ms');focused='none'},800)});
+}
+addEventListener('resize',()=>snap('resize'));
+if('devicePosture' in navigator)navigator.devicePosture.addEventListener('change',()=>snap('posture'));
+if(window.visualViewport){visualViewport.addEventListener('resize',()=>snap('vv-resize'));}
+</script></body></html>

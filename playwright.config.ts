@@ -1,4 +1,8 @@
 import { defineConfig, devices } from "@playwright/test";
+import { readdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { assignLegs, parseLeg, type Timings } from "./scripts/e2e-legs";
+import { testWorkers } from "./scripts/test-workers";
 
 // Per-worker servers are spawned by the `serverPort` fixture in
 // `tests/e2e/fixtures.ts`; the global `webServer` config is intentionally
@@ -13,43 +17,36 @@ import { defineConfig, devices } from "@playwright/test";
 // `playwright test` still runs the whole suite.
 const PERF = /@perf\b/;
 
-// CI runs the `e2e` project in two legs. `--shard` split it by test count in
-// file order, which put the heavy chat-shell suites in one shard and left it
-// minutes behind the other. Instead, `UATU_E2E_LEG=1` runs the files below
-// and `UATU_E2E_LEG=2` runs every other file, so each test is in exactly one
-// leg and a new file lands in leg 2. Run 39258146264 had 408 tests in leg 1
-// (14.1m) versus 873 in leg 2 (cancelled at the 25m job limit). Moving the
-// three large new chat suites gives 636 versus 645. Counts guard against
-// drift (scripts/e2e-partition.test.ts); CI worker time remains the authority
-// for rebalancing, especially for suites that launch WebKit.
+// CI runs the `e2e` project in four legs: `UATU_E2E_LEG=k/N` (e.g. `2/4`)
+// runs leg k of N. `--shard` splits by test count in file order, and a
+// hand-kept file list balanced test counts, but WebKit-heavy files cost far
+// more per test, so one leg ran ~25 min while the other took ~17. Instead
+// scripts/e2e-legs.ts packs whole spec files largest first by the measured
+// worker time in tests/e2e-timings.json (refreshed from CI logs with
+// scripts/e2e-timings.ts). Each file lands in exactly one leg, including a
+// new file missing from the timings (scripts/e2e-partition.test.ts).
 // Unset, the project runs the whole suite. No test's project or identity changes.
-const LEG_ONE_FILES = [
-  "asciidoc", "chat-agents", "chat-cost-receipt", "chat-hold-to-queue",
-  "chat-inventory-presentation", "chat-mobile-layout", "chat-panel", "chat-queue",
-  "chat-reversible-history", "chat-shell-output", "chat-shell-scrollback",
-  "chat-steering", "chat-touch", "chat-unavailable", "code-blocks",
-  "diff-view", "git-log", "identity", "ipad-desktop-viewport", "ipad",
-  "media-browsing", "media-layout", "media-navigation", "media-playback", "media-workflow",
-  "metadata-card", "mobile", "notification-layout", "notification-presence",
-  "notifications", "outline-presentation", "preview-renderers",
-  "project-search", "pwa", "recent-files", "terminal-clipboard", "terminal-font",
-  "terminal-session-manager", "terminal-switcher", "terminal", "theme",
-  "touch-scroll", "view-and-layout",
-].map(name => `**/${name}.e2e.ts`);
+const E2E_DIR = fileURLToPath(new URL("./tests/e2e", import.meta.url));
 
-function legFiles(): { testMatch?: string[]; testIgnore?: string[] } {
-  const leg = process.env.UATU_E2E_LEG;
-  if (leg === undefined || leg === "") return {};
-  if (leg === "1") return { testMatch: LEG_ONE_FILES };
-  if (leg === "2") return { testIgnore: LEG_ONE_FILES };
-  throw new Error(`UATU_E2E_LEG must be 1 or 2, not ${JSON.stringify(leg)}`);
+function legFiles(): { testMatch?: string[] } {
+  const leg = parseLeg(process.env.UATU_E2E_LEG);
+  if (!leg) return {};
+  const files = readdirSync(E2E_DIR, { recursive: true, encoding: "utf8" })
+    .map(file => file.replaceAll("\\", "/"))
+    .filter(file => file.endsWith(".e2e.ts"));
+  const timings = JSON.parse(readFileSync(new URL("./tests/e2e-timings.json", import.meta.url), "utf8")) as Timings;
+  return { testMatch: assignLegs(files, timings.files, leg.count)[leg.index - 1]!.map(file => `**/${file}`) };
 }
 
 export default defineConfig({
   testDir: "./tests/e2e",
   testMatch: "**/*.e2e.ts",
   fullyParallel: true,
-  workers: 4,
+  // One worker per available core, capped; UATU_TEST_WORKERS overrides
+  // (scripts/test-workers.ts). The global setup checks that the ports for
+  // the resolved count fit (tests/e2e/ports.ts).
+  workers: testWorkers(),
+  globalSetup: "./tests/e2e/global-setup.ts",
   // CI re-runs failed tests up to twice so parallel-worker flakes don't
   // block PRs; real regressions still fail consistently. Locally `retries:
   // 0` keeps tests strict so flakes surface immediately. The per-project
@@ -60,7 +57,7 @@ export default defineConfig({
   expect: {
     timeout: 10_000,
   },
-  // CI runs the suite in parallel jobs (shards of `e2e`, plus `perf`); each
+  // CI runs the suite in parallel jobs (legs of `e2e`, plus `perf`); each
   // writes a blob report that the workflow merges into one HTML report.
   // Incremental stdout identifies in-flight tests even if a hard job timeout
   // prevents blob finalization/upload. It logs test boundaries, never steps.

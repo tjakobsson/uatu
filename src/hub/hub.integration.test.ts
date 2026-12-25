@@ -912,7 +912,7 @@ describe("hub end to end", () => {
     }
   });
 
-  test("bundle chunks are gzipped, immutable-cached, and revalidate as 304 through the hub", async () => {
+  test("bundle chunks are gzipped, cached by their bundle kind, and revalidate as 304 through the hub", async () => {
     const shell = await fetch(`${origin}/s/myproject/`, { headers: { cookie, accept: "text/html" } });
     const html = await shell.text();
     const chunkPath = /src="(\/s\/myproject\/[^"]+\.js)"/.exec(html)?.[1];
@@ -925,7 +925,9 @@ describe("hub end to end", () => {
     } as RequestInit);
     expect(compressed.status).toBe(200);
     expect(compressed.headers.get("content-encoding")).toBe("gzip");
-    expect(compressed.headers.get("cache-control") ?? "").toContain("immutable");
+    // Compiled /chunk-<hash> names are content-hashed and immutable; a source
+    // run's dev-mode /_bun/ names follow the file path, so they revalidate.
+    expect(compressed.headers.get("cache-control")).toBe(chunkPath!.includes("/_bun/") ? "no-cache" : "public, max-age=31536000, immutable");
     const wireBytes = (await compressed.arrayBuffer()).byteLength;
 
     const identity = await fetch(`${origin}${chunkPath}`, { headers: { cookie } });

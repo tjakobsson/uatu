@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { ChatAdapter } from "../../src/chat/adapter";
+import { LruProjectionStore } from "../../src/chat/adapter/conversation-projection";
 import { consumeChildPolicyDescriptor } from "../../src/session-contract/bootstrap";
 import { createSessionLink } from "../../src/session-contract/link";
 import { formatReadyLine, POLICY_BOOTSTRAP_FLAG } from "../../src/session-contract/spawn";
@@ -47,6 +48,7 @@ const E2E_BASE_PATH = normalizeBasePath(process.env.UATU_E2E_BASE_PATH ?? "/");
 const E2E_HUB_CHILD = E2E_BASE_PATH !== "/";
 const privateBootstrap = Bun.argv.includes(POLICY_BOOTSTRAP_FLAG);
 const childPolicy = privateBootstrap ? await consumeChildPolicyDescriptor() : null;
+import { __resetDocumentDiffCachesForTests } from "../../src/document/diff";
 import { safeGit } from "../../src/document/git-base-ref";
 import { normalizeBasePath, stripBasePath } from "../../src/shared/base-path";
 import { createNavigationFetchHandler, INTERNAL_SHELL_PATH, spaShellResponse } from "../../src/server/navigation";
@@ -194,7 +196,13 @@ const fakeAttachmentStore = {
 };
 // Keep capture state in the test fixture, never the operator's real Uatu state.
 // All routers represent the same workspace and share its reader and snapshots.
-const fakeVisualStore = new VisualStore(E2E_WORKSPACE_ROOT, path.join(E2E_WORKSPACE_ROOT, "..", "chat-visual-state"));
+// The state lives as long as this process: fake conversation ids restart with
+// every process, so a run that reused an earlier run's records would reach
+// captures it never made. It outlives `/__e2e/reset`, which keeps the store
+// and its in-memory admissions; shutdown removes it. The store creates the
+// directory on its first capture, so a process that fails to start leaves none.
+const visualStateRoot = path.join(os.tmpdir(), `uatu-e2e-chat-visual-state-${crypto.randomUUID()}`);
+const fakeVisualStore = new VisualStore(E2E_WORKSPACE_ROOT, visualStateRoot);
 
 // fakeRouters[n - 1] offers the first n fakes.
 const fakeRouters = E2E_FAKE_AGENTS.map((_, index) => new MultiAgentChatService({
@@ -211,7 +219,8 @@ const singleAgentRouter = fakeRouters[0]!;
 // reset, so every test starts with a fresh adapter over an empty server.
 const openCodeV2Fake = startOpenCodeV2Fake({ directory: E2E_WORKSPACE_ROOT });
 let openCodeV2Router: MultiAgentChatService | null = null;
-let openCodeV2Adapter: ChatAdapter | null = null;
+// The current OpenCode 2.x adapter's projections, for the resync and state controls.
+let openCodeV2Projections: LruProjectionStore | null = null;
 function openCodeV2Stack(backgroundPreview = true): MultiAgentChatService {
   if (openCodeV2Router) return openCodeV2Router;
   const ready = { state: "ready" as const, version: "2.0.28" };
@@ -237,7 +246,7 @@ function openCodeV2Stack(backgroundPreview = true): MultiAgentChatService {
     attachmentStore: fakeAttachmentStore,
     // A short settlement wait, so a withdrawal the fake never settles
     // decides from the inbox list within a test's patience.
-    createAdapter: options => (openCodeV2Adapter = new ChatAdapter({ ...options, steerWithdrawTimeoutMs: 1_500 })),
+    createAdapter: options => new ChatAdapter({ ...options, steerWithdrawTimeoutMs: 1_500, projectionStore: openCodeV2Projections = new LruProjectionStore() }),
   });
   openCodeV2Router = new MultiAgentChatService({
     workspacePath: E2E_WORKSPACE_ROOT,
@@ -336,6 +345,8 @@ async function handleE2EReset(request: Request): Promise<Response> {
   let body: {
     file?: string;
     extras?: Record<string, string>;
+    // Binary files (images), base64-encoded, written with `extras`.
+    binaryExtras?: Record<string, string>;
     dirty?: Record<string, string>;
     git?: boolean;
     nonGit?: boolean;
@@ -383,7 +394,7 @@ async function handleE2EReset(request: Request): Promise<Response> {
   activeChatRouter = singleAgentRouter;
   const retiringOpenCodeV2 = openCodeV2Router;
   openCodeV2Router = null;
-  openCodeV2Adapter = null;
+  openCodeV2Projections = null;
   await retiringOpenCodeV2?.dispose().catch(() => undefined);
   openCodeV2Fake.reset();
 
@@ -417,15 +428,19 @@ async function handleE2EReset(request: Request): Promise<Response> {
   if (previousWorkspaceRoot !== E2E_WORKSPACE_ROOT) {
     await fs.rm(previousWorkspaceRoot, { recursive: true, force: true });
   }
+  const writeSeed = async (relativePath: string, contents: string | Buffer) => {
+    const target = path.join(activeWorkspaceRoot, relativePath);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, contents);
+  };
   if (body.extras) {
-    for (const [relativePath, contents] of Object.entries(body.extras)) {
-      const target = path.join(activeWorkspaceRoot, relativePath);
-      await fs.mkdir(path.dirname(target), { recursive: true });
-      await fs.writeFile(target, contents, "utf8");
-    }
+    for (const [relativePath, contents] of Object.entries(body.extras)) await writeSeed(relativePath, contents);
     // A seeded root README must stay the default selection; the write above
     // just reset the mtime the workspace reset gave it.
     if (Object.hasOwn(body.extras, "README.md")) await promoteRootReadme(activeWorkspaceRoot);
+  }
+  if (body.binaryExtras) {
+    for (const [relativePath, base64] of Object.entries(body.binaryExtras)) await writeSeed(relativePath, Buffer.from(base64, "base64"));
   }
   if (body.uatuConfig) {
     await fs.writeFile(
@@ -446,6 +461,11 @@ async function handleE2EReset(request: Request): Promise<Response> {
     }
   }
 
+  // A new session in production is a new process with empty diff caches. This
+  // process outlives resets, so forget what the last workspace answered: a
+  // "no repository" for the root, cached for 30 s, would otherwise hide the
+  // Git repository a `git: true` reset just made.
+  __resetDocumentDiffCachesForTests();
   ({ session: watchSession, token: sessionToken } = await createSession({ resetWorkspace: false }));
   releaseLiveUpstreams();
   setLiveSessionRunning(true);
@@ -604,8 +624,8 @@ async function handleE2EChat(request: Request): Promise<Response> {
       case "releaseMessageRead":
         openCodeV2Fake.releaseMessageRead(); return Response.json({ ok: true });
       case "resync":
-        if (body.conversationId && openCodeV2Adapter) {
-          openCodeV2Adapter.projectionForTests(body.conversationId).replay.publish({ type: "resync", reason: "retention-gap" });
+        if (body.conversationId && openCodeV2Projections) {
+          openCodeV2Projections.open(body.conversationId).replay.publish({ type: "resync", reason: "retention-gap" });
           return Response.json({ ok: true });
         }
         break;
@@ -629,8 +649,8 @@ async function handleE2EChat(request: Request): Promise<Response> {
         }
         break;
       case "state":
-        return Response.json({ ...openCodeV2Fake.state(), ...(body.conversationId && openCodeV2Adapter ? {
-          workerModels: openCodeV2Adapter.projectionForTests(body.conversationId).filter(item => item.type === "background_task").map(item => item.type === "background_task" ? item.workerSession?.model : undefined),
+        return Response.json({ ...openCodeV2Fake.state(), ...(body.conversationId && openCodeV2Projections ? {
+          workerModels: openCodeV2Projections.open(body.conversationId).filter(item => item.type === "background_task").map(item => item.type === "background_task" ? item.workerSession?.model : undefined),
         } : {}) });
     }
     return Response.json({ error: "invalid chat control" }, { status: 400 });
@@ -1090,6 +1110,8 @@ const shutdown = async () => {
   for (const router of fakeRouters) await router.dispose().catch(() => undefined);
   await openCodeV2Router?.dispose().catch(() => undefined);
   await openCodeV2Fake.stop().catch(() => undefined);
+  // Every router holding the visual store is disposed above.
+  await fs.rm(visualStateRoot, { recursive: true, force: true }).catch(() => undefined);
   await watchSession.stop();
   await server.stop(true);
   process.exit(0);

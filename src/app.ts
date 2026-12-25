@@ -1,12 +1,13 @@
 import { captureTerminalToken, waitForWorkspaceCredential } from "./terminal/client";
 import { initHubNav } from "./shell/hub-nav";
+import { initSwitcher, switcherOpen } from "./shell/switcher";
 import { injectPwaLinks, unregisterLegacyServiceWorkers } from "./shell/pwa";
-import { mountNotifications } from "./pwa/notification-client.js";
-import { hubUrl, isHubPage, workspaceIdFromBasePath, appBasePath } from "./shared/app-url";
+import { reconcileNotifications } from "./pwa/notification-client.js";
+import { hubUrl, isHubPage } from "./shared/app-url";
 import { attachPopstateHandler } from "./shell/history";
 import { loadInitialState } from "./shell/boot";
 import { installAnchorHandlers } from "./preview/anchors";
-import { installMermaidTriggerHandler } from "./preview/mermaid";
+import { initPreviewMediaZoom } from "./preview/media-zoom";
 import { initViewModeControls, scheduleDiffPrewarmWhenIdle } from "./preview/view-mode";
 import { initOutline } from "./preview/outline";
 import { attachAutoStackObserver } from "./preview/layout";
@@ -19,14 +20,21 @@ import { initChangeOverviewClickHandler } from "./sidebar/change-overview";
 import { initFilesPaneFilterControls } from "./sidebar/files-filter";
 import { initMediaDock } from "./media/dock";
 import { mediaPlayer } from "./media/controller";
-import { initFollowToggle } from "./shell/follow";
+import { initFollowToggle, setFollowEnabled, syncFollowToggle } from "./shell/follow";
+import { onPreviewAudition } from "./media/preview";
 import { initActiveSurfaceTracking } from "./find/active-surface";
 import { initFindBar } from "./find/find-bar";
 import { initFindShortcuts, registerProjectSearch } from "./find/shortcut";
+import { holdShortcutsWhile } from "./shared/shortcut-hold";
 import { initSearchPane, openSearchPane } from "./sidebar/search-pane";
 import { initUiMode } from "./shell/ui-mode";
+import { initNarrowLayoutOffer } from "./shell/narrow-layout-offer";
 import { initDesktopViewport } from "./shell/desktop-viewport";
+import { keepTextControlsZoomFree } from "./shared/zoom-free-text";
 import { initTabBar } from "./shell/tab-bar";
+import { initScreenEdges } from "./shell/screen-edges-stamp";
+import { initSplit } from "./shell/split";
+import { initScrollClamp } from "./shell/scroll-clamp";
 import { initChatPanel } from "./chat/surface";
 import { initChat } from "./chat/ui";
 
@@ -98,7 +106,12 @@ if (
 // data-ui-mode / data-active-tab attributes these two stamp on <html>.
 initUiMode();
 initDesktopViewport();
+keepTextControlsZoomFree(document, window);
+initScreenEdges();
 initTabBar();
+initSplit();
+initScrollClamp();
+initNarrowLayoutOffer();
 initMediaDock();
 // A cached page can return with its JS heap intact. End the audition before
 // page departure so pageshow/foreground recovery cannot restore playback.
@@ -113,6 +126,11 @@ initFindShortcuts();
 initSidebarCollapse();
 initSidebarPanes();
 initPreviewTextSize();
+// The switcher first: the Hub's part registers with it once the Hub answers.
+initSwitcher();
+// The switcher is modal: while it is open, find, project search and the
+// terminal's shortcuts do not act on the surfaces behind it.
+holdShortcutsWhile(switcherOpen);
 initHubNav();
 initSidebarWidth();
 initGitLogControls();
@@ -121,8 +139,9 @@ startCommitAgeTicker();
 initChangeOverviewClickHandler();
 initFilesPaneFilterControls();
 initFollowToggle();
+onPreviewAudition(() => { setFollowEnabled(false); syncFollowToggle(); });
 installAnchorHandlers();
-installMermaidTriggerHandler();
+initPreviewMediaZoom();
 initViewModeControls();
 initOutline();
 attachAutoStackObserver();
@@ -132,12 +151,12 @@ attachAutoStackObserver();
 captureTerminalToken();
 
 injectPwaLinks();
-// Boot does not wait for cleanup. Notification enrollment awaits cleanup
-// before registering the current push worker.
+// Boot does not wait for cleanup. Notification enrollment lives on the Hub's
+// pages (Settings); a workspace page only keeps an existing enrollment's push
+// worker registered, awaiting cleanup first.
 unregisterLegacyServiceWorkers();
-if (isHubPage()) mountNotifications({
-  apiUrl: hubUrl("/api/hub/notifications"), stateUrl: hubUrl("/api/hub/state"), workerUrl: hubUrl("/push-worker.js"),
-  workspaceId: workspaceIdFromBasePath(appBasePath()), hosts: ".sidebar-notifications-row, .sidebar-rail", beforeRegister: unregisterLegacyServiceWorkers,
+if (isHubPage()) reconcileNotifications({
+  apiUrl: hubUrl("/api/hub/notifications"), workerUrl: hubUrl("/push-worker.js"), beforeRegister: unregisterLegacyServiceWorkers,
 });
 attachPopstateHandler();
 

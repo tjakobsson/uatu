@@ -1,6 +1,9 @@
 import { attachCopyButtons } from "../preview/code-block";
 import { appUrl } from "../shared/app-url";
+import { attachInlineZoom, FRAME_CLASS, inlineZoomOf, removeInlineFrame } from "../zoom/inline";
+import { coordinatedScrollOwner } from "./coordinated-scroll";
 import { copyChatText } from "./copy-actions";
+import { chatMediaKind, openChatMedia } from "./media-viewer";
 
 /** Reconcile only one native assistant bubble. Return its logical focused
  * control for restoration after the staging tree is installed, never autofocus.
@@ -8,17 +11,24 @@ import { copyChatText } from "./copy-actions";
 export function reconcileChatVisuals(content: HTMLElement, next: HTMLElement): HTMLElement | null {
   const selector = ".chat-visual[data-visual-occurrence]";
   const retained = new Map(Array.from(content.querySelectorAll<HTMLElement>(selector), visual => [visual.dataset.visualOccurrence!, visual]));
+  // Every visual the re-render does not reuse is discarded with the old
+  // content: its zoom is let go (see releaseChatVisuals).
+  const reused = new Set<HTMLElement>();
   const active = content.ownerDocument.activeElement as HTMLElement | null;
   let focus: HTMLElement | null = null;
   for (const visual of next.querySelectorAll<HTMLElement>(selector)) {
     const previous = retained.get(visual.dataset.visualOccurrence!);
     if (!previous) continue;
     const sameSnapshot = previous.dataset.visualKey !== undefined && previous.dataset.visualKey === visual.dataset.visualKey;
-    if (sameSnapshot && previous.dataset.visualState !== "pending" && previous.dataset.visualState === visual.dataset.visualState) {
+    // Reused only in the same mode: an image moved into or out of a
+    // <summary> (plain there, framed elsewhere) is rendered anew.
+    const sameMode = previous.hasAttribute("data-visual-plain") === visual.hasAttribute("data-visual-plain");
+    if (sameSnapshot && sameMode && previous.dataset.visualState !== "pending" && previous.dataset.visualState === visual.dataset.visualState) {
       // Captured bytes are immutable. Preserve the image, loaded source,
       // decode-failure fallback and controls without requesting them again.
       previous.dataset.visualIndex = visual.dataset.visualIndex;
       visual.replaceWith(previous);
+      reused.add(previous);
       if (active && previous.contains(active)) focus = active;
       continue;
     }
@@ -55,6 +65,7 @@ export function reconcileChatVisuals(content: HTMLElement, next: HTMLElement): H
       copy.setAttribute("aria-disabled", "true");
     }
   }
+  for (const visual of retained.values()) if (!reused.has(visual)) releaseChatVisuals(visual);
   return focus;
 }
 
@@ -126,12 +137,18 @@ export function decorateChatVisuals(root: HTMLElement): void {
       || copyButton?.getAttribute("aria-disabled") === "true") {
       void source().catch(error => { if (status) status.textContent = messageOf(error); });
     }
-    const image = visual.querySelector<HTMLImageElement>(".chat-visual-enlarge img");
+    // A framed image, or a plain one (inside a disclosure's summary, which
+    // offers no zoom).
+    const image = visual.querySelector<HTMLImageElement>(".chat-visual-enlarge img, .chat-visual-plain");
     if (image) {
+      if (image.closest(".chat-visual-enlarge")) bindVisualZoom(visual, image);
       const failed = () => {
         const fallback = visual.querySelector<HTMLElement>(".chat-visual-fallback");
         if (fallback) fallback.hidden = false;
-        image.closest(".chat-visual-enlarge")?.remove();
+        // The zoom toolbar, and its controller, go with their media.
+        const frame = image.closest<HTMLElement>(`.${FRAME_CLASS}`);
+        if (frame) removeInlineFrame(frame);
+        else (image.closest(".chat-visual-enlarge") ?? image).remove();
       };
       image.addEventListener("error", failed, { once: true });
       // Cached failures can finish before this newly rendered node is bound.
@@ -139,6 +156,48 @@ export function decorateChatVisuals(root: HTMLElement): void {
       if (image.complete && image.naturalWidth === 0) failed();
     }
   }
+}
+
+// Let go of the inline zoom of every visual in `root`, which chat is
+// discarding (a re-render's unused visual, a removed entry, a cleared
+// timeline). A controller otherwise lets go only at its next event, and the
+// window and visual viewport listeners it holds would keep the discarded DOM
+// alive until then.
+export function releaseChatVisuals(root: ParentNode): void {
+  for (const frame of Array.from(root.querySelectorAll<HTMLElement>(`.${FRAME_CLASS}`))) inlineZoomOf(frame)?.dispose();
+}
+
+// A zoomed visual's touch pan, handed on at its edge, scrolls the transcript
+// for the reader. The transcript's coordinated scroll owner is its one
+// position writer, active or not, so the scroll goes through it, as the
+// reader's own movement (never as auto-follow); only a scroller with no
+// owner scrolls itself.
+export function scrollTranscriptForReader(scroller: HTMLElement, by: number): void {
+  const owner = coordinatedScrollOwner(scroller);
+  if (owner) owner.readerScrollBy(by);
+  else scroller.scrollBy({ top: by, behavior: "instant" });
+}
+
+// Inline zoom for a visual, with the shared viewer behind its click at fit and
+// its expand control. Zoom lives on the frame, and the frame lives on the
+// retained visual: `reconcileChatVisuals` keeps a captured visual's node
+// across streamed text, matched by its occurrence while its snapshot and
+// state hold, so a text delta never resets the zoom.
+function bindVisualZoom(visual: HTMLElement, image: HTMLImageElement): void {
+  const frame = image.closest<HTMLElement>(`.${FRAME_CLASS}`);
+  const button = image.closest<HTMLElement>(".chat-visual-enlarge");
+  if (!frame || !button) return;
+  // The capture's recorded type, not its extensionless serving URL, says
+  // whether it is raster (see chatMediaKind).
+  const kind = chatMediaKind(visual.dataset.visualType);
+  attachInlineZoom(frame, {
+    kind,
+    open: (opener, viaKeyboard) => {
+      const { width, height } = frame.getBoundingClientRect();
+      openChatMedia({ source: image.getAttribute("src") ?? "", name: image.alt, kind, opener, viaKeyboard, fallbackSize: { width, height } });
+    },
+    scrollForReader: scrollTranscriptForReader,
+  });
 }
 
 function messageOf(error: unknown): string {

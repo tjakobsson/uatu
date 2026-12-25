@@ -1,6 +1,7 @@
 import { boundedSet } from "../shared/bounded-map";
-import { Composer, steersWhileBusy, type PendingQueueAction } from "./composer";
+import { Composer, steersWhileBusy, type HistoryResync, type PendingQueueAction } from "./composer";
 import { escapeHtml } from "../shared/html";
+import { screenViewport } from "../shared/visual-viewport";
 import { createLoadingSignal } from "../preview/loading-signal";
 import { appState } from "../shell/state";
 import { presentationLocalStorage } from "../shell/presentation-storage";
@@ -11,11 +12,13 @@ import { isHubPage } from "../shared/app-url";
 import { onWorkspaceCredentialRefresh } from "../terminal/client";
 import { AGENT_LOGIN_REQUIRED_CODE, ChatApiClient, ChatConnectionInterruptedError, ChatTransportError, type ChatEventStream } from "./client";
 import { TimelineAnchorController, type AnchorGeometry, type TimelineAnchor, type TimelinePosition } from "./anchor";
+import { ATTACHMENT_VIEW_SELECTOR, readAttachmentView, setAttachmentView } from "./attachment-view";
 import { CoordinatedScrollOwner, type RevealOptions } from "./coordinated-scroll";
 import { reducedMotion, scrollFollowMotion } from "./scroll-motion";
 import { timelineGeometry } from "./scroll-geometry";
 import { parseMarkdownAnchorKey } from "./markdown-anchor-key";
 import { ChatViewportController } from "./viewport";
+import { revealCaret, revealsAfterRefit } from "./caret";
 import { notificationAwaiting, notificationConversation } from "./notification-navigation";
 import { setActiveTab } from "../shell/tab-bar";
 import { expandChatPanel, isChatPanelOpen } from "./surface";
@@ -35,9 +38,10 @@ import { revealWorkerRequest } from "./worker-dismissal-client-request";
 import { CompactWorkersView } from "./compact-workers-view";
 import { expandedWorkBudget } from "./work-budget";
 import { renderChatMarkdown } from "./markdown";
+import { chatMediaKind, openChatMedia } from "./media-viewer";
 import { decorateChatVisuals } from "./visual-ui";
 import { SHELL_WORKER_STOP_WARNING, SilentRunFollower, TaskInspectionPanel, formatTaskElapsed, taskForChild, taskById, taskInspection, type OpenTaskInspection } from "./task-inspection";
-import { composerRoutineState, formatUsd, latestPlanReport, latestRateLimit, planChip, planHasRows, planName, planReadoutRows, sessionTotalsTitle, standingSentence, usageAsOf, usageStale, type RateLimitStanding } from "./composer-status";
+import { composerRoutineState, formatUsd, latestPlanReport, latestRateLimit, planChip, rateLimitBadgeLabel, usagePill, usagePillLabel, planHasRows, planName, planReadoutRows, sessionTotalsTitle, standingClearedSentence, standingSentence, usageAsOf, usageStale, type RateLimitStanding } from "./composer-status";
 import { buildPlanRowNodes, currentUsageReport, initUsagePaneControls, noteUsageReport, onUsageChange, onUsageRead, readStatusText, readUsageNow, refreshUsageIfStale, revealUsagePane, usageReadState, usageReadable } from "./usage-pane";
 import { isLiveConversationStatus } from "./types";
 import type { BackgroundTaskItem } from "./types";
@@ -49,7 +53,11 @@ import { formatTokens, totalTokens } from "./usage";
 import { resolveSessionTotals, type ConversationTotals } from "./conversation-totals";
 import {
   applyChatEvent,
+  catchUpLoadedRange,
+  ChatEventLog,
   prependSnapshot,
+  snapshotOfProjection,
+  type LoadedRange,
   projectionFromSnapshot,
   refreshFromSnapshot,
   type ChatProjection,
@@ -65,12 +73,16 @@ import { announceConversationInventory, renderConversationInventoryAwareness, re
 import { ConversationInventoryTracker, SerializedInventoryReconciler, conversationActivitySuffix, conversationDayGroup, dedupeConversationInventory, isConversationChooserActivationKey, patchConversationOptions, retainedPresentationConversationIds } from "./inventory-reconciler";
 import { dateTime, nextLocalMidnight } from "./dates";
 import { watchPinnedDayLabels } from "./pinned-day";
+import { setSessionUrl } from "../shell/hub-return";
 
 const PRESENTATION_KEY = "uatu:chat-presentation";
 const TOO_LATE = "Too late — already delivered";
 const SAVE_DEBOUNCE_MS = 400;
 const MAX_EXPANDED_ENTRIES = 400;
 const REFRESH_RETRY_INITIAL_MS = 100;
+// How long a loaded-range refresh waits for the live stream to deliver the
+// events up to its newest read before it gives the read up for a retry.
+const RANGE_CATCH_UP_WAIT_MS = 1_000;
 const REFRESH_RETRY_MAX_MS = 5_000;
 type Presentation = {
   selectedId?: string;
@@ -125,7 +137,7 @@ export function initChat(api = new ChatApiClient()): void {
       const url = new URL(window.location.href);
       url.searchParams.delete("awaiting");
       if (id) url.searchParams.set("conversation", id);
-      window.history.replaceState(window.history.state, "", url);
+      setSessionUrl("replace", window.history.state, url);
     }
   };
   const surface = document.querySelector<HTMLElement>("#chat-surface");
@@ -201,6 +213,9 @@ export function initChat(api = new ChatApiClient()): void {
   // programmatic write to the composer ends the query it was tracking, so
   // the next `/` typed counts as a new one.
   let slashQueryActive = false;
+  // Escape dismissed the menu for this query: a catalog read landing later
+  // must not reopen it under the user's next Enter. The next edit clears it.
+  let commandMenuDismissed = false;
   // Rows the stream removed, per conversation, carried across snapshot
   // rebuilds (a resync, a switch away and back) so a late acceptance never
   // recreates a row the stream already retired.
@@ -212,15 +227,13 @@ export function initChat(api = new ChatApiClient()): void {
   const attachButton = document.querySelector<HTMLButtonElement>("#chat-attach");
   const attachInput = document.querySelector<HTMLInputElement>("#chat-attach-input");
   const attachmentsStrip = document.querySelector<HTMLElement>("#chat-attachments");
-  const imageViewer = document.querySelector<HTMLDialogElement>("#chat-image-viewer");
-  const imageViewerImage = document.querySelector<HTMLImageElement>("#chat-image-viewer-image");
-  const imageViewerName = document.querySelector<HTMLElement>("#chat-image-viewer-name");
-  const imageViewerClose = document.querySelector<HTMLButtonElement>("#chat-image-viewer-close");
+  const attachmentCount = document.querySelector<HTMLButtonElement>("#chat-attachment-count");
   const copyStatus = document.querySelector<HTMLElement>("#chat-copy-status");
   const contextUsage = document.querySelector<HTMLDetailsElement>("#chat-context-usage");
   const contextUsageFill = document.querySelector<HTMLElement>("#chat-context-usage-meter .chat-context-meter-fill");
   const contextUsageLabel = document.querySelector<HTMLElement>("#chat-context-usage-label");
   const contextUsageBreakdown = document.querySelector<HTMLElement>("#chat-context-usage-breakdown");
+  const contextExplanation = document.querySelector<HTMLElement>("#chat-context-explanation");
   const chatTitle = document.querySelector<HTMLElement>("#chat-title");
   const chatContext = document.querySelector<HTMLElement>("#chat-context");
   const inputLabel = document.querySelector<HTMLElement>("#chat-input-label");
@@ -288,6 +301,9 @@ export function initChat(api = new ChatApiClient()): void {
     }
   };
   const queueDock = new QueueDockRenderer();
+  // What the page's conversation streams delivered, for loaded-range refreshes
+  // to replay instead of rereading (projection.ts ChatEventLog).
+  const streamEvents = new ChatEventLog();
   const revertedDock = revertedShell && revertedLabel && revertedItems
     ? new RevertedMessagesDockRenderer(revertedShell, revertedLabel, revertedItems)
     : null;
@@ -343,8 +359,15 @@ export function initChat(api = new ChatApiClient()): void {
     delayMs: number;
     timer: ReturnType<typeof setTimeout> | null;
     wake: (() => void) | null;
+    // Parked until a history operation on the conversation ends, which wakes
+    // only this wait, never a backoff.
+    waitingForHistory: boolean;
   };
   let conversationRefreshRecovery: ConversationRefreshRecovery | null = null;
+  // Resyncs handed to recovery on this page. A read that started before the
+  // latest cannot show it: it installs nothing for recovery and does not end
+  // recovery when another caller's read installs.
+  let recoveryResyncs = 0;
   const inventoryTracker = new ConversationInventoryTracker();
   const syncInventoryAwareness = (announceIncrease = false) => {
     renderConversationInventoryAwareness(document, inventoryTracker.unseenCount);
@@ -885,6 +908,8 @@ export function initChat(api = new ChatApiClient()): void {
   // reader experiences as dead.
   const extentsOf = (scroller: HTMLElement): AnchorGeometry =>
     ({ scrollTop: scroller.scrollTop, clientHeight: scroller.clientHeight, scrollHeight: scroller.scrollHeight, items: [] });
+  // Set with the requests pill below; the timeline's placement calls it.
+  let settleRequestReport = () => {};
   const parentScroll = new CoordinatedScrollOwner(timeline, {
     anchor, position: anchor, measure: (includeItems, preserveAnchor, preferredItemId) => includeItems ? geometry(preserveAnchor, preferredItemId) : extentsOf(timeline), active: chatSurfaceActive,
     pendingRender: () => renderFrame !== null ? "frame" : incrementalTimer !== null ? "timer" : undefined,
@@ -897,6 +922,7 @@ export function initChat(api = new ChatApiClient()): void {
       }
       latestButton.hidden = !anchor.hasUnseen();
       syncPromptRailActive();
+      settleRequestReport();
     },
   });
   function retainParentPosition(id: string): void {
@@ -993,7 +1019,9 @@ export function initChat(api = new ChatApiClient()): void {
     if (!document.documentElement.hasAttribute("data-chat-answering")) return;
     const focused = focusedChatTextControl();
     if (focused) revealInOwningTimeline(focused);
-  });
+  // The touch input's cap and line floor follow the visible band; a draft
+  // sized under the old ones re-fits without an input event.
+  }, change => autosize(input, change.widthChanged));
 
   const flushSave = () => {
     if (saveTimer !== null) {
@@ -1160,6 +1188,9 @@ export function initChat(api = new ChatApiClient()): void {
     // WebKit move the timeline before the next geometry read. Keep its node.
     if (dismissalNotice.textContent !== dismissalText) dismissalNotice.textContent = dismissalText;
     dismissalNotice.hidden = !dismissalNotice.textContent;
+    // Hub text reports an outcome (a failure or skipped workers): feedback the
+    // compact composer keeps. The local device-only note is guidance.
+    dismissalNotice.toggleAttribute("data-feedback", Boolean(personalDismissals && dismissalText));
     const summary = workerSummary(workers);
     compactWorkersLabel.textContent = summary;
     compactWorkersList.querySelector("summary")?.setAttribute("aria-label", `Workers: ${summary}`);
@@ -1517,6 +1548,7 @@ export function initChat(api = new ChatApiClient()): void {
   let requestObserver: IntersectionObserver | null = null;
   let observedRequestCard: Element | null = null;
   let requestTargetVisible = false;
+  let awaitingRequestReport = false;
   const syncRequestsJumpVisibility = () => {
     if (!requestsJump) return;
     // A parent card keeps intersecting the parent timeline while the
@@ -1527,7 +1559,9 @@ export function initChat(api = new ChatApiClient()): void {
     // observed in the drill-down's own timeline is the layer's own business
     // and is unaffected.
     const buried = Boolean(drilldown && !drilldown.hidden) && Boolean(observedRequestCard && items.contains(observedRequestCard));
-    requestsJump.hidden = outstandingCount === 0 || (requestTargetVisible && !buried);
+    if (outstandingCount === 0) requestsJump.hidden = true;
+    else if (buried) requestsJump.hidden = false;
+    else if (!awaitingRequestReport) requestsJump.hidden = requestTargetVisible;
   };
   /**
    * One observer, on the card the pill currently points at. It is torn down
@@ -1545,10 +1579,23 @@ export function initChat(api = new ChatApiClient()): void {
     requestObserver?.disconnect();
     requestObserver = null;
     requestTargetVisible = false;
+    awaitingRequestReport = false;
     if (!card || typeof IntersectionObserver !== "function") return;
+    // A new observer reports after the next paint. Guessing "off screen" until
+    // then flashed the pill in for a frame whenever the card was on screen —
+    // on load and on every rebuild of the card (#599). The pill keeps what it
+    // shows until the observer has said where the card is, and a report taken
+    // while the timeline is still being placed (a load restoring the reader's
+    // position, or a reveal) does not count: the card is about to move.
+    // Following streamed output is not placement and does not hold reports.
+    awaitingRequestReport = true;
     requestObserver = new IntersectionObserver(entries => {
       const entry = entries.at(-1);
       if (!entry) return;
+      // Behind another tab or a collapsed panel the card reads as off screen.
+      // Keep the pill, and ask again once Chat is back: a card still off
+      // screen then gives the observer no change to report by itself.
+      if (!chatSurfaceActive()) { awaitingRequestReport = true; return; }
       // Half the card, or half of what the timeline can show — a sliver of a
       // card crossing the edge leaves its answer field and its Answer/Reject
       // controls off screen, and the pill is the only way back to them. The
@@ -1557,9 +1604,18 @@ export function initChat(api = new ChatApiClient()): void {
       requestTargetVisible = entry.isIntersecting
         && (entry.intersectionRatio >= 0.5
           || (entry.rootBounds ? entry.intersectionRect.height >= entry.rootBounds.height / 2 : false));
+      if (awaitingRequestReport && parentScroll.placing && items.contains(card)) return;
+      awaitingRequestReport = false;
       syncRequestsJumpVisibility();
     }, { root: timeline, threshold: Array.from({ length: 21 }, (_, index) => index / 20) });
     requestObserver.observe(card);
+  };
+  // Once the timeline is placed, ask again: observing anew always reports, so
+  // a card whose intersection the placement did not change still gets one.
+  settleRequestReport = () => {
+    if (!awaitingRequestReport || !requestObserver || !observedRequestCard || parentScroll.placing) return;
+    requestObserver.unobserve(observedRequestCard);
+    requestObserver.observe(observedRequestCard);
   };
   const syncOutstandingRequests = () => {
     if (!requestsJump) return;
@@ -1653,16 +1709,6 @@ export function initChat(api = new ChatApiClient()): void {
     }
   };
 
-  /**
-   * How full the context window is. Occupancy is `input + cache read + cache
-   * write` of the newest assistant message that reported any — that is the
-   * prompt the most recent request carried, which already includes the
-   * conversation so far. `output` is what came back rather than what is
-   * sitting in the window, so it belongs in the breakdown and not the fill.
-   *
-   * Nothing reported means nothing is shown: an empty meter would be a claim
-   * about a conversation, not an absence of data about it.
-   */
   // What the meter last painted, by identity — items are immutable, so the
   // same source item means the same figures. This sync runs on every rendered
   // frame of a streaming turn, and text deltas must not pay for meter and
@@ -1670,23 +1716,28 @@ export function initChat(api = new ChatApiClient()): void {
   let paintedSource: ConversationItem | undefined;
   let paintedUsageModel: string | undefined;
   let paintedWindowKey: string | undefined;
+  let paintedModels: readonly ChatModel[] | undefined;
   const syncContextIndicator = () => {
     if (!contextUsage?.isConnected || !contextUsageFill || !contextUsageLabel || !contextUsageBreakdown) return;
     // The newest report or carrier, scanned from the tail — it is almost
     // always right at the end of a long timeline (see context-readout.ts).
-    const readout = contextReadout(projection?.items ?? [], models, displayedConfiguration().model);
+    const meter = agent?.capabilities.includes("context-total") ? "total" : "prompt";
+    const limitLabel = meter === "total" ? "Model capacity" : "Limit";
+    const readout = contextReadout(projection?.items ?? [], models, displayedConfiguration().model, meter);
     const inlineContext = document.querySelector<HTMLElement>("#chat-inline-context");
     if (inlineContext) {
       const qualifier = readout?.window?.source === "estimate" ? "~" : "";
+      const unknownLimit = `${limitLabel.toLowerCase()} unknown`;
       inlineContext.textContent = !readout || !declares("context") ? "Context not reported"
-        : readout.limit === undefined ? `${formatTokens(readout.used)} context · limit unknown`
+        : readout.limit === undefined ? `${formatTokens(readout.used)} context · ${unknownLimit}`
         : `${qualifier}${Math.round((readout.fraction ?? 0) * 100)}% · ${formatTokens(readout.used)}/${formatTokens(readout.limit)} context`;
       inlineContext.title = !readout || !declares("context") ? "Context occupancy has not been reported"
-        : `${readout.used.toLocaleString()} tokens in context; ${readout.limit === undefined ? "limit unknown" : `${readout.limit.toLocaleString()} ${readout.window?.source ?? "reported"} limit`}${readout.window?.freshness === "cached" ? " (cached)" : ""}`;
+        : `${readout.used.toLocaleString()} tokens in context; ${readout.limit === undefined ? unknownLimit : `${readout.limit.toLocaleString()} ${readout.window?.source ?? "reported"} limit`}${readout.window?.freshness === "cached" ? " (cached)" : ""}`;
     }
     const reportingModel = readout?.model ? modelValue(readout.model) : "";
-    const windowKey = JSON.stringify([readout?.limit, readout?.window]);
-    if (readout?.source === paintedSource && reportingModel === paintedUsageModel && windowKey === paintedWindowKey) return;
+    const windowKey = JSON.stringify([meter, readout?.limit, readout?.window]);
+    if (readout?.source === paintedSource && reportingModel === paintedUsageModel && windowKey === paintedWindowKey && paintedModels === models) return;
+    paintedModels = models;
     paintedSource = readout?.source;
     paintedUsageModel = reportingModel;
     paintedWindowKey = windowKey;
@@ -1696,7 +1747,7 @@ export function initChat(api = new ChatApiClient()): void {
       return;
     }
     const { used, limit, fraction } = readout;
-    const fillPercent = Math.round((fraction ?? 0) * 100);
+    const fillPercent = Math.min(100, Math.round((fraction ?? 0) * 100));
     contextUsageFill.style.setProperty("--context-fill", `${fillPercent}%`);
     // Keep the unfilled wedge centred on the right, so partial usage reads as
     // a right-facing Pac-Man rather than a clock with an arbitrary start edge.
@@ -1712,7 +1763,7 @@ export function initChat(api = new ChatApiClient()): void {
     contextUsage.dataset.windowSource = readout.window?.source ?? (limit === undefined ? "unknown" : "legacy");
     contextUsage.dataset.windowFreshness = readout.window?.freshness ?? "current";
     contextUsage.title = fraction === undefined
-      ? `${used.toLocaleString()} tokens used · Limit unavailable`
+      ? `${used.toLocaleString()} tokens used · ${limitLabel} unavailable`
       : `${used.toLocaleString()} of ${limit!.toLocaleString()} tokens in the context window${estimated ? " · Estimated limit" : readout.window?.freshness === "cached" ? " · Cached limit" : ""}`;
     contextUsageBreakdown.replaceChildren(...readout.rows.flatMap(([label, value]) => {
       const term = document.createElement("dt");
@@ -1723,15 +1774,37 @@ export function initChat(api = new ChatApiClient()): void {
     }));
     if (limit === undefined) {
       const term = document.createElement("dt");
-      term.textContent = "Limit";
+      term.textContent = limitLabel;
       const detail = document.createElement("dd");
-      detail.textContent = "Limit unavailable";
+      detail.textContent = meter === "total" ? "Unavailable" : "Limit unavailable";
       contextUsageBreakdown.append(term, detail);
+    }
+    if (contextExplanation) {
+      contextExplanation.textContent = readout.explanation ?? "";
+      contextExplanation.hidden = !readout.explanation;
     }
     contextUsage.hidden = false;
   };
 
   const promptRail = document.querySelector<HTMLElement>("#chat-prompt-rail");
+
+  /**
+   * Where the transcript starts and ends, from the surface's top: the rail
+   * lies over the transcript and the stylesheet keeps it between the two, so
+   * a long rail on a short surface does not reach the header, the status
+   * area or the composer.
+   */
+  const railArea = surface.querySelector<HTMLElement>(".chat-transcript-area");
+  const syncPromptRailRoom = () => {
+    if (!promptRail || !railArea) return;
+    const area = railArea.getBoundingClientRect();
+    // Not laid out, as on another tab: what was measured last still stands.
+    if (area.height <= 0) return;
+    const top = surface.getBoundingClientRect().top;
+    promptRail.style.setProperty("--chat-rail-ceiling", `${Math.round(area.top - top)}px`);
+    promptRail.style.setProperty("--chat-rail-floor", `${Math.round(area.bottom - top)}px`);
+  };
+  if (railArea && typeof ResizeObserver === "function") new ResizeObserver(syncPromptRailRoom).observe(railArea);
 
   /**
    * One dot per user prompt, newest at the bottom — tap to jump back to that
@@ -1769,6 +1842,9 @@ export function initChat(api = new ChatApiClient()): void {
       return dot;
     }));
     promptRail.hidden = false;
+    // The stylesheet keeps the rail on the transcript, and needs its height for that.
+    promptRail.style.setProperty("--chat-rail-dots", String(promptRail.childElementCount));
+    syncPromptRailRoom();
     // The rail overlays the timeline's right edge, where user bubbles land —
     // reserve the strip so dots never sit on top of text.
     surface.toggleAttribute("data-chat-rail", true);
@@ -1808,9 +1884,13 @@ export function initChat(api = new ChatApiClient()): void {
   const railDotAt = (clientY: number): HTMLElement | null => {
     let best: HTMLElement | null = null;
     let bestDistance = Infinity;
+    const rail = promptRail?.getBoundingClientRect();
     for (const dot of promptRail?.querySelectorAll<HTMLElement>("[data-prompt-target]") ?? []) {
       const rect = dot.getBoundingClientRect();
-      const distance = Math.abs((rect.top + rect.bottom) / 2 - clientY);
+      const centre = (rect.top + rect.bottom) / 2;
+      // A rail far too long for the transcript cuts its oldest dots off at the top.
+      if (rail && (centre < rail.top || centre > rail.bottom)) continue;
+      const distance = Math.abs(centre - clientY);
       if (distance < bestDistance) {
         bestDistance = distance;
         best = dot;
@@ -2145,6 +2225,15 @@ export function initChat(api = new ChatApiClient()): void {
     },
     imageSupport: () => attachmentModelSupport(),
     refresh: (id, entry) => refreshSelectedConversation(id, entry),
+    historyEnded: (id, unanswered) => {
+      // A handed-over resync joins a running recovery or starts one. A
+      // recovery parked for the operation reads at once; one in its backoff
+      // keeps it, since an early read would abort other refreshes sharing the
+      // read lane.
+      if (unanswered) recoverSelectedConversation(id, true);
+      const waiting = activeRecovery(id, selectionGeneration);
+      if (waiting?.waitingForHistory) endRecoveryWait(waiting);
+    },
   }, api, {
     read: id => activeConversationId() === id ? input.value : presentation.drafts[id] ?? "",
     write: (id, text) => {
@@ -2203,7 +2292,12 @@ export function initChat(api = new ChatApiClient()): void {
     const entries = currentPendingAttachments();
     const unavailable = currentUnavailableAttachments();
     attachmentsStrip.textContent = "";
-    attachmentsStrip.hidden = entries.length === 0 && unavailable.length === 0;
+    const staged = entries.length + unavailable.length;
+    attachmentsStrip.hidden = staged === 0;
+    if (attachmentCount) {
+      attachmentCount.hidden = staged === 0;
+      attachmentCount.textContent = `${staged} ${staged === 1 ? "image" : "images"}`;
+    }
     for (const entry of entries) {
       const item = document.createElement("span");
       item.className = "chat-attachment";
@@ -2211,8 +2305,7 @@ export function initChat(api = new ChatApiClient()): void {
       const view = document.createElement("button");
       view.type = "button";
       view.className = "chat-attachment-view";
-      view.setAttribute("data-attachment-view", entry.previewUrl);
-      view.setAttribute("data-attachment-view-name", entry.name);
+      setAttachmentView(view, { source: entry.previewUrl, name: entry.name, type: entry.mimeType });
       view.setAttribute("aria-label", `View ${entry.name} full size`);
       const thumb = document.createElement("img");
       thumb.className = "chat-attachment-thumb";
@@ -2294,53 +2387,28 @@ export function initChat(api = new ChatApiClient()): void {
    */
   const stageAttachmentFiles = (files: File[]) => composer.attach(files);
 
-  const openAttachmentViewer = (src: string, name: string) => {
-    if (!imageViewer || !imageViewerImage) return;
-    // The attribute round trip means the value technically arrives from the
-    // DOM, so it is re-validated against the only two shapes this app ever
-    // writes there: a staged blob: preview and the same-origin serve route.
-    let resolved: URL;
-    try { resolved = new URL(src, window.location.href); } catch { return; }
-    if (resolved.protocol !== "blob:" && resolved.origin !== window.location.origin) return;
-    imageViewerImage.src = resolved.href;
-    imageViewerImage.alt = name;
-    if (imageViewerName) imageViewerName.textContent = name;
-    imageViewer.showModal();
-  };
-  const closeAttachmentViewer = () => {
-    imageViewer?.close();
-    // Freed eagerly so a revoked object URL or a huge image does not linger.
-    if (imageViewerImage) imageViewerImage.src = "";
-  };
   // One delegated listener covers every surface a thumbnail renders in —
-  // timeline, queue dock, drill-down, and the composer strip.
+  // timeline, queue dock, drill-down, and the composer strip — and opens the
+  // shared media viewer at fit. Thumbnails are small media: no inline zoom.
   surface.addEventListener("click", event => {
-    const view = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-attachment-view]") : null;
-    if (!view) return;
-    const src = view.getAttribute("data-attachment-view");
-    if (!src) return;
-    openAttachmentViewer(src, view.getAttribute("data-attachment-view-name") ?? "attachment");
+    const view = event.target instanceof Element ? event.target.closest<HTMLElement>(ATTACHMENT_VIEW_SELECTOR) : null;
+    const attachment = view && readAttachmentView(view);
+    if (!view || !attachment) return;
+    // The type chat recorded when it took the image in (see chatMediaKind).
+    const kind = chatMediaKind(attachment.type);
+    // A click with no pointer detail is Enter or Space on the thumbnail button.
+    openChatMedia({ source: attachment.source, name: attachment.name, kind, opener: view, viaKeyboard: event.detail === 0 });
   });
-  // Escape closes natively; any click dismisses too — the dialog is a
-  // viewer, not a form, so there is nothing a stray click could lose.
-  imageViewer?.addEventListener("click", closeAttachmentViewer);
-  imageViewer?.addEventListener("close", () => {
-    if (imageViewerImage) imageViewerImage.src = "";
-    // The dialog's focus restoration targets whatever held focus before
-    // showModal(). A pointer flow in Safari focuses the tabindex="0" log,
-    // not the thumbnail button, and the restored focus then paints a ring
-    // around the whole conversation. Blurring only the container is safe:
-    // a keyboard flow restores to the thumbnail button itself, which keeps
-    // its own focus ring untouched.
-    const restored = document.activeElement;
-    if (restored instanceof HTMLElement && restored.classList.contains("chat-timeline")) restored.blur();
-  });
-  imageViewerClose?.addEventListener("click", closeAttachmentViewer);
 
   attachButton?.addEventListener("click", () => {
     if (attachButton.disabled) return;
     attachInput?.click();
   });
+  // Ending the edit is the whole action: the keyboard closes, the compact
+  // state ends with it, and CSS returns the thumbnail strip in its place.
+  // The count hides once the keyboard closes: focus is not left on it, and
+  // goes to no other control that could reopen the keyboard.
+  attachmentCount?.addEventListener("click", () => { input.blur(); attachmentCount.blur(); });
   attachInput?.addEventListener("change", () => {
     const files = Array.from(attachInput.files ?? []);
     attachInput.value = "";
@@ -2550,6 +2618,27 @@ export function initChat(api = new ChatApiClient()): void {
     if (knownAsReport?.source !== known) knownAsReport = { source: known, item: { id: "context:last-known", type: "context_report", createdAt: known.reportedAt, total: 0, plan: known.plan } };
     return knownAsReport.item;
   };
+  // Touch shows usage at the right end of the workspace line; desktop keeps
+  // it in the composer. A short band (landscape, or a keyboard band under
+  // the short line) hides that line, so there it shows on the composer's
+  // action row instead (and a standing in the composer summary).
+  const usageHome = composerChips ? { parent: composerChips.parentElement, next: composerChips.nextSibling } : null;
+  const identityLine = document.querySelector<HTMLElement>(".chat-header .chat-identity");
+  const placeUsageIndicator = () => {
+    if (!composerChips || !usageHome?.parent || !identityLine) return;
+    const root = document.documentElement;
+    const header = root.dataset.uiMode === "touch" && !root.hasAttribute("data-chat-short");
+    if (header && composerChips.parentElement !== identityLine) identityLine.append(composerChips);
+    else if (!header && composerChips.parentElement !== usageHome.parent) usageHome.parent.insertBefore(composerChips, usageHome.next?.parentNode === usageHome.parent ? usageHome.next : null);
+  };
+  new MutationObserver(placeUsageIndicator).observe(document.documentElement, { attributes: true, attributeFilter: ["data-ui-mode", "data-chat-short"] });
+  placeUsageIndicator();
+  // The accessible name follows the layout the reader sees.
+  const applyPlanUsageLabel = () => {
+    if (!planUsageSummary) return;
+    const label = document.documentElement.dataset.uiMode === "touch" ? planUsageSummary.dataset.labelTouch : planUsageSummary.dataset.labelDesktop;
+    if (label && planUsageSummary.getAttribute("aria-label") !== label) planUsageSummary.setAttribute("aria-label", label);
+  };
   const syncPlanUsage = (standing: RateLimitStanding | undefined) => {
     if (!planUsage || !planUsageSummary) return;
     const own = projection && declares("context") ? latestPlanReport(projection.items) : undefined;
@@ -2568,7 +2657,8 @@ export function initChat(api = new ChatApiClient()): void {
     // One chip for the plan and the standing together. It can be shown for
     // a standing alone, so a login with no plan is not left with nowhere to
     // say it is rate limited.
-    const chip = planChip(report || totals ? { ...(plan ? { plan } : {}), ...(totals ? { session: totals } : {}) } : undefined, standing);
+    const summary = report || totals ? { ...(plan ? { plan } : {}), ...(totals ? { session: totals } : {}) } : undefined;
+    const chip = planChip(summary, standing);
     planUsage.hidden = !chip;
     if (!chip) {
       planUsage.open = false;
@@ -2583,6 +2673,20 @@ export function initChat(api = new ChatApiClient()): void {
     planUsageSummary.textContent = chip.text;
     planUsage.dataset.level = chip.level;
     planUsage.dataset.summary = chip.kind;
+    // Touch shows the chip as a one-line indicator in the Chat header (short
+    // window name and figure). Each layout's name starts with what it shows:
+    // desktop the chip's words, touch the indicator's ("Plan usage: Fable
+    // 83%"); either adds a standing with its reset where its words omit it.
+    const standingName = standing && chip.kind !== "rate-limit" ? ` · ${rateLimitBadgeLabel(standing)}` : "";
+    const desktopLabel = chip.kind === "rate-limit" ? chip.text : `${chip.kind === "plan" ? "Plan usage" : "Conversation cost"}: ${chip.text}${standingName}`;
+    const pill = usagePill(summary, standing, chip.level);
+    planUsageSummary.dataset.labelDesktop = desktopLabel;
+    planUsageSummary.dataset.labelTouch = pill ? usagePillLabel(pill, summary, standing) : desktopLabel;
+    applyPlanUsageLabel();
+    planUsageSummary.dataset.pillName = pill?.name ?? "";
+    planUsageSummary.dataset.pillValue = pill?.value ?? "";
+    planUsage.dataset.band = pill?.band ?? "normal";
+    placeUsageIndicator();
     // The standing is repainted on its own, not only when the report moves:
     // a rate limit can begin and end without the login reporting a window.
     // The reset is part of the key, not just the message and level: a
@@ -2677,6 +2781,7 @@ export function initChat(api = new ChatApiClient()): void {
   // owner writes (sidebar/shell, shell/ui-mode, sidebar/panes), so the pin
   // watches the stamps rather than subscribing to three owners.
   const planPinObserver = new MutationObserver(() => {
+    applyPlanUsageLabel();
     if (planUsage?.open) syncPlanPin();
   });
   planPinObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-ui-mode"] });
@@ -2726,7 +2831,7 @@ export function initChat(api = new ChatApiClient()): void {
         // was told it began, and the chip is about to go quiet.
         rateLimitLive.textContent = limit
           ? standingSentence(limit)
-          : previous ? "Rate limit cleared; requests are allowed again." : "";
+          : previous ? standingClearedSentence(previous) : "";
         boundedSet(announcedStandings, projection.conversationId, limit?.level, ANNOUNCED_STANDING_LIMIT);
       }
     }
@@ -2931,18 +3036,48 @@ export function initChat(api = new ChatApiClient()): void {
     ].filter(Boolean).join(" ");
   };
 
-  const stopConversationRefreshRecovery = () => {
-    const recovery = conversationRefreshRecovery;
-    conversationRefreshRecovery = null;
-    if (!recovery) return;
+  // Ends a recovery's wait now; a no-op while an attempt is reading.
+  const endRecoveryWait = (recovery: ConversationRefreshRecovery) => {
     if (recovery.timer !== null) clearTimeout(recovery.timer);
+    recovery.timer = null;
     recovery.wake?.();
   };
 
-  const recoverSelectedConversation = (id: string) => {
+  // Waits until endRecoveryWait, or until `delayMs` runs out when given.
+  const waitForRecovery = (recovery: ConversationRefreshRecovery, delayMs: number | null) => new Promise<void>(resolve => {
+    recovery.wake = () => {
+      recovery.wake = null;
+      resolve();
+    };
+    if (delayMs !== null) recovery.timer = setTimeout(() => {
+      recovery.timer = null;
+      recovery.wake = null;
+      resolve();
+    }, delayMs);
+  });
+
+  const stopConversationRefreshRecovery = () => {
+    const recovery = conversationRefreshRecovery;
+    conversationRefreshRecovery = null;
+    if (recovery) endRecoveryWait(recovery);
+  };
+
+  const activeRecovery = (id: string, token: number) =>
+    conversationRefreshRecovery?.conversationId === id && conversationRefreshRecovery.token === token ? conversationRefreshRecovery : null;
+
+  // `resynced`: the request comes from a resync, which counts in
+  // recoveryResyncs: the event log cannot replay a resync, and a visual's
+  // resync shares its terminal event's sequence, so catch-up would install
+  // the head's pending metadata. A gap is not counted; its events are in the
+  // log for catch-up.
+  const recoverSelectedConversation = (id: string, resynced = false) => {
     const token = selectionGeneration;
     if (activeConversationId() !== id) return;
-    if (conversationRefreshRecovery?.conversationId === id && conversationRefreshRecovery.token === token) return;
+    if (resynced) recoveryResyncs++;
+    // A running recovery takes the request. After a resync its attempt in
+    // flight installs nothing, and it reads again after its backoff, since an
+    // immediate retry would abort other refreshes sharing the read lane.
+    if (activeRecovery(id, token)) return;
     stopConversationRefreshRecovery();
     const recovery: ConversationRefreshRecovery = {
       conversationId: id,
@@ -2950,27 +3085,45 @@ export function initChat(api = new ChatApiClient()): void {
       delayMs: REFRESH_RETRY_INITIAL_MS,
       timer: null,
       wake: null,
+      waitingForHistory: false,
     };
     conversationRefreshRecovery = recovery;
     void (async () => {
       while (conversationRefreshRecovery === recovery && selectionGeneration === token && activeConversationId() === id) {
-        if (await refreshSelectedConversation(id)) return;
+        // A history operation's refresh owns the read lane: a read here would
+        // abort it. The operation's end (historyEnded) wakes this wait. Only a
+        // read started during the operation can install meanwhile, and the
+        // operation keeps the resyncs that arrive during it, so that install
+        // ends this recovery.
+        if (composer.historyBusy(id)) {
+          recovery.waitingForHistory = true;
+          await waitForRecovery(recovery, null);
+          recovery.waitingForHistory = false;
+          continue;
+        }
+        const resyncs = recoveryResyncs;
+        if (await refreshSelectedConversation(id, undefined, 3, () => recoveryResyncs === resyncs)) return;
         if (conversationRefreshRecovery !== recovery || selectionGeneration !== token || activeConversationId() !== id) return;
-        await new Promise<void>(resolve => {
-          recovery.wake = () => {
-            recovery.wake = null;
-            resolve();
-          };
-          recovery.timer = setTimeout(() => {
-            recovery.timer = null;
-            recovery.wake?.();
-          }, recovery.delayMs);
-        });
+        await waitForRecovery(recovery, recovery.delayMs);
         recovery.delayMs = Math.min(recovery.delayMs * 2, REFRESH_RETRY_MAX_MS);
       }
     })().finally(() => {
       if (conversationRefreshRecovery === recovery) stopConversationRefreshRecovery();
     });
+  };
+
+  // Places a resync against the newest position the page received for its
+  // conversation and generation: the applied view, or a received event the
+  // view could not apply yet (an open sequence gap). A finished visual's
+  // resync shares its terminal event's sequence, so it is "behind" even while
+  // a gap holds the view back. With no position to compare (no event, or no
+  // view of this conversation), assume behind: one recovery read is the safe
+  // cost.
+  const historyResyncPlace = (id: string, resync?: { generation: string; sequence: number }): HistoryResync => {
+    if (!resync || projection?.conversationId !== id) return "behind";
+    const applied = projection.generation === resync.generation ? projection.sequence : -1;
+    const received = Math.max(applied, streamEvents.latest(id, resync.generation) ?? -1);
+    return resync.sequence <= received ? "behind" : "ahead";
   };
 
   const installConversationSnapshot = (snapshot: ConversationSnapshot, acceptedDrafts: ChatProjection["acceptedDrafts"], token: number) => {
@@ -3000,6 +3153,9 @@ export function initChat(api = new ChatApiClient()): void {
   ): ChatEventStream =>
     api.stream(conversationId, cursor, {
       event: (event, cursor) => {
+        // Recorded even when this view no longer owns the stream: a refresh
+        // of the same conversation replays what it delivered.
+        streamEvents.record(event, cursor);
         if (!projection || token !== selectionGeneration) return;
         const result = applyChatEvent(projection, event, cursor);
         if (result.outcome === "gap" || result.outcome === "resync") {
@@ -3026,9 +3182,9 @@ export function initChat(api = new ChatApiClient()): void {
           scheduleRender(true, true, event.type === "item.text_delta" || (event.type === "item.upsert" && event.item.type === "assistant_message" && event.item.completedAt === undefined && isLiveConversationStatus(projection.status)));
         }
       },
-      resync: () => {
+      resync: event => {
         if (token !== selectionGeneration) return;
-        if (!composer.historyResync(conversationId)) recoverSelectedConversation(conversationId);
+        if (!composer.historyResync(conversationId, historyResyncPlace(conversationId, event))) recoverSelectedConversation(conversationId, true);
       },
       error: error => { if (token === selectionGeneration) interruptions.report("conversation", error); },
       // Transport is healthy again. Cursor replay and `resync` still own
@@ -3040,8 +3196,11 @@ export function initChat(api = new ChatApiClient()): void {
   // Shared by the selected conversation and the open child. Each surface
   // supplies its own selection/read/mutation ownership; neither owns the
   // other's projection, draft, anchor or stream installation.
+  // "superseded": the read stayed owned, but live events advanced the held
+  // projection past its snapshot. That is not a failed read; the caller may
+  // read again from the newer projection.
   async function readLoadedConversationRange(current: ChatProjection, signal: AbortSignal,
-    latest: () => ChatProjection | null, ownsOwner: () => boolean): Promise<{ snapshot: ConversationSnapshot; isCurrent(): boolean } | null> {
+    latest: () => ChatProjection | null, ownsOwner: () => boolean): Promise<{ snapshot: LoadedRange; isCurrent(): boolean } | "superseded" | null> {
     const id = current.conversationId;
     // Match TimelineRenderer's empty-markdown carrier rule. These rows keep
     // their accounting in the snapshot, but cannot locate the reader's range.
@@ -3062,83 +3221,160 @@ export function initChat(api = new ChatApiClient()): void {
         && (held.sequence > current.sequence || held.cursor === current.cursor && held.status === current.status && held.items === current.items
           && held.queued === current.queued && held.configuration === current.configuration && held.acceptedDrafts === current.acceptedDrafts);
     };
-    let snapshot = await api.snapshot(id, undefined, signal);
-    if (!ownsRead()) return null;
-    let pageReads = 0;
-    for (let pass = 0; pass < 2; pass++) {
-      const head = snapshot;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const head = await api.snapshot(id, undefined, signal);
+      if (!ownsRead()) return null;
       if (head.conversation.id !== id || head.generation === current.generation && projectionFromSnapshot(head).sequence < current.sequence) return null;
+      // One traversal. Each read answers at its own stream position; the range
+      // takes the head's (the earliest) as its cursor and remembers, per row,
+      // the position of the read its copy came from (design D8). A read
+      // without a change fence also names where it finished (`readThrough`):
+      // its rows may already hold a text delta published in between.
+      const headSequence = projectionFromSnapshot(head).sequence;
+      const rowReads = new Map(head.items.map(item => [item.id, headSequence]));
+      const readThroughs = new Map<string, number>();
+      const noteReadThrough = (items: readonly ConversationItem[], position: number, through = position) => {
+        for (const item of items) {
+          if (through > position) readThroughs.set(item.id, through);
+          else readThroughs.delete(item.id);
+        }
+      };
+      noteReadThrough(head.items, headSequence, head.readThrough);
+      let newestRead = Math.max(headSequence, head.readThrough ?? 0);
+      let replayFloor = head.replayFloor ?? 0;
+      let range: ConversationSnapshot = head;
       const cursors = new Set<string>();
-      let advanced = false;
+      let pageReads = 0;
       // Only the provider-page frontier proves contiguous coverage. Even a
       // visible answer can be backfilled by a concurrent native update. Older
       // producers without a frontier conservatively page to the beginning,
       // within the same read budget, rather than trusting arbitrary items.
-      const covered = () => current.olderCursor !== undefined && (!boundary || snapshot.historyStart !== undefined
-        && (snapshot.historyStart.id === boundary.id || snapshot.historyStart.createdAt < boundary.createdAt));
-      while (snapshot.olderCursor && !covered()) {
-        if (pageReads >= 1_000 || cursors.has(snapshot.olderCursor)) return null;
-        const cursor = snapshot.olderCursor;
+      const covered = () => current.olderCursor !== undefined && (!boundary || range.historyStart !== undefined
+        && (range.historyStart.id === boundary.id || range.historyStart.createdAt < boundary.createdAt));
+      while (range.olderCursor && !covered()) {
+        if (pageReads >= 1_000 || cursors.has(range.olderCursor)) return null;
+        const cursor = range.olderCursor;
         cursors.add(cursor);
         pageReads++;
         const page = await api.snapshot(id, cursor, signal).catch(error => {
-          // This is specifically a history-cursor GET. A source revision can
-          // invalidate its older-page cursor between requests; restart the
-          // owned range read, not the child layer or a provider mutation.
+          // This is specifically a history-cursor GET. Older-page cursors
+          // survive appends; a 409 means the history before it was rewritten.
+          // Restart the owned range read, not the child layer or a mutation.
           if (error instanceof ChatTransportError && error.status === 409) return null;
           throw error;
         });
         if (!page) return null;
         if (!ownsRead() || page.conversation.id !== id || page.generation !== head.generation) return null;
-        if (page.cursor !== snapshot.cursor) {
-          if (pass !== 0 || projectionFromSnapshot(page).sequence <= projectionFromSnapshot(snapshot).sequence) return null;
-          advanced = true;
-        }
-        snapshot = { ...head, cursor: page.cursor, items: prependSnapshot(projectionFromSnapshot(snapshot), page).items, olderCursor: page.olderCursor,
-          historyStart: page.historyStart ?? snapshot.historyStart };
+        const pageSequence = page.cursor === head.cursor ? headSequence : projectionFromSnapshot(page).sequence;
+        // A page behind the head, or one without a readable position, cannot be placed.
+        if (pageSequence < headSequence || page.cursor !== head.cursor && pageSequence === 0) return null;
+        newestRead = Math.max(newestRead, pageSequence, page.readThrough ?? 0);
+        replayFloor = Math.max(replayFloor, page.replayFloor ?? 0);
+        for (const item of page.items) rowReads.set(item.id, pageSequence);
+        noteReadThrough(page.items, pageSequence, page.readThrough);
+        range = { ...head, items: prependSnapshot(projectionFromSnapshot(range), page).items, olderCursor: page.olderCursor,
+          historyStart: page.historyStart ?? range.historyStart };
       }
-      if (!advanced) break;
-      // A cold native adapter publishes the older rows it first reads.
-      // Warm the entire range once, then verify one stable-cursor range.
-      // The wire has no separate source revision: monotonic advancement
-      // alone cannot distinguish page publication from a native mutation.
-      // This bounded second traversal is linear, not a retry per new page,
-      // and installs only fresh rows sharing the final replay boundary.
-      const previous = snapshot;
-      snapshot = await api.snapshot(id, undefined, signal);
-      if (!ownsRead() || snapshot.generation !== previous.generation
-        || projectionFromSnapshot(snapshot).sequence < projectionFromSnapshot(previous).sequence) return null;
+      // Bring the range to where the page's live view already is, and past its
+      // newest read, from the events the page's stream delivered: the view never
+      // goes back to an older state. Lacking those events while the view is no
+      // further than the head and the server still retains the head's cursor,
+      // install at the head's position so the subscription replays the rest
+      // without applying an event twice. Not when a read finished past its own
+      // position: the subscription would replay deltas its rows may already
+      // hold, so wait for those events, and if they include such a delta, read
+      // once more. Whatever cursor the range settles at must still reach the
+      // server's replay floor: older-page reads (e.g. a cold adapter warming
+      // over 256 KiB), or a legacy provider publishing during the head read
+      // itself, can evict it from the replay ring. Do not subscribe from an
+      // expired cursor: retry once now that the adapter is warm. (A caught-up
+      // range below the floor already holds the events it waits for, so it
+      // reaches that retry without waiting.)
+      const settle = (): LoadedRange | null => {
+        const held = latest();
+        const viewed = held?.generation === head.generation ? held.sequence : -1;
+        const target = Math.max(newestRead, viewed);
+        if (target === headSequence) return headSequence >= replayFloor ? range : null;
+        const events = streamEvents.since(id, head.generation, headSequence);
+        const caught = events && catchUpLoadedRange(range, rowReads, events, readThroughs);
+        if (caught && caught.sequence >= target) return caught.sequence >= replayFloor ? snapshotOfProjection(caught, range) : null;
+        if (viewed <= headSequence && headSequence >= replayFloor && readThroughs.size === 0) return { ...range, rowReads };
+        return null;
+      };
+      let snapshot = settle();
+      if (!snapshot) {
+        const held = latest();
+        const viewed = held?.generation === head.generation ? held.sequence : -1;
+        if (viewed <= headSequence && headSequence < replayFloor) {
+          if (attempt === 0) continue;
+          return null;
+        }
+        const target = Math.max(newestRead, viewed);
+        const reached = await streamEvents.waitFor(id, head.generation, target, RANGE_CATCH_UP_WAIT_MS, signal);
+        if (!ownsRead()) return null;
+        // A read that finished past its own position waits for events no
+        // stream may deliver (a rewrite's resync closed it): read once more.
+        if (!reached) {
+          if (attempt === 0 && readThroughs.size > 0) continue;
+          return null;
+        }
+        snapshot = settle();
+        if (!snapshot) {
+          if (attempt === 0) continue;
+          return null;
+        }
+      }
+      // Returning across await adds a microtask boundary. The installing
+      // surface must recheck this proof immediately before its synchronous
+      // swap; live events received meanwhile are replayed into the result.
+      const read = {
+        snapshot,
+        isCurrent: () => {
+          if (!ownsRead() || read.snapshot.conversation.id !== id) return false;
+          const held = latest()!;
+          if (read.snapshot.generation !== held.generation || projectionFromSnapshot(read.snapshot).sequence >= held.sequence) return true;
+          const next = settle();
+          if (!next || projectionFromSnapshot(next).sequence < held.sequence) return false;
+          read.snapshot = next;
+          return true;
+        },
+      };
+      if (read.isCurrent()) return read;
+      return ownsRead() && read.snapshot.conversation.id === id ? "superseded" : null;
     }
-    // Returning across await adds a microtask boundary. The installing
-    // surface must recheck this proof immediately before its synchronous swap.
-    const isCurrent = () => {
-      if (!ownsRead() || snapshot.conversation.id !== id) return false;
-      const held = latest()!;
-      return snapshot.generation !== held.generation || projectionFromSnapshot(snapshot).sequence >= held.sequence;
-    };
-    return isCurrent() ? { snapshot, isCurrent } : null;
+    return null;
   }
 
-  async function refreshSelectedConversation(id: string, pendingEntry?: { id: string; action: PendingQueueAction }): Promise<boolean> {
+  // `stillWanted`: whether the caller still wants this read's result
+  // (recovery stops wanting it once a resync arrives during the read).
+  async function refreshSelectedConversation(id: string, pendingEntry?: { id: string; action: PendingQueueAction }, attempts = 3,
+    stillWanted: () => boolean = () => true): Promise<boolean> {
     const token = selectionGeneration;
     const current = projection;
     if (!current || current.conversationId !== id || activeConversationId() !== id) return false;
     const epoch = projectionEpoch;
     const historyBusy = composer.historyBusy(id);
+    const resyncs = recoveryResyncs;
     try {
-      return await runConversationRead("Updating conversation...", () => { void refreshSelectedConversation(id, pendingEntry); }, async signal => {
+      const result = await runConversationRead<boolean | "superseded">("Updating conversation...", () => { void refreshSelectedConversation(id, pendingEntry); }, async signal => {
         const read = await readLoadedConversationRange(current, signal, () => projection, () => token === selectionGeneration
-          && projectionEpoch === epoch && activeConversationId() === id && composer.historyBusy(id) === historyBusy);
+          && projectionEpoch === epoch && activeConversationId() === id && composer.historyBusy(id) === historyBusy && stillWanted());
+        if (read === "superseded") return read;
         if (!read?.isCurrent()) return false;
         const snapshot = composer.checkedSnapshot(id, read.snapshot, pendingEntry);
         const previousStream = stream;
         installConversationSnapshot(snapshot, projection!.acceptedDrafts, token);
-        if (conversationRefreshRecovery?.conversationId === id && conversationRefreshRecovery.token === token) {
-          stopConversationRefreshRecovery();
-        }
+        // A resync since this read started still owes recovery a re-read.
+        if (recoveryResyncs === resyncs && activeRecovery(id, token)) stopConversationRefreshRecovery();
         previousStream?.close();
         return true;
       });
+      if (result !== "superseded") return result;
+      // Live events overtook this snapshot under the same ownership. Read
+      // again from the newer projection rather than reporting a failure.
+      const ownsRetry = attempts > 1 && token === selectionGeneration && projectionEpoch === epoch && activeConversationId() === id
+        && projection?.conversationId === id && projection.generation === current.generation;
+      return ownsRetry ? await refreshSelectedConversation(id, pendingEntry, attempts - 1, stillWanted) : false;
     } catch (error) {
       return false;
     }
@@ -3180,7 +3416,7 @@ export function initChat(api = new ChatApiClient()): void {
     if (window.location && new URLSearchParams(window.location.search).has("conversation")) {
       const url = new URL(window.location.href);
       url.searchParams.set("conversation", id);
-      window.history.replaceState(window.history.state, "", url);
+      setSessionUrl("replace", window.history.state, url);
     }
     const conversation = conversations.find(item => item.id === id);
     if (chatTitle) chatTitle.textContent = conversation ? displayConversationTitle(conversation) : chatHeading();
@@ -3476,6 +3712,9 @@ export function initChat(api = new ChatApiClient()): void {
     configurationPicker?.open();
   });
   configurationTrigger.addEventListener("mousedown", event => keepTouchComposerFocus(event));
+  // Touch's usage pill can be tapped while editing with a hardware keyboard
+  // (the software keyboard hides it): a glance at usage must not end the edit.
+  planUsageSummary?.addEventListener("mousedown", event => keepTouchComposerFocus(event));
   renderConfiguration();
   // With one agent there is no choice to offer; with more, creation asks.
   // The menu shows every offered agent with its availability, so an
@@ -4466,6 +4705,7 @@ export function initChat(api = new ChatApiClient()): void {
   ): ChatEventStream =>
     api.stream(id, cursor, {
       event: (event, cursor) => {
+        streamEvents.record(event, cursor);
         if (generation !== childGeneration || !entry.projection) return;
         const result = applyChatEvent(entry.projection, event, cursor);
         // A gap in a drill-down is refetched in place; it is a view over a
@@ -4606,7 +4846,9 @@ export function initChat(api = new ChatApiClient()): void {
         // in-flight history mutation. Its settled epoch owns the next attempt.
         if (!historyBusy && held) {
           const read = await readLoadedConversationRange(held, signal, () => next.projection, ownsOwner);
-          snapshot = read?.isCurrent() ? read.snapshot : null;
+          // A superseded child read waits out the loop's backoff and re-reads
+          // from the newer `next.projection`, like any other unusable read.
+          snapshot = read && read !== "superseded" && read.isCurrent() ? read.snapshot : null;
         } else if (!historyBusy) {
           const first = await api.snapshot(id, undefined, signal);
           snapshot = ownsOwner() ? first : null;
@@ -4736,6 +4978,7 @@ export function initChat(api = new ChatApiClient()): void {
     const id = activeConversationId();
     if (id) composer.edit(input.value);
     syncControls();
+    commandMenuDismissed = false;
     renderCommandMenu();
   });
   input.addEventListener("keydown", event => {
@@ -4750,7 +4993,7 @@ export function initChat(api = new ChatApiClient()): void {
       chooseCommand(commandIndex);
       return;
     }
-    if (commandMatch && event.key === "Escape") { event.preventDefault(); closeCommandMenu(); return; }
+    if (commandMatch && event.key === "Escape") { event.preventDefault(); commandMenuDismissed = true; closeCommandMenu(); return; }
     // ⌥Enter explicitly queues, only while
     // the choice exists; otherwise it is an ordinary Enter.
     if (event.key === "Enter" && event.altKey && !event.shiftKey && !event.isComposing && deliveryChoiceOffered()) {
@@ -5037,11 +5280,12 @@ export function initChat(api = new ChatApiClient()): void {
     { renderer, rerender: () => scheduleRender(false), beforeFileNavigation: () => minimiseAside("file") }, parentScroll);
   const syncAsideViewport = () => {
     if (!asideDialog?.open) return;
-    const viewport = window.visualViewport;
-    asideDialog.style.setProperty("--chat-aside-top", `${(viewport?.offsetTop ?? 0) + 12}px`);
-    asideDialog.style.setProperty("--chat-aside-height", `${Math.max(0, (viewport?.height ?? window.innerHeight) - 24)}px`);
-    asideDialog.style.setProperty("--chat-aside-window-height", `${Math.max(0, (viewport?.height ?? window.innerHeight) - 72)}px`);
-    asideDialog.style.setProperty("--chat-aside-bottom", `${(viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight) - 12}px`);
+    // The screen with any page zoom taken out, as the Chat surface reads it.
+    const screen = screenViewport();
+    asideDialog.style.setProperty("--chat-aside-top", `${screen.top + 12}px`);
+    asideDialog.style.setProperty("--chat-aside-height", `${Math.max(0, screen.height - 24)}px`);
+    asideDialog.style.setProperty("--chat-aside-window-height", `${Math.max(0, screen.height - 72)}px`);
+    asideDialog.style.setProperty("--chat-aside-bottom", `${screen.top + screen.height - 12}px`);
   };
   window.visualViewport?.addEventListener("resize", syncAsideViewport);
   window.visualViewport?.addEventListener("scroll", syncAsideViewport);
@@ -5267,7 +5511,7 @@ export function initChat(api = new ChatApiClient()): void {
     if (workDock && document.documentElement.dataset.uiMode === "touch" && !workDock.hasAttribute("data-work-content-expanded")) {
       // Text enlargement can make fixed chrome taller than its percentage
       // budget. Secondary work yields before the primary composer does.
-      const visualHeight = window.visualViewport?.height ?? window.innerHeight;
+      const visualHeight = screenViewport().height;
       const readingBudget = visualHeight * (surface.clientWidth >= 768 && !document.documentElement.hasAttribute("data-chat-wide-short") ? 0.35 : 0.4);
       // clientHeight includes safe-area padding. Count all in-flow chrome, not
       // just header/composer, so removing a sheet cannot spend the reading floor.
@@ -5510,7 +5754,7 @@ export function initChat(api = new ChatApiClient()): void {
         banked.commandInventoryAvailable = true;
         if (contextAgentId === agentId) {
           commands = list;
-          if (slashQueryActive) renderCommandMenu();
+          if (slashQueryActive && !commandMenuDismissed) renderCommandMenu();
         }
       }).catch(() => { complete = false; }));
     }
@@ -5848,7 +6092,7 @@ export function initChat(api = new ChatApiClient()): void {
     }
   };
   const surfaceObserver = new MutationObserver(handleChatSurfaceState);
-  surfaceObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-chat-panel", "data-active-tab", "data-ui-mode", "data-notification-chat"] });
+  surfaceObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-chat-panel", "data-active-tab", "data-ui-mode", "data-notification-chat", "data-split-primary"] });
   document.addEventListener("visibilitychange", handleChatSurfaceState);
   onWorkspaceCredentialRefresh(() => {
     if (bootstrapped) {
@@ -5918,9 +6162,19 @@ function disableCard(itemId: string, disabled: boolean): void {
   document.querySelectorAll<HTMLButtonElement | HTMLInputElement>(`[data-chat-item-id="${CSS.escape(itemId)}"] button, [data-chat-item-id="${CSS.escape(itemId)}"] input`).forEach(control => { control.disabled = disabled; });
 }
 
-function autosize(input: HTMLTextAreaElement): void {
+/** Grows the input with its draft up to the viewport controller's touch cap,
+ *  `--chat-input-max`, or a fixed 192px where none is set (desktop). */
+export function autosize(input: HTMLTextAreaElement, widthChanged = false): void {
+  // The height this input last sized itself to: a cap change can already
+  // have clamped its box, so compare what autosize wrote, not what is drawn.
+  const before = parseFloat(input.style.height);
   input.style.height = "auto";
-  input.style.height = `${Math.min(input.scrollHeight, 192)}px`;
+  const cap = typeof getComputedStyle === "function" ? parseFloat(getComputedStyle(input).getPropertyValue("--chat-input-max")) : Number.NaN;
+  const height = Math.min(input.scrollHeight, Number.isFinite(cap) ? cap : 192);
+  input.style.height = `${height}px`;
+  // A box resized under the caret, or rewrapped at a new width, does not
+  // scroll to it as typing does.
+  if (typeof document !== "undefined" && revealsAfterRefit({ focused: document.activeElement === input, shrank: height < before, widthChanged })) revealCaret(input);
 }
 
 function positionFromStored(value: Presentation["anchors"][string] | undefined): TimelinePosition {

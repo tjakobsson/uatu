@@ -3,8 +3,9 @@ import { parseHTML } from "linkedom";
 
 import { LOCAL_CREDENTIAL_ASSIGNMENT_WARNING, parseCloneRemote } from "./credential-context";
 import { createDashboardGroups, dashboardGroupsStyle } from "./dashboard-groups";
+import { HUB_STATE_EVENT } from "./hub-return";
 import { clonePage, dashboardPage, loginPage, settingsPage, stoppedSessionPage } from "./pages";
-import { workspaceIsCheckout } from "../shell/worktree-dialog";
+import { retryWorktreeRefresh, workspaceIsCheckout, worktreeRowActions } from "../shell/worktree-dialog";
 
 const htmlFor = {
   dashboard: () => dashboardPage("alice"),
@@ -19,15 +20,19 @@ test("standalone help distinguishes native/API facilities from absent chat autom
   expect(help).not.toContain("Standalone keeps explicit Continue");
 });
 
-test("authenticated navigation wraps dynamic notifications without losing labelled actions", () => {
+test("authenticated navigation lists its labelled actions; the Back control is keyed per user and absent on login", () => {
   for (const render of Object.values(htmlFor)) {
     const html = render();
-    expect(html).toMatch(/\.hub-nav \{[^}]*flex-wrap: wrap/);
-    expect(html).toContain('.hub-nav a, .hub-nav button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; }');
-    expect(html).toContain('hosts: ".hub-nav"');
-    const nav = parseHTML(html).document.querySelector(".hub-nav")!;
+    const document = parseHTML(html).document;
+    const nav = document.querySelector(".hub-nav")!;
     expect([...nav.querySelectorAll("a, button")].map(node => node.textContent)).toEqual(["Dashboard", "Add workspace", "Settings", "Sign out"]);
+    const controls = [...document.querySelectorAll<HTMLElement>("[data-hub-return]")];
+    expect(controls).toHaveLength(1);
+    expect(controls[0]!.hasAttribute("hidden")).toBe(true);
+    expect(html).toContain(JSON.stringify(`uatu.hub.return-v1:${Buffer.from("alice").toString("base64url")}`));
   }
+  // Without a user (the shared presentation shell) there is no control.
+  expect(loginPage()).not.toContain("data-hub-return");
 });
 
 function documentFor(page: keyof typeof htmlFor) {
@@ -72,6 +77,7 @@ function dashboardRefreshHarness(entries: unknown[], overrides: Record<string, u
   const summaries = script.slice(mark("function shellSummary(shells)"), mark("function el(tag, className, text)"));
   const helpers = script.slice(mark("function workspaceLabel(w)"), mark("async function startRegisteredWorkspace"));
   const refreshSource = script.slice(mark("async function refresh(force)"), mark("// The device-session list"));
+  const readSource = script.slice(mark("async function readHubState()"), mark("async function loadSettingsState()"));
   const { document, window } = parseHTML('<html><body><div id="hub-version"></div><div id="sessions"></div><div id="workspaces"></div></body></html>');
   const row = (spec: any) => {
     const node = document.createElement("div"); node.className = "row";
@@ -81,25 +87,50 @@ function dashboardRefreshHarness(entries: unknown[], overrides: Record<string, u
     for (const action of spec.buttons) { const button = document.createElement("button"); button.textContent = action.label; button.setAttribute("aria-label", action.ariaLabel || ""); button.onclick = () => action.onClick(button); node.querySelector(".row-actions")!.append(button); }
     return node;
   };
+  const announced: unknown[] = [];
+  const events = new EventTarget();
+  events.addEventListener(HUB_STATE_EVENT, event => announced.push((event as CustomEvent).detail));
   const bindings: Record<string, unknown> = {
-    document, HTMLElement: window.HTMLElement,
+    document, HTMLElement: window.HTMLElement, window: events,
     fetch: async () => ({ ok: true, json: async () => ({ worktreeApi: "/api/hub/worktrees", workspaces: entries }) }),
     row, renderInto: (container: Element, rows: Element[]) => container.replaceChildren(...rows),
     actionErrorFor: () => ({}), setLocalError: () => {}, api: async () => {}, el: (tag: string) => document.createElement(tag),
-    worktreeProvenanceLabel: () => "", workspaceIsCheckout, worktreeForkIcon: "", renderDashboardGroups: () => {}, openWorktreeDialog: () => {},
+    worktreeProvenanceLabel: () => "", workspaceIsCheckout, worktreeRowActions, retryWorktreeRefresh, worktreeForkIcon: "", renderDashboardGroups: () => {}, openWorktreeDialog: () => {},
     sessionUrl: (id: string) => "/s/" + id + "/",
     ...overrides,
   };
-  const refresh = new Function(...Object.keys(bindings), `let uiBusy=0, dashboardWorkspaces=[]; ${summaries} ${helpers} ${refreshSource}; return refresh;`)(...Object.values(bindings)) as (force?: boolean) => Promise<void>;
-  return { document, refresh };
+  const refresh = new Function(...Object.keys(bindings), `let uiBusy=0, dashboardWorkspaces=[]; ${summaries} ${helpers} ${readSource} ${refreshSource}; return refresh;`)(...Object.values(bindings)) as (force?: boolean) => Promise<void>;
+  return { document, refresh, announced };
 }
 
-// Renders the settings page's real credentialCard() — with the credential
-// helpers and the policy-owner lookup it calls — against a given
-// `dashboardWorkspaces` list, so the "Restart required" notice is asserted on
-// the rendered card rather than on source text. Only the card's build path
-// runs; its action handlers are never invoked.
-function credentialCardHarness(workspaces: unknown[]) {
+test("every dashboard read of the Hub's state is announced, so the pinned Back control follows it", async () => {
+  const entries = [{ id: "atlas", displayName: "atlas", path: "/src/atlas", running: false }];
+  const { refresh, announced } = dashboardRefreshHarness(entries);
+  await refresh(true);
+  expect(announced).toEqual([{ requestedAt: expect.any(Number), state: { worktreeApi: "/api/hub/worktrees", workspaces: entries } }]);
+});
+
+test("the dashboard's version line says when the build was made, and nothing for a run from source", async () => {
+  const state = { version: "main@6fa9c10", worktreeApi: "/api/hub/worktrees", workspaces: [] };
+  const { document, refresh } = dashboardRefreshHarness([], { fetch: async () => ({ ok: true, json: async () => state }) });
+  const line = document.getElementById("hub-version")!;
+  line.setAttribute("data-built", "2026-12-16T04:52:00Z");
+  await refresh(true);
+  expect(line.textContent).toMatch(/^main@6fa9c10 · built .*2026.* \d{2}:\d{2}$/);
+  // A run from source has no build time: the page is served with none.
+  expect(htmlFor.dashboard()).toContain('id="hub-version" class="hub-version" data-built=""');
+  line.setAttribute("data-built", "");
+  await refresh(true);
+  expect(line.textContent).toBe("main@6fa9c10");
+});
+
+// Renders the settings page's real credentialCard() and workspace
+// assignment list — with the credential helpers and the policy-owner lookup
+// they call — against a given `dashboardWorkspaces` list (and credential
+// catalog), so the "Restart required" notice is asserted on rendered nodes
+// rather than on source text. Only the build paths run; action handlers are
+// never invoked.
+function settingsCredentialHarness(workspaces: unknown[], catalog: unknown[] = []) {
   const script = clientScript(htmlFor.settings());
   // As in dashboardRefreshHarness: a moved marker must fail loudly instead of
   // slicing an empty string and making every assertion vacuous.
@@ -111,18 +142,27 @@ function credentialCardHarness(workspaces: unknown[]) {
   const elSource = script.slice(mark("function el(tag, className, text)"), mark("function row({ title"));
   const helpers = script.slice(mark("const capabilityLabels = {"), mark("function credentialCard(credential)"));
   const cardSource = script.slice(mark("function credentialCard(credential)"), mark("function workspaceAssignmentEntries(workspaceId)"));
-  const ownerSource = script.slice(mark("function workspacePolicyOwner(workspace)"), mark("// Row summary of a workspace's effective credential policy"));
-  const { document } = parseHTML("<html><body></body></html>");
+  const assignmentSource = script.slice(mark("function workspaceAssignmentEntries(workspaceId)"), mark("async function credentialAction("));
+  const ownerSource = script.slice(mark("function workspaceLabel(w)"), mark("// Row summary of a workspace's effective credential policy"));
+  const { document } = parseHTML('<html><body><div id="workspace-credential-assignments"></div></body></html>');
   const bindings: Record<string, unknown> = {
     document,
     credentialAction: async () => {}, loadCredentials: async () => {}, withBusy: async () => {},
     api: async () => {}, confirm: () => false,
+    // The assignment form builds <select> options with the DOM's Option().
+    Option: function Option(text: string, value: string) {
+      const option = document.createElement("option");
+      option.textContent = text;
+      option.value = value;
+      return option;
+    },
   };
-  const prelude = `const credentialCatalog = []; const dashboardWorkspaces = ${JSON.stringify(workspaces)};`
+  const prelude = `const credentialCatalog = ${JSON.stringify(catalog)}; const dashboardWorkspaces = ${JSON.stringify(workspaces)};`
     + ' const openCredentialIds = new Set(); const credentialPath = "/api/hub/credentials";';
-  return new Function(...Object.keys(bindings), `${prelude} ${elSource} ${helpers} ${ownerSource} ${cardSource} return credentialCard;`)(
+  const page = new Function(...Object.keys(bindings), `${prelude} ${elSource} ${helpers} ${ownerSource} ${cardSource} ${assignmentSource} return { credentialCard, renderWorkspaceAssignments };`)(
     ...Object.values(bindings),
-  ) as (credential: unknown) => Element;
+  ) as { credentialCard: (credential: unknown) => Element; renderWorkspaceAssignments: () => void };
+  return { ...page, document };
 }
 
 test("dashboard preserves ordinary-folder removal and routes repository removal safely", async () => {
@@ -259,6 +299,22 @@ test("dashboard rows disclose a linked worktree's inherited parent credentials",
     "Bare": "⊘ No credentials assigned",
     "feature/y": "⊘ No credentials assigned · inherited from Bare",
     "plain": "⊘ No credentials assigned",
+  });
+});
+
+test("dashboard marks a running session whose credentials changed after it started as Restart required", async () => {
+  const none = { authentication: [], signing: [] };
+  const { document, refresh } = dashboardRefreshHarness([
+    { id: "repo", displayName: "Repo", running: true, shells: [], credentialRestartRequired: true, credentialAssignments: { authentication: ["key-b"], signing: [] } },
+    { id: "repo-child", parentId: "repo", branch: "feature/live", running: true, shells: [], credentialRestartRequired: true, credentialAssignments: none },
+    { id: "steady", displayName: "Steady", running: true, shells: [], credentialRestartRequired: false, credentialAssignments: none },
+  ]);
+  await refresh();
+  const details = Object.fromEntries([...document.querySelectorAll(".row")].map(node => [node.querySelector(".row-title")!.textContent, node.querySelector(".row-detail")!.textContent]));
+  expect(details).toEqual({
+    "Repo": "🔑 Auth: key-b · Restart required · no shells",
+    "feature/live": "🔑 Auth: key-b · inherited from Repo · Restart required · no shells",
+    "Steady": "⊘ No credentials assigned · no shells",
   });
 });
 
@@ -550,7 +606,7 @@ describe("worktree dashboard integration (Section 11 UX review)", () => {
   test("W9 the parent fork button opens the shared three-item menu (New branch, Existing branch, Register worktree…)", () => {
     const html = htmlFor.dashboard();
     // The dashboard's own fork button calls the exact same openWorktreeFork
-    // the picker calls — inlined once as worktreeDialogScript, not
+    // the switcher calls — inlined once as worktreeDialogScript, not
     // reimplemented — so the menu shape (including W1's third item) is
     // identical on both surfaces by construction.
     expect(html).toContain('fork.onclick = () => openWorktreeFork(target, fork); actions.append(fork);');
@@ -561,8 +617,8 @@ describe("worktree dashboard integration (Section 11 UX review)", () => {
   });
 
   // Item A (2026-09-19 live-test decision): a dashboard child row labels a
-  // tree Uatu did not create "External worktree" — the same rule the picker
-  // and the register list apply, from the one inlined helper rather than a
+  // tree Uatu did not create "External worktree" — the same rule the register
+  // list applies, from the one inlined helper rather than a
   // second spelling of it here.
   test("child rows take their muted provenance label from the shared ownership rule", () => {
     const html = htmlFor.dashboard();
@@ -576,7 +632,7 @@ describe("worktree dashboard integration (Section 11 UX review)", () => {
   // Decision F8 (2026-09-19, second round): the Active-groups heading and the
   // main checkout's own row already say which rows belong to which
   // repository, so a child shares the main row's left edge — exactly as the
-  // picker's menu does since F4. No inset, no tree line.
+  // switcher's Checkouts do. No inset, no tree line.
   test("child rows are not indented under the repository heading", () => {
     const html = htmlFor.dashboard();
     // The parent link itself is what grouping reads; only the inset is gone.
@@ -608,7 +664,7 @@ describe("worktree dashboard integration (Section 11 UX review)", () => {
 
   // Decision F10 (2026-09-19): the repository heading's actions sit at the
   // row's right edge, where Open/Stop end on the rows beneath — the same
-  // treatment F2 gave the picker's group header.
+  // treatment F2 gave the old workspace menu's group header.
   test("the repository heading pushes its actions to the row's trailing edge", () => {
     expect(dashboardGroupsStyle).toContain(".dashboard-group-heading .row-actions{margin-inline-start:auto}");
     expect(dashboardGroupsStyle).toContain(".dashboard-group-heading .row-title{flex:1 1 auto;min-width:0}");
@@ -621,7 +677,7 @@ describe("worktree dashboard integration (Section 11 UX review)", () => {
   });
 
   // Decision F11 (2026-09-19): one sideways fork glyph, defined once on the
-  // dialog module's public surface so the SPA's picker and the dashboard's
+  // dialog module's public surface so the SPA's switcher and the dashboard's
   // inlined script cannot drift apart.
   test("both dashboard fork controls draw the one shared fork icon", () => {
     const html = htmlFor.dashboard();
@@ -1061,15 +1117,61 @@ describe("settings page", () => {
       assignments: [{ workspaceId: "repo", credentialId: "token-a", role: "authentication", host: "github.com" }],
     };
     const notice = (workspaces: unknown[]) => {
-      const card = credentialCardHarness(workspaces)(credential);
-      return card.querySelector(".restart-required")?.textContent ?? null;
+      const card = settingsCredentialHarness(workspaces).credentialCard(credential);
+      // #305: the notice sits in the card's always-visible summary, not in
+      // its collapsed body, so a replacement is never silent.
+      return card.querySelector("summary .restart-required")?.textContent ?? null;
     };
     // The server flags the RUNNING child; the assignment names its parent.
-    expect(notice([parent, child])).toContain("Restart required: assignment changes apply fully");
+    expect(notice([parent, child])).toBe("Restart required: restart feature/x to apply the credential change.");
     // A flagged row governed by some other policy owner, and an unflagged
     // child, both leave the card quiet.
     expect(notice([parent, { ...child, parentId: "elsewhere" }])).toBeNull();
     expect(notice([parent, { ...child, credentialRestartRequired: false }])).toBeNull();
+  });
+
+  // #305: replacing a workspace's credentials in the assignment form, while
+  // the workspace (or a linked worktree inheriting its policy) runs, marks
+  // that workspace's row with the sessions to restart.
+  test("workspace assignment rows name the running sessions a credential change needs restarted", () => {
+    const none = { authentication: [], signing: [] };
+    const workspaces = [
+      { id: "repo", displayName: "Repo", path: "/src/repo", running: true, credentialRestartRequired: true, credentialAssignments: none },
+      { id: "child", parentId: "repo", branch: "feature/x", path: "/src/child", running: true, credentialRestartRequired: true, credentialAssignments: none },
+      { id: "steady", displayName: "Steady", path: "/src/steady", running: true, credentialRestartRequired: false, credentialAssignments: none },
+    ];
+    const credential = (id: string, workspaceId: string) => ({
+      id, name: id, type: "token", enabled: true, capabilities: ["https-git"], metadata: { host: "github.com" }, readiness: [],
+      assignments: [{ workspaceId, credentialId: id, role: "authentication", host: "github.com" }],
+    });
+    const { document, renderWorkspaceAssignments } = settingsCredentialHarness(workspaces, [credential("token-b", "repo"), credential("token-s", "steady")]);
+    renderWorkspaceAssignments();
+    const notices = [...document.querySelectorAll("#workspace-credential-assignments .assignment-row")].map(row => [
+      row.querySelector("strong")!.textContent,
+      row.querySelector(".restart-required")?.textContent ?? null,
+    ]);
+    expect(notices).toEqual([
+      ["Repo", "Restart required: restart Repo, feature/x to apply the credential change."],
+      ["Steady", null],
+    ]);
+  });
+
+  // Removing the last credential leaves no assignment, yet the running session
+  // still holds the old projection: the policy owner's row stays with the notice.
+  test("workspace assignment rows stay after the last credential is removed while a session needs a restart", () => {
+    const none = { authentication: [], signing: [] };
+    const workspaces = [
+      { id: "repo", displayName: "Repo", path: "/src/repo", running: false, credentialRestartRequired: false, credentialAssignments: none },
+      { id: "child", parentId: "repo", branch: "feature/x", path: "/src/child", running: true, credentialRestartRequired: true, credentialAssignments: none },
+      { id: "steady", displayName: "Steady", path: "/src/steady", running: true, credentialRestartRequired: false, credentialAssignments: none },
+    ];
+    const { document, renderWorkspaceAssignments } = settingsCredentialHarness(workspaces, []);
+    renderWorkspaceAssignments();
+    const rows = [...document.querySelectorAll("#workspace-credential-assignments .assignment-row")].map(row => [
+      row.querySelector("strong")!.textContent,
+      row.querySelector(".restart-required")?.textContent ?? null,
+    ]);
+    expect(rows).toEqual([["Repo", "Restart required: restart feature/x to apply the credential change."]]);
   });
 
   test("preserves lifecycle actions, tool probes, and responsive controls", () => {
@@ -1137,9 +1239,10 @@ describe("stopped session page", () => {
     expect(html).toContain('href="/"');
   });
 
-  test("escapes display names and ids", () => {
-    const html = stoppedSessionPage("x", true, "<script>alert(1)</script>");
+  test("escapes display names and ids, including inside the Back-return script", () => {
+    const html = stoppedSessionPage("x", true, "</script><script>alert(1)</script>", { user: "alice", path: "/tmp/x" });
     expect(html).not.toContain("<script>alert(1)</script>");
+    expect(html).toContain(JSON.stringify(`uatu.hub.return-v1:${Buffer.from("alice").toString("base64url")}`));
   });
 });
 

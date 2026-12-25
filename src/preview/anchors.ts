@@ -4,13 +4,15 @@
 // per-click whether to override the browser's default navigation.
 
 import { appDocumentRelativePath } from "../shared/app-url";
+import { hasLinkModifier } from "../shared/link-click";
 import { findDocumentById, findDocumentByRelativePath } from "../shell/storage";
-import { buildInPageAnchorUrl } from "./anchor-url";
+import { buildInPageAnchorUrl, clickedAnchor } from "./anchor-url";
 import { loadDocument } from "./mount";
 import { renderEmptyPreview } from "./empty";
 import { renderSidebar } from "../sidebar/shell";
 import { syncFollowToggle } from "../shell/follow";
 import { pushSelection, scrollToFragment } from "../shell/history";
+import { setSessionUrl } from "../shell/hub-return";
 import { appState } from "../shell/state";
 import { setPreviewMode, setSelectedId } from "../shell/selection";
 import { setFollowEnabled } from "../shell/follow";
@@ -34,11 +36,7 @@ const previewElement: HTMLElement = previewElementMaybe;
 // gives us same-document scroll regardless of the base href.
 export function initInPageAnchorHandler() {
   previewElement.addEventListener("click", event => {
-    const target = event.target;
-    if (!(target instanceof HTMLElement)) {
-      return;
-    }
-    const anchor = target.closest("a");
+    const anchor = clickedAnchor(event);
     if (!anchor) {
       return;
     }
@@ -49,7 +47,7 @@ export function initInPageAnchorHandler() {
     // Don't override modifier-clicks the user explicitly intended (open in new
     // tab, etc.) — the browser will do something reasonable with the resolved
     // URL even if it's not a same-doc fragment.
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+    if (hasLinkModifier(event)) {
       return;
     }
     // decodeURIComponent throws URIError on malformed percent-sequences
@@ -78,7 +76,7 @@ export function initInPageAnchorHandler() {
       + window.location.search
       + window.location.hash;
     if (targetUrl !== currentUrl) {
-      window.history.pushState(null, "", targetUrl);
+      setSessionUrl("push", null, targetUrl);
     }
   });
 }
@@ -100,17 +98,13 @@ export function cssEscape(value: string): string {
 // through to the browser's default behavior.
 export function initCrossDocAnchorHandler() {
   previewElement.addEventListener("click", event => {
-    const target = event.target;
-    if (!(target instanceof HTMLElement)) {
-      return;
-    }
-    const anchor = target.closest("a");
+    const anchor = clickedAnchor(event);
     if (!anchor) {
       return;
     }
 
     // Modifier-clicks → respect the user's intent (open in new tab, etc.).
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+    if (hasLinkModifier(event)) {
       return;
     }
 
@@ -177,7 +171,7 @@ export function initCrossDocAnchorHandler() {
       event.preventDefault();
       if (appState.scope.kind === "file") {
         const pinnedDoc = appState.selectedId ? findDocumentById(appState.selectedId) : null;
-        window.history.pushState(null, "", resolved.pathname);
+        setSessionUrl("push", null, resolved.pathname);
         renderSidebar();
         renderEmptyPreview(
           "Session pinned",
@@ -190,7 +184,7 @@ export function initCrossDocAnchorHandler() {
       setFollowEnabled(false);
       setSelectedId(null, "navigation");
       setPreviewMode({ kind: "empty" });
-      window.history.pushState(null, "", resolved.pathname);
+      setSessionUrl("push", null, resolved.pathname);
       syncFollowToggle();
       renderSidebar();
       renderEmptyPreview("Document not found", `Document not found at ${relativePath}.`);
@@ -201,11 +195,14 @@ export function initCrossDocAnchorHandler() {
     setFollowEnabled(false);
     setSelectedId(doc.id, "navigation");
     setPreviewMode({ kind: "document" });
-    pushSelection(doc.id, doc.relativePath);
+    pushSelection(doc.id, doc.relativePath, resolved.hash);
     syncFollowToggle();
     renderSidebar();
-    void loadDocument(doc.id).then(() => {
-        if (appState.selectedId !== doc.id || appState.previewMode.kind !== "document") return;
+    // A load that did not present the document may leave an older render on
+    // screen, where the fragment can be somewhere else. Scroll only once this
+    // one landed (#698).
+    void loadDocument(doc.id).then(presented => {
+      if (!presented || appState.selectedId !== doc.id || appState.previewMode.kind !== "document") return;
       if (resolved.hash) {
         scrollToFragment(resolved.hash.slice(1));
       }

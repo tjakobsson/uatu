@@ -2,6 +2,7 @@ import { test as base, expect } from "./fixtures";
 import { attachPageDiagnosticsOnFailure, withEngineBrowsers } from "./page-diagnostics";
 import { expectWorkControlVisible, expectWorkLayoutReady } from "./work-panel-assertions";
 import { captureScreenshot, saveEvidence } from "./evidence";
+import { focusOnNewShape } from "./keyboard-helpers";
 
 const test = withEngineBrowsers(base);
 attachPageDiagnosticsOnFailure(test);
@@ -29,6 +30,7 @@ for (const engine of ["chromium", "webkit"] as const) {
       for (let i = 0; i < 12; i++) await request.post("/__e2e/chat", { data: { action: "opencode", op: "launchWorker", conversationId } });
       for (let i = 0; i < 10; i++) {
         await page.locator("#chat-input").fill(`Follow-up ${i}`);
+        await expect(page.locator("#chat-send")).toBeEnabled();
         const accepted = page.waitForResponse(r => r.url().endsWith("/prompts") && r.request().method() === "POST");
         await page.locator("#chat-input").press("Alt+Enter"); await accepted;
         await expect(page.locator(".chat-queued-message")).toHaveCount(i + 1);
@@ -122,6 +124,7 @@ for (const engine of ["chromium", "webkit"] as const) {
       await page.locator("#chat-send").tap();
       await expect(page.locator("#chat-stop")).toBeEnabled();
       await page.locator("#chat-input").fill("Separate pending entry");
+      await expect(page.locator("#chat-send")).toBeEnabled();
       const separate = page.waitForResponse(r => r.url().endsWith("/prompts") && r.request().method() === "POST");
       await page.locator("#chat-input").press("Alt+Enter"); await separate;
       await pending.tap();
@@ -133,6 +136,8 @@ for (const engine of ["chromium", "webkit"] as const) {
 
       if (enlarged) await page.addStyleTag({ content: "html { font-size: 200% !important }" });
       await page.setViewportSize({ width: 844, height: 390 });
+      // The band below is a keyboard's, which came up for the composer on this shape.
+      await focusOnNewShape(page);
       await page.evaluate(() => { Object.assign(window.visualViewport!, { width: 844, height: 230 }); window.visualViewport!.dispatchEvent(new Event("resize")); });
       await expectWorkLayoutReady(page);
       await saveEvidence(info, "short-minimum-geometry.json", JSON.stringify(await page.evaluate(() => [...document.querySelectorAll<HTMLElement>("#chat-surface > *, #chat-compact-workers > summary, #chat-compact-workers-items, #chat-queue, #chat-queue-content, #chat-composer > *")].map(n => ({ id: n.id, tag: n.tagName, box: n.getBoundingClientRect().toJSON(), style: n.getAttribute("style"), min: getComputedStyle(n).minHeight, max: getComputedStyle(n).maxHeight, gap: getComputedStyle(n).rowGap, scrollHeight: n.scrollHeight }))), null, 2));

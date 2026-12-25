@@ -4,6 +4,7 @@
 
 import { expect, test, type Page } from "./fixtures";
 
+import { expectTouchTarget } from "./touch-target-helpers";
 import { revealTreeRow, treeRow } from "./tree-helpers";
 
 test.afterEach(async ({ request }) => {
@@ -224,4 +225,52 @@ test("under Changed filter gitignored files are not rendered", async ({ page, re
   await revealTreeRow(page, "feature.md");
   await expect(treeRow(page, "feature.md")).toBeAttached();
   await expect(treeRow(page, "ignored-by-git.md")).toHaveCount(0);
+});
+
+test.describe("touch Files filter", () => {
+  // A phone: touch mode, where the filename filter folds behind a search
+  // button at the toolbar's end.
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("the search button opens the filter; leaving it empty or Escape folds it again", async ({ page, request }) => {
+    await bootSession(page, request);
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
+    await page.locator("#touch-tab-files").tap();
+    const toggle = page.locator("#files-query-toggle");
+    const field = page.locator("#files-query");
+
+    // Folded: only the search button, a 30px-tall tap box in a slim toolbar.
+    await expect(field).toBeHidden();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expectTouchTarget(toggle, "the filter's search button", { width: 30, height: 30 });
+    expect((await page.locator(".files-toolbar").boundingBox())!.height).toBeLessThanOrEqual(44);
+
+    // Opening focuses the field; leaving it empty folds it.
+    await toggle.tap();
+    await expect(field).toBeVisible();
+    await expect(field).toBeFocused();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await page.locator("#files-pane-filter-all").tap();
+    await expect(field).toBeHidden();
+    await expect(toggle).toBeVisible();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    // A query keeps it open after leaving.
+    await toggle.tap();
+    await page.keyboard.type("setup");
+    await expect(page.locator("#document-count")).toHaveText("1");
+    await page.locator("#files-pane-filter-all").tap();
+    await expect(field).toBeVisible();
+    await expect(field).toHaveValue("setup");
+
+    // Clearing it refocuses the field, and Escape on the empty field folds
+    // it, handing focus back to the search button.
+    await page.locator("#files-query-clear").tap();
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue("");
+    await page.keyboard.press("Escape");
+    await expect(field).toBeHidden();
+    await expect(toggle).toBeFocused();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  });
 });

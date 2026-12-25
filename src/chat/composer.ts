@@ -21,6 +21,10 @@ const TOO_LATE = "Too late — already delivered";
 export function steersWhileBusy(declares: (capability: ChatCapability) => boolean): boolean {
   return declares("steering") || declares("immediate-steering");
 }
+/** Where a resync swallowed by a history operation sits against the newest
+ * position the page received for its conversation: at or behind it (a
+ * finished visual's), or ahead of it. The stream owner classifies it. */
+export type HistoryResync = "behind" | "ahead";
 const messageOf = (error: unknown) => error instanceof Error ? error.message : "Chat failed";
 
 /** Projection stays with its existing owner. These operations run synchronously;
@@ -41,6 +45,11 @@ export interface ComposerConversation {
   consumeConfiguration(id: string, stage: unknown): void;
   imageSupport(): { supported: true } | { supported: false; modelName: string };
   refresh(id: string, pending?: { id: string; action: PendingQueueAction }): Promise<boolean>;
+  /** A history operation on the selected conversation ended. `unanswered`: it
+   * hands over a resync its reads left unanswered, which starts recovery as a
+   * resync arriving now would. Either way, a recovery waiting for the
+   * operation resumes. */
+  historyEnded(id: string, unanswered: boolean): void;
 }
 
 /** Storage adapter owns persistence and the visible textarea, never capture or
@@ -95,7 +104,13 @@ export class Composer {
   private readonly answers = new Map<string, { question: string; text: string; failed?: boolean }>();
   private readonly generating = new Set<string>();
   private readonly histories = new Set<string>();
-  private readonly historyResyncs = new Set<string>();
+  // Resyncs swallowed during a history operation, by conversation. One
+  // "behind" shares a received event's sequence (a finished visual's), so a
+  // read that was already running cannot cover it by catch-up; one "ahead"
+  // is the rewrite's own, which the refresh after the rewrite answers past
+  // once it installs. A mark the operation leaves unanswered goes to
+  // recovery when it ends.
+  private readonly historyResyncs = new Map<string, HistoryResync>();
   private readonly historyRefresh = new Set<string>();
   private readonly historyRetries = new Map<string, { operation: HistoryOperation; messageId?: string; requestId: string; result?: ReversibleHistoryResult }>();
   // A held /reload refreshes its owning agent's catalogs only when its own
@@ -124,7 +139,11 @@ export class Composer {
   sideGenerating(id: string): boolean { return this.generating.has(id); }
   historyBusy(id: string): boolean { return this.histories.has(id); }
   needsHistoryRefresh(id: string): boolean { return this.historyRefresh.has(id); }
-  historyResync(id: string): boolean { if (!this.histories.has(id)) return false; this.historyResyncs.add(id); return true; }
+  historyResync(id: string, resync: HistoryResync): boolean {
+    if (!this.histories.has(id)) return false;
+    this.historyResyncs.set(id, resync === "behind" || this.historyResyncs.get(id) === "behind" ? "behind" : "ahead");
+    return true;
+  }
   acceptedDrafts(id: string) { return [...(this.unknown.get(id) ?? [])]; }
   acceptSnapshot(snapshot: ConversationSnapshot, acceptedDrafts: ChatProjection["acceptedDrafts"]): ChatProjection {
     let current = this.protect(projectionFromSnapshot(snapshot, acceptedDrafts));
@@ -684,6 +703,10 @@ export class Composer {
     } finally {
       this.histories.delete(id);
       this.busy = false;
+      // A resync left unanswered closed the stream or left a visual pending.
+      // A shown reconnect error leaves reconnecting to the user's retry.
+      const unanswered = this.historyResyncs.delete(id) && !this.historyRefresh.has(id);
+      if (!this.disposed && this.conversation.selected() === id) this.conversation.historyEnded(id, unanswered);
       this.changed();
     }
   }
@@ -692,10 +715,15 @@ export class Composer {
     this.retries.delete(id);
     this.generations.set(id, (this.generations.get(id) ?? 0) + 1);
     if (this.conversation.selected() === id) {
-      const refreshed = await this.conversation.refresh(id);
+      // This read covers any resync before it and, once it installs, the
+      // rewrite's own (ahead) during it. One behind during it is a finished
+      // visual's, which its catch-up cannot apply; it stays marked
+      // for recovery.
       this.historyResyncs.delete(id);
+      const installed = await this.conversation.refresh(id);
+      if (installed && this.historyResyncs.get(id) === "ahead") this.historyResyncs.delete(id);
       if (this.disposed) return;
-      if (this.conversation.selected() === id && !refreshed) {
+      if (this.conversation.selected() === id && !installed) {
         this.historyRefresh.add(id);
         const instruction = this.historyRetryInstruction(operation);
         const preserved = this.historyPreservedState(operation);

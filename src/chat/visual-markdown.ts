@@ -6,7 +6,7 @@ import { frontmatter, frontmatterHtml } from "micromark-extension-frontmatter";
 import { gfm, gfmHtml } from "micromark-extension-gfm";
 
 import { markExternalAnchors } from "../render/external-links";
-import { highlightCodeBlocks, markdownSanitizeSchema } from "../render/markdown";
+import { highlightCodeBlocks, markdownSanitizeSchema, sanitizeSrcsets } from "../render/markdown";
 import { MARKDOWN_CODE_ATTRIBUTE } from "../shared/code-copy";
 import { measureChatWork } from "./performance";
 import type { ChatVisualInput } from "./visual-types";
@@ -104,10 +104,14 @@ function prepareUncached(source: string, key: string, presentation: boolean): Ca
     attributeOrigins(unsafe, false);
   }
   const tree = sanitize(unsafe, markdownSanitizeSchema);
+  sanitizeSrcsets(tree);
   if (presentation) markExternalAnchors(tree);
   const visuals: ChatVisualInput[] = [];
   const provisionalSvgClosures = new Set<number>();
-  const visit = (parent: { children: HtmlNode[] }) => {
+  // `inSummary`: inside a disclosure's <summary>, where an image stays plain
+  // (no zoom frame, no enlarge control): activating it toggles the
+  // disclosure, as in the preview.
+  const visit = (parent: { children: HtmlNode[] }, inSummary = false) => {
     parent.children = parent.children.map(node => {
       if (node.type !== "element") return node;
       let input: Omit<ChatVisualInput, "index"> | undefined;
@@ -135,7 +139,7 @@ function prepareUncached(source: string, key: string, presentation: boolean): Ca
           if (origin?.codeBlock) node.properties[MARKDOWN_CODE_ATTRIBUTE] = true;
           return node;
         }
-        visit(node);
+        visit(node, inSummary || node.tagName === "summary");
         // Linked images open in the in-chat viewer, never navigate away from
         // the conversation through a wrapping Markdown link.
         if (presentation && node.tagName === "a" && node.children.some(containsVisual)) {
@@ -149,7 +153,7 @@ function prepareUncached(source: string, key: string, presentation: boolean): Ca
       if (origin?.svg?.provisional) provisionalSvgClosures.add(index);
       // Replace every img before HTML reaches a DOM. Even a failed or not-yet
       // captured reference must never trigger a request to the original URL.
-      return { type: "element", tagName: "span", properties: { "data-uatu-visual": String(index) }, children: [] };
+      return { type: "element", tagName: "span", properties: { "data-uatu-visual": String(index), ...(inSummary ? { "data-uatu-plain": "" } : {}) }, children: [] };
     });
   };
   if (tree.type === "root") visit(tree);

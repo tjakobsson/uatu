@@ -164,7 +164,9 @@ export async function shutdownHub(parts: {
 }
 
 export function createHubSignalShutdown(options: {
-  shutdown(): Promise<HubShutdownResult>;
+  // `reason` names what asked for the shutdown: a signal name, or a
+  // description such as "stdin closed".
+  shutdown(reason: string): Promise<HubShutdownResult>;
   forceExit?: (code: number) => void;
   reportRetained?: () => void;
   // Keeps the process alive while it holds a retained lease. Shutdown has
@@ -174,7 +176,7 @@ export function createHubSignalShutdown(options: {
   holdProcess?: () => void;
   // Reports a shutdown that rejected instead of resolving.
   reportFailure?: (error: unknown) => void;
-}): () => void {
+}): (reason?: string) => void {
   const forceExit = options.forceExit ?? (code => process.exit(code));
   const reportFailure = options.reportFailure ?? (error => {
     console.error(`uatu hub: shutdown failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -186,13 +188,13 @@ export function createHubSignalShutdown(options: {
     holdProcess();
     options.reportRetained?.();
   };
-  return () => {
+  return (reason = "unknown") => {
     if (state !== "running") {
       forceExit(1);
       return;
     }
     state = "shutting-down";
-    void Promise.resolve().then(() => options.shutdown()).then(result => {
+    void Promise.resolve().then(() => options.shutdown(reason)).then(result => {
       if (result.stateLeaseHeld) {
         retain();
         return;
@@ -686,8 +688,8 @@ export async function runHub(options: RunHubOptions): Promise<void> {
   );
 
   const shutdown = createHubSignalShutdown({
-    shutdown: async () => {
-      console.error("uatu hub: shutting down");
+    shutdown: async reason => {
+      console.error(`uatu hub: shutting down (${reason})`);
       // Stop accepting requests before teardown: an already-accepted
       // credential operation could otherwise restart the SSH agent after
       // shutdown observed it stopped, orphaning its socket past exit.
@@ -753,9 +755,9 @@ export async function runHub(options: RunHubOptions): Promise<void> {
     },
   });
 
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
-  process.on("SIGHUP", shutdown);
+  for (const name of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.on(name, () => shutdown(name));
+  }
 
   // --exit-on-stdin-close: a supervising wrapper (the desktop app) holds our
   // stdin pipe for its whole lifetime. EOF means the supervisor is gone —
@@ -768,7 +770,7 @@ export async function runHub(options: RunHubOptions): Promise<void> {
     const onStdinGone = () => {
       if (stdinGone) return;
       stdinGone = true;
-      shutdown();
+      shutdown("stdin closed");
     };
     process.stdin.resume();
     process.stdin.on("end", onStdinGone);

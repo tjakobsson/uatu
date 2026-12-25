@@ -1,8 +1,9 @@
 import type { APIRequestContext, Page } from "@playwright/test";
 import { expect, test as base } from "./fixtures";
 import { withEngineBrowsers } from "./page-diagnostics";
-import { installClipboardMock, openChatPanel, openChatPending, readClipboardMock } from "./chat-helpers";
+import { focusSend, installClipboardMock, openChatPanel, openChatPending, readClipboardMock } from "./chat-helpers";
 import { captureScreenshot, saveEvidence } from "./evidence";
+import { focusOnNewShape } from "./keyboard-helpers";
 
 const test = withEngineBrowsers(base);
 function cases(engine: "chromium" | "webkit") {
@@ -425,6 +426,8 @@ test("mobile side reader stays inside the visual viewport and completion preserv
     expect(native.calls.filter((call: string) => call.startsWith("POST") && /\/(generate|background|interrupt)(\?|$)/.test(call))).toEqual([expect.stringMatching(/\/generate$/)]);
     for (const scene of [{ width: 390, height: 844, visual: 450, top: 0 }, { width: 390, height: 844, visual: 380, top: 28 }, { width: 844, height: 390, visual: 230, top: 16 }]) {
       await page.setViewportSize({ width: scene.width, height: scene.height });
+      // Each band is a keyboard's, which came up for the composer on this shape.
+      await focusOnNewShape(page);
       await notice.tap();
       await page.evaluate(scene => {
         document.documentElement.style.setProperty("--reader-safe-top", scene.width === 390 ? "47px" : "0px");
@@ -581,15 +584,17 @@ test("legacy Queue is ignored by tap and keyboard; Space hold queues without a m
   await page.locator("#chat-send").click();
   await expect(page.locator('.chat-queued-message[data-delivery="steer"]')).toHaveCount(1);
   await page.locator("#chat-input").fill("Accessible queue");
-  await page.locator("#chat-send").focus();
+  await focusSend(page);
   await page.keyboard.down("Space");
   await expect(page.locator('.chat-queued-message[data-delivery="queue"]')).toHaveCount(1);
   await page.keyboard.up("Space");
   await expect(page.locator('.chat-queued-message[data-delivery="queue"]')).toHaveCount(1);
   await page.locator("#chat-input").fill("Fixed keyboard steer");
+  await expect(page.locator("#chat-send")).toBeEnabled();
   await page.locator("#chat-input").press("Enter");
   await expect(page.locator('.chat-queued-message[data-delivery="steer"]')).toHaveCount(2);
   await page.locator("#chat-input").fill("Explicit keyboard queue");
+  await expect(page.locator("#chat-send")).toBeEnabled();
   await page.locator("#chat-input").press("Alt+Enter");
   await expect(page.locator('.chat-queued-message[data-delivery="queue"]')).toHaveCount(2);
 });
@@ -674,7 +679,7 @@ for (const cancellation of ["early Space release", "keyboard focus leaves Send"]
   test(`${cancellation} never sends through a later native click or timer`, async ({ page, request }) => {
     await boot(page, request);
     await page.locator("#chat-input").fill("Keep keyboard draft");
-    await page.locator("#chat-send").focus();
+    await focusSend(page);
     await page.clock.install();
     await page.keyboard.down("Space");
     await page.clock.runFor(550);

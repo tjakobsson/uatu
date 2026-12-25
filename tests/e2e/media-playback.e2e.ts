@@ -1,10 +1,11 @@
 import { test as base, expect, type Page, type APIRequestContext } from "./fixtures";
+import type { Locator } from "@playwright/test";
 import { withEngineBrowsers, attachPageDiagnosticsOnFailure } from "./page-diagnostics";
 import { promises as fs } from "node:fs";
 import { workspacePath } from "./config";
 import { wavFixture, mp4Fixture, truncatedMediaFixture } from "./media-fixtures";
-import { treeRow } from "./tree-helpers";
-import { captureScreenshot, evidencePath, recordEvidence, saveEvidence } from "./evidence";
+import { fillFilesQuery, treeRow } from "./tree-helpers";
+import { captureScreenshot, evidencePath, evidenceRequested, recordEvidence, saveEvidence } from "./evidence";
 
 const test = withEngineBrowsers(base);
 attachPageDiagnosticsOnFailure(test);
@@ -60,6 +61,22 @@ async function playing(page: Page, path?: string) {
     path: element.src ? new URL(element.currentSrc || element.src).searchParams.get("path") : null,
     error: element.error?.message ?? null,
   }))).toMatchObject({ playing: true, ...(path ? { path } : {}) });
+}
+// An in-place write (truncate, then write) can reach the watcher as more than
+// one change. Each change withdraws the published revision's file identity
+// until its own re-read is published, so a link read at the first update can
+// name a revision the server already refuses (409). Wait for the link the
+// last change settles on to download the written bytes; this request is the
+// test's own, never the page's.
+async function settledDownload(page: Page, link: Locator, previous: string, bytes: Uint8Array): Promise<string> {
+  await expect(link).not.toHaveAttribute("href", previous);
+  let href = previous;
+  await expect.poll(async () => {
+    href = (await link.getAttribute("href"))!;
+    const response = await page.request.get(href);
+    return { status: response.status(), written: Buffer.from(bytes).equals(await response.body()) };
+  }).toEqual({ status: 200, written: true });
+  return href;
 }
 for (const engine of ["chromium", "webkit"] as const) {
   test(`${engine}: direct, restored, and history media previews stay paused and share one source`, async ({ launchBrowser, request, serverPort }, info) => {
@@ -226,10 +243,12 @@ for (const engine of ["chromium", "webkit"] as const) {
       expect(frame.pixel[2]).toBeGreaterThan(150);
       await expect(dock(page).getByRole("button", { name: "Pause", exact: true })).toBeVisible();
       await expect(dock(page).getByRole("slider", { name: "Playback position" })).toBeVisible();
-      await page.evaluate(() => document.fonts.ready);
-      const screenshot = evidencePath(info, `${engine}-native-h264.png`);
-      await page.screenshot({ path: screenshot, animations: "disabled", caret: "hide" });
-      await recordEvidence(info, screenshot);
+      if (evidenceRequested()) {
+        await page.evaluate(() => document.fonts.ready);
+        const screenshot = evidencePath(info, `${engine}-native-h264.png`);
+        await page.screenshot({ path: screenshot, animations: "disabled", caret: "hide" });
+        await recordEvidence(info, screenshot);
+      }
       const fullscreen = dock(page).getByRole("button", { name: "Fullscreen video" });
       if (await fullscreen.isVisible()) {
         await fullscreen.click();
@@ -329,7 +348,7 @@ for (const engine of ["chromium", "webkit"] as const) {
       if (url.pathname.endsWith("/api/media")) requested.push(url.searchParams.get("path")!);
     });
     await open(page); await ready(page);
-    await page.locator("#files-pane-filter-recent").click(); await page.locator("#files-query").fill("tone-");
+    await page.locator("#files-pane-filter-recent").click(); await fillFilesQuery(page, "tone-");
     await expect.poll(() => page.locator("#recent-files .recent-file-open").evaluateAll(rows => rows.map(row => row.getAttribute("data-path"))))
       .toEqual(audioOrder);
     await page.getByRole("button", { name: "Play tone-a.wav", exact: true }).click(); await playing(page, "tone-a.wav");
@@ -338,7 +357,7 @@ for (const engine of ["chromium", "webkit"] as const) {
     await expect(page.getByRole("button", { name: "Play tone-b.wav", exact: true })).toHaveCount(0);
     await publishCompletedMedia("tone-new.wav", wavFixture());
     await expect(page.getByRole("button", { name: "Play tone-new.wav", exact: true })).toBeVisible();
-    await page.locator("#files-query").fill("README");
+    await fillFilesQuery(page, "README");
     await dock(page).getByRole("button", { name: "Next clip" }).click();
     await expect(dock(page)).toContainText("tone-c.wav"); await playing(page, "tone-c.wav");
     await expect(dock(page).getByRole("button", { name: "Next clip" })).toBeDisabled();
@@ -377,20 +396,15 @@ for (const engine of ["chromium", "webkit"] as const) {
     let mediaRequests = 0;
     page.on("request", request => { if (new URL(request.url()).pathname.endsWith("/api/media")) mediaRequests++; });
     await fs.writeFile(workspacePath("tone-a.wav"), wavFixture(6));
-    await expect(link).not.toHaveAttribute("href", initial!);
-    const latest = await link.getAttribute("href");
+    const latest = await settledDownload(page, link, initial!, wavFixture(6));
     await expect(dock(page)).toBeHidden(); await expect(native(page)).toHaveCount(0);
     expect(mediaRequests).toBe(0);
-    const download = await page.request.get(latest!);
-    expect(download.status()).toBe(200); expect(await download.body()).toEqual(wavFixture(6));
     await page.locator("#files-pane-filter-recent").click();
     await page.getByRole("button", { name: "Play tone-b.wav", exact: true }).click(); await playing(page);
     await expect(page.locator("#preview-path")).toHaveText("tone-a.wav");
     const count = mediaRequests;
     await fs.writeFile(workspacePath("tone-a.wav"), wavFixture(7));
-    await expect(link).not.toHaveAttribute("href", latest!);
-    const inactiveDownload = await page.request.get((await link.getAttribute("href"))!);
-    expect(inactiveDownload.status()).toBe(200); expect(await inactiveDownload.body()).toEqual(wavFixture(7));
+    await settledDownload(page, link, latest, wavFixture(7));
     expect(mediaRequests).toBe(count);
     await expect(dock(page)).toContainText("tone-b.wav");
     await expect(native(page)).toHaveCount(1);

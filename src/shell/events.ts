@@ -19,7 +19,7 @@ import { renderSidebar, renderSidebarPatch } from "../sidebar/shell";
 import { documentIndex, resetDocumentIndex, documentRevisionKey } from "./document-state";
 import { enrichDocumentFacts, forgetDocumentFacts } from "../preview/facts-enrichment";
 import { syncFileFactsStrip } from "../preview/file-facts-strip";
-import { documentViewCache } from "../preview/mount";
+import { documentViewCache, retryGivenUpReload } from "../preview/mount";
 import { sameDocumentContext, unseenSnapshotChange, type DocumentPatch, type DocumentSnapshot, type DocumentUpdate } from "../shared/document-updates";
 import { markSearchResultsStale, noteSearchCorpusChange, syncSearchScope } from "../sidebar/search-pane";
 import {
@@ -259,7 +259,17 @@ export function adoptBootSnapshot(payload: StatePayload): void {
 export function connectEvents() {
   if (!installed) {
     installed = true;
-    const unsubscribeStatus = liveChannel().onStatus(applyChannelStatus);
+    // A reload that gave up while the session was unreachable gets one more
+    // attempt when the stream comes back (#699), as if Retry were pressed.
+    let interrupted = false;
+    const unsubscribeStatus = liveChannel().onStatus(status => {
+      applyChannelStatus(status);
+      if (status === "reconnecting") interrupted = true;
+      else if (status === "live" && interrupted) {
+        interrupted = false;
+        retryGivenUpReload();
+      }
+    });
     const unregisterRecovery = registerRecoveryWork(() => stateReconciler.reconcile());
     // Repository data arrives on the document topic. The server observes Git
     // metadata, and for a narrow root its repository's working tree, so the
@@ -370,8 +380,8 @@ async function applyDocumentPatch(patch: DocumentPatch, generation: number): Pro
   const reload = next !== selected || previousDocument?.revision !== current?.revision
     || Boolean(previousDocument) !== Boolean(current);
   if (next && reload && !(next === selected && retainMediaPreview(next, previousDocument))) {
-    await loadDocument(next);
-    if (next === selected && appState.selectedId === next && current) signalActiveDocumentUpdated();
+    const presented = await loadDocument(next);
+    if (presented && next === selected && appState.selectedId === next && current) signalActiveDocumentUpdated();
   } else if (next && !mediaSelection(next) && appState.viewMode === "diff" && (attributesChanged || repositoryChanged && diffInputsMoved(next))) {
     await applyDiffForActiveDocument(next);
   } else if (!next && !renderPendingDocument() && reload) renderEmptyPreview("No document selected", "Waiting for viewable files");
@@ -478,8 +488,8 @@ async function applyDocumentFrame(payload: StatePayload, generation: number): Pr
       // The file changed on disk — any cached payload is now stale.
       forgetDocumentCache(appState.selectedId);
     }
-    await loadDocument(appState.selectedId);
-    if (shouldReload && appState.selectedId === previousSelectedId && hasDocument(appState.roots, previousSelectedId)) {
+    const presented = await loadDocument(appState.selectedId);
+    if (presented && shouldReload && appState.selectedId === previousSelectedId && hasDocument(appState.roots, previousSelectedId)) {
       // In-place reload of the document being viewed (Rule D): surface the
       // otherwise-silent swap. A selection switch is a new document, not an
       // update of what the user was reading — no signal there.
@@ -576,11 +586,11 @@ const stateReconciler = createStateReconciler<StatePayload>({
     const activeId = appState.selectedId;
     if (activeId && (activeId !== selectedId || staleSelection && !retainMediaPreview(activeId, previousDocument))) {
       forgetDocumentCache(activeId);
-      void loadDocument(activeId).then(() => {
+      void loadDocument(activeId).then(presented => {
         // Same signal the in-place reload gives on Rule D: the document the
         // user was reading changed under them, and the swap is otherwise
         // silent.
-        if (appState.selectedId === selectedId && hasDocument(appState.roots, selectedId)) signalActiveDocumentUpdated();
+        if (presented && appState.selectedId === selectedId && hasDocument(appState.roots, selectedId)) signalActiveDocumentUpdated();
       });
     } else if (activeId && !mediaSelection(activeId, previousDocument) && appState.viewMode === "diff" && (takeAttributesRefetch() || repositoryChanged && diffInputsMoved(activeId))) {
       void applyDiffForActiveDocument(activeId);

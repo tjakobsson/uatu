@@ -6,13 +6,14 @@ import type { ShellExited } from "@opencode/client";
 import { normalizeProviderEvent as normalizeV1 } from "../v1/normalization";
 import { createOpenCodeV2Memory, createOpenCodeV2Normalizer, formFieldToQuestion, normalizeStoredMessage, prepareStoredMessage, storedAccounting, storedExecutionLiveness, type OpenCodeV2Memory } from "./normalization";
 import { parseConversationItem } from "../../validation";
+import { contextReadout } from "../../context-readout";
 import type { NormalizedProviderEvent, NormalizedProviderUpdate } from "../../provider";
 import type { AssistantMessageItem } from "../../types";
 import { compactWorkers } from "../../compact-work";
 import { BackgroundControls, BackgroundWorkers, prepareTool } from "./background";
 import { visualAdmissionIdentity } from "../../visual-identity";
 import { CHAT_TEXT_SEAL, CHAT_TURN_CONTINUES, executionLive, isVisualTurnLive, type ChatStatusLiveness, type ChatTextSeal } from "../../turn-liveness";
-import { ConversationProjection } from "../../adapter";
+import { ConversationProjection } from "../../adapter/conversation-projection";
 import { ConversationReplay, decodeReplayCursor } from "../../replay";
 import { applyChatEvent, prependSnapshot, projectionFromSnapshot } from "../../projection";
 import { livenessChecker, livenessConformance } from "../../../../tests/fixtures/liveness-conformance";
@@ -720,6 +721,18 @@ describe("OpenCode 2.x normalization: a real turn", () => {
     expect(request).toMatchObject({ sourceToolId: row!.id });
   });
 
+  test("a finished zero-token step hides the previous reading live and in history", () => {
+    const previous = normalizeStoredMessage({ type: "assistant", id: "a", tokens: { input: 100 }, time: { created: 1, completed: 2 } });
+    const tokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
+    const normalize = createOpenCodeV2Normalizer(WORKSPACE);
+    const live = normalize({ type: "session.step.ended", created: 4, data: { sessionID: "s", assistantMessageID: "b", finish: "stop", cost: 0, tokens } });
+    const stored = { type: "assistant", id: "b", time: { created: 3, completed: 4 }, cost: 0 };
+    for (const rows of [upserts(live), normalizeStoredMessage({ ...stored, tokens })]) {
+      expect(contextReadout([...previous, ...rows], [], undefined, "total")).toBeUndefined();
+    }
+    expect(contextReadout([...previous, ...normalizeStoredMessage(stored)], [], undefined, "total")?.used).toBe(100);
+  });
+
   test("a step's end carries the message's own usage, model, agent, and prompt", () => {
     const [stepEnded] = byType("session.step.ended");
     const carrier = upserts(stepEnded!).find(item => item.id.startsWith("usage:"));
@@ -893,7 +906,11 @@ describe("OpenCode 2.x normalization: compaction, switches, interrupted tools", 
     const started = normalize({ id: "evt_b", created: 1_789_999_999_000, type: "session.compaction.started", location: { directory: WORKSPACE }, data: { sessionID: "ses_c", reason: "manual", recent: "", inputID: "msg_in" } });
     const ended = normalize({ id: "evt_c", created: 1_790_000_000_000, type: "session.compaction.ended", location: { directory: WORKSPACE }, data: { sessionID: "ses_c", reason: "manual", text: "Earlier turns, summarized.", recent: "msg_x", inputID: "msg_in" } });
     expect(upserts(ended)[0]?.id).toBe(upserts(started)[0]?.id);
-    expect(upserts(ended)).toEqual([expect.objectContaining({ type: "notice", message: "Earlier turns, summarized." })]);
+    expect(upserts(ended)).toEqual([expect.objectContaining({ type: "notice", code: "context-compacted", message: "Earlier turns, summarized." })]);
+    for (const status of ["running", "failed", "completed"]) {
+      const [notice] = normalizeStoredMessage({ type: "compaction", id: "msg_in", time: { created: 1 }, status });
+      expect(notice?.type === "notice" && notice.code === "context-compacted").toBe(status === "completed");
+    }
   });
 
   test("a model switch replaces the model and carries its variant", () => {

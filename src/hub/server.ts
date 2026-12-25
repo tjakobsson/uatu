@@ -45,6 +45,7 @@ import {
 import { cloneTargetName, gitInit, probeGitRepository, validCloneFolderName } from "./git";
 import { FolderManagerError, reconcileRegisteredAliasPaths, type FolderManager } from "./folder-manager";
 import { clonePage, dashboardPage, loginPage, settingsPage, stoppedSessionPage } from "./pages";
+import { hubUserScope } from "./hub-return";
 import { isPathAtOrBelow, normalizeAbsolutePath, pathsOverlap, type PathReservationCoordinator } from "./path-reservations";
 import {
   bridgeWebSocketHandlers,
@@ -532,10 +533,11 @@ export function createHubFetchHandler(deps: HubDeps) {
       if (link) {
         fact.parentId = link.parentWorkspaceId;
         fact.ownership = await service.registeredOwnership(entry.id);
-        // A child is named by the branch it was registered on; its current
-        // HEAD, when readable, is the truthful label.
-        fact.branch = head.kind === "branch" ? head.branch : entry.displayName;
-        const origin = await service.branchOrigin(link.repositoryId, String(fact.branch));
+        // The branch is only ever HEAD's: a detached or unreadable HEAD
+        // reports none, and the registration's name (the branch it was
+        // registered on) stays its display name, never a branch fact.
+        // Creation history is still found by that name.
+        const origin = await service.branchOrigin(link.repositoryId, head.kind === "branch" ? head.branch : entry.displayName);
         if (origin !== undefined) fact.sourceRef = origin;
         const availability = await service.registeredAvailability(entry.id);
         if (availability !== "present") fact.availability = availability;
@@ -621,7 +623,7 @@ export function createHubFetchHandler(deps: HubDeps) {
       ...compatibility,
       workspaces,
       ...(workspaceDefaults === undefined ? {} : { workspaceDefaults }),
-      // Present only when this Hub serves worktree operations: the picker
+      // Present only when this Hub serves worktree operations: the switcher
       // and dashboard read `worktreeApi`'s presence to mount their worktree
       // affordances. Its value is the published JSON family, not a page —
       // no server-rendered worktree URL is published here.
@@ -1381,7 +1383,7 @@ export function createHubFetchHandler(deps: HubDeps) {
   const worktreeService = deps.worktrees;
 
   // The Hub's whole worktree surface: one published JSON family, rendered by
-  // src/shell/worktree-dialog.ts in both the in-workspace picker and the
+  // src/shell/worktree-dialog.ts in both the workspace switcher and the
   // dashboard. The retired server-rendered `/worktrees` flow had a second
   // dependency object here; there is only this one now.
   const worktreeApi = worktreeService === undefined ? undefined : createWorktreeApi({
@@ -1728,7 +1730,13 @@ export function createHubFetchHandler(deps: HubDeps) {
       }
       const running = sessions.get(workspaceId);
       if (!running) {
-        return htmlResponse(stoppedSessionPage(workspaceId, registry.byId(workspaceId) !== undefined, registry.byId(workspaceId)?.displayName), 503);
+        const registered = registry.byId(workspaceId);
+        return htmlResponse(stoppedSessionPage(
+          workspaceId,
+          registered !== undefined,
+          registered?.displayName,
+          registered ? { user: session.user, path: registered.path } : undefined,
+        ), 503);
       }
       if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
         return upgradeToBridge(request, server, running);
@@ -1749,9 +1757,13 @@ export function createHubFetchHandler(deps: HubDeps) {
         }
         return proxyHttp(request, running, policy);
       }
-      return proxyHttp(request, running, undefined, deps.workerDismissals
-        ? (conversationId, value) => observeWorkerProjection(deps.workerDismissals!, workspaceId, conversationId, value)
-        : undefined);
+      return proxyHttp(request, running, undefined, {
+        ...(deps.workerDismissals
+          ? { observeSnapshot: (conversationId: string, value: unknown) => observeWorkerProjection(deps.workerDismissals!, workspaceId, conversationId, value) }
+          : {}),
+        hubUserScope: hubUserScope(session.user),
+        hubWorkspacePath: registry.byId(workspaceId)?.path,
+      });
     }
 
     // Dashboard + its APIs.

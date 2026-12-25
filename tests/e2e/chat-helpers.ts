@@ -19,6 +19,16 @@ export async function openChatPanel(page: Page): Promise<void> {
   await expect(page.locator("#chat-timeline")).toBeVisible();
 }
 
+/** Focus Send for a keyboard gesture. Send is disabled while the previous
+ *  message is still being submitted, and focusing a disabled button does
+ *  nothing: Space would then type into the composer instead. */
+export async function focusSend(page: Page): Promise<void> {
+  const send = page.locator("#chat-send");
+  await expect(send).toBeEnabled();
+  await send.focus();
+  await expect(send).toBeFocused();
+}
+
 /** Deliberately reveal the canonical worker card before inspecting a row. */
 export async function openChatWorkers(page: Page): Promise<void> {
   const card = page.locator("#chat-compact-workers");
@@ -38,6 +48,10 @@ export async function openChatWorkers(page: Page): Promise<void> {
 /** Reveal pending actions under either UI-mode disclosure policy. */
 export async function openChatPending(page: Page): Promise<void> {
   const toggle = page.locator("[data-pending-toggle]");
+  // The dock stays hidden, toggle reading "false", until the render that
+  // shows its first entry, which may open it on desktop. Read the state only
+  // after that render, or the click would close what it just opened.
+  await expect(toggle).toBeVisible();
   await expect(toggle).toHaveAttribute("aria-expanded", /^(true|false)$/);
   if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");

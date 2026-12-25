@@ -202,14 +202,14 @@ for (const engine of ["chromium", "webkit"] as const) test(`large resumed-worker
     await control(request, { op: "releaseMessageRead" });
     await expect(activeTask(page, resumed.taskId).locator(".chat-worker-model-name")).toHaveText("Concurrent recovery report");
     await expect(page.locator('#chat-timeline[aria-busy="true"]')).toHaveCount(0);
-    // A cold loaded range needs one warming traversal and one stable-cursor
-    // verification head. Neither the unchanged pages nor later native reports
-    // may restart recovery after that bounded handoff.
-    expect(reads).toBe(2);
+    // A loaded-range refresh reads the range once and catches up via replay.
+    // Neither the unchanged pages nor later native reports may restart
+    // recovery after that handoff.
+    expect(reads).toBe(1);
     // A fresh native update proves that recovery reattached a usable stream.
     await control(request, { op: "workerReport", childId: worker.childId, usedModel: "After recovery", usedEffort: "medium", costUsd: 0.001 });
     await expect(activeTask(page, resumed.taskId).locator(".chat-worker-model-name")).toHaveText("After recovery");
-    expect(reads).toBe(2);
+    expect(reads).toBe(1);
     await expect(page.locator("#chat-input")).toHaveValue("Keep this draft through recovery");
     await expect.poll(() => timeline.evaluate((node, anchor) => {
       const row = node.querySelector<HTMLElement>(`[data-chat-item-id="${CSS.escape(anchor.id)}"]`);
@@ -505,6 +505,8 @@ for (const engine of ["chromium", "webkit"] as const) test(`reported caption kee
       await expect(row.locator(".chat-worker-cost")).toHaveText("$0.0012");
       await expect(meta).toHaveText(`${agent} · Reported 19:43`);
       await expect(meta).toHaveAttribute("title", `${agent} · Reported 19:43 · finished`);
+      // desktop-viewport writes the shell width in a requestAnimationFrame after resize; read the dock only once it has.
+      await expect.poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue("--desktop-visual-width"))).toBe(`${scene.width}px`);
       const workWidth = await work.evaluate(node => node.clientWidth);
       if (scene.wide) {
         expect(workWidth).toBeGreaterThanOrEqual(40 * scene.font);

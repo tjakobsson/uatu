@@ -9,14 +9,18 @@ import type { FormCancelled, FormCreated, FormReplied, PermissionAsked, Permissi
 
 import { InvalidQuestionAnswerError, ReversibleHistoryTargetError } from "../../provider";
 import { createOpenCodeV2Provider, formAnswerFromChoices, type OpenCodeV2Provider } from "./provider";
-import { ChatAdapter, SteerAlreadyDeliveredError, SteerWithdrawalUnconfirmedError } from "../../adapter";
+import { ChatAdapter } from "../../adapter";
+import { SteerAlreadyDeliveredError, SteerWithdrawalUnconfirmedError } from "../../adapter/errors";
+import { LruProjectionStore, type ConversationProjection } from "../../adapter/conversation-projection";
 import { ProviderUpdateCoalescer } from "../../coalescer";
+import { HistoryChangedError } from "../../history-position";
 import { conversationTotals } from "../../conversation-totals";
 import { compactWorkers, workerSummary } from "../../compact-work";
 import { workerState, workerExecutionClockRuns, workerCanStop, workerStateLabel } from "../../worker-state";
 import { workerDismissalIdentities } from "../../worker-dismissal-identity";
 import { visibleWorkers } from "../../worker-dismissal-client";
 import { startOpenCodeV2Fake } from "../../../../tests/e2e/opencode-v2-fake";
+import { backgroundRecoveryGate } from "../../../../tests/background-recovery-gate";
 import { MultiAgentChatService } from "../../agents";
 import { VisualReadError, VisualStore } from "../../visual-store";
 import type { WorkspaceChatService } from "../../service";
@@ -124,19 +128,19 @@ test("V2 execution membership spans native and local history pages, but not a st
   const provider = server.provider();
   const live = (item: object) => executionLive(item);
   try {
-    const newest = await provider.listMessages("ses_visual", { limit: 1 });
+    const newest = await provider.listMessages("ses_visual", { timeline: true, limit: 1 });
     expect(newest.items.filter(item => item.type === "assistant_message").every(item => live(item) === true)).toBe(true);
-    const steer = await provider.listMessages("ses_visual", { limit: 1, cursor: newest.nextCursor });
-    const current = await provider.listMessages("ses_visual", { limit: 1, cursor: steer.nextCursor });
+    const steer = await provider.listMessages("ses_visual", { timeline: true, limit: 1, cursor: newest.nextCursor });
+    const current = await provider.listMessages("ses_visual", { timeline: true, limit: 1, cursor: steer.nextCursor });
     expect(current.items.find(item => item.id === "part:current-tool:text:0")).toMatchObject({ completedAt: 9 });
     expect(current.items.filter(item => item.type === "assistant_message").every(item => live(item) === true)).toBe(true);
-    const all = newest.completeItems!;
+    const all = newest.timeline!;
     expect(live(all.find(item => item.id === "part:old-tool:text:0")!)).toBe(false);
     expect(live(all.find(item => item.id === "part:old-stop:text:0")!)).toBe(false);
     expect(live(all.find(item => item.id === "part:current-tool:text:0")!)).toBe(true);
     // Hiding a suffix must not erase the actual native end of an old execution.
     boundary = "old-end";
-    const reverted = await provider.listMessages("ses_visual", { limit: 100 });
+    const reverted = await provider.listMessages("ses_visual", { timeline: true, limit: 100 });
     expect(live(reverted.items.find(item => item.id === "part:old-tool:text:0")!)).toBe(false);
     expect(live(all.find(item => item.id === "part:current-tool:text:0")!)).toBe(true);
   } finally { await provider.dispose(); }
@@ -164,7 +168,8 @@ async function visualExecutionFixture(markdown?: string) {
   provider.events = async function* (signal) {
     for await (const event of events(signal)) { yield event; if (event.eventType === "diagnostic.visual.applied") applied(); }
   };
-  const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
   await adapter.history("ses_visual"); // Opens the real provider stream and seeds native history.
   let frame = 0;
   const emit = async (type: string, data: Record<string, unknown> = {}) => {
@@ -181,7 +186,7 @@ async function visualExecutionFixture(markdown?: string) {
     subscribe: (id: string, options?: { cursor?: string; signal?: AbortSignal }) => adapter.subscribe(id, options),
     dispose: async () => {},
   } as unknown as WorkspaceChatService;
-  return { state, adapter, provider, emit, service };
+  return { state, adapter, projectionStore, provider, emit, service };
 }
 
 test.each([
@@ -221,7 +226,7 @@ test.each([
     expect(answer(client.snapshot).visuals?.[0]?.status).toBe("pending");
     const iterator = client.events[Symbol.asyncIterator]();
     const drain = async () => {
-      const marker = h.adapter.projectionForTests("ses_visual").replay.publish({ type: "conversation.configuration", configuration: {} });
+      const marker = h.projectionStore.open("ses_visual").replay.publish({ type: "conversation.configuration", configuration: {} });
       const received: ChatEvent[] = [];
       while (true) {
         const next = await iterator.next();
@@ -315,7 +320,7 @@ test.each([
     expect(reads).toBe(1);
     const iterator = attach.events[Symbol.asyncIterator]();
     const drain = async () => {
-      const marker = h.adapter.projectionForTests("ses_visual").replay.publish({ type: "conversation.configuration", configuration: {} });
+      const marker = h.projectionStore.open("ses_visual").replay.publish({ type: "conversation.configuration", configuration: {} });
       const received: ChatEvent[] = [];
       while (true) {
         const next = await iterator.next();
@@ -369,7 +374,7 @@ test("V2 stored-only execution end refreshes equal-JSON projection rows without 
     h.state.records.push({ id: "missed-end", type: "idle", time: { created: 20 }, outcome: "succeeded" },
       { id: "new-prompt", type: "user", time: { created: 21 }, text: "New execution" });
     await h.emit("session.execution.started");
-    const projection = h.adapter.projectionForTests("ses_visual");
+    const projection = h.projectionStore.open("ses_visual");
     const observer = await h.adapter.subscribe("ses_visual");
     const before = projection.replay.latestCursor();
     const recovered = await h.adapter.history("ses_visual");
@@ -409,7 +414,7 @@ test("fallback relations describe only actual visible native subagent results, w
   });
   const provider = server.provider();
   try {
-    const page = await provider.listMessages("ses_parent", { limit: 100 });
+    const page = await provider.listMessages("ses_parent", { timeline: true, limit: 100 });
     expect(page.workerResultFallbacks).toEqual([{ resultId: "msg_result", childConversationId: "ses_child", report: { status: "completed", summary: "Fixture checked." },
       fallback: { id: "notice:msg_result", type: "notice", createdAt: 42, level: "info", message: fixture.stored.text } }]);
     expect(page.items.some(item => item.type === "background_task")).toBe(false);
@@ -874,7 +879,7 @@ test(`foreground undo retains only the exact available association (${outcome})`
     if (unavailable() && outcome !== "hidden-origin") {
       // Observe the real degraded provider page before replacement. No test
       // fabricates a sparse tool or reaches into provider/adapter caches.
-      const sparse = await provider.listMessages("ses_parent", { limit: 100 });
+      const sparse = await provider.listMessages("ses_parent", { timeline: true, limit: 100 });
       expect(sparse.items.find(item => item.id === "tool:call_worker")).not.toHaveProperty("childConversationId");
     }
     const reads = server.requests("GET", "/api/session/ses_child").length;
@@ -1549,7 +1554,8 @@ function ancestorRewriteFixture(levels: number, remaining: number, stagedRoot = 
   });
   const provider = server.provider(), events = provider.events.bind(provider);
   provider.events = async function* (signal) { for await (const event of events(signal)) { yield event; if (event.eventType === "diagnostic.ancestor.applied") applied(); } };
-  const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
   const history = adapter.history.bind(adapter), historyIds = new Set<string>();
   adapter.history = (...args) => { historyIds.add(args[0]); return history(...args); };
   const emit = async (batch: Array<Record<string, unknown>>) => {
@@ -1563,7 +1569,7 @@ function ancestorRewriteFixture(levels: number, remaining: number, stagedRoot = 
     return row?.type === "tool" ? row.descendants?.find(line => line.id === `tool:${launches.at(-1)!.content[0].id}`) : undefined;
   };
   const dispose = async () => { await adapter.dispose(); expect(closed).toBe(opened); };
-  return { adapter, provider, server, state, launches, sibling, middleSibling, peer, chain, emit, receipt, historyIds, dispose };
+  return { adapter, projectionStore, provider, server, state, launches, sibling, middleSibling, peer, chain, emit, receipt, historyIds, dispose };
 }
 
 for (const levels of [1, 3]) for (const remaining of [0.5, 0]) for (const inspect of [true, false])
@@ -1628,7 +1634,7 @@ test(`mixed projected ancestors accept their own exact rewrite publications (${l
 
 for (const levels of [2, 4]) for (const outcome of ["healthy", "equivalent", "equivalent-during-apply", "clone-proof", "native-sibling", "foreign-parent", "foreign-workspace", "expired", "cancel", "generation", "replayed-rejected", "coalesced-rejected"] as const)
 test(`mixed projected ancestors advance only their own accepted publication (${levels}/${outcome})`, async () => {
-  const { adapter, provider, state, chain, launches, middleSibling, emit, dispose } = ancestorRewriteFixture(levels, 0.5, true);
+  const { adapter, projectionStore, provider, state, chain, launches, middleSibling, emit, dispose } = ancestorRewriteFixture(levels, 0.5, true);
   state.includeMiddleSibling = outcome === "native-sibling";
   const history = adapter.history.bind(adapter), list = provider.listMessages.bind(provider), events = provider.events.bind(provider);
   const near = chain[1]!;
@@ -1658,7 +1664,7 @@ test(`mixed projected ancestors advance only their own accepted publication (${l
   try {
     for (const id of ["ses_root", ...chain.slice(1, -2).filter((_, index) => index % 2 === 0)]) await adapter.history(id);
     await adapter.history("ses_leaf");
-    const projection = adapter.projectionForTests(near), apply = projection.apply.bind(projection);
+    const projection = projectionStore.open(near), apply = projection.apply.bind(projection);
     observed = spyOn(projection, "apply").mockImplementation(update => {
       const event = apply(update);
       if (state.boundary && event?.type === "item.upsert" && event.item.type === "tool" && receipt([event.item])?.usage?.costUsd === 0.5) {
@@ -1776,7 +1782,7 @@ test(`mixed projected ancestors do not borrow another rewrite context (${levels}
 
 for (const levels of [1, 3]) for (const change of ["input-root", "clock-root", "input-middle", "clock-middle", "input-leaf-launch", "clock-leaf-launch", "missing-proof", "hidden-root", "hidden-middle"] as const)
 test(`ancestor-only rewrite withholds an unproven retained path (${levels}/${change})`, async () => {
-  const { adapter, state, launches, chain, receipt, emit, dispose } = ancestorRewriteFixture(levels, 0.5);
+  const { adapter, projectionStore, state, launches, chain, receipt, emit, dispose } = ancestorRewriteFixture(levels, 0.5);
   try {
     const initial = await adapter.history("ses_root");
     expect(receipt(initial.items)).toMatchObject({ usage: { costUsd: 0.75 }, model: "leaf-model" });
@@ -1789,7 +1795,7 @@ test(`ancestor-only rewrite withholds an unproven retained path (${levels}/${cha
     if (change === "hidden-root") state.hidden.set("ses_root", launches[0]!.id);
     if (change === "hidden-middle") state.hidden.set(chain.at(-2)!, launches.at(-1)!.id);
     if (change === "missing-proof") {
-      const projection = adapter.projectionForTests("ses_root"), row = initial.items.find(item => item.type === "tool" && item.id === "tool:root") as import("../../types").ToolItem;
+      const projection = projectionStore.open("ses_root"), row = initial.items.find(item => item.type === "tool" && item.id === "tool:root") as import("../../types").ToolItem;
       projection.refreshEquivalentTool(row, { ...row, descendants: row.descendants!.map(line => ({ ...line })) });
     }
     expect(await adapter.undo("ses_leaf", "unproven-ancestor-undo")).toMatchObject({ outcome: "changed" });
@@ -1869,7 +1875,7 @@ test(`ancestor-only rewrite fences an asynchronous ancestor query (${levels}/${o
 
 for (const levels of [1, 3]) for (const outcome of ["healthy", "foreign-parent", "foreign-workspace", "clone-proof", "cancel", "expired"] as const)
 test(`ancestor-only rewrite validates its lease at queued publication (${levels}/${outcome})`, async () => {
-  const { adapter, provider, state, chain, launches, receipt, emit, dispose } = ancestorRewriteFixture(levels, 0.5, true);
+  const { adapter, projectionStore, provider, state, chain, launches, receipt, emit, dispose } = ancestorRewriteFixture(levels, 0.5, true);
   const history = adapter.history.bind(adapter), push = ProviderUpdateCoalescer.prototype.push, list = provider.listMessages.bind(provider);
   provider.listMessages = (...args) => state.failRoot && args[0] === "ses_root" ? Promise.reject(new Error("Held parent transcript unavailable")) : list(...args);
   let entered!: () => void, release!: () => void, queued!: () => void;
@@ -1904,7 +1910,7 @@ test(`ancestor-only rewrite validates its lease at queued publication (${levels}
       await provider.getSession(outcome === "foreign-parent" ? chain.at(-2)! : "ses_leaf");
     }
     if (outcome === "clone-proof") {
-      const projection = adapter.projectionForTests("ses_root"), row = before.snapshot.items.find(item => item.type === "tool" && item.id === "tool:root") as import("../../types").ToolItem;
+      const projection = projectionStore.open("ses_root"), row = before.snapshot.items.find(item => item.type === "tool" && item.id === "tool:root") as import("../../types").ToolItem;
       projection.refreshEquivalentTool(row, { ...row, descendants: row.descendants!.map(line => ({ ...line })) });
     }
     if (outcome === "cancel") stopping = adapter.stopEventPump();
@@ -2153,7 +2159,8 @@ test(`prompt own child accounting survives unavailable grandchild ownership (${d
     if (holdStartup && event.eventType === "server.connected") { startupEntered(); await startup; }
     yield event; if (event.eventType === "diagnostic.own-proof.applied") applied();
   } };
-  const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
   const now = Date.now(); let elapsed = 0;
   const clock = spyOn(Date, "now").mockImplementation(() => now + elapsed);
   const id = depth === "root" ? "ses_root" : "ses_parent";
@@ -2195,7 +2202,7 @@ test(`prompt own child accounting survives unavailable grandchild ownership (${d
     }
     if (fence === "cancel" || fence === "generation") {
       await expect(reading).rejects.toThrow();
-      expect(carrier(adapter.projectionForTests(id).items())).toMatchObject({ usage: { costUsd: 0.5 }, model: "child-model" });
+      expect(carrier(projectionStore.open(id).items())).toMatchObject({ usage: { costUsd: 0.5 }, model: "child-model" });
       ownCost = 0.75;
       releaseStartup();
       const fresh = await adapter.history(id), retained = await adapter.subscribe(id); retained.events.cancel();
@@ -2302,7 +2309,8 @@ test(`own-only inventory cannot renew a deeper receipt beneath an unproven paren
     if (holdStartup && event.eventType === "server.connected") { startupEntered(); await startup; }
     yield event; if (event.eventType === "diagnostic.deeper-binding.applied") applied();
   } };
-  const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
   const now = Date.now(); let elapsed = 0;
   const clock = spyOn(Date, "now").mockImplementation(() => now + elapsed);
   const lines = (items: import("../../types").ConversationItem[]) => items.flatMap(item => item.type === "tool" ? item.descendants ?? [] : []);
@@ -2337,7 +2345,7 @@ test(`own-only inventory cannot renew a deeper receipt beneath an unproven paren
     // row. No intermediate ancestor view is opened for root/deep recovery.
     await adapter.history("ses_child");
     if (proof !== "intact") {
-      const projection = adapter.projectionForTests(id);
+      const projection = projectionStore.open(id);
       for (const row of projection.items()) if (row.type === "tool" && row.descendants) projection.refreshEquivalentTool(row, { ...row,
         descendants: row.descendants.map(line => proof === "clone" || line.id === "tool:call_nested" ? { ...line } : line) });
     }
@@ -2366,7 +2374,7 @@ test(`own-only inventory cannot renew a deeper receipt beneath an unproven paren
     }
     if (fence === "cancel" || fence === "generation") {
       await expect(reading).rejects.toThrow();
-      expect(carrier(adapter.projectionForTests(id).items())).toMatchObject({ usage: { costUsd: 0.5 } });
+      expect(carrier(projectionStore.open(id).items())).toMatchObject({ usage: { costUsd: 0.5 } });
       releaseStartup(); reading = read();
     }
     const current = await reading, next = await adapter.subscribe(id); next.events.cancel();
@@ -2503,7 +2511,8 @@ test(`readable deeper native occurrence invalidates only its old retained receip
     if (holdStartup && event.eventType === "server.connected") { startupEntered(); await startup; }
     yield event; if (event.eventType === "diagnostic.current-deeper.applied") applied();
   } };
-  const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
   const now = Date.now(); let elapsed = 0;
   const clock = spyOn(Date, "now").mockImplementation(() => now + elapsed);
   const lines = (items: import("../../types").ConversationItem[]) => items.flatMap(item => item.type === "tool" ? item.descendants ?? [] : []);
@@ -2543,7 +2552,7 @@ test(`readable deeper native occurrence invalidates only its old retained receip
       // inference from an unmaterialized sibling in an ancestor-only view.
       if (ordering === "live-after") await adapter.history("ses_parent");
       if (proof !== "intact") {
-        const projection = adapter.projectionForTests(id);
+        const projection = projectionStore.open(id);
         for (const row of projection.items()) if (row.type === "tool" && row.descendants) projection.refreshEquivalentTool(row, { ...row,
           descendants: row.descendants.map(line => proof === "clone" || line.id === "tool:call_nested" ? { ...line } : line) });
       }
@@ -2580,7 +2589,7 @@ test(`readable deeper native occurrence invalidates only its old retained receip
     }
     if (fence === "cancel" || fence === "generation") {
       await expect(reading).rejects.toThrow();
-      expect(carrier(adapter.projectionForTests(id).items())).toMatchObject({ usage: { costUsd: 0.5 } });
+      expect(carrier(projectionStore.open(id).items())).toMatchObject({ usage: { costUsd: 0.5 } });
       releaseStartup(); reading = read();
     }
     const current = await reading, next = await adapter.subscribe(id); next.events.cancel();
@@ -2848,10 +2857,10 @@ test(`paged foreground reconnect retains only its exact known accounting carrier
     if (outcome === "changed-occurrence") { tool.time.created = 21; launch.time.created = 21; }
     if (outcome === "changed-child") tool.state.metadata.sessionID = "ses_other_child";
     if (outcome === "changed-input") tool.state.input.prompt = "A distinct foreground invocation";
-    const sparse = await provider.listMessages("ses_parent", { limit: 50 });
+    const sparse = await provider.listMessages("ses_parent", { timeline: true, limit: 50 });
     expect(carriers(sparse.items)).toEqual([]);
     if (unavailable() && outcome !== "hidden-origin") {
-      const sparseTool = sparse.completeItems?.find(item => item.id === "tool:call_worker");
+      const sparseTool = sparse.timeline?.find(item => item.id === "tool:call_worker");
       expect(sparseTool).toMatchObject({ type: "tool", name: "subagent", status: "completed", output: "Foreground fixture checked." });
       expect(sparseTool).not.toHaveProperty("childConversationId");
     }
@@ -3084,14 +3093,14 @@ for (const paged of [false, true]) for (const canonical of [false, true]) for (c
     const worker = first.items.find(item => item.id === workerId);
     expect(worker).toMatchObject({ type: "background_task", status: "completed", childConversationId: "ses_child", workerSession: { costUsd: 0.125 }, control: { available: false } });
     expect(first.items.some(item => item.id === "notice:msg_old_note")).toBe(true);
-    const small = await provider.listMessages("ses_parent", { limit: 1 });
+    const small = await provider.listMessages("ses_parent", { timeline: true, limit: 1 });
     expect(small.nextCursor).toBeDefined();
     if (paged) {
       // Exercise the public adapter seam without the provider's optional
       // whole-transcript optimization. Each page still comes from native IO.
       const listMessages = provider.listMessages.bind(provider);
       provider.listMessages = async (id, options) => {
-        const { completeItems: _complete, ...page } = await listMessages(id, { ...options, limit: 1 });
+        const { timeline: _complete, ...page } = await listMessages(id, { ...options, limit: 1 });
         return page;
       };
     }
@@ -3100,7 +3109,7 @@ for (const paged of [false, true]) for (const canonical of [false, true]) for (c
     unavailable = true;
     void adapter.startEventPump();
     expect(await adapter.undo("ses_parent", "undo-degraded")).toMatchObject({ outcome: "changed", state: { staged: true } });
-    const page = await provider.listMessages("ses_parent", { limit: 1 });
+    const page = await provider.listMessages("ses_parent", { timeline: true, limit: 1 });
     expect(page.revertVisibility?.excludedItemIds).toContain("message:msg_later");
     if (hidden) expect(page.revertVisibility?.excludedItemIds).toContain(workerId);
     else expect(page.revertVisibility?.excludedItemIds).toEqual(["message:msg_later"]);
@@ -3132,7 +3141,7 @@ test("fallback notice exclusions preserve visible native results after ownership
   });
   const provider = server.provider();
   try {
-    const page = await provider.listMessages("ses_parent", { limit: 100 });
+    const page = await provider.listMessages("ses_parent", { timeline: true, limit: 100 });
     expect(page.items).toContainEqual(expect.objectContaining({ type: "background_task", resultId: "msg_result", status: "completed" }));
     expect(page.revertVisibility?.excludedItemIds).toContain("notice:msg_hidden_result");
     expect(page.revertVisibility?.excludedItemIds).not.toContain("notice:msg_result");
@@ -3243,7 +3252,7 @@ test(`missed staged source reconciles ${canonical ? "canonical" : "notification"
       const result = first.items.find(item => item.id === workerId);
       expect(result).toMatchObject({ status: "completed", taskType: "shell", outputFile: "shell:sh_fixture" });
       if (shellNotification) { expect(result).not.toHaveProperty("toolUseId"); expect(result).not.toHaveProperty("childConversationId"); }
-      const raw = await provider.listMessages("ses_parent", { limit: 1 });
+      const raw = await provider.listMessages("ses_parent", { timeline: true, limit: 1 });
       const origin = raw.workerOriginCoverage?.find(origin => origin.messageId === shellResult.id);
       expect(origin).toEqual({ messageId: shellResult.id, taskType: "shell", outputFile: "shell:sh_fixture" });
     }
@@ -3290,7 +3299,7 @@ test(`missed staged source reconciles ${canonical ? "canonical" : "notification"
     if (scenario === "delayed-boundary") { await currentSourceRead; releaseInventory(); }
     await replaced;
     if (scenario.startsWith("delayed-")) expect(await inventory).toBeInstanceOf(Error);
-    const page = await provider.listMessages("ses_parent", { limit: 1 });
+    const page = await provider.listMessages("ses_parent", { timeline: true, limit: 1 });
     expect(page.revertVisibility).toMatchObject({ boundaryId: null, excludedItemIds: [] });
     expect(sources.length).toBeGreaterThan(0);
     expect(sources.every(ids => JSON.stringify(ids) === JSON.stringify(expectedSource))).toBe(true);
@@ -3441,7 +3450,7 @@ test(`worker source authority separates launch/report (${ownership}/${hidden ? "
         if (ownership === "foreign-parent") {
           const other = await adapter.history("ses_other");
           expect(other.items).toContainEqual(expect.objectContaining({ type: "background_task", childConversationId: "ses_child", resultId: "msg_other_result" }));
-          const scoped = await provider.listMessages("ses_parent", { limit: 100, signal: lifetime.signal });
+          const scoped = await provider.listMessages("ses_parent", { timeline: true, limit: 100, signal: lifetime.signal });
           expect(scoped.workerAssociationContradictions).toContain("ses_child");
         }
         holdNegative = true;
@@ -3770,7 +3779,7 @@ describe("native reversible replacement coverage", () => {
       expect((await adapter.history("ses_parent")).items).toContainEqual(expect.objectContaining({ id: "task:v2:ses_parent:call_worker" }));
       const listMessages = provider.listMessages.bind(provider);
       provider.listMessages = async (id, options) => {
-        const { completeItems: _complete, ...page } = await listMessages(id, { ...options, limit: 1 });
+        const { timeline: _complete, ...page } = await listMessages(id, { ...options, limit: 1 });
         return page;
       };
       mutation = context.undo("committed-context");
@@ -3833,10 +3842,10 @@ test("required child history survives a shared optional enrichment deadline", as
   let parent: Promise<unknown> | undefined, child: Promise<unknown> | undefined;
   try {
     await provider.waitForEventStream(AbortSignal.timeout(3_000));
-    parent = provider.listMessages("ses_parent", { limit: 100 });
+    parent = provider.listMessages("ses_parent", { timeline: true, limit: 100 });
     await started;
     const required = AbortSignal.timeout(3_000);
-    child = provider.listMessages("ses_child", { limit: 100, signal: required });
+    child = provider.listMessages("ses_child", { timeline: true, limit: 100, signal: required });
     void child.catch(() => undefined);
     await parent; // The optional one-second window has now expired.
     expect(required.aborted).toBe(false);
@@ -3873,17 +3882,17 @@ test("abandoned public message reads cancel transport and cannot bank over or re
   let abandoned: Promise<unknown> | undefined, retry: Promise<unknown> | undefined, peer: Promise<unknown> | undefined;
   try {
     await provider.waitForEventStream(AbortSignal.timeout(3_000));
-    abandoned = provider.listMessages("ses_parent", { limit: 100, signal: controller.signal });
+    abandoned = provider.listMessages("ses_parent", { timeline: true, limit: 100, signal: controller.signal });
     void abandoned.catch(() => undefined); await started[0]!.promise;
     controller.abort(); await expect(abandoned).rejects.toThrow();
     expect(signals[0]!.aborted).toBe(true);
-    retry = provider.listMessages("ses_parent", { limit: 100 });
+    retry = provider.listMessages("ses_parent", { timeline: true, limit: 100 });
     await started[1]!.promise;
     gates[0]!.resolve(); await returned.promise;
-    peer = provider.listMessages("ses_parent", { limit: 100 });
+    peer = provider.listMessages("ses_parent", { timeline: true, limit: 100 });
     gates[1]!.resolve();
     for (const page of await Promise.all([retry, peer])) expect(page).toMatchObject({ items: [expect.objectContaining({ text: "Current" })] });
-    expect(await provider.listMessages("ses_parent", { limit: 100 })).toMatchObject({ items: [expect.objectContaining({ text: "Current" })] });
+    expect(await provider.listMessages("ses_parent", { timeline: true, limit: 100 })).toMatchObject({ items: [expect.objectContaining({ text: "Current" })] });
     expect(signals).toHaveLength(2);
   } finally {
     for (const gate of gates) gate.resolve();
@@ -3994,7 +4003,7 @@ test(`deep cohort parent binding stays fenced (${outcome}/${surface})`, async ()
   provider.listMessages = async (...args) => {
     if (args[0] === "ses_child") childHistoryReads++;
     const page = await list(...args);
-    if ((leafChanged || renewedProof) && args[0] === "ses_grandchild") observedLeaf = page.completeItems?.find((item): item is import("../../types").ToolItem => item.type === "tool" && item.id === `tool:${leaf.content[0].id}`);
+    if ((leafChanged || renewedProof) && args[0] === "ses_grandchild") observedLeaf = page.timeline?.find((item): item is import("../../types").ToolItem => item.type === "tool" && item.id === `tool:${leaf.content[0].id}`);
     return page;
   };
   let applied!: () => void;
@@ -4008,8 +4017,15 @@ test(`deep cohort parent binding stays fenced (${outcome}/${surface})`, async ()
       wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ ...event, location: { directory: WORKSPACE } })}\n\n`));
     await ready;
   };
-  const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, coalesceWindowMs: coalesced ? 25 : 0,
-    ...(eviction ? { maxProjections: 2 } : {}), ...(expiredRenewal ? { historyReadTimeoutMs: 500 } : {}) });
+  // The live renewal event also schedules background recovery of the leaf's
+  // parent, which rereads its children on its own. Hold it for the rest of the
+  // test: it would add to the read count, or refill the grandchild record that
+  // the later degraded read must fetch.
+  const recoveries = outcome === "renewed-leaf-live" ? backgroundRecoveryGate() : undefined;
+  const projectionStore = new LruProjectionStore(eviction ? 2 : undefined);
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: WORKSPACE, coalesceWindowMs: coalesced ? 25 : 0,
+    ...(expiredRenewal ? { historyReadTimeoutMs: 500 } : {}),
+    ...(recoveries ? { taskScheduler: recoveries.taskScheduler } : {}) });
   const history = adapter.history.bind(adapter);
   let reconnectReads: Array<ReturnType<ChatAdapter["history"]>> | undefined;
   if (retiredGeneration) adapter.history = (...args) => {
@@ -4024,7 +4040,7 @@ test(`deep cohort parent binding stays fenced (${outcome}/${surface})`, async ()
   let pinnedNative: Awaited<ReturnType<ChatAdapter["subscribe"]>> | undefined;
   let priorLine: import("../../types").SubagentLine | undefined, projectedLine: import("../../types").SubagentLine | undefined;
   let renewing: ReturnType<ChatAdapter["history"]> | undefined;
-  let proofReadFence: ReturnType<ReturnType<ChatAdapter["projectionForTests"]>["beginHistoryRead"]> | undefined;
+  let proofReadFence: ReturnType<ConversationProjection["beginHistoryRead"]> | undefined;
   let pressureTail: (() => Promise<void>) | undefined;
   const tools = (items: import("../../types").ConversationItem[]) => items.filter((item): item is import("../../types").ToolItem => item.type === "tool");
   const rootRow = (items: import("../../types").ConversationItem[]) => tools(items).find(row => row.id === "tool:root")!;
@@ -4044,7 +4060,8 @@ test(`deep cohort parent binding stays fenced (${outcome}/${surface})`, async ()
       if (newerReference) pinnedRoot = await adapter.subscribe("ses_root");
       const firstRow = tools(initialChild.items).find(row => row.id === "tool:first")!;
       priorLine = firstRow.descendants!.find(line => line.id === "tool:leaf")!;
-      if (outcome === "renewed-leaf-read-fence") proofReadFence = adapter.projectionForTests("ses_child").beginHistoryRead();
+      if (outcome === "renewed-leaf-read-fence") proofReadFence = projectionStore.open("ses_child").beginHistoryRead();
+      await recoveries?.hold();
       const reads = ["ses_grandchild", "ses_leaf"].map(id => server.requests("GET", `/api/session/${id}/message`).length);
       // Both authoritative histories observe the new occurrence. Its parent,
       // public description and known amount are unchanged, so no wire frame
@@ -4053,7 +4070,7 @@ test(`deep cohort parent binding stays fenced (${outcome}/${surface})`, async ()
       if (clonedRenewal) {
         // The public projection test seam simulates a genuine in-memory line
         // clone; IDs and wire equality alone must not recreate private proof.
-        adapter.projectionForTests("ses_child").upsert({ ...firstRow, descendants: structuredClone(firstRow.descendants) });
+        projectionStore.open("ses_child").upsert({ ...firstRow, descendants: structuredClone(firstRow.descendants) });
       }
       if (outcome === "renewed-leaf-amount") renewalCost = 0.09;
       await emit(["ses_grandchild", "ses_leaf"].map(id => ({ type: "session.updated", created: 90, data: { info: session(id, { parentID: id === "ses_leaf" ? "ses_grandchild" : "ses_child", cost: id === "ses_leaf" ? renewalCost : 0.3 }) } })));
@@ -4156,7 +4173,7 @@ test(`deep cohort parent binding stays fenced (${outcome}/${surface})`, async ()
       if (outcome === "renewed-leaf-newer-reference-late-pressure") {
         pressureTail = async () => {
           // Deliver native pressure after the temporary observers retire.
-          const rootProjection = adapter.projectionForTests("ses_root");
+          const rootProjection = projectionStore.open("ses_root");
           expect(rootProjection.replay.subscriberCount()).toBeGreaterThan(0);
           await emit(Array.from({ length: 64 }, (_, index) => {
             const sessionID = `ses_proof_pressure_tail_${index}`, inboxID = `proof_tail_${index}`;
@@ -4167,7 +4184,7 @@ test(`deep cohort parent binding stays fenced (${outcome}/${surface})`, async ()
           }).flat());
           const tail = await adapter.subscribe("ses_proof_pressure_tail_63"); tail.events.cancel();
           expect(tail.snapshot.items).toContainEqual(expect.objectContaining({ id: "message:proof_tail_63", type: "user_message" }));
-          expect(adapter.projectionForTests("ses_root")).toBe(rootProjection);
+          expect(projectionStore.open("ses_root")).toBe(rootProjection);
           expect(rootProjection.replay.subscriberCount()).toBeGreaterThan(0);
         };
       }
@@ -4301,7 +4318,7 @@ test(`deep cohort parent binding stays fenced (${outcome}/${surface})`, async ()
     }
     expect(opened).toBe(generation || retiredGeneration ? 2 : 1);
     if (renewedProof && !noRenewal && outcome !== "renewed-leaf-unchanged") expect(projectedLine).not.toBe(priorLine);
-  } finally { releaseRenewal(); await renewing?.catch(() => undefined); proofReadFence?.release(); observer?.events.cancel(); pinnedRoot?.events.cancel(); pinnedNative?.events.cancel(); clock?.mockRestore(); await adapter.dispose(); expect(closed).toBe(opened); }
+  } finally { releaseRenewal(); recoveries?.release(); await renewing?.catch(() => undefined); proofReadFence?.release(); observer?.events.cancel(); pinnedRoot?.events.cancel(); pinnedNative?.events.cancel(); clock?.mockRestore(); await adapter.dispose(); expect(closed).toBe(opened); }
 });
 
 for (const outcome of ["second-input", "first-input", "second-occurrence", "first-occurrence", "healthy", "fresh-recovery", "zero-recovery", "root-only-recovery", "root-only-zero-recovery", "root-only-held-recovery", "root-only-tied-delivery-recovery",
@@ -4378,11 +4395,11 @@ test(`recursive allocation eligibility survives degraded nested history (${outco
     const page = await list(...args);
     if (rootPhase && args[0] === "ses_grandchild") {
       freshAccounting = page.accounting.filter(row => row.usage).map(row => row.usage?.costUsd);
-      freshPrompts = (page.completeItems ?? page.items).flatMap(item => item.type === "user_message" ? [item.text] : []);
+      freshPrompts = (page.timeline ?? page.items).flatMap(item => item.type === "user_message" ? [item.text] : []);
       completePages[1] = page.visibleDescendantsIncomplete !== true;
     }
     if (rootPhase && args[0] === "ses_child") {
-      freshMembers = (page.completeItems ?? page.items).flatMap(item => item.type === "tool"
+      freshMembers = (page.timeline ?? page.items).flatMap(item => item.type === "tool"
         ? [{ id: item.id, child: item.childConversationId, name: item.name, status: item.status, createdAt: item.createdAt, completedAt: item.completedAt, input: item.input }] : []);
       contradictions = page.workerAssociationContradictions ?? [];
       completePages[0] = page.visibleDescendantsIncomplete !== true;
@@ -4401,7 +4418,8 @@ test(`recursive allocation eligibility survives degraded nested history (${outco
       wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ ...event, location: { directory: WORKSPACE } })}\n\n`));
     await ready;
   };
-  const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, coalesceWindowMs: 0, ...(retired ? { historyReadTimeoutMs: 500 } : {}) });
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: WORKSPACE, coalesceWindowMs: 0, ...(retired ? { historyReadTimeoutMs: 500 } : {}) });
   const history = adapter.history.bind(adapter);
   adapter.history = (...args) => {
     const tracked = rootPhase && args[0] === "ses_child";
@@ -4473,7 +4491,7 @@ test(`recursive allocation eligibility survives degraded nested history (${outco
           else if (rootGeneration) { await adapter.stopEventPump(); holdFreshHistory = true; }
           else if (changedSource) { lateForeign = true; await provider.getSession("ses_grandchild"); }
           else if (newerPrivate) {
-            const projection = adapter.projectionForTests("ses_root");
+            const projection = projectionStore.open("ses_root");
             const previous = tools(projection.items()).find(row => row.id === "tool:root")!;
             // Wire-equal replacement, but its cloned lines have no private
             // proof. The held read must not overwrite/retroactively renew it.
@@ -4615,7 +4633,7 @@ test(`concurrent native launcher survives an older accounting page (${depth}/${t
     if (owner.getStore() && args[0] === "ses_child") pages++;
     if (owner.getStore() && hold && args[0] === (timing === "descendants" && depth > 0 ? "ses_existing" : "ses_child") && timing !== "publication") {
       hold = false; sourceCurrent = page.isWorkerSourceCurrent; pageSignal = args[1]?.signal;
-      expect((page.completeItems ?? page.items).some(item => item.id === "tool:nested")).toBe(false);
+      expect((page.timeline ?? page.items).some(item => item.id === "tool:nested")).toBe(false);
       captured(); await gate; admitted();
     }
     return page;
@@ -5028,7 +5046,7 @@ test(`cached nested source authority survives expiry before page transfer (${rea
       // cached edge. The watch must consume it even with no later observation.
       mode = "foreign-parent";
       const lifetime = new AbortController();
-      try { await provider.listMessages("ses_other", { limit: 100, signal: lifetime.signal }); }
+      try { await provider.listMessages("ses_other", { timeline: true, limit: 100, signal: lifetime.signal }); }
       finally { lifetime.abort(); }
     }
     armed = true;
@@ -5144,7 +5162,8 @@ test(`concurrent cached source authority covers newly published nested edges (${
     }
     return marker;
   };
-  const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
   const producer = arrival === "bank" ? adapter : new ChatAdapter({ provider: producerProvider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
   let older: Promise<unknown> | undefined;
   const assert = (items: import("../../types").ConversationItem[], foreign: boolean) => {
@@ -5169,7 +5188,7 @@ test(`concurrent cached source authority covers newly published nested edges (${
     if (arrival !== "bank") {
       // The receiving adapter has no accounting graph for these rows. Exercise
       // the projection's public publication paths with a real decorated copy.
-      const projection = adapter.projectionForTests("ses_parent");
+      const projection = projectionStore.open("ses_parent");
       if (arrival === "seed") projection.seed(newer.items);
       if (arrival === "replace") projection.replace(newer.items);
       if (arrival === "upsert") for (const item of newer.items) projection.upsert(item);
@@ -5491,7 +5510,7 @@ test("worker source authority cached watch consumes healthy foreign-parent cache
   const provider = server.provider(), lifetime = new AbortController(), stream = observedNativeStream(provider);
   try {
     await stream.seen(event => event.eventType === "server.connected");
-    await provider.listMessages("ses_parent", { limit: 100, signal: lifetime.signal });
+    await provider.listMessages("ses_parent", { timeline: true, limit: 100, signal: lifetime.signal });
     const reads = server.calls.length;
     const snapshot = provider.watchWorkerAssociations("ses_wrong", ["ses_child"], { signal: lifetime.signal }).snapshot();
     expect(snapshot.contradictedChildren).toEqual(["ses_child"]); expect(snapshot.workerSource.isCurrent()).toBe(true);
@@ -5512,7 +5531,7 @@ test(`worker source authority leases retire independently (${foreign})`, async (
   });
   const provider = server.provider(), transport = new AbortController(), enclosing = new AbortController(), sibling = new AbortController(), retired = new AbortController();
   try {
-    const page = await provider.listMessages("ses_parent", { limit: 100, signal: transport.signal });
+    const page = await provider.listMessages("ses_parent", { timeline: true, limit: 100, signal: transport.signal });
     expect(page.isWorkerSourceCurrent?.()).toBe(true);
     const lease = page.workerSource!.retain(enclosing.signal), peer = page.workerSource!.retain(sibling.signal);
     transport.abort();
@@ -5526,7 +5545,7 @@ test(`worker source authority leases retire independently (${foreign})`, async (
     expect(peer.isCurrent()).toBe(false);
     sibling.abort();
     negative = false;
-    const current = await provider.listMessages("ses_parent", { limit: 100, signal: retired.signal });
+    const current = await provider.listMessages("ses_parent", { timeline: true, limit: 100, signal: retired.signal });
     expect(current.isWorkerSourceCurrent?.()).toBe(true);
     // A retired negative lease cannot carry its invalidation into a successor.
     expect(peer.retain(retired.signal).isCurrent()).toBe(false);
@@ -5602,7 +5621,7 @@ for (const outcome of ["unavailable", "denied", "foreign-parent", "foreign-works
   });
   const provider = server.provider();
   try {
-    const page = await provider.listMessages("ses_parent", { limit: 100 });
+    const page = await provider.listMessages("ses_parent", { timeline: true, limit: 100 });
     expect(page.visibleDescendantsIncomplete === true).toBe(outcome === "unavailable");
     expect(page.items.some(item => "childConversationId" in item && item.childConversationId)).toBe(false);
     expect(server.requests("GET", "/api/session/ses_child/message")).toHaveLength(0);
@@ -5921,7 +5940,7 @@ for (const surface of ["history", "inventory", "terminal-history", "terminal-inv
     const provider = server.provider();
     try {
       const rows = surface.endsWith("inventory") ? await provider.reconcileBackgroundTasks("ses_parent", { fresh: true })
-        : (await provider.listMessages("ses_parent", { limit: 100 })).items.filter(item => item.type === "background_task");
+        : (await provider.listMessages("ses_parent", { timeline: true, limit: 100 })).items.filter(item => item.type === "background_task");
       expect(rows).toHaveLength(1);
       expect(rows[0]?.type).toBe("background_task");
       if (rows[0]?.type === "background_task") {
@@ -5960,7 +5979,7 @@ for (const settled of [false, true]) test(`public native history with missing ru
   });
   const provider = server.provider();
   try {
-    const history = (await provider.listMessages("ses_parent", { limit: 100 })).items.filter(item => item.type === "background_task");
+    const history = (await provider.listMessages("ses_parent", { timeline: true, limit: 100 })).items.filter(item => item.type === "background_task");
     const inventory = await provider.reconcileBackgroundTasks("ses_parent", { fresh: true });
     expect(history).toHaveLength(1); expect(inventory).toHaveLength(1);
     for (const task of [...history, ...inventory]) {
@@ -6010,7 +6029,7 @@ test("native notification-only dismissal identity survives inbox delivery and re
     const restarted = server.provider();
     try {
       const rows = mode === "pending" ? await restarted.reconcileBackgroundTasks("ses_parent", { fresh: true })
-        : (await restarted.listMessages("ses_parent", { limit: 100 })).items.filter(item => item.type === "background_task");
+        : (await restarted.listMessages("ses_parent", { timeline: true, limit: 100 })).items.filter(item => item.type === "background_task");
       expect(rows).toHaveLength(1);
       const row = rows[0]!;
       expect(row.activity?.kind).toBe("ended");
@@ -6048,7 +6067,7 @@ test("notification fingerprints depend only on complete native parent/source/inb
     });
     const provider = server.provider();
     try {
-      const rows = (await provider.listMessages(facts.parent, { limit: 100 })).items.filter((item): item is import("../../types").BackgroundTaskItem => item.type === "background_task" && item.resultId === facts.inbox);
+      const rows = (await provider.listMessages(facts.parent, { timeline: true, limit: 100 })).items.filter((item): item is import("../../types").BackgroundTaskItem => item.type === "background_task" && item.resultId === facts.inbox);
       expect(rows).toHaveLength(1);
       const row = rows[0]!;
       expect(row.activity?.executionId).toMatch(/^v1:notification:[a-f0-9]{64}$/);
@@ -6086,7 +6105,7 @@ test("public native recovered launch identity is independent of result ordering,
     history = messages;
     const provider = server.provider();
     try {
-      const rows = (await provider.listMessages("ses_parent", { limit: 100 })).items.filter(item => item.type === "background_task");
+      const rows = (await provider.listMessages("ses_parent", { timeline: true, limit: 100 })).items.filter(item => item.type === "background_task");
       expect(rows).toHaveLength(1);
       return rows[0]!;
     } finally { await provider.dispose(); }
@@ -6120,7 +6139,7 @@ test("public terminal history preserves every proven dismissal alias across reor
   const read = async () => {
     const provider = server.provider();
     try {
-      const rows = (await provider.listMessages("ses_parent", { limit: 100 })).items.filter(item => item.type === "background_task");
+      const rows = (await provider.listMessages("ses_parent", { timeline: true, limit: 100 })).items.filter(item => item.type === "background_task");
       expect(rows).toHaveLength(1);
       return rows[0]!;
     } finally { await provider.dispose(); }
@@ -6475,8 +6494,9 @@ function nativeBackgroundStack() {
     return handle(request);
   }) as typeof globalThis.fetch;
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory: WORKSPACE, fetch }) as OpenCodeV2Provider;
-  const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, generation: "native-bootstrap", coalesceWindowMs: 0 });
-  return { fake, provider, adapter };
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: WORKSPACE, generation: "native-bootstrap", coalesceWindowMs: 0 });
+  return { fake, provider, adapter, projectionStore };
 }
 
 function observedNativeStream(provider: OpenCodeV2Provider) {
@@ -6542,7 +6562,7 @@ test(`native browser worker reports retain known own tokens beside current effor
 
 for (const evidence of ["model", "usage", "descendants", "session-model", "session-effort", "session-zero", "session-cost"] as const)
 test(`native live tokens cannot reuse retained allocation evidence after owner loss (${evidence})`, async () => {
-  const { fake, provider, adapter } = nativeBackgroundStack();
+  const { fake, provider, adapter, projectionStore } = nativeBackgroundStack();
   const processed: import("../../provider").NormalizedProviderEvent[] = [], events = provider.events.bind(provider);
   const waiters = new Set<{ matches: () => boolean; resolve: () => void }>();
   provider.events = async function* (signal) { for await (const event of events(signal)) {
@@ -6556,7 +6576,7 @@ test(`native live tokens cannot reuse retained allocation evidence after owner l
     await adapter.history(parent);
     const worker = fake.launchWorker(parent, true);
     await handled(event => event.conversationId === parent && event.eventType === "session.message.content.updated");
-    const projection = adapter.projectionForTests(parent), launcher = projection.get(`tool:${worker.callId}`);
+    const projection = projectionStore.open(parent), launcher = projection.get(`tool:${worker.callId}`);
     if (launcher?.type !== "tool") throw new Error("Expected native launcher");
     const retained: Partial<import("../../types").ToolItem> = evidence === "model" ? { model: "Retained model" }
       : evidence === "usage" ? { usage: { input: 77, output: 3, costUsd: 0.03 } }
@@ -6642,12 +6662,12 @@ test("a cancelled child ownership reader does not cancel a concurrent history re
     "GET /api/session/ses_child/message": () => ({ data: [], cursor: {} }),
   });
   const provider = server.provider(), first = new AbortController();
-  const cancelled = provider.listMessages("ses_parent", { limit: 10, signal: first.signal });
+  const cancelled = provider.listMessages("ses_parent", { timeline: true, limit: 10, signal: first.signal });
   void cancelled.catch(() => undefined);
   let concurrent: ReturnType<typeof provider.listMessages> | undefined;
   try {
     await started;
-    concurrent = provider.listMessages("ses_parent", { limit: 10 });
+    concurrent = provider.listMessages("ses_parent", { timeline: true, limit: 10 });
     void concurrent.catch(() => undefined);
     const deadline = Date.now() + 1_000;
     while ((provider as unknown as { ownershipChecks: Set<unknown> }).ownershipChecks.size < 2 && Date.now() < deadline) await Bun.sleep(0);
@@ -6655,7 +6675,7 @@ test("a cancelled child ownership reader does not cancel a concurrent history re
     first.abort();
     await expect(cancelled).rejects.toThrow();
     release();
-    expect((await concurrent).completeItems).toContainEqual(expect.objectContaining({ type: "background_task", childConversationId: "ses_child" }));
+    expect((await concurrent).timeline).toContainEqual(expect.objectContaining({ type: "background_task", childConversationId: "ses_child" }));
     expect(server.requests("GET", "/api/session/ses_child")).toHaveLength(1);
   } finally { release(); await Promise.allSettled([cancelled, ...(concurrent ? [concurrent] : [])]); await provider.dispose(); }
 });
@@ -6677,8 +6697,8 @@ for (const matchingFirst of [false, true]) test(`cancelled matching-parent reade
   const provider = server.provider(), matching = new AbortController();
   const state = provider as unknown as { ownershipChecks: Set<unknown>; childParentReads: Map<string, { users: number }> };
   let cancelled: ReturnType<typeof provider.listMessages> | undefined, foreign: ReturnType<typeof provider.listMessages> | undefined;
-  const startMatching = () => { cancelled = provider.listMessages("ses_parent", { limit: 10, signal: matching.signal }); void cancelled.catch(() => undefined); };
-  const startForeign = () => { foreign = provider.listMessages("ses_other", { limit: 10 }); void foreign.catch(() => undefined); };
+  const startMatching = () => { cancelled = provider.listMessages("ses_parent", { timeline: true, limit: 10, signal: matching.signal }); void cancelled.catch(() => undefined); };
+  const startForeign = () => { foreign = provider.listMessages("ses_other", { timeline: true, limit: 10 }); void foreign.catch(() => undefined); };
   try {
     (matchingFirst ? startMatching : startForeign)();
     await started;
@@ -6693,7 +6713,7 @@ for (const matchingFirst of [false, true]) test(`cancelled matching-parent reade
     expect(state.childParentReads.get("ses_child")?.users).toBe(1);
     expect(server.requests("GET", "/api/session/ses_child")[0]!.signal.aborted).toBe(false);
     release();
-    expect((await foreign!).completeItems?.some(item => item.type === "background_task")).toBe(false);
+    expect((await foreign!).timeline?.some(item => item.type === "background_task")).toBe(false);
     expect(server.requests("GET", "/api/session/ses_child")).toHaveLength(1);
     expect(server.requests("GET", "/api/session/ses_child/message")).toHaveLength(0);
     expect(state.ownershipChecks.size).toBe(0);
@@ -6763,17 +6783,17 @@ for (const foreignWorkspace of [false, true]) test(`shared child ownership check
     },
   });
   const provider = server.provider();
-  const foreign = provider.listMessages("ses_other", { limit: 10 });
+  const foreign = provider.listMessages("ses_other", { timeline: true, limit: 10 });
   let owned: ReturnType<typeof provider.listMessages> | undefined;
   try {
     await started;
-    owned = provider.listMessages("ses_parent", { limit: 10 });
+    owned = provider.listMessages("ses_parent", { timeline: true, limit: 10 });
     const deadline = Date.now() + 1_000;
     while ((provider as unknown as { ownershipChecks: Set<unknown> }).ownershipChecks.size < 2 && Date.now() < deadline) await Bun.sleep(0);
     expect((provider as unknown as { ownershipChecks: Set<unknown> }).ownershipChecks.size).toBe(2);
     release();
-    expect((await foreign).completeItems?.some(item => item.type === "background_task")).toBe(false);
-    expect((await owned).completeItems?.some(item => item.type === "background_task")).toBe(!foreignWorkspace);
+    expect((await foreign).timeline?.some(item => item.type === "background_task")).toBe(false);
+    expect((await owned).timeline?.some(item => item.type === "background_task")).toBe(!foreignWorkspace);
     expect(server.requests("GET", "/api/session/ses_child")).toHaveLength(1);
     if (foreignWorkspace) expect(server.requests("GET", "/api/session/ses_child/message")).toHaveLength(0);
   } finally { release(); await Promise.allSettled([foreign, ...(owned ? [owned] : [])]); await provider.dispose(); }
@@ -6798,7 +6818,7 @@ test("a stream child deadline leaves a concurrent history recovery alive", async
     await stream.seen(event => event.eventType === "server.connected");
     frame("session.message.content.updated", { sessionID: "ses_parent", messageID: fixture.launch.id, content: [{ type: "text", text: "Survives deadline" }, ...fixture.launch.content] });
     await started;
-    recovery = provider.listMessages("ses_parent", { limit: 10 });
+    recovery = provider.listMessages("ses_parent", { timeline: true, limit: 10 });
     void recovery.catch(() => undefined);
     const deadline = Date.now() + 800;
     while ((provider as unknown as { ownershipChecks: Set<unknown> }).ownershipChecks.size < 2 && Date.now() < deadline) await Bun.sleep(0);
@@ -6806,7 +6826,7 @@ test("a stream child deadline leaves a concurrent history recovery alive", async
     await stream.seen(event => event.updates.some(update => update.kind === "text" && update.text === "Survives deadline"));
     expect(server.requests("GET", "/api/session/ses_child")[0]!.signal.aborted).toBe(false);
     release();
-    expect((await recovery).completeItems).toContainEqual(expect.objectContaining({ type: "background_task", childConversationId: "ses_child" }));
+    expect((await recovery).timeline).toContainEqual(expect.objectContaining({ type: "background_task", childConversationId: "ses_child" }));
     expect(server.requests("GET", "/api/session/ses_child")).toHaveLength(1);
     expect(server.calls.every(call => call.method === "GET")).toBe(true);
   } finally { release(); await recovery?.catch(() => undefined); stream.lifetime.abort(); await stream.pump.catch(() => undefined); await provider.dispose(); }
@@ -6935,7 +6955,7 @@ for (const kind of ["agent", "shell"] as const) for (const veto of ["none", "ini
     expect(row?.control?.available).toBe(!["history-first-input", "initial-input", "initial-clock", "initial-completed", "initial-unwitnessed"].includes(veto));
     if (veto === "none") {
       expect(row?.activity?.launchRef).toBe(partialRef);
-      const items = (await provider.listMessages("ses_parent", { limit: 100 })).items;
+      const items = (await provider.listMessages("ses_parent", { timeline: true, limit: 100 })).items;
       const task = items.find(item => item.type === "background_task");
       expect(task?.type === "background_task" && task.activity?.launchRef).toBe(partialRef);
     }
@@ -7332,7 +7352,7 @@ for (const birth of ["full", "missing", "partial", "enriched", "optional"] as co
       await stream.seen(event => event.updates.some(update => update.kind === "text" && update.text === "enriched"));
     }
     // Repeated complete GET/history cannot fill an unobserved birth baseline.
-    await provider.listMessages("ses_parent", { limit: 100 });
+    await provider.listMessages("ses_parent", { timeline: true, limit: 100 });
     const [recovered] = await provider.reconcileBackgroundTasks("ses_parent", { fresh: true });
     const available = birth !== "missing" && birth !== "partial";
     expect(recovered?.activity?.kind).toBe("working");
@@ -7516,7 +7536,7 @@ for (const kind of ["agent", "shell"] as const) test(`reverted live ${kind} rema
     expect(await provider.reconcileBackgroundTasks(parent, { fresh: true })).toContainEqual(expect.objectContaining({ taskId: worker.taskId, status: "running", stateUncertain: false }));
     await provider.interrupt(parent, { resume: false });
     fake.externalRevert(parent, branch.messageId);
-    const transcript = await provider.listMessages(parent, { limit: 100 });
+    const transcript = await provider.listMessages(parent, { timeline: true, limit: 100 });
     expect(transcript.items).toEqual([]);
     const live = await provider.reconcileBackgroundTasks(parent, { fresh: true });
     expect(live).toEqual([expect.objectContaining({ taskId: worker.taskId, status: "running", stateUncertain: false })]);
@@ -8000,7 +8020,7 @@ test(`parent-only ownership contradiction preserves independently proven nested 
     else if (site === "configuration") await provider.getConversationConfiguration("ses_child");
     else if (site === "inventory") await provider.listSessions();
     else if (site === "create") await provider.createSession("server-generated-id").catch(() => undefined);
-    else if (site === "history") await provider.listMessages("ses_parent", { limit: 100 });
+    else if (site === "history") await provider.listMessages("ses_parent", { timeline: true, limit: 100 });
     else if (site === "stream") await send("session.message.content.updated", { sessionID: "ses_parent", messageID: outer.id, content: outer.content }, 60);
     else if (site === "reverted") { reverted = true; await provider.reconcileBackgroundTasks("ses_parent", { fresh: true }).catch(() => undefined); }
     else await provider.stopTask("ses_parent", "v2:ses_parent:call_worker").catch(() => undefined);
@@ -8017,8 +8037,8 @@ test(`parent-only ownership contradiction preserves independently proven nested 
     }
     if (contradiction) {
       await expect(provider.stopTask("ses_parent", "v2:ses_parent:call_worker")).rejects.toMatchObject({ name: "BackgroundTaskUnavailableError" });
-      const history = await provider.listMessages("ses_parent", { limit: 100 });
-      expect(history.completeItems?.filter(item => item.type === "background_task").every(item => item.activity?.launchRef === undefined)).toBe(true);
+      const history = await provider.listMessages("ses_parent", { timeline: true, limit: 100 });
+      expect(history.timeline?.filter(item => item.type === "background_task").every(item => item.activity?.launchRef === undefined)).toBe(true);
     }
     const expected = subtree ? [] : ["/api/session/ses_nested/interrupt"];
     if (site === "final" && change === "healthy") expected.unshift("/api/session/ses_child/interrupt");
@@ -8135,9 +8155,9 @@ test("public recovery excludes an exactly reverted completed worker while its pr
     const taskId = `task:${worker.taskId}`;
     expect(await provider.reconcileBackgroundTasks(parent, { fresh: true })).toContainEqual(expect.objectContaining({ id: taskId, status: "completed" }));
     fake.externalRevert(parent, branch.messageId);
-    const visible = await provider.listMessages(parent, { limit: 100 });
+    const visible = await provider.listMessages(parent, { timeline: true, limit: 100 });
     expect(visible.revertVisibility?.excludedItemIds).toContain(taskId);
-    expect(visible.completeItems?.some(item => item.id === taskId)).toBe(false);
+    expect(visible.timeline?.some(item => item.id === taskId)).toBe(false);
     // Inspection only: public hiding must not erase the private Stop basis.
     const privateSnapshot = await (provider as unknown as { backgroundSnapshot(id: string, options: { fresh: boolean }): Promise<{ tasks: unknown[]; occurrences: ReadonlyMap<string, unknown>; controls: ReadonlyMap<string, unknown> }> }).backgroundSnapshot(parent, { fresh: true });
     expect(privateSnapshot.tasks).toContainEqual(expect.objectContaining({ id: taskId, status: "completed" }));
@@ -8172,14 +8192,14 @@ for (const kind of ["running", "shell", "reused-child"] as const) test(`public r
     const full = await privateRead();
     expect(full.tasks.some(item => item.status === "running")).toBe(true);
     fake.externalRevert(parent, branch.messageId);
-    const history = await provider.listMessages(parent, { limit: 1 });
+    const history = await provider.listMessages(parent, { timeline: true, limit: 1 });
     const publicRows = await provider.reconcileBackgroundTasks(parent, { fresh: true });
     // User-approved: the completed retained prefix and independently current
     // detached suffix are both listed; only its launch transcript is hidden.
     expect(publicRows).toHaveLength(2);
     expect(publicRows).toContainEqual(expect.objectContaining({ id: `task:${kept.taskId}`, status: "completed" }));
     expect(publicRows.filter(item => item.status === "running")).toEqual([expect.objectContaining({ stateUncertain: false })]);
-    expect(publicRows.filter(item => !history.revertVisibility!.excludedItemIds.includes(item.id)).map(item => [item.id, item.status, item.toolUseIds])).toEqual(history.completeItems!.filter(item => item.type === "background_task").map(item => [item.id, item.status, item.toolUseIds]));
+    expect(publicRows.filter(item => !history.revertVisibility!.excludedItemIds.includes(item.id)).map(item => [item.id, item.status, item.toolUseIds])).toEqual(history.timeline!.filter(item => item.type === "background_task").map(item => [item.id, item.status, item.toolUseIds]));
     // Filtering never mutates/clears the full fold, occurrences or Stop witnesses.
     const reread = await privateRead();
     expect({ ...reread, tasks: withoutObservationClock(reread.tasks) }).toEqual({ ...full, tasks: withoutObservationClock(full.tasks) });
@@ -8302,7 +8322,7 @@ for (const failRevalidation of [false, true]) test(`public revert visibility rer
     if (failRevalidation) await expect(recovery).rejects.toThrow("OpenCode session lookup failed");
     else {
       expect(await recovery).toEqual([expect.objectContaining({ taskId: worker.taskId, status: "running", stateUncertain: false })]);
-      expect((await provider.listMessages(parent, { limit: 100 })).items).toEqual([]);
+      expect((await provider.listMessages(parent, { timeline: true, limit: 100 })).items).toEqual([]);
     }
     expect(fake.state().unhandled).toEqual([]);
   } finally { release(); await recovery?.catch(() => undefined); await provider.dispose(); await fake.stop(); }
@@ -8395,7 +8415,7 @@ describe("native bootstrap admission through the real adapter", () => {
   });
 
   test("native initial foreground work stays certain and detaches with its original identity", async () => {
-    const { fake, provider, adapter } = nativeBackgroundStack();
+    const { fake, provider, adapter, projectionStore } = nativeBackgroundStack();
     const pump = adapter.startEventPump(); void pump.catch(() => undefined);
     try {
       await provider.waitForEventStream(new AbortController().signal);
@@ -8403,7 +8423,7 @@ describe("native bootstrap admission through the real adapter", () => {
       await adapter.prompt(parent, "fixture-prompt", "Start fixture work");
       const worker = fake.launchWorker(parent, false);
       await adapter.history(parent);
-      expect(workerSummary(compactWorkers(adapter.projectionForTests(parent).items()))).toBe("1 working");
+      expect(workerSummary(compactWorkers(projectionStore.open(parent).items()))).toBe("1 working");
       expect((await provider.reconcileBackgroundTasks(parent)).filter(item => item.status === "running")).toEqual([]);
       await provider.backgroundBlockingWork(parent);
       let rows = await provider.reconcileBackgroundTasks(parent, { fresh: true });
@@ -8412,7 +8432,7 @@ describe("native bootstrap admission through the real adapter", () => {
       }
       expect(rows).toEqual([expect.objectContaining({ taskId: worker.taskId, childConversationId: worker.childId, stateUncertain: false })]);
       await adapter.history(parent);
-      expect(workerSummary(compactWorkers(adapter.projectionForTests(parent).items()))).toBe("1 working");
+      expect(workerSummary(compactWorkers(projectionStore.open(parent).items()))).toBe("1 working");
       await provider.stopTask(parent, worker.taskId);
       expect(fake.state().sessions[parent]?.running).toBe(true);
       expect(fake.state().calls.filter(call => call.startsWith(`POST /api/session/${worker.childId}/interrupt?`))).toHaveLength(1);
@@ -8457,7 +8477,7 @@ describe("native bootstrap admission through the real adapter", () => {
   });
 
   for (const order of ["live", "cold-history"] as const) test(`native bootstrap ${order} preserves three working rows and confined Stops`, async () => {
-    const { fake, provider, adapter } = nativeBackgroundStack();
+    const { fake, provider, adapter, projectionStore } = nativeBackgroundStack();
     let pump: Promise<void> | undefined;
     try {
       let parent: string;
@@ -8476,14 +8496,14 @@ describe("native bootstrap admission through the real adapter", () => {
       let summary = "";
       for (let attempt = 0; attempt < 100; attempt++) {
         await adapter.history(parent);
-        summary = workerSummary(compactWorkers(adapter.projectionForTests(parent).items()));
+        summary = workerSummary(compactWorkers(projectionStore.open(parent).items()));
         if (summary === "3 working") break;
         await Bun.sleep(1);
       }
       expect(summary).toBe("3 working");
       fake.settleWorker(first.childId, "completed", "Safe native report");
       await adapter.history(parent);
-      expect(workerSummary(compactWorkers(adapter.projectionForTests(parent).items()))).toBe("2 working · 1 finished");
+      expect(workerSummary(compactWorkers(projectionStore.open(parent).items()))).toBe("2 working · 1 finished");
       // Working is no longer a Stop-readiness signal. Wait for this separate
       // native control cohort rather than making activity depend on its ledger.
       let controllable = false;
@@ -8571,7 +8591,7 @@ describe("OpenCode 2.x provider: identity and catalogs", () => {
   test("declares the capabilities the 2.x stack backs", () => {
     const { provider } = fakeOpenCode({});
     expect(provider().describe()).toMatchObject({ id: "opencode", name: "OpenCode" });
-    expect(provider().describe().capabilities).toEqual(["modes", "models", "commands", "questions", "permissions", "subagents", "variants", "context", "conversation-rename", "attachments", "reversible-history", "steering", "send-now", "background-tasks", "background-blocking-work", "side-generation"]);
+    expect(provider().describe().capabilities).toEqual(["modes", "models", "commands", "questions", "permissions", "subagents", "variants", "context", "context-total", "conversation-rename", "attachments", "reversible-history", "steering", "send-now", "background-tasks", "background-blocking-work", "side-generation"]);
     expect(provider().describe().permissionScopeNote).toContain("until OpenCode restarts");
   });
 
@@ -8625,10 +8645,9 @@ describe("OpenCode 2.x provider: identity and catalogs", () => {
       "GET /api/provider": () => scoped([{ id: "opencode", name: "OpenCode Zen", activation: "auto", package: "x" }, { id: "berget", name: "Berget", activation: "enabled", package: "y" }, { id: "openai", name: "OpenAI", activation: "enabled", package: "z" }]),
     });
     expect(await provider().listModels()).toEqual([
-      { selection: { providerId: "berget", modelId: "think" }, provider: "Berget", name: "Thinker", variants: ["high", "low"], contextLimit: 128000, contextWindow: { source: "catalog", freshness: "current" } },
-      // A stated prompt limit is the window; the total capacity rides beside it.
-      { selection: { providerId: "openai", modelId: "gpt-5.5" }, provider: "OpenAI", name: "GPT-5.5", contextLimit: 272000, contextWindow: { source: "catalog", freshness: "current", kind: "effective", capacity: 400000 } },
-      { selection: { providerId: "opencode", modelId: "flash" }, provider: "OpenCode Zen", name: "Flash", contextLimit: 200000, contextWindow: { source: "catalog", freshness: "current" }, imageInput: true },
+      { selection: { providerId: "berget", modelId: "think" }, provider: "Berget", name: "Thinker", variants: ["high", "low"], contextLimit: 128000, outputLimit: 8000, contextWindow: { source: "catalog", freshness: "current" } },
+      { selection: { providerId: "openai", modelId: "gpt-5.5" }, provider: "OpenAI", name: "GPT-5.5", contextLimit: 400000, inputLimit: 272000, outputLimit: 128000, contextWindow: { source: "catalog", freshness: "current" } },
+      { selection: { providerId: "opencode", modelId: "flash" }, provider: "OpenCode Zen", name: "Flash", contextLimit: 200000, outputLimit: 32000, contextWindow: { source: "catalog", freshness: "current" }, imageInput: true },
     ]);
   });
 
@@ -8788,7 +8807,7 @@ describe("OpenCode 2.x provider: sessions", () => {
       // Optional child enrichment must not make the parent's transcript depend
       // on a free ownership slot. No unverified worker target may escape.
       for (let attempt = 0; attempt < 2; attempt++) {
-        const history = await provider.listMessages("ses_parent", { limit: 1 });
+        const history = await provider.listMessages("ses_parent", { timeline: true, limit: 1 });
         expect(history.items).toContainEqual(expect.objectContaining({ type: "assistant_message", markdown: "Parent history remains readable" }));
         expect(history.items.some(item => item.type === "background_task")).toBe(false);
         expect(history.items).toContainEqual(expect.objectContaining({ type: "tool", output: expect.stringContaining("The subagent is working") }));
@@ -8819,7 +8838,7 @@ describe("OpenCode 2.x provider: sessions", () => {
       controller.abort(); await pump; await provider.dispose();
       const count = events.length;
       held.forEach(read => read.release()); await Promise.all(held.map(read => read.settled));
-      await expect(provider.listMessages("ses_parent", { limit: 1 })).rejects.toThrow();
+      await expect(provider.listMessages("ses_parent", { timeline: true, limit: 1 })).rejects.toThrow();
       expect(events).toHaveLength(count);
       expect(childCalls()).toHaveLength(5);
       expect(server.calls.every(call => call.method === "GET")).toBe(true);
@@ -8846,7 +8865,7 @@ describe("OpenCode 2.x provider: sessions", () => {
     try {
       // A caller deadline outlives the optional enrichment budget, not vice versa.
       const signal = AbortSignal.timeout(2_500);
-      const history = await provider.listMessages("ses_parent", { limit: 50, signal });
+      const history = await provider.listMessages("ses_parent", { timeline: true, limit: 50, signal });
       expect(signal.aborted).toBe(false);
       expect(history.items).toContainEqual(expect.objectContaining({ type: "assistant_message", markdown: "Parent answer" }));
       expect(history.items).toContainEqual(expect.objectContaining({ type: "tool", output: expect.stringContaining("The subagent is working") }));
@@ -8858,7 +8877,7 @@ describe("OpenCode 2.x provider: sessions", () => {
       }
       hanging = false;
       held.forEach(release => release());
-      const recovered = await provider.listMessages("ses_parent", { limit: 50 });
+      const recovered = await provider.listMessages("ses_parent", { timeline: true, limit: 50 });
       expect(recovered.items).toContainEqual(expect.objectContaining({ type: "background_task", status: "running", childConversationId: "ses_child" }));
       expect(recovered.items).toContainEqual(expect.objectContaining({ type: "tool", childConversationId: "ses_child" }));
       expect(server.requests("GET", "/api/session/ses_child/message").length).toBeGreaterThan(0);
@@ -8871,7 +8890,7 @@ describe("OpenCode 2.x provider: sessions", () => {
       "GET /api/session/ses_parent/message": () => required === "transcript" ? new Response(null, { status: 500 }) : { data: [], cursor: {} },
     });
     const provider = server.provider();
-    try { await expect(provider.listMessages("ses_parent", { limit: 50 })).rejects.toThrow(); }
+    try { await expect(provider.listMessages("ses_parent", { timeline: true, limit: 50 })).rejects.toThrow(); }
     finally { await provider.dispose(); }
   });
   for (const suffix of ["none", "worker", "reused-worker", "alias"] as const) test(`partial prefix enrichment cannot authorize worker exclusions (${suffix})`, async () => {
@@ -8892,16 +8911,16 @@ describe("OpenCode 2.x provider: sessions", () => {
     });
     const provider = server.provider();
     try {
-      const history = await provider.listMessages("ses_parent", { limit: 50 });
+      const history = await provider.listMessages("ses_parent", { timeline: true, limit: 50 });
       expect(history.revertVisibility?.excludedItemIds.toSorted()).toEqual([
         "message:boundary", ...(suffix === "worker" || suffix === "reused-worker" ? ["task:v2:ses_parent:hidden_call"] : []), ...(suffix !== "none" ? ["tool:hidden_call"] : []),
       ].toSorted());
       expect(history.items.map(item => item.id)).toEqual(["tool:call_worker"]);
-      expect(history.completeItems?.map(item => item.id)).toEqual(["tool:call_worker"]);
+      expect(history.timeline?.map(item => item.id)).toEqual(["tool:call_worker"]);
       expect(history.items.some(item => "childConversationId" in item && item.childConversationId)).toBe(false);
       // The next independent read can recover metadata; this snapshot never
       // turns a transient prefix omission into deletion authority.
-      const recovered = await provider.listMessages("ses_parent", { limit: 50 });
+      const recovered = await provider.listMessages("ses_parent", { timeline: true, limit: 50 });
       expect(recovered.items).toContainEqual(expect.objectContaining({ type: "background_task", id: "task:v2:ses_parent:call_worker" }));
       expect(recovered.revertVisibility?.excludedItemIds).not.toContain("task:v2:ses_parent:call_worker");
       expect(server.calls.every(call => call.method === "GET")).toBe(true);
@@ -8916,7 +8935,7 @@ describe("OpenCode 2.x provider: sessions", () => {
     });
     const provider = server.provider();
     try {
-      const history = await provider.listMessages("ses_parent", { limit: 50 });
+      const history = await provider.listMessages("ses_parent", { timeline: true, limit: 50 });
       expect(history.items.map(item => item.id)).toEqual(retainLaunch ? ["tool:call_worker"] : []);
       expect(history.revertVisibility?.excludedItemIds.includes("task:v2:ses_parent:call_worker")).toBe(!retainLaunch);
       expect(history.revertVisibility?.excludedItemIds).toContain("task:v2:ses_parent:notification:msg_result");
@@ -8936,10 +8955,10 @@ describe("OpenCode 2.x provider: sessions", () => {
     const healthy = makeServer(true).provider();
     const unavailable = makeServer(false), provider = unavailable.provider();
     try {
-      const emitted = (await healthy.listMessages("ses_parent", { limit: 50 })).items.filter(item => item.type === "background_task");
+      const emitted = (await healthy.listMessages("ses_parent", { timeline: true, limit: 50 })).items.filter(item => item.type === "background_task");
       expect(emitted).toHaveLength(1);
       const task = emitted[0]!;
-      const hidden = await provider.listMessages("ses_parent", { limit: 50 });
+      const hidden = await provider.listMessages("ses_parent", { timeline: true, limit: 50 });
       expect(hidden.items).toEqual([]);
       expect(hidden.revertVisibility?.excludedItemIds).toContain(task.id);
       expect(unavailable.requests("GET", "/api/session/ses_child/message")).toHaveLength(0);
@@ -8958,11 +8977,11 @@ describe("OpenCode 2.x provider: sessions", () => {
     });
     const provider = server.provider();
     try {
-      const history = await provider.listMessages("ses_parent", { limit: 50 });
+      const history = await provider.listMessages("ses_parent", { timeline: true, limit: 50 });
       expect(history.revertVisibility?.excludedItemIds).toEqual(["message:boundary"]);
       expect(history.items).toContainEqual(expect.objectContaining({ type: "background_task", id: "task:v2:ses_parent:call_worker" }));
       expect(reads).toBe(2);
-      const recovered = await provider.listMessages("ses_parent", { limit: 50 });
+      const recovered = await provider.listMessages("ses_parent", { timeline: true, limit: 50 });
       expect(recovered.revertVisibility?.excludedItemIds).toEqual(["message:boundary"]);
       expect(recovered.items).toContainEqual(expect.objectContaining({ type: "background_task", id: "task:v2:ses_parent:call_worker" }));
     } finally { await provider.dispose(); }
@@ -8984,16 +9003,16 @@ describe("OpenCode 2.x provider: sessions", () => {
     const events = provider.events(controller.signal)[Symbol.asyncIterator]();
     try {
       await events.next();
-      const first = await provider.listMessages("ses_parent", { limit: 1 });
-      expect(first.completeItems).toContainEqual(expect.objectContaining({ type: "background_task", status: "completed" }));
+      const first = await provider.listMessages("ses_parent", { timeline: true, limit: 1 });
+      expect(first.timeline).toContainEqual(expect.objectContaining({ type: "background_task", status: "completed" }));
       expect(first.sessionCostUsd).toBe(1);
-      await provider.listMessages("ses_parent", { limit: 1, cursor: first.nextCursor });
+      await provider.listMessages("ses_parent", { timeline: true, limit: 1, cursor: first.nextCursor });
       cost = 2;
       boundary = fixture.stored.id;
       for (let index = 0; index < 3; index++) {
-        const staged = await provider.listMessages("ses_parent", { limit: 1 });
-        expect(staged.completeItems).toContainEqual(expect.objectContaining({ type: "background_task", status: "running" }));
-        expect(staged.completeItems?.some(item => item.type === "background_task" && item.status === "completed")).toBe(false);
+        const staged = await provider.listMessages("ses_parent", { timeline: true, limit: 1 });
+        expect(staged.timeline).toContainEqual(expect.objectContaining({ type: "background_task", status: "running" }));
+        expect(staged.timeline?.some(item => item.type === "background_task" && item.status === "completed")).toBe(false);
         expect(staged.sessionCostUsd).toBe(2);
         expect(staged.revertVisibility?.boundaryId).toBe(boundary);
       }
@@ -9087,7 +9106,7 @@ describe("OpenCode 2.x provider: sessions", () => {
     try {
       await events.next();
       for (let index = 0; index < 2; index++) {
-        expect((await provider.listMessages("ses_parent", { limit: 1 })).completeItems?.some(item => item.type === "background_task")).toBe(false);
+        expect((await provider.listMessages("ses_parent", { timeline: true, limit: 1 })).timeline?.some(item => item.type === "background_task")).toBe(false);
         expect(await provider.reconcileBackgroundTasks("ses_parent")).toEqual([]);
       }
       expect(server.requests("GET", "/api/session/ses_child")).toHaveLength(4);
@@ -9143,8 +9162,8 @@ describe("OpenCode 2.x provider: sessions", () => {
     const server = workerRecoveryServer(), provider = server.provider(), stream = observedNativeStream(provider);
     try {
       await stream.seen(event => event.eventType === "server.connected"); server.state.failure = "/api/session/ses_child/message";
-      const page = await provider.listMessages("ses_parent", { limit: 100 });
-      expect(page.completeItems).toContainEqual(expect.objectContaining({ type: "background_task", taskType: "agent", stateUncertain: true }));
+      const page = await provider.listMessages("ses_parent", { timeline: true, limit: 100 });
+      expect(page.timeline).toContainEqual(expect.objectContaining({ type: "background_task", taskType: "agent", stateUncertain: true }));
       server.state.failure = "";
       for (let retry = 0; retry < 3; retry++) expect((await provider.reconcileBackgroundTasks("ses_parent", { fresh: true })).every(task => task.stateUncertain === false)).toBe(true);
     } finally { stream.lifetime.abort(); await stream.pump.catch(() => undefined); await provider.dispose(); }
@@ -9180,11 +9199,11 @@ describe("OpenCode 2.x provider: sessions", () => {
       failure = false; gone = removed;
       const reads = server.requests("GET", "/api/shell/sh_fixture").length;
       for (let retry = 0; retry < 2; retry++) {
-        const page = await provider.listMessages("ses_parent", { limit: 100 });
-        expect(page.completeItems).toContainEqual(expect.objectContaining({ toolUseId: "call_shell", status: "running", stateUncertain: true }));
+        const page = await provider.listMessages("ses_parent", { timeline: true, limit: 100 });
+        expect(page.timeline).toContainEqual(expect.objectContaining({ toolUseId: "call_shell", status: "running", stateUncertain: true }));
         expect(controls.current("v2:ses_parent:call_shell")).toBe(false);
         for (const call of ["call_worker", "healthy_shell"]) {
-          expect(page.completeItems).toContainEqual(expect.objectContaining({ toolUseId: call, status: "running", stateUncertain: false }));
+          expect(page.timeline).toContainEqual(expect.objectContaining({ toolUseId: call, status: "running", stateUncertain: false }));
           expect(controls.current(`v2:ses_parent:${call}`)).toBe(true);
         }
       }
@@ -9227,7 +9246,7 @@ describe("OpenCode 2.x provider: sessions", () => {
         location: { directory: WORKSPACE }, data: { sessionID: "ses_parent", messageID: healthy.id, content: healthy.content } })}\n\n`));
       await stream.seen(event => event.updates.some(update => update.kind === "upsert" && update.item.type === "background_task" && update.item.toolUseId === "healthy_call"));
       expect(controls.current("v2:ses_parent:healthy_call")).toBe(true);
-      for (let index = 0; index < 16; index++) blockers.push(provider.listMessages(`ses_block_${index}`, { limit: 1 }));
+      for (let index = 0; index < 16; index++) blockers.push(provider.listMessages(`ses_block_${index}`, { timeline: true, limit: 1 }));
       await started; expect(controls.activeReads).toBe(16);
       expect(await provider.reconcileBackgroundTasks("ses_parent", { fresh: true })).toContainEqual(expect.objectContaining({ toolUseId: "call_shell", stateUncertain: true }));
       expect(controls.current("v2:ses_parent:call_shell")).toBe(false);
@@ -9235,9 +9254,9 @@ describe("OpenCode 2.x provider: sessions", () => {
       release(); await Promise.all(blockers); failure = false;
       const reads = server.requests("GET", "/api/shell/sh_fixture").length;
       for (let retry = 0; retry < 2; retry++) {
-        const page = await provider.listMessages("ses_parent", { limit: 100 });
-        expect(page.completeItems).toContainEqual(expect.objectContaining({ toolUseId: "call_shell", status: "running", stateUncertain: true }));
-        expect(page.completeItems).toContainEqual(expect.objectContaining({ toolUseId: "healthy_call", status: "running", stateUncertain: false }));
+        const page = await provider.listMessages("ses_parent", { timeline: true, limit: 100 });
+        expect(page.timeline).toContainEqual(expect.objectContaining({ toolUseId: "call_shell", status: "running", stateUncertain: true }));
+        expect(page.timeline).toContainEqual(expect.objectContaining({ toolUseId: "healthy_call", status: "running", stateUncertain: false }));
         expect(controls.current("v2:ses_parent:call_shell")).toBe(false);
         expect(controls.current("v2:ses_parent:healthy_call")).toBe(true);
       }
@@ -9284,8 +9303,8 @@ describe("OpenCode 2.x provider: sessions", () => {
       wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ id: "healthy_launch", created: 81, type: "session.message.content.updated",
         location: { directory: WORKSPACE }, data: { sessionID: "ses_parent", messageID: healthy.id, content: healthy.content } })}\n\n`));
       await stream.seen(event => event.updates.some(update => update.kind === "upsert" && update.item.type === "background_task" && update.item.toolUseId === "healthy_call"));
-      older = provider.listMessages("ses_parent", { limit: 100 }); await parentStarted;
-      for (let index = 0; index < 15; index++) blockers.push(provider.listMessages(`ses_block_${index}`, { limit: 1 }));
+      older = provider.listMessages("ses_parent", { timeline: true, limit: 100 }); await parentStarted;
+      for (let index = 0; index < 15; index++) blockers.push(provider.listMessages(`ses_block_${index}`, { timeline: true, limit: 1 }));
       await started; expect(controls.activeReads).toBe(16);
       expect(await provider.reconcileBackgroundTasks("ses_parent", { fresh: true })).toContainEqual(expect.objectContaining({ toolUseId: "call_shell", stateUncertain: true }));
       release(); await Promise.all(blockers); failure = false;
@@ -9296,8 +9315,8 @@ describe("OpenCode 2.x provider: sessions", () => {
       expect(fresh.find(task => task.toolUseId === "healthy_call")).toMatchObject({ status: "running", stateUncertain: false });
       const shellReads = server.requests("GET", "/api/shell/sh_fixture").length;
       releaseParent(); const page = await older;
-      expect(page.completeItems).toContainEqual(expect.objectContaining({ toolUseId: "call_shell", status: "running", stateUncertain: target !== "running" }));
-      expect(page.completeItems).toContainEqual(expect.objectContaining({ toolUseId: "healthy_call", status: "running", stateUncertain: false }));
+      expect(page.timeline).toContainEqual(expect.objectContaining({ toolUseId: "call_shell", status: "running", stateUncertain: target !== "running" }));
+      expect(page.timeline).toContainEqual(expect.objectContaining({ toolUseId: "healthy_call", status: "running", stateUncertain: false }));
       expect(controls.current("v2:ses_parent:call_shell")).toBe(target === "running");
       expect(controls.current("v2:ses_parent:healthy_call")).toBe(true);
       expect(server.requests("GET", "/api/shell/sh_fixture")).toHaveLength(shellReads);
@@ -9337,11 +9356,11 @@ describe("OpenCode 2.x provider: sessions", () => {
     const healthyCalls = ["healthy_agent"];
     try {
       // Retain both healthy kinds without closing initial live inventory.
-      await provider.listMessages("ses_parent", { limit: 100 });
+      await provider.listMessages("ses_parent", { timeline: true, limit: 100 });
       for (const call of healthyCalls) expect(controls.current(`v2:ses_parent:${call}`)).toBe(true);
       if (connected) { stream = observedNativeStream(provider); await stream.seen(event => event.eventType === "server.connected"); }
       includeTarget = holdParent = true;
-      older = provider.listMessages("ses_parent", { limit: 100 }); await started;
+      older = provider.listMessages("ses_parent", { timeline: true, limit: 100 }); await started;
       expect(await provider.reconcileBackgroundTasks("ses_parent", { fresh: true })).toContainEqual(expect.objectContaining({ toolUseId: "call_worker", stateUncertain: true }));
       failActive = false;
       const fresh = await provider.reconcileBackgroundTasks("ses_parent", { fresh: true });
@@ -9349,10 +9368,10 @@ describe("OpenCode 2.x provider: sessions", () => {
       for (const call of healthyCalls) expect(fresh.find(task => task.toolUseId === call)).toMatchObject({ status: "running", stateUncertain: false });
       const activeReads = server.requests("GET", "/api/session/active").length;
       release(); const page = await older;
-      expect(page.completeItems).toContainEqual(expect.objectContaining({ toolUseId: "call_worker", status: "running", stateUncertain: !active }));
+      expect(page.timeline).toContainEqual(expect.objectContaining({ toolUseId: "call_worker", status: "running", stateUncertain: !active }));
       expect(controls.current("v2:ses_parent:call_worker")).toBe(active);
       for (const call of healthyCalls) {
-        expect(page.completeItems).toContainEqual(expect.objectContaining({ toolUseId: call, status: "running", stateUncertain: false }));
+        expect(page.timeline).toContainEqual(expect.objectContaining({ toolUseId: call, status: "running", stateUncertain: false }));
         expect(controls.current(`v2:ses_parent:${call}`)).toBe(true);
       }
       expect(server.requests("GET", "/api/session/active")).toHaveLength(activeReads);
@@ -9386,7 +9405,7 @@ describe("OpenCode 2.x provider: sessions", () => {
     const provider = server.provider(), controls = (provider as unknown as { controls: { current(taskId: string): boolean } }).controls;
     let older: ReturnType<typeof provider.listMessages> | undefined;
     try {
-      older = provider.listMessages("ses_parent", { limit: 100 }); await started;
+      older = provider.listMessages("ses_parent", { timeline: true, limit: 100 }); await started;
       expect(await provider.reconcileBackgroundTasks("ses_parent", { fresh: true })).toContainEqual(expect.objectContaining({ toolUseId: "call_worker", stateUncertain: true }));
       phase = "negative";
       const fresh = await provider.reconcileBackgroundTasks("ses_parent", { fresh: true });
@@ -9397,8 +9416,8 @@ describe("OpenCode 2.x provider: sessions", () => {
       // back before the older caller verifies it. Parentage and IDs stay fixed;
       // recovered ownership/history alone cannot replace pending active proof.
       phase = "owned"; release(); const page = await older;
-      expect(page.completeItems).toContainEqual(expect.objectContaining({ toolUseId: "call_worker", status: "running", stateUncertain: true }));
-      expect(page.completeItems).toContainEqual(expect.objectContaining({ toolUseId: "call_shell", status: "running" }));
+      expect(page.timeline).toContainEqual(expect.objectContaining({ toolUseId: "call_worker", status: "running", stateUncertain: true }));
+      expect(page.timeline).toContainEqual(expect.objectContaining({ toolUseId: "call_shell", status: "running" }));
       expect(controls.current("v2:ses_parent:call_worker")).toBe(false);
       expect(await provider.reconcileBackgroundTasks("ses_parent", { fresh: true })).toContainEqual(expect.objectContaining({ toolUseId: "call_worker", status: "running", stateUncertain: false }));
       expect(controls.current("v2:ses_parent:call_worker")).toBe(true);
@@ -9515,9 +9534,10 @@ describe("OpenCode 2.x provider: sessions", () => {
       "GET /api/permission/request": () => scoped([]),
       "GET /api/form": () => scoped([]),
     });
-    const adapter = new ChatAdapter({ provider: server.provider(), workspacePath: WORKSPACE, generation: "child-lookup", coalesceWindowMs: 0 });
+    const projectionStore = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore, provider: server.provider(), workspacePath: WORKSPACE, generation: "child-lookup", coalesceWindowMs: 0 });
     const pump = adapter.startEventPump();
-    const items = () => adapter.projectionForTests("ses_parent").items();
+    const items = () => projectionStore.open("ses_parent").items();
     const until = async (predicate: () => boolean) => {
       const deadline = Date.now() + 4_000;
       while (!predicate() && Date.now() < deadline) await Bun.sleep(5);
@@ -9577,7 +9597,7 @@ describe("OpenCode 2.x provider: sessions", () => {
       else await expect(provider.stopTask("ses_parent", "v2:ses_parent:call_worker")).rejects.toMatchObject({ name: "BackgroundTaskUnavailableError" });
       await send("session.message.content.updated", { sessionID: "ses_parent", messageID: fixture.launch.id, content: fixture.launch.content });
       expect(rows.get("v2:ses_parent:call_worker")).toMatchObject({ status: "running", stateUncertain: true });
-      expect((await provider.listMessages("ses_parent", { limit: 100 })).items).toContainEqual(expect.objectContaining({ taskId: "v2:ses_parent:call_worker", status: "running", stateUncertain: true }));
+      expect((await provider.listMessages("ses_parent", { timeline: true, limit: 100 })).items).toContainEqual(expect.objectContaining({ taskId: "v2:ses_parent:call_worker", status: "running", stateUncertain: true }));
       expect(await provider.reconcileBackgroundTasks("ses_parent", { fresh: true })).toContainEqual(expect.objectContaining({ taskId: "v2:ses_parent:call_worker", status: "running", stateUncertain: true }));
       await expect(provider.stopTask("ses_parent", "v2:ses_parent:call_worker")).rejects.toMatchObject({ name: "BackgroundTaskUnavailableError" });
       expect(server.requests("POST", "/api/session/ses_child/interrupt")).toHaveLength(0);
@@ -9662,7 +9682,7 @@ describe("OpenCode 2.x provider: sessions", () => {
           // occurrence. A cold alias can publish under its own canonical id.
           await send("session.message.content.updated", { sessionID: "ses_parent", messageID: original.id, content: original.content });
           expect(published.filter(item => item.taskId === "v2:ses_parent:call_worker" || item.toolUseId === "call_worker" || item.toolUseIds?.includes("call_worker")).at(-1)).toMatchObject({ stateUncertain: true });
-          expect((await provider.listMessages("ses_parent", { limit: 100 })).items).toContainEqual(expect.objectContaining({ taskId: "v2:ses_parent:call_worker", stateUncertain: true }));
+          expect((await provider.listMessages("ses_parent", { timeline: true, limit: 100 })).items).toContainEqual(expect.objectContaining({ taskId: "v2:ses_parent:call_worker", stateUncertain: true }));
           expect(await provider.reconcileBackgroundTasks("ses_parent", { fresh: true })).toContainEqual(expect.objectContaining({ taskId: "v2:ses_parent:call_worker", stateUncertain: true }));
           await expect(provider.stopTask("ses_parent", "v2:ses_parent:call_worker")).rejects.toMatchObject({ name: "BackgroundTaskUnavailableError" });
         }
@@ -9699,7 +9719,7 @@ describe("OpenCode 2.x provider: sessions", () => {
       history = [fixture.launch, replacement];
       await expect(provider.stopTask("ses_parent", "v2:ses_parent:call_worker")).rejects.toMatchObject({ name: "BackgroundTaskUnavailableError" });
       expect(server.requests("POST", "/api/session/ses_child/interrupt")).toHaveLength(0);
-      expect((await provider.listMessages("ses_parent", { limit: 100 })).items).toContainEqual(expect.objectContaining({ taskId: "v2:ses_parent:call_worker", stateUncertain: true }));
+      expect((await provider.listMessages("ses_parent", { timeline: true, limit: 100 })).items).toContainEqual(expect.objectContaining({ taskId: "v2:ses_parent:call_worker", stateUncertain: true }));
       expect(server.requests("GET", "/api/event")).toHaveLength(1);
     } finally { controller.abort(); await pump; await provider.dispose(); }
   });
@@ -9736,7 +9756,7 @@ describe("OpenCode 2.x provider: sessions", () => {
       expect(rows.get("v2:other:call_shell")?.stateUncertain).toBe(false);
       await send("ses_parent", Array.from({ length: 1_100 }, (_, index) => ({ ...structuredClone(fixture.launch.content[0]), id: `alias${index}` })));
       expect(rows.get("v2:ses_parent:call_worker")?.stateUncertain).toBe(true);
-      expect((await provider.listMessages("ses_parent", { limit: 100 })).items).toContainEqual(expect.objectContaining({ taskId: "v2:ses_parent:call_worker", stateUncertain: true }));
+      expect((await provider.listMessages("ses_parent", { timeline: true, limit: 100 })).items).toContainEqual(expect.objectContaining({ taskId: "v2:ses_parent:call_worker", stateUncertain: true }));
       expect(await provider.reconcileBackgroundTasks("ses_parent", { fresh: true })).toContainEqual(expect.objectContaining({ taskId: "v2:ses_parent:call_worker", stateUncertain: true }));
       await expect(provider.stopTask("ses_parent", "v2:ses_parent:call_worker")).rejects.toMatchObject({ name: "BackgroundTaskUnavailableError" });
       await send("ses_parent", fixture.launch.content);
@@ -9782,7 +9802,7 @@ describe("OpenCode 2.x provider: sessions", () => {
       await send(fixture.launch.content);
       expect(rows.at(-1)?.stateUncertain).toBe(true);
       expect(await provider.reconcileBackgroundTasks("ses_parent", { fresh: true })).toContainEqual(expect.objectContaining({ taskId: "v2:ses_parent:call_worker", stateUncertain: true }));
-      expect((await provider.listMessages("ses_parent", { limit: 100 })).items).toContainEqual(expect.objectContaining({ taskId: "v2:ses_parent:call_worker", stateUncertain: true }));
+      expect((await provider.listMessages("ses_parent", { timeline: true, limit: 100 })).items).toContainEqual(expect.objectContaining({ taskId: "v2:ses_parent:call_worker", stateUncertain: true }));
       await expect(provider.stopTask("ses_parent", "v2:ses_parent:call_worker")).rejects.toMatchObject({ name: "BackgroundTaskUnavailableError" });
       expect(server.requests("GET", "/api/event")).toHaveLength(2);
       expect(server.calls.filter(call => call.method === "POST")).toHaveLength(0);
@@ -9923,7 +9943,8 @@ describe("OpenCode 2.x provider: sessions", () => {
         yield event;
       }
     };
-    const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, generation: "saturation", coalesceWindowMs: 0 });
+    const projectionStore = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: WORKSPACE, generation: "saturation", coalesceWindowMs: 0 });
     const pump = adapter.startEventPump();
     const until = async (predicate: () => boolean) => {
       const deadline = Date.now() + 4000;
@@ -9931,7 +9952,7 @@ describe("OpenCode 2.x provider: sessions", () => {
       if (!predicate()) throw new Error(`Saturation recovery stalled: ${JSON.stringify(rows().map(({ taskId, status, stateUncertain, resultId }) => ({ taskId, status, stateUncertain, resultId })))}; recent reads ${server.calls.slice(-12).map(call => `${call.method} ${call.path}`).join(", ")}`);
       expect(predicate()).toBe(true);
     };
-    const rows = () => adapter.projectionForTests("ses_parent").items().filter(item => item.type === "background_task");
+    const rows = () => projectionStore.open("ses_parent").items().filter(item => item.type === "background_task");
     try {
       await until(() => !!stream && server.requests("GET", "/api/session/ses_parent/message").length > 0);
       await until(() => rows().some(item => item.toolUseId === "retained_call" && !item.stateUncertain));
@@ -10177,7 +10198,7 @@ describe("OpenCode 2.x provider: sessions", () => {
       const common = { sessionID: "ses_parent", assistantMessageID: launch.id, id: "call_worker" };
       let calledFrame: ReturnType<typeof raw> | undefined, birthFrame: ReturnType<typeof raw> | undefined;
       if (stage === "cache-only") {
-        await provider.listMessages("ses_parent", { limit: 100 });
+        await provider.listMessages("ses_parent", { timeline: true, limit: 100 });
         expect(state.childParents.size).toBe(1); expect(state.eventMemory.workers.births.size).toBe(0); expect(state.eventMemory.workers.parents.size).toBe(0);
       } else {
         await send("session.tool.input.started", { ...common, name: "subagent" }, 20);
@@ -11438,13 +11459,13 @@ describe("OpenCode 2.x provider: sessions", () => {
       "GET /api/session/ses_parent/message": () => ({ data: [fixture.launch, fixture.stored], cursor: {} }),
     });
     const provider = server.provider();
-    const latest = await provider.listMessages("ses_parent", { limit: 1 });
+    const latest = await provider.listMessages("ses_parent", { timeline: true, limit: 1 });
     expect(latest.items).toContainEqual(expect.objectContaining({ type: "background_task", status: "completed", summary: "Fixture checked.", childConversationId: "ses_child" }));
     expect(latest.items.some(item => item.type === "notice")).toBe(false);
-    const older = await provider.listMessages("ses_parent", { limit: 1, cursor: latest.nextCursor });
+    const older = await provider.listMessages("ses_parent", { timeline: true, limit: 1, cursor: latest.nextCursor });
     expect(older.items.filter(item => item.type === "background_task")).toEqual([]);
-    expect(latest.completeItems?.filter(item => item.type === "background_task")).toHaveLength(1);
-    expect(latest.completeItems).toContainEqual(expect.objectContaining({ type: "tool", id: "tool:call_worker", status: "completed" }));
+    expect(latest.timeline?.filter(item => item.type === "background_task")).toHaveLength(1);
+    expect(latest.timeline).toContainEqual(expect.objectContaining({ type: "tool", id: "tool:call_worker", status: "completed" }));
   });
 
   test("notification-first stored history retires its provisional result when the older launch is restated", async () => {
@@ -11453,7 +11474,7 @@ describe("OpenCode 2.x provider: sessions", () => {
       "GET /api/session/:id": ({ path }) => session(path.split("/").at(-1)!, path.endsWith("ses_child") ? { parentID: "ses_parent" } : {}),
       "GET /api/session/ses_parent/message": () => ({ data: [fixture.stored, { ...fixture.launch, time: { created: 50 } }], cursor: {} }),
     });
-    const result = await server.provider().listMessages("ses_parent", { limit: 100 });
+    const result = await server.provider().listMessages("ses_parent", { timeline: true, limit: 100 });
     expect(result.items.filter(item => item.type === "background_task")).toEqual([expect.objectContaining({ toolUseId: "call_worker", resultId: "msg_result", status: "completed" })]);
   });
   test("the first history page carries every live worker and its out-of-page launcher aliases", async () => {
@@ -11463,10 +11484,10 @@ describe("OpenCode 2.x provider: sessions", () => {
       "GET /api/session/ses_parent/message": () => ({ data: [fixture.launch, { id: "latest", type: "user", time: { created: 100 }, text: "Later prompt" }], cursor: {} }),
     });
     const provider = server.provider();
-    const result = await provider.listMessages("ses_parent", { limit: 1 });
+    const result = await provider.listMessages("ses_parent", { timeline: true, limit: 1 });
     expect(result.items).toContainEqual(expect.objectContaining({ id: "tool:call_worker", status: "completed" }));
     expect(result.items.filter(item => item.type === "background_task")).toHaveLength(1);
-    const older = await provider.listMessages("ses_parent", { cursor: result.nextCursor, limit: 1 });
+    const older = await provider.listMessages("ses_parent", { timeline: true, cursor: result.nextCursor, limit: 1 });
     expect(new Set([...result.items, ...older.items].filter(item => item.type === "background_task").map(item => item.id)).size).toBe(1);
   });
   test("historical execution intervals correlate six launchers to five explicit results without reordering tools", async () => {
@@ -11482,7 +11503,7 @@ describe("OpenCode 2.x provider: sessions", () => {
     });
     const provider = server.provider();
     try {
-      const page = await provider.listMessages("ses_parent", { limit: 100 });
+      const page = await provider.listMessages("ses_parent", { timeline: true, limit: 100 });
       const tasks = page.items.filter(item => item.type === "background_task");
       expect(tasks).toHaveLength(5);
       expect(tasks).toContainEqual(expect.objectContaining({ toolUseId: "call_a", toolUseIds: ["call_a", "call_b"], status: "completed", resultId: "result_0" }));
@@ -11506,9 +11527,9 @@ describe("OpenCode 2.x provider: sessions", () => {
       [3, 30].map(at => ({ id: `idle_${at}`, type: "idle", time: { created: at } })));
     const provider = server.provider();
     try {
-      const page = await provider.listMessages("ses_parent", { limit: 100 });
-      expect(page.completeItems?.filter(item => item.type === "tool").map(item => item.id)).toEqual(["tool:call_a", "tool:call_b"]);
-      for (const tasks of [page.completeItems?.filter(item => item.type === "background_task"), await provider.reconcileBackgroundTasks("ses_parent")]) {
+      const page = await provider.listMessages("ses_parent", { timeline: true, limit: 100 });
+      expect(page.timeline?.filter(item => item.type === "tool").map(item => item.id)).toEqual(["tool:call_a", "tool:call_b"]);
+      for (const tasks of [page.timeline?.filter(item => item.type === "background_task"), await provider.reconcileBackgroundTasks("ses_parent")]) {
         expect(tasks).toEqual([expect.objectContaining({ toolUseId: "call_a", toolUseIds: ["call_a", "call_b"], status: "completed", stateUncertain: false, resultId: "result" })]);
       }
       expect(server.calls.every(call => call.method === "GET")).toBe(true);
@@ -11546,9 +11567,9 @@ describe("OpenCode 2.x provider: sessions", () => {
     pending.length = 0;
     const history = server.provider();
     try {
-      const page = await history.listMessages("ses_parent", { limit: 100 });
-      expect(page.completeItems?.filter(item => item.type === "tool").map(item => item.id)).toEqual(order.map(call => `tool:${call}`));
-      expect(page.completeItems?.filter(item => item.type === "background_task")
+      const page = await history.listMessages("ses_parent", { timeline: true, limit: 100 });
+      expect(page.timeline?.filter(item => item.type === "tool").map(item => item.id)).toEqual(order.map(call => `tool:${call}`));
+      expect(page.timeline?.filter(item => item.type === "background_task")
         .map(({ toolUseId, toolUseIds, status, stateUncertain, resultId }) => ({ toolUseId, toolUseIds, status, stateUncertain, resultId }))
         .sort((left, right) => (left.toolUseId ?? "").localeCompare(right.toolUseId ?? ""))).toEqual(expected);
       expect(server.calls.every(call => call.method === "GET")).toBe(true);
@@ -11691,7 +11712,7 @@ describe("OpenCode 2.x provider: sessions", () => {
       "GET /api/session/ses_parent/message": () => ({ data: [fixture.launch, fixture.converted, notice], cursor: {} }),
       "GET /api/session/ses_child/message": () => ({ data: [{ id: "msg_idle", type: "idle", outcome: "succeeded", time: { created: 40 } }, { id: "msg_continue", type: "user", text: "Check another fixture", time: { created: 50 } }], cursor: {} }),
     });
-    const result = await server.provider().listMessages("ses_parent", { limit: 50 });
+    const result = await server.provider().listMessages("ses_parent", { timeline: true, limit: 50 });
     expect(result.items.filter(item => item.type === "background_task" && item.status === "running")).toEqual([
       expect.objectContaining({ toolUseId: "call_worker", stateUncertain: true }),
       expect.objectContaining({ toolUseId: "call_converted", stateUncertain: true }),
@@ -11791,7 +11812,7 @@ describe("OpenCode 2.x provider: history", () => {
 
   test("reads the whole transcript across pages and maps every record kind", async () => {
     const server = historyServer();
-    const page = await server.provider().listMessages("ses_h", { limit: 50 });
+    const page = await server.provider().listMessages("ses_h", { timeline: true, limit: 50 });
     const [first, second] = server.requests("GET", "/api/session/ses_h/message");
     expect(first?.query.get("order")).toBe("asc");
     expect(second?.query.get("cursor")).toBe("more");
@@ -11805,12 +11826,12 @@ describe("OpenCode 2.x provider: history", () => {
     const carriers = page.items.filter(item => item.type === "assistant_message" && item.markdown === "");
     expect(carriers).toHaveLength(2);
     expect(carriers[0]).toMatchObject({ model: { providerId: "opencode", modelId: "mimo-v2.6-flash-free" }, agent: "build", usage: { input: expect.any(Number), costUsd: 0 } });
-    expect(page.completeItems).toEqual(page.items);
+    expect(page.timeline).toEqual(page.items);
     expect(page.nextCursor).toBeUndefined();
   });
 
   test("accounting pairs each assistant record with the prompt before it", async () => {
-    const page = await historyServer().provider().listMessages("ses_h", { limit: 50 });
+    const page = await historyServer().provider().listMessages("ses_h", { timeline: true, limit: 50 });
     const promptId = String(STORED[0]!.id);
     expect(page.accounting).toHaveLength(2);
     for (const entry of page.accounting) {
@@ -11822,30 +11843,30 @@ describe("OpenCode 2.x provider: history", () => {
 
   test("session aggregate survives paging/revert independently of visible message costs; zero and missing stay distinct", async () => {
     const provider = historyServer({ cost: 1.75, revert: { messageID: String(STORED[0]!.id) } }).provider();
-    const reverted = await provider.listMessages("ses_h", { limit: 1 });
+    const reverted = await provider.listMessages("ses_h", { timeline: true, limit: 1 });
     expect(reverted.items).toEqual([]);
     expect(reverted.accounting).toEqual([]);
     expect(reverted.sessionCostUsd).toBe(1.75); // includes native compaction/reverted spend, not the visible page's sum
     const zero = historyServer({ cost: 0 });
-    expect((await zero.provider().listMessages("ses_h", { limit: 1 })).sessionCostUsd).toBe(0);
+    expect((await zero.provider().listMessages("ses_h", { timeline: true, limit: 1 })).sessionCostUsd).toBe(0);
     expect(zero.requests("GET", "/api/session/ses_h")).toHaveLength(1); // reuse existing metadata read
-    expect((await historyServer({ cost: undefined }).provider().listMessages("ses_h", { limit: 1 })).sessionCostUsd).toBeUndefined();
-    expect((await historyServer({ cost: -1 }).provider().listMessages("ses_h", { limit: 1 })).sessionCostUsd).toBeUndefined();
+    expect((await historyServer({ cost: undefined }).provider().listMessages("ses_h", { timeline: true, limit: 1 })).sessionCostUsd).toBeUndefined();
+    expect((await historyServer({ cost: -1 }).provider().listMessages("ses_h", { timeline: true, limit: 1 })).sessionCostUsd).toBeUndefined();
   });
 
   test("pages locally from the newest record and continues from the cursor", async () => {
     const provider = historyServer().provider();
-    const newest = await provider.listMessages("ses_h", { limit: 2 });
+    const newest = await provider.listMessages("ses_h", { timeline: true, limit: 2 });
     expect(newest.items.map(item => item.type)).toEqual(["user_message"]);
     expect(newest.nextCursor).toBeDefined();
-    const older = await provider.listMessages("ses_h", { cursor: newest.nextCursor, limit: 2 });
+    const older = await provider.listMessages("ses_h", { timeline: true, cursor: newest.nextCursor, limit: 2 });
     expect(older.items.map(item => item.type)).toEqual(["reasoning", "tool", "assistant_message", "reasoning", "assistant_message", "assistant_message"]);
     expect(older.nextCursor).toBeDefined();
   });
 
   test("a staged revert hides the reverted suffix", async () => {
     const boundary = String(STORED[4]!.id);
-    const page = await historyServer({ revert: { messageID: boundary } }).provider().listMessages("ses_h", { limit: 50 });
+    const page = await historyServer({ revert: { messageID: boundary } }).provider().listMessages("ses_h", { timeline: true, limit: 50 });
     expect(page.items.map(item => item.type)).not.toContain("idle");
     expect(page.items.filter(item => item.type === "user_message")).toHaveLength(1);
     expect(page.revertVisibility).toEqual({
@@ -11858,16 +11879,16 @@ describe("OpenCode 2.x provider: history", () => {
   test("revert visibility authority is independent of the requested page; an unknown boundary grants no exclusions", async () => {
     const boundary = String(STORED[4]!.id);
     const provider = historyServer({ revert: { messageID: boundary } }).provider();
-    const small = await provider.listMessages("ses_h", { limit: 1 });
-    const large = await provider.listMessages("ses_h", { limit: 50 });
+    const small = await provider.listMessages("ses_h", { timeline: true, limit: 1 });
+    const large = await provider.listMessages("ses_h", { timeline: true, limit: 50 });
     expect(small.items).not.toEqual(large.items);
     expect(small.revertVisibility).toEqual(large.revertVisibility);
-    expect((await historyServer({ revert: { messageID: "unknown-native-boundary" } }).provider().listMessages("ses_h", { limit: 1 })).revertVisibility).toEqual({
+    expect((await historyServer({ revert: { messageID: "unknown-native-boundary" } }).provider().listMessages("ses_h", { timeline: true, limit: 1 })).revertVisibility).toEqual({
       boundaryId: "unknown-native-boundary",
       state: { staged: true, canUndo: false, canRedo: false, revertedMessages: [] },
       excludedItemIds: [],
     });
-    expect((await historyServer().provider().listMessages("ses_h", { limit: 1 })).revertVisibility?.excludedItemIds).toEqual([]);
+    expect((await historyServer().provider().listMessages("ses_h", { timeline: true, limit: 1 })).revertVisibility?.excludedItemIds).toEqual([]);
   });
 
   test("boundary revalidation distinguishes unknown native markers that have identical UI state and honors read cancellation", async () => {
@@ -11877,7 +11898,7 @@ describe("OpenCode 2.x provider: history", () => {
       "GET /api/session/:id/message": () => ({ data: STORED, cursor: { next: null } }),
     });
     const provider = server.provider();
-    const page = await provider.listMessages("ses_h", { limit: 1 });
+    const page = await provider.listMessages("ses_h", { timeline: true, limit: 1 });
     marker = "unknown-native-B";
     const controller = new AbortController();
     expect(page.revertVisibility?.boundaryId).toBe("unknown-native-A");
@@ -11889,10 +11910,10 @@ describe("OpenCode 2.x provider: history", () => {
 
   test("complete visible history cannot prove delivery absence across a revert boundary", async () => {
     const boundary = String(STORED[0]!.id);
-    const reverted = await historyServer({ revert: { messageID: boundary } }).provider().listMessages("ses_h", { limit: 50 });
-    expect(reverted.completeItems).toEqual([]);
+    const reverted = await historyServer({ revert: { messageID: boundary } }).provider().listMessages("ses_h", { timeline: true, limit: 50 });
+    expect(reverted.timeline).toEqual([]);
     expect(reverted.deliveryHistoryIncomplete).toBe(true);
-    const unfiltered = await historyServer().provider().listMessages("ses_h", { limit: 50 });
+    const unfiltered = await historyServer().provider().listMessages("ses_h", { timeline: true, limit: 50 });
     expect(unfiltered.deliveryHistoryIncomplete).toBeUndefined();
   });
 });
@@ -12011,24 +12032,28 @@ describe("OpenCode 2.x provider: prompting and events", () => {
     const provider = server.provider();
     const controller = new AbortController();
     const events = provider.events(controller.signal)[Symbol.asyncIterator]();
-    const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, steerWithdrawTimeoutMs: 100 });
+    const projectionStore = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: WORKSPACE, steerWithdrawTimeoutMs: 100 });
     try {
       await events.next();
-      adapter.projectionForTests("ses").statusUpdate("running");
+      projectionStore.open("ses").statusUpdate("running");
       const accepted = await adapter.prompt("ses", "original-request", "deliver once", undefined, undefined, undefined, undefined, "steer");
-      expect((await provider.listMessages("ses", { limit: 50 })).completeItems).toEqual([]);
+      expect((await provider.listMessages("ses", { timeline: true, limit: 50 })).timeline).toEqual([]);
       const reads = server.requests("GET", "/api/session/ses/message").length;
       // Persist delivery without releasing its delayed stream event.
       if (outcome === "delivered") messages = [{ id: accepted.messageId, type: "user", text: "deliver once", time: { created: 2 } }];
       const conversion = await adapter.changeDelivery("ses", accepted.messageId, "convert", "queue").catch(error => error);
       const withdrawalReads = server.requests("GET", "/api/session/ses/message").length;
-      const pending = [...adapter.pendingSteersForTests("ses")];
+      // The Dock's steers as a subscriber's snapshot lists them, before any inbox read.
+      const watched = await adapter.subscribe("ses");
+      watched.events.cancel();
+      const pending = (watched.snapshot.queued ?? []).filter(entry => entry.delivery === "steer");
       const snapshot = await adapter.history("ses");
       const prompts = server.requests("POST", "/api/session/ses/prompt").length;
       // Complete the parent and cross the public admission lane with an
       // independent submission. An incorrectly re-held steer would dispatch
       // here with a new identity, duplicating the already-delivered text.
-      adapter.projectionForTests("ses").statusUpdate("completed");
+      projectionStore.open("ses").statusUpdate("completed");
       await adapter.prompt("ses", "next-request", "independent next turn", undefined, undefined, undefined, undefined, "queue");
       expect(server.requests("POST", "/api/session/ses/prompt").filter(call => (call.body as { text: string }).text === "deliver once")).toHaveLength(1);
       expect(conversion).toBeInstanceOf(outcome === "delivered" ? SteerAlreadyDeliveredError : SteerWithdrawalUnconfirmedError);
@@ -12077,15 +12102,15 @@ describe("OpenCode 2.x provider: prompting and events", () => {
     const events = provider.events(new AbortController().signal)[Symbol.asyncIterator]();
     try {
       await events.next();
-      const oldRead = overlap === "before-pending" ? provider.listMessages("ses", { limit: 50 }) : undefined;
+      const oldRead = overlap === "before-pending" ? provider.listMessages("ses", { timeline: true, limit: 50 }) : undefined;
       if (oldRead) await reading;
       const cancel = provider.cancelInbox("ses", "msg").then(() => undefined, error => error);
       await cancelling;
-      const overlappingRead = oldRead ?? provider.listMessages("ses", { limit: 50 });
+      const overlappingRead = oldRead ?? provider.listMessages("ses", { timeline: true, limit: 50 });
       await reading;
       if (overlap === "during-resolved") {
         releaseHistory();
-        expect((await overlappingRead).completeItems).toEqual([]);
+        expect((await overlappingRead).timeline).toEqual([]);
       }
       // Native delivery wins while both its event and the cancel response
       // are withheld. A pre-boundary read still owns an empty snapshot.
@@ -12095,14 +12120,14 @@ describe("OpenCode 2.x provider: prompting and events", () => {
       if (outcome === "error") expect(result).toBeInstanceOf(Error);
       else expect(result).toBeUndefined();
       // The post-cancel read must finish independently of the older read.
-      const fresh = await provider.listMessages("ses", { limit: 50 });
-      expect(fresh.completeItems?.map(item => item.id)).toEqual(["message:msg"]);
+      const fresh = await provider.listMessages("ses", { timeline: true, limit: 50 });
+      expect(fresh.timeline?.map(item => item.id)).toEqual(["message:msg"]);
       releaseHistory(); await overlappingRead;
       // Late empty content cannot replace the new boundary's delivered value.
       // Its contradiction denies further reuse; only this independent read
       // reloads. A read already resolved before cancel has no late evidence.
       expect(reads).toBe(2);
-      expect((await provider.listMessages("ses", { limit: 50 })).completeItems).toEqual(fresh.completeItems);
+      expect((await provider.listMessages("ses", { timeline: true, limit: 50 })).timeline).toEqual(fresh.timeline);
       expect(reads).toBe(overlap === "during-resolved" ? 2 : 3);
     } finally {
       releaseCancel(); releaseHistory();
@@ -13207,4 +13232,74 @@ describe("OpenCodeV2Provider accounts", () => {
       "POST /api/credential/cred_b/activate",
     ]);
   });
+
+  test("history positions fingerprint normalized rows (snapshot files and shell ids) and tolerate non-row edits", async () => {
+    let files = ["a.ts", "b.ts"];
+    let shellID = "sh_1";
+    let ignored = "v1";
+    const messages = () => [
+      { id: "m1", type: "assistant", time: { created: 1, completed: 2 }, content: [{ type: "text", id: "t1", text: "hi" }], snapshot: { files }, extra: ignored },
+      { id: "m2", type: "shell", time: { created: 3, completed: 4 }, shellID, command: "ls", status: "completed", output: { output: "ok" } },
+      { id: "m3", type: "user", time: { created: 5 }, text: "next" },
+    ];
+    const { provider } = fakeOpenCode({
+      "GET /api/session": () => scoped([{ id: "ses_fp", title: "fp", time: { created: 1, updated: 5 } }]),
+      "GET /api/session/ses_fp": () => ({ id: "ses_fp", title: "fp", time: { created: 1, updated: 5 } }),
+      "GET /api/session/ses_fp/message": () => ({ data: messages(), cursor: { next: null } }),
+    });
+    const instance = provider();
+    const first = await instance.listMessages("ses_fp", { limit: 1 });
+    expect(first.nextCursor).toBeDefined();
+
+    // Non-row field change keeps the cursor valid.
+    ignored = "v2";
+    const olderOk = await instance.listMessages("ses_fp", { cursor: first.nextCursor, limit: 2 });
+    expect(olderOk.items.some(item => item.id === "file:m1:b.ts")).toBe(true);
+    expect(olderOk.items.some(item => item.id === "command:sh_1")).toBe(true);
+
+    // Removing a file_change row from snapshot.files invalidates the cursor.
+    files = ["a.ts"];
+    await expect(instance.listMessages("ses_fp", { cursor: first.nextCursor, limit: 2 })).rejects.toThrow("history changed");
+
+    // Restoring files and changing shellID replaces the command row identity, invalidating the cursor.
+    files = ["a.ts", "b.ts"];
+    shellID = "sh_2";
+    await expect(instance.listMessages("ses_fp", { cursor: first.nextCursor, limit: 2 })).rejects.toThrow("history changed");
+  });
+});
+
+test("history positions fingerprint the worker rows the history fold yields: removing one conflicts, an append does not", async () => {
+  const fixture = JSON.parse(readFileSync(path.join(import.meta.dir, "../../../../tests/fixtures/opencode-v2/background-2.0.29.json"), "utf8"));
+  const user = { id: "msg_user", type: "user", time: { created: 90 }, text: "next" };
+  const later = { id: "msg_later", type: "user", time: { created: 95 }, text: "later" };
+  // The same message and call ids, without the shell state that makes the
+  // call a background launch.
+  const rewritten = structuredClone(fixture.shell);
+  rewritten.content[0].state.metadata = {};
+  rewritten.content[0].state.content = [];
+  let history: unknown[] = [fixture.shell, user];
+  const server = fakeOpenCode({
+    "GET /api/session/ses_parent": () => session("ses_parent"),
+    "GET /api/session/ses_parent/message": () => ({ data: history, cursor: {} }),
+    "GET /api/session/ses_parent/inbox": () => ({ data: [] }),
+    "GET /api/session/active": () => ({}),
+  });
+  const taskId = "task:v2:ses_parent:call_shell";
+  const read = async (options: { cursor?: string; limit: number }) => {
+    // A fresh provider each time: the cursor alone must carry the prefix.
+    const provider = server.provider();
+    try { return await provider.listMessages("ses_parent", { timeline: true, ...options }); }
+    finally { await provider.dispose(); }
+  };
+  const latest = await read({ limit: 1 });
+  expect(latest.nextCursor).toBeDefined();
+
+  history = [fixture.shell, user, later];
+  const appended = await read({ cursor: latest.nextCursor, limit: 1 });
+  expect(appended.items.map(item => item.id)).toContain(taskId);
+
+  history = [rewritten, user, later];
+  const full = await read({ limit: 100 });
+  expect(full.items.map(item => item.id)).not.toContain(taskId);
+  await expect(read({ cursor: latest.nextCursor, limit: 1 })).rejects.toBeInstanceOf(HistoryChangedError);
 });

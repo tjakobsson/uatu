@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 import { TimelineAnchorController } from "./anchor";
 import { CoordinatedScrollOwner, coordinatedScrollOwner } from "./coordinated-scroll";
+import { consumeForZoom } from "../zoom/gestures";
 
 const disposals: Array<() => void> = [];
 afterEach(() => { for (const dispose of disposals.splice(0).reverse()) dispose(); });
@@ -67,12 +68,27 @@ function toggleFixture() {
 /** The band the platform leaves above the software keyboard. While a request
  *  is answered the scroller keeps its full height and the keyboard covers its
  *  lower part, so this is the only thing that says where the reader can see. */
-function withVisibleBand(band: { height: number; offsetTop: number }, run: () => void): void {
+function withVisibleBand(band: { height: number; offsetTop: number; width?: number; scale?: number }, run: () => void, layout: { innerWidth?: number; innerHeight?: number } = {}): void {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
-  Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: { visualViewport: band } });
+  Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: { visualViewport: band, ...layout } });
   try { run(); } finally {
     if (previous) Object.defineProperty(globalThis, "window", previous);
     else Reflect.deleteProperty(globalThis, "window");
+  }
+}
+
+/** The scroller's computed padding, which LinkeDOM does not compute.
+ * `reads` counts the style reads. */
+function withBottomPadding(padding: number, run: (reads: { count: number }) => void): void {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "getComputedStyle");
+  const reads = { count: 0 };
+  Object.defineProperty(globalThis, "getComputedStyle", { configurable: true, writable: true, value: () => {
+    reads.count++;
+    return { paddingBottom: `${padding}px` };
+  } });
+  try { run(reads); } finally {
+    if (previous) Object.defineProperty(globalThis, "getComputedStyle", previous);
+    else Reflect.deleteProperty(globalThis, "getComputedStyle");
   }
 }
 
@@ -137,6 +153,28 @@ describe("coordinated scrolling", () => {
       expect(f.anchor.isPinned()).toBe(false);
     }
   });
+
+  test("a short clamp of the outgoing bottom does not supersede pending saved restoration", () => withBottomPadding(16, () => {
+    const f = fixture();
+    f.grow(1300); f.owner.request(); f.flush(0);
+    expect(f.element.scrollTop).toBe(1000);
+    const saved = { kind: "anchor" as const, anchor: { itemId: "line", offset: -100 } };
+    f.owner.restorePosition(saved);
+    // Before the incoming transcript renders, WebKit clamps the outgoing
+    // bottom 1000 to 984 and restores the extent, with no reader input.
+    f.move(984); f.event("scroll");
+    expect(f.owner.capturePosition()).toEqual(saved);
+    f.flush(16);
+    f.shift(50); f.owner.flush(32, { rendered: true });
+    expect({ top: f.element.scrollTop, following: f.anchor.isPinned() }).toEqual({ top: 150, following: false });
+  }));
+  test("a reader's input during staging still wins where the short clamp would land", () => withBottomPadding(16, () => {
+    const f = fixture();
+    f.grow(1300); f.owner.request(); f.flush(0);
+    f.owner.restorePosition({ kind: "anchor", anchor: { itemId: "line", offset: -100 } });
+    f.event("wheel", { deltaY: -1 }); f.move(984); f.event("scroll");
+    expect(f.owner.capturePosition()).toEqual({ kind: "paused", top: 984 });
+  }));
 
   test("Latest and native downward arrival supersede pending saved restoration", () => {
     for (const input of ["latest", "native"] as const) {
@@ -332,6 +370,41 @@ describe("coordinated scrolling", () => {
     expect(f.owner.capturePosition()).toEqual(expected);
   });
 
+  // A gesture the browser could not scroll natively (a touch pan a zoomed
+  // visual hands on at its edge) is still the reader's own movement.
+  test("a reader scroll upward pauses following at once, and the owner does not write over it", () => {
+    const f = fixture(() => "smooth");
+    expect(f.anchor.isPinned()).toBe(true);
+    f.owner.readerScrollBy(-40);
+    expect(f.anchor.isPinned()).toBe(false);
+    expect(f.element.scrollTop).toBe(260);
+    f.event("scroll");
+    const before = f.writes.length;
+    f.grow(900); f.owner.request(true); f.flush(16); f.flush(320);
+    expect(f.writes.slice(before)).toEqual([]);
+    expect(f.element.scrollTop).toBe(260);
+    expect(f.anchor.isPinned()).toBe(false);
+  });
+  test("a reader scroll downward to within 48px of the bottom resumes following, unlike a navigation reveal", () => {
+    for (const scroll of ["reader", "reveal"] as const) {
+      const f = fixture(() => "smooth");
+      f.move(200); f.owner.pause();
+      f.move(199); f.event("scroll");
+      if (scroll === "reader") f.owner.readerScrollBy(70);
+      else expect(f.owner.revealBy(70)).toBe(true);
+      f.event("scroll");
+      expect(f.element.scrollTop).toBe(269);
+      expect(f.anchor.isPinned()).toBe(scroll === "reader");
+    }
+  });
+  test("an inactive owner still scrolls for the reader, with no following to pause", () => {
+    const f = fixture();
+    f.hide();
+    f.owner.readerScrollBy(-40);
+    expect(f.element.scrollTop).toBe(260);
+    f.show();
+    expect(f.anchor.isPinned()).toBe(true);
+  });
   test("native downward timeline arrival respects the 48px boundary", () => {
     for (const gap of [49, 48, 47.9, 20, 0.4, 0]) {
       const f = fixture(() => "smooth");
@@ -1827,6 +1900,61 @@ describe("coordinated scrolling", () => {
     expect(f.anchor.isPinned()).toBe(false);
     expect(f.frames.size).toBe(0);
   });
+  test("a touch drag that content consumed (a zoomed visual panning) does not pause following", () => {
+    const f = fixture();
+    const media = f.document.createElement("span");
+    f.element.append(media);
+    // As the inline zoom controller does once it owns the touch sequence.
+    media.addEventListener("touchmove", event => consumeForZoom(event));
+    f.owner.latest();
+    const touch = (name: string, clientY: number) => {
+      const event = Object.assign(new f.document.defaultView!.Event(name, { bubbles: true, cancelable: true }), { touches: [{ clientY }] });
+      media.dispatchEvent(event as unknown as Event);
+    };
+    touch("touchstart", 100);
+    touch("touchmove", 140);
+    touch("touchmove", 180);
+    expect(f.anchor.isPinned()).toBe(true);
+    expect(f.frames.size).toBe(1);
+    // The same drag left to the browser scrolls the transcript up.
+    f.event("touchstart", { touches: [{ clientY: 100 }] });
+    f.event("touchmove", { touches: [{ clientY: 140 }] });
+    expect(f.anchor.isPinned()).toBe(false);
+  });
+  test("a key that content consumed (a zoomed visual panning) does not pause following", () => {
+    const f = fixture();
+    const media = f.document.createElement("span");
+    f.element.append(media);
+    // As the inline zoom controller does for an arrow key on zoomed media.
+    media.addEventListener("keydown", event => consumeForZoom(event));
+    f.owner.latest();
+    for (const key of ["ArrowUp", "PageUp", "Home"]) {
+      media.dispatchEvent(Object.assign(new f.document.defaultView!.Event("keydown", { bubbles: true, cancelable: true }), { key }));
+    }
+    expect(f.anchor.isPinned()).toBe(true);
+    // The same key left to the browser scrolls the transcript up.
+    f.event("keydown", { key: "ArrowUp" });
+    expect(f.anchor.isPinned()).toBe(false);
+  });
+  test("a key or drag some other control consumed still pauses following: only inline zoom's own consumption is no reading intent", () => {
+    const f = fixture();
+    const control = f.document.createElement("span");
+    f.element.append(control);
+    // An unrelated control (a custom list, say) that prevents the default.
+    control.addEventListener("keydown", event => event.preventDefault());
+    control.addEventListener("touchmove", event => event.preventDefault());
+    f.owner.latest();
+    control.dispatchEvent(Object.assign(new f.document.defaultView!.Event("keydown", { bubbles: true, cancelable: true }), { key: "ArrowUp" }));
+    expect(f.anchor.isPinned()).toBe(false);
+    f.owner.latest();
+    const touch = (name: string, clientY: number) => {
+      const event = Object.assign(new f.document.defaultView!.Event(name, { bubbles: true, cancelable: true }), { touches: [{ clientY }] });
+      control.dispatchEvent(event as unknown as Event);
+    };
+    touch("touchstart", 100);
+    touch("touchmove", 140);
+    expect(f.anchor.isPinned()).toBe(false);
+  });
   test("a touch gesture inside a text control does not move the conversation", () => {
     const f = fixture();
     const input = f.document.createElement("input");
@@ -1851,6 +1979,110 @@ describe("coordinated scrolling", () => {
     f.grow(700); f.owner.request(true); f.flush();
     expect(f.element.scrollTop).toBe(280);
   });
+  test("a shrink that clamps a following reader short of the new bottom keeps following", () => withBottomPadding(16, () => {
+    const f = fixture();
+    f.grow(1300); f.owner.request(); f.flush(0);
+    expect(f.element.scrollTop).toBe(1000);
+    // A disclosure collapsing below the end takes 118px. WebKit can clamp the
+    // unreachable 1000 to 866, 16px (the scroller's bottom padding) short of
+    // the new bottom 882, with no reader input at all.
+    f.grow(1182); f.move(866); f.event("scroll");
+    expect(f.anchor.isPinned()).toBe(true);
+    f.flush(16);
+    expect(f.element.scrollTop).toBe(882);
+  }));
+  // The steady state while a reply streams: scroll events at an unchanged
+  // bottom. They are on the path the @perf follow budgets measure.
+  test("scroll events at an unchanged bottom read no computed style", () => withBottomPadding(16, reads => {
+    const f = fixture();
+    f.grow(1300); f.owner.request(); f.flush(0);
+    expect(f.element.scrollTop).toBe(1000);
+    reads.count = 0;
+    for (let i = 0; i < 5; i++) f.event("scroll");
+    expect({ reads: reads.count, following: f.anchor.isPinned() }).toEqual({ reads: 0, following: true });
+  }));
+  test("a short clamp whose shrink is undone before the scroll event keeps following", () => withBottomPadding(16, () => {
+    const f = fixture();
+    f.grow(1300); f.owner.request(); f.flush(0);
+    expect(f.element.scrollTop).toBe(1000);
+    // WebKit can clamp the bottom 1000 against a layout that briefly lacks the
+    // trailing 16px and restore the extent before the scroll event: the
+    // reader lands at 984 with an unchanged extent and no input at all.
+    f.move(984); f.event("scroll");
+    expect(f.anchor.isPinned()).toBe(true);
+    f.flush(16);
+    expect(f.element.scrollTop).toBe(1000);
+  }));
+  for (const order of ["before", "after"] as const) test(`a Shift+Tab reveal landing where that clamp would is not a clamp, with focusin ${order} native placement`, () => withBottomPadding(16, () => {
+    const f = fixture();
+    stubRect(f.element, () => ({ top: 0, bottom: 300 }));
+    const button = f.document.createElement("button");
+    const next = f.document.createElement("button");
+    f.element.append(button, next);
+    let active: Element = next;
+    Object.defineProperty(f.document, "activeElement", { configurable: true, get: () => active });
+    stubRect(button, () => ({ top: 984 - f.element.scrollTop, bottom: 1014 - f.element.scrollTop }));
+    f.grow(1300); f.owner.request(); f.flush(0);
+    // The bottom 1000 clips the control's top; the browser reveals it at 984.
+    f.eventAt(next, "keydown", { key: "Tab", shiftKey: true });
+    active = button;
+    if (order === "before") f.eventAt(button, "focusin");
+    f.move(984);
+    if (order === "after") f.eventAt(button, "focusin");
+    f.event("scroll");
+    for (const time of [16, 32, 64]) f.flush(time);
+    expect({ top: button.getBoundingClientRect().top, following: f.anchor.isPinned() }).toEqual({ top: 0, following: false });
+  }));
+  // Other unexplained upward movement from the bottom is still the reader's.
+  for (const landing of [990, 900]) test(`an unchanged extent's move from the bottom to ${landing} still pauses following`, () => withBottomPadding(16, () => {
+    const f = fixture();
+    f.grow(1300); f.owner.request(); f.flush(0);
+    f.move(landing); f.event("scroll");
+    f.flush(16);
+    expect({ top: f.element.scrollTop, following: f.anchor.isPinned() }).toEqual({ top: landing, following: false });
+  }));
+  // Far above the new bottom 882, and just above it: inside the band where
+  // WebKit's short clamp lands (the 16px bottom padding).
+  for (const reveal of [300, 870]) for (const origin of ["Shift+Tab", "accessibility"] as const) for (const order of ["before", "after"] as const) test(`a ${origin} focus reveal to ${reveal} during a shrink is not a clamp, with focusin ${order} native placement`, () => withBottomPadding(16, () => {
+    const f = fixture();
+    stubRect(f.element, () => ({ top: 0, bottom: 300 }));
+    const button = f.document.createElement("button");
+    const next = f.document.createElement("button");
+    f.element.append(button, next);
+    let active: Element = next;
+    Object.defineProperty(f.document, "activeElement", { configurable: true, get: () => active });
+    stubRect(button, () => ({ top: reveal - f.element.scrollTop, bottom: reveal + 30 - f.element.scrollTop }));
+    f.grow(1300); f.owner.request(); f.flush(0);
+    expect(f.element.scrollTop).toBe(1000);
+    // The transcript shrinks below the end while focus moves back to a
+    // control above the new bottom 882; the browser reveals it at its top.
+    if (origin === "Shift+Tab") f.eventAt(next, "keydown", { key: "Tab", shiftKey: true });
+    active = button;
+    f.grow(1182);
+    if (order === "before") f.eventAt(button, "focusin");
+    f.move(reveal);
+    if (order === "after") f.eventAt(button, "focusin");
+    f.event("scroll");
+    for (const time of [16, 32, 64]) f.flush(time);
+    expect({ top: button.getBoundingClientRect().top, following: f.anchor.isPinned() }).toEqual({ top: 0, following: false });
+  }));
+  for (const order of ["before", "after"] as const) test(`a short clamp is still a clamp when focus moves to a control the new bottom shows, with focusin ${order} it`, () => withBottomPadding(16, () => {
+    const f = fixture();
+    stubRect(f.element, () => ({ top: 0, bottom: 300 }));
+    const button = f.document.createElement("button");
+    f.element.append(button);
+    Object.defineProperty(f.document, "activeElement", { configurable: true, get: () => button });
+    stubRect(button, () => ({ top: 1000 - f.element.scrollTop, bottom: 1030 - f.element.scrollTop }));
+    f.grow(1300); f.owner.request(); f.flush(0);
+    // Focus explains no landing: the control is in view at 882 and at 866.
+    f.grow(1182);
+    if (order === "before") f.eventAt(button, "focusin");
+    f.move(866);
+    if (order === "after") f.eventAt(button, "focusin");
+    f.event("scroll");
+    for (const time of [16, 32, 64]) f.flush(time);
+    expect({ top: f.element.scrollTop, following: f.anchor.isPinned() }).toEqual({ top: 882, following: true });
+  }));
   test("clamping a paused reader to bottom does not resume on delayed echoes or regrowth", () => {
     const f = fixture();
     f.owner.pause(); f.move(296); f.event("scroll");
@@ -1964,6 +2196,29 @@ describe("coordinated scrolling", () => {
       f.flush();
     });
     expect(f.writes).toEqual([370]);
+  });
+  test("on a page zoomed to 2x a reveal clears the keyboard in the part of the page that shows", () => {
+    const f = fixture();
+    // The same field. The screen is 400 px of page with zoom taken out, and
+    // the reader sees 200 of them: the top half, with the keyboard below.
+    stubRect(f.element, () => ({ top: 0, bottom: 300 }));
+    const field = f.document.createElement("input");
+    f.element.append(field);
+    stubRect(field, () => ({ top: 250, bottom: 270 }));
+    f.grow(900); f.move(300); f.owner.pause();
+
+    withVisibleBand({ height: 200, offsetTop: 0, width: 200, scale: 2 }, () => {
+      f.owner.reveal(field as unknown as HTMLElement);
+      f.flush();
+    }, { innerWidth: 400, innerHeight: 400 });
+    expect(f.writes).toEqual([370]);
+
+    // Panned 60 px down the page, the band is 60 to 260: the field ends 10 px under it.
+    withVisibleBand({ height: 200, offsetTop: 60, width: 200, scale: 2 }, () => {
+      f.owner.reveal(field as unknown as HTMLElement);
+      f.flush();
+    }, { innerWidth: 400, innerHeight: 400 });
+    expect(f.writes).toEqual([370, 380]);
   });
   test("an end-aligned reveal puts the field and its answer controls at the bottom of the band", () => {
     const f = fixture();

@@ -1,10 +1,11 @@
 import { appUrl } from "../shared/app-url";
+import { pageScroller } from "../shared/page-scroller";
+import { setSessionUrl } from "../shell/hub-return";
 import { Terminal, type IBuffer, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 
 import "@xterm/xterm/css/xterm.css";
-
 import {
   acquireKeyboardLockOnce,
   createOsc52Handler,
@@ -91,7 +92,7 @@ export function captureTerminalToken(): string | null {
       credentialPromotion = persistTerminalToken(fromUrl);
       url.searchParams.delete("t");
       const next = url.pathname + (url.search ? url.search : "") + url.hash;
-      window.history.replaceState(null, "", next);
+      setSessionUrl("replace", null, next);
       return fromUrl;
     }
     return window.sessionStorage.getItem(TERMINAL_TOKEN_KEY);
@@ -418,6 +419,17 @@ export async function readTerminalInventory(token: string | null, signal: AbortS
 // the pane has since abandoned — a retry, a suspend/resume, a user hide, a
 // takeover — cannot change what the pane shows, remove it, or attach it to
 // a PTY it no longer means to hold.
+/**
+ * In a stacked split, Preview takes the visible area while its find field is
+ * typed in, and the surface under it is hidden with next to no height
+ * (shell/split.ts stamps it). A terminal hidden that way keeps its grid: a
+ * fit there would tell the PTY it is a few rows tall, and a full-screen
+ * program would redraw for that. The pane's own size change refits it on return.
+ */
+function heldUnderPreview(): boolean {
+  return typeof document !== "undefined" && document.documentElement?.getAttribute?.("data-split-primary") === "hidden";
+}
+
 export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanelHandle {
   const clock = options.clock ?? defaultClock;
   let term: Terminal | null = null;
@@ -446,8 +458,13 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
   let takeoverArmed = options.takeover === true;
   // xterm open bookkeeping, per Terminal instance.
   let openDone = false;
+  // The grid the current socket's PTY was last given (attach-ready or a
+  // resize). Only a frame on that socket changes it.
   let lastCols = 0;
   let lastRows = 0;
+  // The grid the disposed Terminal had: what the next one is built with.
+  let measuredCols = 0;
+  let measuredRows = 0;
   // Whether the terminal has shown a reconstruction; the next attempt's
   // snapshot then starts from a reset screen rather than appending.
   let termWritten = false;
@@ -459,6 +476,7 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
   let selectionSheet: HTMLElement | null = null;
   let transcriptPreviousScrollY = 0;
   let transcriptParkedElements: HTMLElement[] = [];
+  let transcriptFooterObserver: ResizeObserver | null = null;
   // Connect-scoped fit-and-publish (it closes over that connection's
   // lastCols/lastRows and socket); the font-size setter calls it so a grid
   // change without a container resize still reaches the PTY.
@@ -478,6 +496,8 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
     if (!selectionSheet) return false;
     selectionSheet.remove();
     selectionSheet = null;
+    transcriptFooterObserver?.disconnect();
+    transcriptFooterObserver = null;
     document.body.classList.remove("terminal-transcript-open");
     for (const element of transcriptParkedElements) {
       element.inert = false;
@@ -489,7 +509,7 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
       term.element.inert = false;
       term.element.removeAttribute("aria-hidden");
     }
-    window.scrollTo(0, transcriptPreviousScrollY);
+    pageScroller().scrollTo(0, transcriptPreviousScrollY);
     document.dispatchEvent(new Event("uatu:terminal-selection-change"));
     if (restoreFocus) term?.focus();
     return true;
@@ -563,11 +583,14 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
     term.blur();
     term.element.inert = true;
     term.element.setAttribute("aria-hidden", "true");
-    transcriptPreviousScrollY = window.scrollY;
+    transcriptPreviousScrollY = pageScroller().scrollTop;
     selectionSheet = sheet;
     transcriptParkedElements = [
       document.querySelector<HTMLElement>(".app-shell"),
       document.querySelector<HTMLElement>(".touch-tab-bar"),
+      // The split's divider is a sibling of both and a Tab stop: under the
+      // transcript it would still take the arrow keys and resize the panes.
+      document.querySelector<HTMLElement>("#split-divider"),
     ].filter((element): element is HTMLElement => element !== null);
     for (const element of transcriptParkedElements) {
       element.inert = true;
@@ -575,10 +598,20 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
     }
     document.body.classList.add("terminal-transcript-open");
     document.body.append(sheet);
+    // Done's footer is fixed over the end of the page. The text keeps clear
+    // of it by the footer's own height, which the tab bar's does not give:
+    // a rail takes none, and the footer is as tall beside one.
+    const reserveFooter = () => sheet.style.setProperty("--terminal-transcript-nav-height", `${navigation.getBoundingClientRect().height}px`);
+    reserveFooter();
+    if (typeof ResizeObserver === "function") {
+      transcriptFooterObserver = new ResizeObserver(reserveFooter);
+      transcriptFooterObserver.observe(navigation);
+    }
     document.dispatchEvent(new Event("uatu:terminal-selection-change"));
     const revealLiveEnd = () => {
       if (selectionSheet !== sheet) return;
-      window.scrollTo(0, document.documentElement.scrollHeight);
+      const page = pageScroller();
+      page.scrollTo(0, page.scrollHeight);
     };
     requestAnimationFrame(() => {
       if (selectionSheet !== sheet) return;
@@ -615,6 +648,9 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
     if (!openDone && hasLayout()) return;
     socket.send(JSON.stringify({ type: "attach-ready", cols: term.cols, rows: term.rows }));
     attemptReadySent = true;
+    // The child sizes the PTY to this grid; later changes compare against it.
+    lastCols = term.cols;
+    lastRows = term.rows;
     onAttachReadySent?.();
   }
 
@@ -701,7 +737,7 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
       // with when the pane has no layout (else xterm's default), and what a
       // reconstruction written before open() lays out for. fit() corrects it
       // once there is layout.
-      ...(lastCols > 0 && lastRows > 0 ? { cols: lastCols, rows: lastRows } : {}),
+      ...(measuredCols > 0 && measuredRows > 0 ? { cols: measuredCols, rows: measuredRows } : {}),
     });
     // Windows-Terminal-parity clipboard shortcuts. Attached BEFORE open()
     // because xterm.js consults this handler from its keydown listener; the
@@ -918,17 +954,22 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
     // observer alone would leave the PTY rendering for the old dimensions.
     syncPtySize = () => {
       if (!term || !fit || !openDone) return;
+      if (heldUnderPreview()) return;
       try {
         fit.fit();
       } catch {
         // FitAddon throws if the terminal is hidden (zero rect); benign.
         return;
       }
-      if (term.cols !== lastCols || term.rows !== lastRows) {
-        lastCols = term.cols;
-        lastRows = term.rows;
-        liveSocket()?.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
-      }
+      if (term.cols === lastCols && term.rows === lastRows) return;
+      // With no live socket nothing carries a resize and the PTY keeps the
+      // grid it was given. Between attach-ready and the reconstruction the
+      // ready path publishes this one; a later attach-ready names it.
+      const live = liveSocket();
+      if (!live) return;
+      lastCols = term.cols;
+      lastRows = term.rows;
+      live.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
     };
 
     // xterm initialization is driven by ResizeObserver rather than rAF
@@ -1251,6 +1292,10 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
       // Already disconnected.
     }
     resizeObserver = null;
+    if (term) {
+      measuredCols = term.cols;
+      measuredRows = term.rows;
+    }
     try {
       term?.dispose();
     } catch {
@@ -1487,7 +1532,7 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
   }
 
   function fitNow(): void {
-    if (!fit) return;
+    if (!fit || heldUnderPreview()) return;
     try {
       fit.fit();
     } catch {

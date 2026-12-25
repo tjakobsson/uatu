@@ -1,4 +1,6 @@
 import type { TimelineAnchorController, AnchorGeometry, TimelinePosition } from "./anchor";
+import { consumedByZoom } from "../zoom/gestures";
+import { visibleBand } from "../shared/visual-viewport";
 
 /** Shell line anchors can supply the same operations without depending on DOM rows. */
 export type CoordinatedScrollAnchor = Pick<TimelineAnchorController,
@@ -109,6 +111,15 @@ export class CoordinatedScrollOwner {
     scroller.addEventListener("keydown", this.keyDown);
     scroller.addEventListener("pointerdown", this.pointerDown, { passive: true });
     scroller.addEventListener("focusin", this.focusIn);
+  }
+
+  /**
+   * Navigation is still being placed: a restored reading position or an
+   * explicit reveal has not yet been written. Ordinary following is not
+   * placement; while output streams its smooth motion never comes to rest.
+   */
+  get placing(): boolean {
+    return this.pendingPosition !== undefined || this.instantNext || this.revealTarget !== null;
   }
 
   private active(): boolean { return !this.disposed && (this.options.active?.() ?? true); }
@@ -433,9 +444,13 @@ export class CoordinatedScrollOwner {
     // of this scroller rather than shortening it, so its client box is not the
     // band the reader can see. Revealing into the box alone would park the
     // control under the keyboard — exactly where it must not be.
-    const visual = typeof window !== "undefined" ? window.visualViewport : null;
-    const visualBottom = visual ? visual.offsetTop + visual.height : Infinity;
-    const top = Math.max(box.top, visual?.offsetTop ?? -Infinity) + padTop;
+    // The band is what is on the glass: the screen at rest, and on a page the
+    // reader has zoomed, the part they zoomed to. The surface is sized for
+    // the screen with zoom taken out, which at 2x is twice as tall as what
+    // shows, and a control placed at its bottom would be under the keyboard.
+    const visual = typeof window !== "undefined" ? visibleBand() : null;
+    const visualBottom = visual ? visual.top + visual.height : Infinity;
+    const top = Math.max(box.top, visual?.top ?? -Infinity) + padTop;
     const bottom = Math.min(box.top + this.scroller.clientHeight, visualBottom) - padBottom;
     if (bottom <= top) return 0;
     // A target taller than the band aligns to its top rather than scrolling
@@ -570,6 +585,21 @@ export class CoordinatedScrollOwner {
     return true;
   }
 
+  /**
+   * Scroll by `delta` for the reader: movement their own gesture asked for
+   * that the browser could not apply natively (a touch pan a zoomed visual
+   * hands on at its edge, under `touch-action: none`). Unlike `revealBy`, it
+   * is the reader's movement, never placement: upward pauses following at
+   * once, as upward touch input does, and downward is classified by the
+   * scroll it produces, so deliberate arrival near the bottom resumes
+   * following. An inactive owner still scrolls for the reader (there is no
+   * following then to pause): it stays the scroller's one writer.
+   */
+  readerScrollBy(delta: number): void {
+    if (delta < 0) this.pause();
+    this.scroller.scrollTop = this.scroller.scrollTop + delta;
+  }
+
   private pauseAtCurrent(upwardPending: boolean): void {
     const geometry = this.options.measure(!this.pendingPosition, false);
     this.options.anchor.pause(geometry);
@@ -690,12 +720,37 @@ export class CoordinatedScrollOwner {
     this.revealTarget = null;
     this.revealOptions = undefined;
   }
-  private isExtentClamp(geometry: AnchorGeometry): boolean {
+  /** `focus` is the control a pending focus observation names for this scroll. */
+  private isExtentClamp(geometry: AnchorGeometry, focus?: HTMLElement): boolean {
     const previous = this.previous;
     const changed = geometry.scrollHeight !== previous.scrollHeight || geometry.clientHeight !== previous.clientHeight;
     const bottom = Math.max(0, geometry.scrollHeight - geometry.clientHeight);
-    return changed && bottom < previous.scrollTop - 0.5
-      && (Math.abs(geometry.scrollTop - bottom) <= 1 || (this.options.anchor.isPinned() && geometry.scrollTop > bottom));
+    const shrunk = changed && bottom < previous.scrollTop - 0.5;
+    // WebKit can also clamp a position at the bottom by that same short amount
+    // while the extent itself reads unchanged before and after: a landing
+    // exactly the bottom padding short of an unchanged bottom.
+    const restored = !changed && Math.abs(previous.scrollTop - bottom) <= 1;
+    if (!shrunk && !restored) return false;
+    // A landing still at that bottom is the steady state while a reply
+    // streams, not a clamp; decided here, before any computed-style read.
+    if (restored && geometry.scrollTop >= bottom - 1) return false;
+    if (shrunk && Math.abs(geometry.scrollTop - bottom) <= 1) return true;
+    // Only where no input can have caused it: a following reader's own input
+    // pauses the anchor before its scroll event, and a reader's input during a
+    // staged restoration replaces the staged position (readerChose).
+    const staged = restored && this.pendingPosition?.reader === false && !this.upwardPending;
+    if (!this.options.anchor.isPinned() && !staged) return false;
+    // WebKit can clamp a following reader's unreachable position short of the
+    // new bottom, by the scroller's bottom padding. A landing further up is a
+    // focus reveal or other navigation, not a clamp; so is a landing in that
+    // band that reveals the focused control the new bottom would clip.
+    const style = typeof getComputedStyle === "function" ? getComputedStyle(this.scroller) : null;
+    const padBottom = Number.parseFloat(style?.paddingBottom ?? "") || 0;
+    if (geometry.scrollTop < bottom - padBottom - 1) return false;
+    if (restored && (padBottom <= 1 || geometry.scrollTop > bottom - padBottom + 1)) return false;
+    return !(focus && this.scroller.ownerDocument.activeElement === focus
+      && Math.abs(this.revealDelta(focus, undefined, bottom)) > 0.5
+      && Math.abs(this.revealDelta(focus, undefined, geometry.scrollTop)) <= 0.5);
   }
   private focusIn = (event: FocusEvent): void => {
     if (this.resolvingReveal?.revision !== this.revealRevision) this.cancelNavigationReveal();
@@ -703,7 +758,9 @@ export class CoordinatedScrollOwner {
     this.focusNavigation = null;
     const target = event.target as HTMLElement;
     const geometry = this.options.measure(false);
-    if (this.isExtentClamp(geometry) || this.previous.scrollTop < 0
+    // A clamp that already shows the target leaves focus nothing to place.
+    if ((this.isExtentClamp(geometry, target) && Math.abs(this.revealDelta(target, undefined, geometry.scrollTop)) <= 0.5)
+      || this.previous.scrollTop < 0
       || this.previous.scrollTop > Math.max(0, this.previous.scrollHeight - this.previous.clientHeight)) return;
     // Focusing can scroll before focusin, but scroll delivery is asynchronous.
     // Growth or resize can accompany that placement. A downward reveal of a
@@ -730,7 +787,7 @@ export class CoordinatedScrollOwner {
     const navigation = this.focusNavigation;
     // Retire layout-explained observations before advancing `previous`. A
     // resize alone cannot explain a downward reveal from below the old box.
-    if (navigation && (this.isExtentClamp(geometry)
+    if (navigation && (this.isExtentClamp(geometry, navigation.target)
       || (geometry.clientHeight !== this.previous.clientHeight && this.options.anchor.isPinned()
         && !this.isDownwardFocusPlacement(navigation.target, geometry)))) {
       this.focusNavigation = null;
@@ -771,9 +828,14 @@ export class CoordinatedScrollOwner {
     this.touchPaused = false;
     this.touchY = this.ownsInput(event) && !this.inTextControl(event) ? event.touches[0]?.clientY ?? null : null;
   };
+  /** A move inline zoom consumed (a zoomed visual panning under the finger,
+   * consumedByZoom) cannot scroll the transcript, so it says nothing about
+   * where the reader wants to be. One any other control prevented still
+   * counts, as it always has. */
   private touchMove = (event: TouchEvent): void => {
     const y = event.touches[0]?.clientY;
-    if (y !== undefined && this.touchY !== null && this.ownsInput(event) && !this.inTextControl(event)) {
+    if (y !== undefined && this.touchY !== null && !consumedByZoom(event)
+      && this.ownsInput(event) && !this.inTextControl(event)) {
       if (y > this.touchY) {
         if (!this.touchPaused || this.options.anchor.isPinned()) {
           this.pause();
@@ -783,12 +845,14 @@ export class CoordinatedScrollOwner {
     } else this.touchPaused = false;
     this.touchY = y ?? null;
   };
+  /** A key inline zoom consumed (an arrow key panning a zoomed visual) cannot
+   * scroll the transcript, as with touchMove. */
   private keyDown = (event: KeyboardEvent): void => {
     if (!event.defaultPrevented) this.cancelNavigationReveal();
     if (this.ownsInput(event)) this.focusNavigation = null;
     // Choice controls consume navigation keys too (e.g. radio ArrowUp).
     const target = event.target as Element | null;
-    if (!this.ownsInput(event) || target?.closest?.("input, textarea, select") || this.inTextControl(event)) return;
+    if (!this.ownsInput(event) || consumedByZoom(event) || target?.closest?.("input, textarea, select") || this.inTextControl(event)) return;
     if (["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey)) this.pause();
   };
 

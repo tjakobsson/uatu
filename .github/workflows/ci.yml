@@ -118,7 +118,7 @@ jobs:
             code=false
             while IFS= read -r file; do
               case "$file" in
-                docs/*|openspec/*|.claude/*|.opencode/*|desktop/macos/*|ARCHITECTURE.md|CHANGELOG.md|CLAUDE.md|CONTRIBUTING.md|README.md|SECURITY.md|LICENSE|LICENSES/*|.github/*)
+                docs/*|openspec/*|.agents/*|.claude/*|.opencode/*|desktop/macos/*|ARCHITECTURE.md|CHANGELOG.md|CLAUDE.md|CONTRIBUTING.md|README.md|SECURITY.md|LICENSE|LICENSES/*|.github/*)
                   ;;
                 *)
                   # Unknown paths are code until explicitly classified above.
@@ -134,7 +134,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The sum of the step caps: tests 20 + Playwright system dependencies 12
+    # + 3 for the other steps (together under a minute on recent runs) = 35.
+    timeout-minutes: 35
 
     steps:
       - name: Check out repository
@@ -169,11 +171,13 @@ jobs:
         run: bun run audit
 
       - name: Run unit and integration tests
-        # `bun test --parallel=4`: four worker processes, each running whole
+        # `bun test --parallel=N`, one worker process per available core
+        # (four on this runner, scripts/test-workers.ts), each running whole
         # files in isolation, the committed timings starting the slowest
         # files first. Real-process tests wait for the events they assert on
         # rather than for fixed delays, so they hold under the contention of
         # four workers on a four-core runner.
+        timeout-minutes: 20
         run: bun run test:ci
 
       - name: Run license audit
@@ -185,6 +189,9 @@ jobs:
       # The smoke test drives the compiled binary with Chromium; the unit
       # suite needs no browser. Browsers are cached per Playwright version;
       # the system libraries they link against are installed every run.
+      # apt can stall on a slow mirror, so install-playwright-deps.sh bounds
+      # and retries those installs (3 attempts of 180 s) under a step timeout.
+      # `exec` lets a cancellation reach it (see the script).
       - name: Resolve Playwright version
         id: playwright
         # The runner image (ImageOS, e.g. ubuntu24) is part of the cache key:
@@ -200,13 +207,13 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ steps.playwright.outputs.image }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-chromium
 
+      - name: Install Playwright Chromium system dependencies
+        timeout-minutes: 12
+        run: exec .github/scripts/install-playwright-deps.sh chromium
+
       - name: Install Playwright Chromium
         if: steps.browsers.outputs.cache-hit != 'true'
-        run: bunx playwright install --with-deps chromium
-
-      - name: Install Playwright Chromium system dependencies
-        if: steps.browsers.outputs.cache-hit == 'true'
-        run: bunx playwright install-deps chromium
+        run: bunx playwright install chromium
 
       - name: Save Playwright Chromium
         if: steps.browsers.outputs.cache-hit != 'true'
@@ -232,22 +239,35 @@ jobs:
     # (what ubuntu-latest now resolves to) does not ship. Move this to a newer
     # image once a Playwright release supports it.
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # The sum of the step caps: Playwright system dependencies 12 + tests 25
+    # + 3 for the other steps (together under a minute on recent runs) = 40.
+    timeout-minutes: 40
     strategy:
       # Every leg runs to the end so the merged report shows all failures.
       fail-fast: false
       matrix:
         include:
-          # The functional project runs in two legs split by file list
-          # (UATU_E2E_LEG, see playwright.config.ts), balanced by measured
-          # worker time; each leg runs the config's 4 workers.
-          - name: leg 1 of 2
+          # The functional project runs in four legs (UATU_E2E_LEG=k/N, see
+          # playwright.config.ts), whole spec files packed largest first by
+          # the measured worker time in tests/e2e-timings.json; each leg runs
+          # one worker per core (4 on this runner). Changing the leg count
+          # means editing these entries and LEGS in
+          # scripts/e2e-partition.test.ts.
+          - name: leg 1 of 4
             id: leg-1
-            leg: "1"
+            leg: "1/4"
             args: --project=e2e
-          - name: leg 2 of 2
+          - name: leg 2 of 4
             id: leg-2
-            leg: "2"
+            leg: "2/4"
+            args: --project=e2e
+          - name: leg 3 of 4
+            id: leg-3
+            leg: "3/4"
+            args: --project=e2e
+          - name: leg 4 of 4
+            id: leg-4
+            leg: "4/4"
             args: --project=e2e
           # The timing-budget suites (tagged @perf) run apart, with the perf
           # project's own lower worker limit, so neighbouring workers cannot
@@ -286,13 +306,13 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ steps.playwright.outputs.image }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-chromium-webkit
 
+      - name: Install Playwright system dependencies
+        timeout-minutes: 12
+        run: exec .github/scripts/install-playwright-deps.sh chromium webkit
+
       - name: Install Playwright Chromium and WebKit
         if: steps.browsers.outputs.cache-hit != 'true'
-        run: bunx playwright install --with-deps chromium webkit
-
-      - name: Install Playwright system dependencies
-        if: steps.browsers.outputs.cache-hit == 'true'
-        run: bunx playwright install-deps chromium webkit
+        run: bunx playwright install chromium webkit
 
       - name: Save Playwright Chromium and WebKit
         if: steps.browsers.outputs.cache-hit != 'true'
@@ -302,6 +322,7 @@ jobs:
           key: ${{ steps.browsers.outputs.cache-primary-key }}
 
       - name: Run Playwright end-to-end tests
+        timeout-minutes: 25
         env:
           # CI reports as a blob per leg; e2e-report merges them into the
           # HTML report when a leg fails.
@@ -412,8 +433,18 @@ jobs:
         with:
           bun-version: 1.4.5
 
+      # The OpenSpec CLI runs on Node, not Bun, and needs 22.20 or newer.
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
       - name: Validate OpenSpec specs and changes
-        run: bunx @fission-ai/openspec validate --all --strict
+        run: bun run openspec validate --all --strict
+
+      - name: Check the generated OpenSpec skills
+        run: bun run openspec:skills --check

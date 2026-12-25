@@ -11,6 +11,7 @@ import { pathAgentRuntime } from "../path-agent-runtime";
 import { LazyChatService } from "../service";
 import type { AntigravityPriceTable } from "./pricing";
 import { ChatAdapter } from "../adapter";
+import { LruProjectionStore } from "../adapter/conversation-projection";
 import { applyChatEvent, type ChatProjection } from "../projection";
 import { contextReadout } from "../context-readout";
 import { SIGTERM_GRACE_MS } from "../../session-contract/spawn";
@@ -354,12 +355,13 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       // The adapter is the only consumer of the provider's events here.
       const fake = await installFakeAgy();
       const provider = new AntigravityProvider({ workspacePath: fake.workspace, executable: fake.executable, env: fake.env });
-      const adapter = new ChatAdapter({ provider, workspacePath: fake.workspace });
+      const projectionStore = new LruProjectionStore();
+      const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: fake.workspace });
       cleanups.push(async () => { await adapter.dispose(); await provider.dispose(); await fake.remove(); });
       void adapter.startEventPump().catch(() => undefined);
       const { conversation } = await adapter.createConversation();
       await adapter.prompt(conversation.id, "r1", "command: run");
-      const pending = () => adapter.projectionForTests(conversation.id).items().find(item => item.type === "permission" && item.status === "pending") as Extract<ConversationItem, { type: "permission" }> | undefined;
+      const pending = () => projectionStore.open(conversation.id).items().find(item => item.type === "permission" && item.status === "pending") as Extract<ConversationItem, { type: "permission" }> | undefined;
       for (let i = 0; i < 1_000 && !pending(); i++) await Bun.sleep(5);
       const card = pending()!;
       expect(card).toEqual(expect.objectContaining({ action: "echo hi", resources: ["echo hi"] }));
@@ -999,6 +1001,37 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       await provider.switchModel(session.id, { providerId: "antigravity", modelId: "gemini-4-argon" });
       await run(session.id, "Say hello");
       expect(carriers(upserts, session.id)[0]!.usage).not.toHaveProperty("costUsd");
+    });
+  });
+
+  describe("history seam", () => {
+    test("pages use append-stable history positions, return facts without timeline by default, and isolate timeline snapshots", async () => {
+      const { provider, run } = await setup();
+      const session = await provider.createSession("paging");
+      await run(session.id, "First turn");
+      await run(session.id, "Second turn");
+      await run(session.id, "Third turn");
+
+      const first = await provider.listMessages(session.id, { limit: 2 });
+      expect(first.nextCursor).toBeDefined();
+      expect(first.timeline).toBeUndefined();
+      expect(first.facts).toMatchObject({ launchers: expect.any(Array), pricedCarriers: expect.any(Array) });
+
+      const full = await provider.listMessages(session.id, { limit: 2, timeline: true });
+      const snapshotLength = full.timeline!.length;
+      expect(snapshotLength).toBeGreaterThan(first.items.length);
+      const oldest = full.timeline![0]!;
+      expect(first.facts!.item(oldest.id)?.id).toBe(oldest.id);
+
+      // Appending another turn leaves the earlier older-page cursor valid and
+      // does not mutate the previously returned timeline snapshot.
+      await run(session.id, "Fourth turn");
+      expect(full.timeline).toHaveLength(snapshotLength);
+      const older = await provider.listMessages(session.id, { cursor: first.nextCursor, limit: 2 });
+      expect(older.items.map(item => item.id)).toEqual(full.timeline!.slice(snapshotLength - 4, snapshotLength - 2).map(item => item.id));
+
+      // A cursor whose prefix fingerprint does not match is refused as changed history.
+      await expect(provider.listMessages(session.id, { cursor: "invalid-cursor", limit: 2 })).rejects.toThrow("history changed");
     });
   });
 });

@@ -7,7 +7,8 @@ developing, validating, and merging changes. Maintainers should also read
 ## Development setup
 
 uatu requires Bun 1.3.5 or newer. CI currently pins the exact project runtime
-shown in `.github/workflows/ci.yml`.
+shown in `.github/workflows/ci.yml`. The OpenSpec CLI runs on Node.js and
+needs 22.20 or newer.
 
 ```bash
 bun install
@@ -38,10 +39,13 @@ terminal, and extension points.
 OpenSpec's normal lifecycle is:
 
 ```bash
-openspec new change <name>
-openspec status --change <name>
-openspec validate <name> --strict
+bun run openspec new change <name>
+bun run openspec status --change <name>
+bun run openspec validate <name> --strict
 ```
+
+Use `bun run openspec`, which runs the version `package.json` pins, rather than
+a globally installed `openspec`, which may be older.
 
 The proposal, design, delta specs, and tasks describe intent and acceptance
 criteria. Current behavior belongs in `openspec/specs/`; completed planning
@@ -51,9 +55,9 @@ Keep each requirement body at or below 500 characters, with detailed cases
 in scenarios using `WHEN`/`GIVEN` and `THEN` steps. Move examples and edge
 cases into scenarios, or split independent behaviors into separate requirements
 without losing their acceptance criteria. OpenSpec 1.14.1 and later report
-overlong main-spec and ADDED requirement bodies as warnings, which fail the
-repository's strict validation. Headings and scenario text do not count toward
-the body limit.
+overlong main-spec and ADDED requirement bodies as warnings, and OpenSpec 2
+also reports MODIFIED ones; both fail the repository's strict validation.
+Headings and scenario text do not count toward the body limit.
 
 Preserve each clause's scope and strength when moving it: an unconditional
 rule must not acquire a narrower scenario trigger, and examples or rationale
@@ -62,13 +66,11 @@ must not become new obligations. Express scenario acceptance in concrete
 `tests/openspec-discipline.test.ts` checks for newly stranded
 scenario prose; semantic preservation still needs a clause-by-clause review.
 
-The generated OpenSpec skills are committed in both `.agents/skills/` and
-`.claude/skills/`. When adopting a CLI release, refresh both trees with that
-version, retaining the six workflows: propose, explore, apply, update, sync,
-and archive. Use skills-only delivery and an isolated `XDG_CONFIG_HOME` with
-an explicit custom workflow profile so machine-local settings cannot change
-the repository's workflow set. Inspect `openspec update --dry-run --json`
-before applying the refresh, then repeat it to confirm no changes remain.
+The generated OpenSpec skills are committed in `.agents/skills/`, and
+`.claude/skills/` links to them. When adopting a CLI release, run
+`bun run openspec:skills` and commit the result. The script fixes the workflow
+selection, so machine-local settings cannot change it, and CI fails when the
+committed skills differ from what the pinned version generates.
 
 ## Pull requests and commits
 
@@ -123,9 +125,12 @@ override.
 
 ## Validation
 
-Changes that add or change functionality must include tests — unit tests in
-the colocated `*.test.ts` files, plus an e2e test when the behavior is only
-observable through the UI.
+Changes that add or change functionality must include tests. Verify
+user-facing behavior with a Playwright e2e test in `tests/e2e/` that drives it
+with real clicks and keys, at desktop and touch sizes where both apply. Keep
+unit tests, in the colocated `*.test.ts` files, for pure rules: parsers,
+classification, contracts and Git readers. A test waits for the event it
+asserts on, never for a fixed delay.
 
 Run the checks relevant to your change. Before requesting final review, the
 same core checks as CI should pass:
@@ -138,7 +143,8 @@ bun run check:licenses
 bun run build
 bun run smoke
 bun run test:e2e
-bunx @fission-ai/openspec validate --all --strict
+bun run openspec validate --all --strict
+bun run openspec:skills --check
 ```
 
 ### Agent SDK coverage

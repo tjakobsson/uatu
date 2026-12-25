@@ -16,6 +16,8 @@ for (const engine of ["chromium", "webkit"] as const) for (const failure of ["re
       const snapshot = await childChatControl(workspace, { action: "seed", title: "Private feedback ownership", items: [worker] }) as ConversationSnapshot;
       const touch = engine === "webkit";
       const context = await browser.newContext({ viewport: touch ? { width: 390, height: 844 } : { width: 1280, height: 480 }, isMobile: touch, hasTouch: touch, reducedMotion: "reduce" });
+      // Touch drives the software keyboard through a controllable visual viewport.
+      if (touch) await context.addInitScript(() => Object.defineProperty(window, "visualViewport", { configurable: true, value: Object.assign(new EventTarget(), { height: 844, width: 390, offsetTop: 0, offsetLeft: 0, scale: 1 }) }));
       await context.route("**/api/personal-worker-dismissals**", async route => {
         if (route.request().method() === (failure === "read" ? "GET" : "POST")) {
           await route.fulfill({ status: 503, json: { error: "Synthetic personal-state storage failure" } });
@@ -48,6 +50,27 @@ for (const engine of ["chromium", "webkit"] as const) for (const failure of ["re
       const message = failure === "read" ? "Could not read saved worker dismissals." : "Could not save worker dismissal changes.";
       await expect(guidance).toContainText(message);
       await expect(guidance).toHaveAttribute("role", "status");
+      if (touch) {
+        // A failure is feedback, not a hint: the compact (software keyboard,
+        // short band) composer keeps it in its notice band.
+        await page.locator("#chat-input").focus();
+        await page.evaluate(() => {
+          const viewport = window.visualViewport!;
+          Object.defineProperty(viewport, "height", { configurable: true, value: 380 });
+          viewport.dispatchEvent(new Event("resize"));
+        });
+        await expect(page.locator("html")).toHaveAttribute("data-chat-compact", "");
+        await expect(guidance).toHaveAttribute("data-feedback", "");
+        await expect(guidance).toBeVisible();
+        expect((await guidance.boundingBox())!.y).toBeLessThan(380);
+        await page.evaluate(() => {
+          const viewport = window.visualViewport!;
+          Object.defineProperty(viewport, "height", { configurable: true, value: 844 });
+          viewport.dispatchEvent(new Event("resize"));
+        });
+        await page.locator("#chat-input").blur();
+        await expect(page.locator("html")).not.toHaveAttribute("data-chat-compact");
+      }
       await expect(row).toBeVisible();
       await expect(page.locator("#chat-work-dock .chat-worker-dismissal-notice")).toHaveCount(0);
       await page.locator("#chat-input").fill("An unrelated successful prompt");
@@ -66,3 +89,35 @@ for (const engine of ["chromium", "webkit"] as const) for (const failure of ["re
     } finally { await browser.close(); }
   });
 }
+
+test("webkit: skipped-worker feedback from a bulk dismissal stays in the compact notice band", async ({ hub }) => {
+  const browser = await webkit.launch();
+  try {
+    const workspace = hub.workspaces[0]!;
+    // Ended, but its provider withheld the execution identity: a bulk
+    // dismissal cannot save it, so it is skipped and stays visible.
+    const worker: BackgroundTaskItem = { type: "background_task", id: "worker:legacy", taskId: "legacy", taskType: "agent", description: "Unproven finished worker", status: "completed", createdAt: 1,
+      activity: { kind: "ended", generation: 1, endedAt: 2 } };
+    const snapshot = await childChatControl(workspace, { action: "seed", title: "Skipped dismissal feedback", items: [worker] }) as ConversationSnapshot;
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, reducedMotion: "reduce" });
+    await context.addInitScript(() => Object.defineProperty(window, "visualViewport", { configurable: true, value: Object.assign(new EventTarget(), { height: 844, width: 390, offsetTop: 0, offsetLeft: 0, scale: 1 }) }));
+    const login = await context.newPage(); await signIn(login, hub); await login.close();
+    const page = await openSessionTab(context, workspace);
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("#chat-conversation-select")).toHaveValue(snapshot.conversation.id);
+    await openChatWorkers(page);
+    await page.getByRole("button", { name: "Dismiss finished", exact: true }).click();
+    const guidance = page.locator("#chat-composer-notices .chat-worker-dismissal-notice");
+    await expect(guidance).toContainText("Skipped 1 worker");
+    await expect(guidance).toHaveAttribute("data-feedback", "");
+    await page.locator("#chat-input").focus();
+    await page.evaluate(() => {
+      const viewport = window.visualViewport!;
+      Object.defineProperty(viewport, "height", { configurable: true, value: 380 });
+      viewport.dispatchEvent(new Event("resize"));
+    });
+    await expect(page.locator("html")).toHaveAttribute("data-chat-compact", "");
+    await expect(guidance).toBeVisible();
+    expect((await guidance.boundingBox())!.y).toBeLessThan(380);
+  } finally { await browser.close(); }
+});
