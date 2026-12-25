@@ -135,6 +135,12 @@ export type NormalizedProviderEvent = {
   workerOriginUpdates?: WorkerOrigin[];
   workerResultFallbacks?: WorkerResultFallback[];
   catalogsChanged?: boolean;
+  // A list-price catalog became usable: usage already read at zero may now
+  // be priced, so what is open is read again. No conversation of its own.
+  pricesChanged?: true;
+  // A step's zero could not be priced live (its model is unknown to this
+  // stream), so its cost is left unknown and its conversation is read again.
+  priceUnknown?: true;
   conversationId?: string;
   updates: NormalizedProviderUpdate[];
   outcome: NormalizedEventOutcome;

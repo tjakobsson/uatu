@@ -1,8 +1,9 @@
 import { boundedSet } from "../../shared/bounded-map";
 import { attachmentIdFromFileUri, attachmentIdFromText } from "../attachment-store";
-import { CHAT_ATTACHMENT_MIME_TYPES, CHAT_ATTACHMENTS_PER_MESSAGE, CONTEXT_COMPACTED_NOTICE_CODE, LOGIN_FAILED_NOTICE_CODE, type ConversationConfiguration, type ConversationItem, type MessageAttachment, type StructuredQuestion, type TokenUsage } from "../types";
+import { CHAT_ATTACHMENT_MIME_TYPES, CHAT_ATTACHMENTS_PER_MESSAGE, CONTEXT_COMPACTED_NOTICE_CODE, LOGIN_FAILED_NOTICE_CODE, type AssistantMessageItem, type ConversationConfiguration, type ConversationItem, type MessageAttachment, type StructuredQuestion, type TokenUsage } from "../types";
 import type { NormalizedEventOutcome, NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle } from "../provider";
 import { CHAT_TEXT_SEAL, CHAT_TURN_CONTINUES, type ChatStatusLiveness } from "../turn-liveness";
+import { totalTokens } from "../usage";
 import { nativeVisualMessageIdentity } from "../visual-identity";
 import { OPENCODE_TEXT_START_FALLBACK } from "./normalization-types";
 
@@ -40,12 +41,18 @@ export type ProviderEventMemory = {
   // answers when the event does not name it (the v2 record has no `parentID`).
   prompts: Map<string, string>;
   // Native starts name the model and agent; ends carry the bill for that message.
-  steps: Map<string, { agent?: string; model?: { providerId: string; modelId: string }; startedAt: number }>;
+  steps: Map<string, { agent?: string; model?: { providerId: string; modelId: string }; startedAt?: number }>;
   // Bounded text-part start times, shared by native and classic text paths.
   textStarts?: Map<string, TextStart>;
   // Classic session.compacted carries only a session id, not the summary's time.
   classicCompactions?: Map<string, ConversationItem>;
+  // List prices for the steps OpenCode reports as costing 0 (2.x only, see
+  // v2/list-prices.ts); none in tests that do not supply them.
+  prices?: UsagePricer;
 };
+
+/** What prices a step's usage: OpenCode's zero at list prices where it can. */
+export type UsagePricer = { price(usage: TokenUsage, model: { providerId: string; modelId: string } | undefined): TokenUsage };
 
 export function createProviderEventMemory(): ProviderEventMemory {
   return { roles: new Map(), prompts: new Map(), steps: new Map() };
@@ -73,7 +80,7 @@ export function remember<T>(map: Map<string, T>, key: string, value: T): void {
  */
 export function tokensToUsage(value: unknown, cost?: unknown): TokenUsage | undefined {
   const usage: TokenUsage = {};
-  const put = (key: keyof TokenUsage, raw: unknown) => {
+  const put = (key: Exclude<keyof TokenUsage, "costEstimated">, raw: unknown) => {
     if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) usage[key] = raw;
   };
   if (value && typeof value === "object" && !Array.isArray(value)) {
@@ -247,6 +254,8 @@ export type KnownEvent = {
   revertLifecycle?: "staged" | "committed" | "cleared";
   // Part types the event carried that no part reader handles, by type only.
   skippedBlocks?: string[];
+  // A step's zero could not be priced live (see NormalizedProviderEvent).
+  priceUnknown?: true;
 };
 
 // The identity every handler needs, computed once per event from its payload:
@@ -632,18 +641,30 @@ export function configurationFromRecord(value: RecordValue): ConversationConfigu
  * timestamp rather than resorting the timeline as the figure is restated.
  */
 export function usageUpsert(itemId: string, createdAt: number, usage: TokenUsage, model?: { providerId: string; modelId: string }, agent?: string, completedAt?: number): NormalizedProviderUpdate {
-  return { kind: "upsert", item: { id: itemId, type: "assistant_message", createdAt, markdown: "", usage, ...completionTime(completedAt), ...(model ? { model } : {}), ...(agent ? { agent } : {}) } };
+  return { kind: "upsert", item: usageCarrier(itemId, createdAt, usage, model, agent, completedAt) };
+}
+
+/** A message's usage carrier, the timeline item every OpenCode stack mints for it. */
+export function usageCarrier(itemId: string, createdAt: number, usage: TokenUsage, model?: { providerId: string; modelId: string }, agent?: string, completedAt?: number): AssistantMessageItem {
+  return { id: itemId, type: "assistant_message", createdAt, markdown: "", usage, ...completionTime(completedAt), ...(model ? { model } : {}), ...(agent ? { agent } : {}) };
 }
 
 export function withStepUsage(event: KnownEvent, data: RecordValue, messageId: string, createdAt: number, memory?: ProviderEventMemory): KnownEvent {
-  const usage = tokensToUsage(data.tokens, data.cost);
-  if (!usage) return event;
   const step = memory?.steps.get(messageId);
+  const reported = tokensToUsage(data.tokens, data.cost);
+  let usage = reported && memory?.prices ? memory.prices.price(reported, step?.model) : reported;
+  if (!usage) return event;
+  // A step that started before this stream attached has no model here, so
+  // its zero cannot be priced: its cost is unknown, not 0, which never
+  // replaces a price already shown, and its history is read for it.
+  const priceUnknown = usage.costUsd === 0 && !step?.model && memory?.prices !== undefined && totalTokens(usage) > 0;
+  if (priceUnknown) { const { costUsd: _zero, ...rest } = usage; usage = rest; }
   const promptId = event.conversationId ? memory?.prompts.get(event.conversationId) : undefined;
   return {
     ...event,
     updates: [...event.updates, usageUpsert(`usage:${messageId}`, step?.startedAt ?? createdAt, usage, step?.model, step?.agent, createdAt)],
     assistantUsage: { messageId, usage, ...(promptId === undefined ? {} : { promptId }) },
+    ...(priceUnknown ? { priceUnknown: true as const } : {}),
   };
 }
 
@@ -780,7 +801,7 @@ export function normalizeAssistant(message: RecordValue, messageId: string, crea
   if (usage && mintUsageCarrier) {
     const model = messageModelSelection(message);
     const agent = messageAgent(message);
-    items.push({ id: `usage:${messageId}`, type: "assistant_message", createdAt, markdown: "", usage, ...(message.type === "assistant" ? completed : {}), ...(model ? { model } : {}), ...(agent ? { agent } : {}) });
+    items.push(usageCarrier(`usage:${messageId}`, createdAt, usage, model, agent, message.type === "assistant" ? completed.completedAt : undefined));
   }
   const error = errorMessage(message.error);
   if (error) items.push({ id: `notice:${messageId}:error`, type: "notice", createdAt, level: "error", message: error });

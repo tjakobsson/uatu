@@ -9,6 +9,7 @@ import type { FormCancelled, FormCreated, FormReplied, PermissionAsked, Permissi
 
 import { InvalidQuestionAnswerError, ReversibleHistoryTargetError } from "../../provider";
 import { createOpenCodeV2Provider, formAnswerFromChoices, type OpenCodeV2Provider } from "./provider";
+import { ListPrices, priceTable } from "./list-prices";
 import { ChatAdapter } from "../../adapter";
 import { SteerAlreadyDeliveredError, SteerWithdrawalUnconfirmedError } from "../../adapter/errors";
 import { LruProjectionStore, type ConversationProjection } from "../../adapter/conversation-projection";
@@ -74,7 +75,7 @@ function fakeOpenCode(routes: Record<string, Handler>) {
     // list routes answer their own shapes, which it returns whole.
     return Response.json(ENVELOPED.some(pattern => pattern.test(`${request.method} ${url.pathname}`)) ? { data: result } : result);
   }) as typeof globalThis.fetch;
-  const provider = (directory = WORKSPACE, options: { commandAdmissionMs?: number; reloadSettleMs?: number } = {}) => createOpenCodeV2Provider({ endpoint: "http://opencode.test", password: "pw", directory, fetch, ...options }) as OpenCodeV2Provider;
+  const provider = (directory = WORKSPACE, options: { commandAdmissionMs?: number; reloadSettleMs?: number; listPrices?: ListPrices } = {}) => createOpenCodeV2Provider({ endpoint: "http://opencode.test", password: "pw", directory, fetch, ...options }) as OpenCodeV2Provider;
   const requests = (method: string, pathname: string) => calls.filter(call => call.method === method && call.path === pathname);
   return { calls, provider, requests };
 }
@@ -13303,3 +13304,209 @@ test("history positions fingerprint the worker rows the history fold yields: rem
   expect(full.items.map(item => item.id)).not.toContain(taskId);
   await expect(read({ cursor: latest.nextCursor, limit: 1 })).rejects.toBeInstanceOf(HistoryChangedError);
 });
+
+test("a catalog that becomes usable is announced once per burst, and each read prices from the catalog it holds (#591)", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const prices = new ListPrices(async () => {
+    await gate;
+    return { table: priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+  });
+  const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
+  const listed = (1_000 * 2 + 120 * 10) / 1e6;
+  const model = { providerID: "openai", id: "listed" };
+  const stored = [
+    { id: "msg_read", type: "assistant", time: { created: 10, completed: 11 }, model, agent: "build", content: [], tokens, cost: 0 },
+    { id: "msg_paid", type: "assistant", time: { created: 12, completed: 13 }, model, agent: "build", content: [], tokens, cost: 0.5 },
+    { id: "msg_unlisted", type: "assistant", time: { created: 14, completed: 15 }, model: { providerID: "openai", id: "unlisted" }, content: [], tokens, cost: 0 },
+  ];
+  let wire!: ReadableStreamDefaultController<Uint8Array>;
+  const frame = (type: string, data: Record<string, unknown>) => wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type, data, location: { directory: WORKSPACE }, created: 30 })}\n\n`));
+  const server = fakeOpenCode({
+    "GET /api/event": ({ signal }) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      wire = controller;
+      controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));
+      signal.addEventListener("abort", () => controller.close(), { once: true });
+    } }), { headers: { "content-type": "text/event-stream" } }),
+    "GET /api/session/ses_spend": () => session("ses_spend"),
+    "GET /api/session/ses_spend/message": () => ({ data: stored, cursor: {} }),
+  });
+  const provider = server.provider(WORKSPACE, { listPrices: prices });
+  const controller = new AbortController();
+  const events: import("../../provider").NormalizedProviderEvent[] = [];
+  let seen: (() => void) | undefined;
+  const pump = (async () => { for await (const event of provider.events(controller.signal)) { events.push(event); seen?.(); } })();
+  const until = async (check: () => boolean) => { while (!check()) await new Promise<void>(resolve => { seen = resolve; }); };
+  const usage = (page: Awaited<ReturnType<typeof provider.listMessages>>, id: string) => (page.items.find(item => item.id === `usage:${id}`) as AssistantMessageItem).usage;
+  const announced = () => events.filter(event => event.pricesChanged).length;
+  try {
+    await until(() => events.some(event => event.eventType === "server.connected"));
+    // Read before the catalog: OpenCode's zero stands for now.
+    expect(usage(await provider.listMessages("ses_spend", { limit: 100 }), "msg_read")?.costUsd).toBe(0);
+    release();
+    await prices.settled();
+    await until(() => announced() === 1);
+    expect(events.find(event => event.pricesChanged)).toMatchObject({ eventType: "uatu.list-prices", outcome: "handled", updates: [] });
+    expect(events.find(event => event.pricesChanged)?.conversationId).toBeUndefined();
+    // Several catalogs before the stream next runs make one announcement.
+    const listeners = (prices as unknown as { listeners: Set<() => void> }).listeners;
+    for (const listener of [...listeners, ...listeners]) listener();
+    await until(() => announced() === 2);
+    frame("session.step.started", { sessionID: "ses_spend", assistantMessageID: "msg_after", started: 20, model });
+    await until(() => events.some(event => event.eventType === "session.step.started"));
+    expect(announced()).toBe(2);
+    // The next read prices its zero; a real cost and an unlisted model stand.
+    const page = await provider.listMessages("ses_spend", { limit: 100 });
+    expect(usage(page, "msg_read")?.costUsd).toBeCloseTo(listed, 12);
+    expect(usage(page, "msg_read")?.costEstimated).toBe(true);
+    expect(usage(page, "msg_paid")).toMatchObject({ costUsd: 0.5 });
+    expect(usage(page, "msg_paid")?.costEstimated).toBeUndefined();
+    expect(usage(page, "msg_unlisted")?.costUsd).toBe(0);
+  } finally { controller.abort(); await pump; await provider.dispose(); }
+}, 10_000);
+
+test("a step that ends on a stream that never saw it start takes its model from history, or leaves its cost unknown and asks for a reread (#591)", async () => {
+  const prices = new ListPrices(async () => ({ table: priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) }));
+  prices.warm();
+  await prices.settled();
+  const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
+  const listed = (1_000 * 2 + 120 * 10) / 1e6;
+  const model = { providerID: "openai", id: "listed" };
+  // Running when this stream attached: stored with its model, not yet completed.
+  const stored = [{ id: "msg_running", type: "assistant", time: { created: 10 }, model, agent: "build", content: [], tokens, cost: 0 },
+    // The same, from a record that states no creation time.
+    { id: "msg_undated", type: "assistant", time: {}, model, agent: "build", content: [], tokens, cost: 0 }];
+  let wire!: ReadableStreamDefaultController<Uint8Array>;
+  const frame = (type: string, data: Record<string, unknown>) => wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type, data, location: { directory: WORKSPACE }, created: 30 })}\n\n`));
+  const server = fakeOpenCode({
+    "GET /api/event": ({ signal }) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      wire = controller;
+      controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));
+      signal.addEventListener("abort", () => controller.close(), { once: true });
+    } }), { headers: { "content-type": "text/event-stream" } }),
+    "GET /api/session/ses_spend": () => session("ses_spend"),
+    "GET /api/session/ses_spend/message": () => ({ data: stored, cursor: {} }),
+  });
+  const provider = server.provider(WORKSPACE, { listPrices: prices });
+  const controller = new AbortController();
+  const events: import("../../provider").NormalizedProviderEvent[] = [];
+  let seen: (() => void) | undefined;
+  const pump = (async () => { for await (const event of provider.events(controller.signal)) { events.push(event); seen?.(); } })();
+  const until = async (check: () => boolean) => { while (!check()) await new Promise<void>(resolve => { seen = resolve; }); };
+  const ended = (id: string) => events.find(event => event.assistantUsage?.messageId === id);
+  try {
+    await until(() => events.some(event => event.eventType === "server.connected"));
+    await provider.listMessages("ses_spend", { limit: 100 });
+    frame("session.step.ended", { sessionID: "ses_spend", assistantMessageID: "msg_running", finish: "stop", tokens, cost: 0 });
+    frame("session.step.ended", { sessionID: "ses_spend", assistantMessageID: "msg_unseen", finish: "stop", tokens, cost: 0 });
+    await until(() => ended("msg_running") !== undefined && ended("msg_unseen") !== undefined);
+    // History named the running step's model: its zero is priced.
+    expect(ended("msg_running")!.assistantUsage!.usage.costUsd).toBeCloseTo(listed, 12);
+    expect(ended("msg_running")!.assistantUsage!.usage.costEstimated).toBe(true);
+    expect(ended("msg_running")!.priceUnknown).toBeUndefined();
+    // Nothing named the other's model: its cost is unknown, not zero, and its history is wanted.
+    expect(ended("msg_unseen")!.assistantUsage!.usage).not.toHaveProperty("costUsd");
+    expect(ended("msg_unseen")!.priceUnknown).toBe(true);
+    // A start time history does not state is unknown, not the epoch: the carrier takes the event's own time.
+    frame("session.step.ended", { sessionID: "ses_spend", assistantMessageID: "msg_undated", finish: "stop", tokens, cost: 0 });
+    await until(() => ended("msg_undated") !== undefined);
+    expect(ended("msg_undated")!.assistantUsage!.usage.costEstimated).toBe(true);
+    const carried = (id: string) => ended(id)!.updates.flatMap(update => update.kind === "upsert" && update.item.id === `usage:${id}` ? [update.item.createdAt] : []);
+    expect(carried("msg_running")).toEqual([10]);
+    expect(carried("msg_undated")).toEqual([30]);
+    // A real cost needs no model and is reported as it is.
+    frame("session.step.ended", { sessionID: "ses_spend", assistantMessageID: "msg_paid", finish: "stop", tokens, cost: 0.5 });
+    await until(() => ended("msg_paid") !== undefined);
+    expect(ended("msg_paid")!.assistantUsage!.usage.costUsd).toBe(0.5);
+    expect(ended("msg_paid")!.priceUnknown).toBeUndefined();
+  } finally { controller.abort(); await pump; await provider.dispose(); }
+}, 10_000);
+
+test("an estimate recovered from history survives a live zero for the same step, and a step history had not shown is priced by a reread (#591)", async () => {
+  const prices = new ListPrices(async () => ({ table: priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) }));
+  prices.warm();
+  await prices.settled();
+  const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
+  const listed = (1_000 * 2 + 120 * 10) / 1e6;
+  const model = { providerID: "openai", id: "listed" };
+  const stored: Record<string, unknown>[] = [{ id: "msg_running", type: "assistant", time: { created: 10 }, model, agent: "build", content: [], tokens, cost: 0 }];
+  let wire!: ReadableStreamDefaultController<Uint8Array>;
+  const frame = (type: string, data: Record<string, unknown>) => wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type, data, location: { directory: WORKSPACE }, created: 30 })}\n\n`));
+  const server = fakeOpenCode({
+    "GET /api/event": ({ signal }) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      wire = controller;
+      controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));
+      signal.addEventListener("abort", () => controller.close(), { once: true });
+    } }), { headers: { "content-type": "text/event-stream" } }),
+    "GET /api/session": () => ({ data: [], cursor: {} }),
+    "GET /api/session/ses_spend": () => session("ses_spend"),
+    "GET /api/session/ses_spend/message": () => ({ data: stored, cursor: {} }),
+    "GET /api/session/:id/inbox": () => ({ data: [] }), "GET /api/session/active": () => ({}),
+    "GET /api/permission/request": () => scoped([]), "GET /api/form": () => scoped([]),
+  });
+  const provider = server.provider(WORKSPACE, { listPrices: prices });
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
+  const carrier = (id: string) => projections.open("ses_spend").get(`usage:${id}`) as AssistantMessageItem | undefined;
+  const until = async (check: () => boolean) => { for (let tries = 0; !check(); tries++) { if (tries > 500) throw new Error("timed out"); await new Promise(resolve => setTimeout(resolve, 10)); } };
+  try {
+    await adapter.history("ses_spend");
+    expect(carrier("msg_running")?.usage).toMatchObject({ costEstimated: true });
+    expect(carrier("msg_running")?.usage?.costUsd).toBeCloseTo(listed, 12);
+    // The running step ends with OpenCode's zero, on a stream that never saw it start.
+    frame("session.step.ended", { sessionID: "ses_spend", assistantMessageID: "msg_running", finish: "stop", tokens, cost: 0 });
+    // A step history has not shown yet ends the same way; the store now holds it.
+    stored.push({ id: "msg_unseen", type: "assistant", time: { created: 20, completed: 21 }, model, agent: "build", content: [], tokens, cost: 0 });
+    frame("session.step.ended", { sessionID: "ses_spend", assistantMessageID: "msg_unseen", finish: "stop", tokens, cost: 0 });
+    await until(() => carrier("msg_unseen")?.usage?.costEstimated === true);
+    expect(carrier("msg_unseen")?.usage?.costUsd).toBeCloseTo(listed, 12);
+    expect(carrier("msg_running")?.usage).toMatchObject({ costEstimated: true });
+    expect(carrier("msg_running")?.usage?.costUsd).toBeCloseTo(listed, 12);
+  } finally { await adapter.dispose(); await provider.dispose(); }
+}, 10_000);
+
+test("an unknown-price step's own update lands before its recovery reread, so the reread's price stands (#591)", async () => {
+  const prices = new ListPrices(async () => ({ table: priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) }));
+  prices.warm();
+  await prices.settled();
+  const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
+  const listed = (1_000 * 2 + 120 * 10) / 1e6;
+  const model = { providerID: "openai", id: "listed" };
+  const stored: Record<string, unknown>[] = [];
+  let carrierShown = (): boolean => false;
+  let holdReads = false;
+  let wire!: ReadableStreamDefaultController<Uint8Array>;
+  const frame = (type: string, data: Record<string, unknown>) => wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type, data, location: { directory: WORKSPACE }, created: 30 })}\n\n`));
+  const server = fakeOpenCode({
+    "GET /api/event": ({ signal }) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      wire = controller;
+      controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));
+      signal.addEventListener("abort", () => controller.close(), { once: true });
+    } }), { headers: { "content-type": "text/event-stream" } }),
+    "GET /api/session": () => ({ data: [], cursor: {} }),
+    "GET /api/session/ses_spend": () => session("ses_spend"),
+    // A reread that is still in flight when the live step's batch flushes.
+    "GET /api/session/ses_spend/message": async () => {
+      while (holdReads && !carrierShown()) await new Promise(resolve => setTimeout(resolve, 5));
+      return { data: stored, cursor: {} };
+    },
+    "GET /api/session/:id/inbox": () => ({ data: [] }), "GET /api/session/active": () => ({}),
+    "GET /api/permission/request": () => scoped([]), "GET /api/form": () => scoped([]),
+  });
+  const provider = server.provider(WORKSPACE, { listPrices: prices });
+  // The default coalescing window: the live step's update waits in it.
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: WORKSPACE, coalesceWindowMs: 50 });
+  const carrier = () => projections.open("ses_spend").get("usage:msg_unseen") as AssistantMessageItem | undefined;
+  carrierShown = () => carrier() !== undefined;
+  const until = async (check: () => boolean) => { for (let tries = 0; !check(); tries++) { if (tries > 500) throw new Error("timed out"); await new Promise(resolve => setTimeout(resolve, 10)); } };
+  try {
+    await adapter.history("ses_spend");
+    // A step this stream never saw start ends with OpenCode's zero; the store already holds it.
+    stored.push({ id: "msg_unseen", type: "assistant", time: { created: 20, completed: 21 }, model, agent: "build", content: [], tokens, cost: 0 });
+    holdReads = true;
+    frame("session.step.ended", { sessionID: "ses_spend", assistantMessageID: "msg_unseen", finish: "stop", tokens, cost: 0 });
+    await until(() => carrier()?.usage?.costEstimated === true);
+    expect(carrier()?.usage?.costUsd).toBeCloseTo(listed, 12);
+  } finally { await adapter.dispose(); await provider.dispose(); }
+}, 10_000);

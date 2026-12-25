@@ -9,11 +9,24 @@ import { createOpenCodeV2Memory, createOpenCodeV2Normalizer, normalizeStoredMess
 import type { NormalizedProviderUpdate } from "../provider";
 import { ConversationReplay, decodeReplayCursor } from "../replay";
 import { CHAT_REPEAT_CONTINUES, CHAT_STATUS_REPEAT, CHAT_TEXT_SEAL, CHAT_TURN, CHAT_TURN_CONTINUES, executionEvidence, executionLive, isReplyLive, isTextSealed, isVisualTurnLive, provisionalTurn, type ChatStatusLiveness, type ChatTextSeal, type ChatTurnIdentity } from "../turn-liveness";
-import type { AssistantMessageItem, BackgroundTaskItem, ChatEvent, ConversationItem } from "../types";
+import type { AssistantMessageItem, BackgroundTaskItem, ChatEvent, ConversationItem, ToolItem } from "../types";
 import { compactWorkerEvidence } from "../worker-dismissal-evidence";
 import { WORKER_DISMISSAL_ALIAS_LIMIT } from "../worker-dismissal-identity";
 
 const TEXT_ENDED_FACT = { [CHAT_TEXT_SEAL]: "ended" as const };
+
+test("merging a tool row clears costEstimated when a native cost replaces an estimate (#591)", () => {
+  const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
+  const base: ToolItem = { id: "tool:sub", type: "tool", createdAt: 1, name: "subagent", status: "running", childConversationId: "child" };
+  projection.apply({ kind: "upsert", item: { ...base, usage: { input: 100, costUsd: 0.0036, costEstimated: true } } });
+  // A sparse tool part update without cost keeps the estimate provenance.
+  projection.apply({ kind: "upsert", item: { ...base, status: "completed", output: "Done" } });
+  expect((projection.get("tool:sub") as ToolItem).usage).toEqual({ input: 100, costUsd: 0.0036, costEstimated: true });
+  // Restating costUsd with a native cost clears the stale estimate label.
+  projection.apply({ kind: "upsert", item: { ...base, status: "completed", usage: { input: 100, costUsd: 0.004 } } });
+  expect((projection.get("tool:sub") as ToolItem).usage).toEqual({ input: 100, costUsd: 0.004 });
+  expect((projection.get("tool:sub") as ToolItem).usage?.costEstimated).toBeUndefined();
+});
 
 test("weak native text-start evidence preserves only the established timestamp, not stale message/model/usage fields", () => {
   const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));

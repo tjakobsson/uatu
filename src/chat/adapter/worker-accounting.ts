@@ -17,8 +17,8 @@ import type { ProviderUpdateCoalescer } from "../coalescer";
 import type { ChatProvider, NormalizedProviderEvent, NormalizedProviderUpdate, ProviderHistoryPage, StoredMessageAccounting, WorkerAssociationWatch, WorkerSourceGuard } from "../provider";
 import { describeToolDetail } from "../tool-detail";
 import type { BackgroundTaskItem, ConversationItem, SubagentLine, TokenUsage, ToolItem } from "../types";
-import { sameUsage, TOKEN_USAGE_COMPONENTS } from "../usage";
-import { workerSessionReport, type WorkerMessageModel } from "../worker-session";
+import { mergedUsage, sameUsage, TOKEN_USAGE_COMPONENTS } from "../usage";
+import { estimatedSteps, workerSessionReport, type WorkerMessageModel } from "../worker-session";
 
 // Sized so reconstructAttribution reads a whole subagent transcript in one
 // call in practice; its cursor loop is the backstop, not the plan.
@@ -275,6 +275,10 @@ export class WorkerAccounting {
   // mark, and only the mark lets history() skip the read.
   private readonly completeAttributions = new Map<string, number>();
   private readonly childSessionCosts = new Map<string, { costUsd: number | null; highest: number; sequence: number }>();
+  // A child's list-priced step figures by message (worker-session.ts
+  // `estimatedSteps`), kept like the native total: a revert that rebuilds
+  // `childUsage` does not take them off the worker's session cost.
+  private readonly childListPriced = new Map<string, Map<string, number>>();
   private disposed = false;
 
   constructor(private readonly ctx: WorkerAccountingContext) {}
@@ -313,6 +317,7 @@ export class WorkerAccounting {
     forgetAttributions(this.attributionArrivals, id);
     forgetAttributions(this.childUsage, id);
     forgetAttributions(this.childSessionCosts, id);
+    forgetAttributions(this.childListPriced, id);
     forgetAttributions(this.childModels, id);
     forgetAttributions(this.childPrompts, id);
     forgetAttributions(this.childTranscripts, id);
@@ -413,8 +418,8 @@ export class WorkerAccounting {
    * the subagents a subagent launches itself are rows in ITS timeline, so the
    * conversation above it learns of them here.
    */
-  async observe(conversationId: string, event: Pick<NormalizedProviderEvent, "assistantUsage" | "assistantModel" | "sessionCostUsd" | "removedMessageId" | "updates">, coalescer: Coalescer): Promise<void> {
-    await this.attributeSubagent(conversationId, event.assistantUsage, event.assistantModel, event.sessionCostUsd, event.removedMessageId, coalescer);
+  async observe(conversationId: string, event: Pick<NormalizedProviderEvent, "assistantUsage" | "assistantModel" | "sessionCostUsd" | "removedMessageId" | "priceUnknown" | "updates">, coalescer: Coalescer): Promise<void> {
+    await this.attributeSubagent(conversationId, event.assistantUsage, event.assistantModel, event.sessionCostUsd, event.removedMessageId, coalescer, event.priceUnknown === true);
     await this.trackLaunchers(conversationId, event.updates, coalescer);
   }
 
@@ -531,11 +536,13 @@ export class WorkerAccounting {
               // Preserve only this surviving occurrence's session metadata; any
               // current cached component or returned accounting page wins. Never
               // copy result usage, summary, activity, visibility or Stop proof.
-              const report = item.workerSession ?? workerSessionReport(this.childSessionCosts.get(key)?.costUsd, this.childModels.get(key));
+              const report = item.workerSession ?? this.workerSessionOf(key);
               const priorModel = report.model === undefined && !this.childModels.has(key) && prior.workerSession.model !== undefined;
+              const priorCost = report.costUsd == null && !this.childSessionCosts.has(key);
               items[index] = { ...item, workerSession: { ...report,
                 ...(priorModel ? { model: prior.workerSession.model, effort: prior.workerSession.effort } : {}),
-                costUsd: report.costUsd == null && !this.childSessionCosts.has(key) ? prior.workerSession.costUsd : report.costUsd,
+                costUsd: priorCost ? prior.workerSession.costUsd : report.costUsd,
+                ...(priorCost && prior.workerSession.costEstimated ? { costEstimated: true as const } : {}),
               } };
             }
             continue;
@@ -802,6 +809,33 @@ export class WorkerAccounting {
     }
   }
 
+  /**
+   * A list-price catalog became usable: every child's accounting is read
+   * again. A read in flight priced from the old catalog, so it is retired and
+   * its old prices are never banked as complete.
+   */
+  retireForPrices(): void {
+    for (const owner of this.nativeAccountingReads.values()) owner.controller.abort();
+    this.completeAttributions.clear();
+  }
+
+  /**
+   * A live step of `id` could not be priced: its accounting is read again
+   * under every ancestor, retiring reads that began before the step ended.
+   * Returns `id` and its ancestors, nearest first.
+   */
+  async retireUnpriced(id: string): Promise<string[]> {
+    const chain = [id];
+    for (let lower = id; ;) {
+      const upper = await this.parentOf(lower).catch(() => null);
+      if (!upper || chain.includes(upper)) return chain;
+      this.nativeAccountingReads.get(attributionKey(upper, lower))?.controller.abort();
+      this.completeAttributions.delete(attributionKey(upper, lower));
+      chain.push(upper);
+      lower = upper;
+    }
+  }
+
   /** A new or closed native stream: no earlier generation's completeness or
    * pending reconstruction stands for the child's current stored history. */
   invalidateNativeHistoryAccounting(): void {
@@ -825,7 +859,7 @@ export class WorkerAccounting {
     this.attributionReadEpoch(key, true);
     this.nativeAccountingReads.get(key)?.controller.abort();
     this.childUsage.delete(key); this.childModels.delete(key); this.childPrompts.delete(key); this.childTranscripts.delete(key);
-    this.childSessionCosts.delete(key); this.completeAttributions.delete(key);
+    this.childSessionCosts.delete(key); this.childListPriced.delete(key); this.completeAttributions.delete(key);
   }
 
   private watchCachedAssociations(read: CachedAssociationRead, pending?: { key: string; transcript: ChildTranscript }): void {
@@ -1128,6 +1162,8 @@ export class WorkerAccounting {
       owned.allocationOwner = this.attributionEpochs.get(key);
     }
     this.bankAttribution(this.childUsage, key, owned);
+    const listed = estimatedSteps(this.childListPriced.get(key), usage);
+    if (listed.size > 0 || this.childListPriced.has(key)) this.bankAttribution(this.childListPriced, key, listed);
   }
 
   private attributionReadEpoch(key: string, renew = false): number {
@@ -1224,6 +1260,7 @@ export class WorkerAccounting {
     sessionCostUsd: number | undefined,
     removedMessageId: string | undefined,
     coalescer: Coalescer,
+    priceUnknown = false,
   ): Promise<void> {
     if (reported === undefined && assistantModel === undefined && sessionCostUsd === undefined && removedMessageId === undefined) return;
     let parentId: string | null;
@@ -1248,7 +1285,8 @@ export class WorkerAccounting {
       // are cumulative for the message. Banking them per part would count one
       // message's spend once for every part it emitted.
       const byMessage = this.childUsage.get(key) ?? new Map<string, TokenUsage>();
-      byMessage.set(reported.messageId, reported.usage);
+      // A cost left unknown live never replaces the figure already counted.
+      byMessage.set(reported.messageId, reported.usage.costUsd === undefined && priceUnknown ? mergedUsage(byMessage.get(reported.messageId), reported.usage) : reported.usage);
       this.bankChildUsage(key, byMessage);
       this.stampArrival(key, reported.messageId);
       this.removedChildAttribution.get(key)?.delete(reported.messageId);
@@ -1522,6 +1560,15 @@ export class WorkerAccounting {
     if (changed) this.bankChildTranscript(key, { prompts, launchers });
     this.decorateLauncherRows(parentId, conversationId, coalescer);
     await this.refreshAncestors(parentId, coalescer);
+  }
+
+  /** The worker-session report that the child's banked accounting supports now. */
+  private workerSessionOf(key: string): ReturnType<typeof workerSessionReport> {
+    return workerSessionReport(this.childSessionCosts.get(key)?.costUsd, this.childModels.get(key), this.childListPriced.get(key), (this.childUsage.get(key)?.size ?? 0) > 0);
+  }
+
+  private hasWorkerAccounting(key: string): boolean {
+    return this.childSessionCosts.get(key)?.costUsd != null || Boolean(this.childUsage.get(key)?.size) || Boolean(this.childModels.get(key)?.size);
   }
 
   private stampArrival(key: string, id: string): number {
@@ -1894,9 +1941,9 @@ export class WorkerAccounting {
       && (rewriteOwner.allocationOccurrences === undefined || rewriteOwner.allocationOccurrences === occurrenceSignature(tasks))
       && rows.every(row => sameLauncherBinding(launcherBinding(row), this.accountedTask(parentId, conversationId, row)?.binding));
     const attributions = unresolved || blocked && !currentRewrite ? [] : this.rowAttributions(parentId, conversationId, tasks, sources);
-    const workerSession = workerSessionReport(this.childSessionCosts.get(key)?.costUsd, this.childModels.get(key));
+    const workerSession = this.workerSessionOf(key);
     const backgroundUpdates: NormalizedProviderUpdate[][] = parent.filter(item => item.type === "background_task" && item.childConversationId === conversationId).flatMap(row =>
-      row.type === "background_task" && (this.childSessionCosts.get(key)?.costUsd != null || this.childUsage.get(key)?.size || this.childModels.get(key)?.size || row.workerSession) && !sameWorkerSession(row.workerSession, workerSession)
+      row.type === "background_task" && (this.hasWorkerAccounting(key) || row.workerSession) && !sameWorkerSession(row.workerSession, workerSession)
         ? [[{ kind: "upsert" as const, item: { ...row, workerSession } }]] : []);
     return [...backgroundUpdates, ...rows.flatMap((row, index) => {
       const taskIndex = partial ? tasks.findIndex(task => task.id === row.id) : index;
@@ -1982,7 +2029,7 @@ export class WorkerAccounting {
       const item = items[index]!;
       if ((item.type === "tool" || item.type === "background_task") && item.childConversationId) {
         const key = attributionKey(id, item.childConversationId);
-        if (this.childSessionCosts.get(key)?.costUsd != null || this.childUsage.get(key)?.size || this.childModels.get(key)?.size || item.workerSession) items[index] = { ...item, workerSession: workerSessionReport(this.childSessionCosts.get(key)?.costUsd, this.childModels.get(key)) };
+        if (this.hasWorkerAccounting(key) || item.workerSession) items[index] = { ...item, workerSession: this.workerSessionOf(key) };
       }
       if (item.type !== "tool") continue;
       if (item.childConversationId && incomplete.has(item.childConversationId)) {
@@ -2220,7 +2267,7 @@ function sameAttribution(row: ToolItem, attribution: RowAttribution): boolean {
 }
 
 function sameWorkerSession(left: ToolItem["workerSession"], right: ToolItem["workerSession"]): boolean {
-  return left?.model === right?.model && left?.effort === right?.effort && left?.costUsd === right?.costUsd;
+  return left?.model === right?.model && left?.effort === right?.effort && left?.costUsd === right?.costUsd && left?.costEstimated === right?.costEstimated;
 }
 
 /** Whether the row states something the attribution no longer does — which an upsert's merge would keep. */
@@ -2255,6 +2302,7 @@ function sumUsage(byMessage: Map<string, TokenUsage> | undefined): TokenUsage | 
       if (value !== undefined) total[key] = (total[key] ?? 0) + value;
     }
     if (usage.costUsd !== undefined) total.costUsd = (total.costUsd ?? 0) + usage.costUsd;
+    if (usage.costEstimated) total.costEstimated = true;
   }
   return Object.keys(total).length > 0 ? total : undefined;
 }

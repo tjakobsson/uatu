@@ -4,7 +4,7 @@ import type { AgentNotificationEvent } from "./notifications";
 
 import { boundedSet } from "../shared/bounded-map";
 import { ProviderUpdateCoalescer } from "./coalescer";
-import { chatTask, type ChatTaskScheduler } from "./task-scheduler";
+import { chatTask, chatTimeout, clearChatTimeout, type ChatTaskScheduler } from "./task-scheduler";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
 import type { NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle } from "./provider";
 import { InterruptNotAppliedError, UnsupportedVariantSelectionError, type ChatProvider, type ProviderAttachment, type ProviderSession } from "./provider";
@@ -52,6 +52,9 @@ type InventorySessionMetadata = {
 // Whole transcript/inbox/stream handoff, below the browser's ordinary 30s GET
 // budget. Independent of the shorter mutation and worker-recovery deadlines.
 const DEFAULT_HISTORY_READ_TIMEOUT_MS = 25_000;
+// A failed price reread is retried after this, doubling to the maximum.
+const PRICE_RETRY_MS = 1_000;
+const PRICE_RETRY_MAX_MS = 60_000;
 
 // Just the slice of MetricsRegistry the adapter needs, so chat does not depend
 // on the debug module's shape.
@@ -152,6 +155,9 @@ export class ChatAdapter {
   // next conversation starts from that process-local selection. A fresh
   // adapter falls back to OpenCode's durable config/recent-model policy.
   private newConversationDefaults: ConversationConfiguration | undefined;
+  // Conversations waiting for a reread for their prices, each with the retry
+  // timer of a read that failed.
+  private readonly priceRefreshes = new Map<string, ReturnType<typeof setTimeout> | undefined>();
   private eventCoalescer: ProviderUpdateCoalescer | null = null;
   private pumpController: AbortController | null = null;
   private pumpPromise: Promise<void> | null = null;
@@ -490,6 +496,8 @@ export class ChatAdapter {
   dispose(): Promise<void> {
     if (this.disposalPromise) return this.disposalPromise;
     this.disposed = true;
+    for (const timer of this.priceRefreshes.values()) clearChatTimeout(this.taskScheduler, timer);
+    this.priceRefreshes.clear();
     this.accounting.dispose();
     this.interactions.dispose();
     this.dock.dispose();
@@ -990,9 +998,17 @@ export class ChatAdapter {
           }
           // 2. Background recovery sees every event, before any filtering.
           this.background.observeEvent(normalized);
-          // 3. The coordinator's own bookkeeping: catalog revision, discard counts.
+          // 3. The coordinator's own bookkeeping: catalog revision, discard counts,
+          //    list prices.
           if (normalized.catalogsChanged) this.catalogsChanged();
           this.countDiscards(normalized);
+          //    A list-price catalog became usable: usage read before it lands
+          //    first, so it cannot undo the refresh's prices.
+          if (normalized.pricesChanged) {
+            coalescer.flushAll();
+            await coalescer.settled();
+            this.refreshForPrices();
+          }
           // 4. Session lifecycle: inventory, and the activity of a session that
           //    left. A deleted session is already gone. Its event metadata is
           //    the full confinement and parentage authority; never follow it
@@ -1058,6 +1074,14 @@ export class ChatAdapter {
           // 18. Worker accounting, for cost rather than requests: a subagent's
           //     spend and its own launchers are attributed to the rows above it.
           await this.accounting.observe(conversationId, normalized, coalescer);
+          // 19. A step whose cost could not be priced is priced from history.
+          //     Its own cost-less update lands first, so the reread's price is
+          //     the newer word.
+          if (normalized.priceUnknown) {
+            coalescer.flushAll();
+            await coalescer.settled();
+            this.rereadUnpriced(conversationId);
+          }
         } finally { finishTask?.(); }
       }
     } finally {
@@ -1138,6 +1162,51 @@ export class ChatAdapter {
   // A detached history read of `id`, through history() like any other.
   private rereadHistory(name: string, id: string): void {
     void this.runTask(`${name}:${id}`, () => this.history(id).catch(() => undefined));
+  }
+
+  /**
+   * A list-price catalog became usable: read every open conversation again
+   * through the ordinary history path, which prices from it. A read already
+   * in flight priced from the old catalog, so it reads again too. Each
+   * child's accounting is read again, so worker rows match the receipt.
+   */
+  private refreshForPrices(): void {
+    this.accounting.retireForPrices();
+    for (const id of Array.from(this.projections.entries(), ([id]) => id)) this.rereadForPrices(id);
+  }
+
+  /** One reread of an open conversation for its prices; a read in flight reads again. One already waiting is not queued twice. */
+  private rereadForPrices(id: string): void {
+    this.historyReader.markDirty(id);
+    if (this.priceRefreshes.has(id)) return;
+    this.readForPrices(id, PRICE_RETRY_MS);
+  }
+
+  // A catalog is announced once, so a read that fails is retried here until it
+  // succeeds, or until the conversation is no longer open or the stream is
+  // down (a restarted one rereads every open conversation itself).
+  private readForPrices(id: string, retryMs: number): void {
+    const wanted = () => !this.disposed && this.projections.get(id) !== undefined && (!this.provider.waitForEventStream || this.pumpPromise !== null);
+    this.priceRefreshes.set(id, undefined);
+    void this.runTask(`prices.history:${id}`, () => this.history(id).then(() => { this.priceRefreshes.delete(id); }, error => {
+      this.priceRefreshes.delete(id);
+      if (error instanceof ConversationNotFoundError || !wanted()) return;
+      this.priceRefreshes.set(id, chatTimeout(this.taskScheduler, `prices.retry:${id}`, () => {
+        this.priceRefreshes.delete(id);
+        if (wanted()) this.readForPrices(id, Math.min(retryMs * 2, PRICE_RETRY_MAX_MS));
+      }, retryMs));
+    }));
+  }
+
+  /**
+   * A live step whose cost could not be priced: read the conversation again,
+   * and every open ancestor with its descendants' accounting, so the receipt
+   * and the worker rows price it from history.
+   */
+  private rereadUnpriced(id: string): void {
+    void this.runTask(`prices.unknown:${id}`, async () => {
+      for (const target of await this.accounting.retireUnpriced(id)) if (this.projections.get(target)) this.rereadForPrices(target);
+    });
   }
 
   private catalogsChanged(): void {

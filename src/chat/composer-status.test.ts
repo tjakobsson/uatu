@@ -165,6 +165,7 @@ describe("rate-limit badge and plan utilization", () => {
     // A cheap turn keeps its figure rather than rounding to nothing.
     expect(sessionCostLabel({ ...session, costUsd: 0.0123 })).toBe("$0.0123 this conversation");
     expect(sessionCostLabel({ ...session, costUsd: 0 })).toBe("$0.00 this conversation");
+    expect(sessionCostLabel({ ...session, costUsd: 0.0036, costEstimated: true })).toBe("≈ $0.0036 this conversation");
   });
 
   test("a plan with rows but no base percentage is a plan, not a cost-only login", () => {
@@ -400,5 +401,17 @@ describe("touch plan usage meter and pill", () => {
   test("is absent where the plan reports no figure", () => {
     expect(planMeter({})).toBeUndefined();
     expect(planMeter({ fiveHour: { resetsAt: 1 } })).toBeUndefined();
+  });
+
+  test("marks a list-price estimate on the touch cost pill and its accessible name", () => {
+    const estimated = { costUsd: 0.0036, costEstimated: true as const } as never;
+    const pill = usagePill({ session: estimated }, undefined, "normal")!;
+    expect(pill).toEqual({ name: "Cost", value: "≈ $0.0036", band: "normal" });
+    expect(usagePillLabel(pill, { session: estimated }, undefined)).toBe("Conversation cost: ≈ $0.0036 this conversation · list-price estimate");
+
+    const native = { costUsd: 1.5 } as never;
+    const nativePill = usagePill({ session: native }, undefined, "normal")!;
+    expect(nativePill).toEqual({ name: "Cost", value: "$1.50", band: "normal" });
+    expect(usagePillLabel(nativePill, { session: native }, undefined)).toBe("Conversation cost: $1.50 this conversation");
   });
 });
