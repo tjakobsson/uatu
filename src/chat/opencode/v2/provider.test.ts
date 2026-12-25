@@ -13373,7 +13373,9 @@ test("a step that ends on a stream that never saw it start takes its model from 
   const listed = (1_000 * 2 + 120 * 10) / 1e6;
   const model = { providerID: "openai", id: "listed" };
   // Running when this stream attached: stored with its model, not yet completed.
-  const stored = [{ id: "msg_running", type: "assistant", time: { created: 10 }, model, agent: "build", content: [], tokens, cost: 0 }];
+  const stored = [{ id: "msg_running", type: "assistant", time: { created: 10 }, model, agent: "build", content: [], tokens, cost: 0 },
+    // The same, from a record that states no creation time.
+    { id: "msg_undated", type: "assistant", time: {}, model, agent: "build", content: [], tokens, cost: 0 }];
   let wire!: ReadableStreamDefaultController<Uint8Array>;
   const frame = (type: string, data: Record<string, unknown>) => wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type, data, location: { directory: WORKSPACE }, created: 30 })}\n\n`));
   const server = fakeOpenCode({
@@ -13405,6 +13407,13 @@ test("a step that ends on a stream that never saw it start takes its model from 
     // Nothing named the other's model: its cost is unknown, not zero, and its history is wanted.
     expect(ended("msg_unseen")!.assistantUsage!.usage).not.toHaveProperty("costUsd");
     expect(ended("msg_unseen")!.priceUnknown).toBe(true);
+    // A start time history does not state is unknown, not the epoch: the carrier takes the event's own time.
+    frame("session.step.ended", { sessionID: "ses_spend", assistantMessageID: "msg_undated", finish: "stop", tokens, cost: 0 });
+    await until(() => ended("msg_undated") !== undefined);
+    expect(ended("msg_undated")!.assistantUsage!.usage.costEstimated).toBe(true);
+    const carried = (id: string) => ended(id)!.updates.flatMap(update => update.kind === "upsert" && update.item.id === `usage:${id}` ? [update.item.createdAt] : []);
+    expect(carried("msg_running")).toEqual([10]);
+    expect(carried("msg_undated")).toEqual([30]);
     // A real cost needs no model and is reported as it is.
     frame("session.step.ended", { sessionID: "ses_spend", assistantMessageID: "msg_paid", finish: "stop", tokens, cost: 0.5 });
     await until(() => ended("msg_paid") !== undefined);

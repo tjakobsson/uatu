@@ -95,6 +95,19 @@ test("private native shell identity hashes fixed Info fields and keeps its envel
   expect(partial.proof).toEqual(full.proof);
 });
 
+test("where OpenCode's settings disable the catalog, a zero step whose start was missed keeps its zero and asks for no reread (#591)", () => {
+  const end = { id: "end", type: "session.step.ended", created: 2, data: { sessionID: "s", assistantMessageID: "missed", finish: "stop", tokens: { input: 10, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }, cost: 0 } };
+  const normalize = createOpenCodeV2Normalizer(process.cwd());
+  // A catalog that can load could price it once its model is known: the cost is unknown, and history is wanted.
+  const wanted = normalize(end, createOpenCodeV2Memory({ prices: new ListPrices(async () => ({ table: priceTable({}) })) }));
+  expect(wanted.priceUnknown).toBe(true);
+  expect(wanted.assistantUsage!.usage).not.toHaveProperty("costUsd");
+  // Nothing can ever price it here, so no history read would change it.
+  const disabled = normalize(end, createOpenCodeV2Memory({ prices: new ListPrices(undefined) }));
+  expect(disabled.priceUnknown).toBeUndefined();
+  expect(disabled.assistantUsage!.usage.costUsd).toBe(0);
+});
+
 test("usage OpenCode reports as zero is priced at list prices, live and stored, where the catalog has the exact model (#591)", async () => {
   const table = priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } });
   const prices = new ListPrices(async () => ({ table }));

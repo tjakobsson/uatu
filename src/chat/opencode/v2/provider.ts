@@ -2435,7 +2435,7 @@ export class OpenCodeV2Provider implements ChatProvider {
       const { id, type, time, model, agent } = message as { id?: unknown; type?: unknown; time?: { created?: unknown; completed?: unknown }; model?: unknown; agent?: unknown };
       const selection = modelSelection(model);
       if (type !== "assistant" || typeof id !== "string" || time?.completed !== undefined || !selection || steps.has(id)) continue;
-      remember(steps, id, { model: selection, startedAt: typeof time?.created === "number" ? time.created : 0, ...(typeof agent === "string" ? { agent } : {}) });
+      remember(steps, id, { model: selection, ...(typeof time?.created === "number" ? { startedAt: time.created } : {}), ...(typeof agent === "string" ? { agent } : {}) });
     }
   }
 

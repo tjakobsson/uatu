@@ -169,7 +169,8 @@ function prepareV2Event(value: unknown, memory?: OpenCodeV2Memory, controls?: Ba
 }
 
 export function createOpenCodeV2Memory(options: { backgroundEntries?: number; backgroundBytes?: number; controls?: BackgroundControls; workers?: BackgroundWorkers; prices?: ListPrices } = {}): OpenCodeV2Memory {
-  return { ...createProviderEventMemory(), ...(options.prices ? { prices: options.prices } : {}), workers: options.workers ?? new BackgroundWorkers({ entries: options.backgroundEntries, bytes: options.backgroundBytes,
+  return { ...createProviderEventMemory(), // Prices that can never load would only leave a zero unknown and its history reread for nothing.
+    ...(options.prices?.loads() ? { prices: options.prices } : {}), workers: options.workers ?? new BackgroundWorkers({ entries: options.backgroundEntries, bytes: options.backgroundBytes,
     ...(options.controls ? { retained: () => options.controls!.usage, onSaturation: () => options.controls!.projectionSaturated() } : {}) }), toolNames: new Map(), toolInputs: new Map(), forms: new Map(), failures: new Map(), inbox: new Map() };
 }
 

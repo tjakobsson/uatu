@@ -383,7 +383,7 @@ function expectWorkerSession(value: unknown): void {
   if (value === undefined) return;
   const report = expectRecord(value, "worker session");
   expectKeys(report, ["model", "effort", "costUsd", "costEstimated"], "worker session");
-  if (report.costEstimated !== undefined && typeof report.costEstimated !== "boolean") throw new Error("worker session costEstimated must be a boolean");
+  if (report.costEstimated !== undefined && report.costEstimated !== true) throw new Error("worker session costEstimated must be true when present");
   expectOptionalString(report.model, "worker session model");
   if (report.effort !== null) expectNonEmptyString(report.effort, "worker session effort");
   if (report.costUsd !== null && (typeof report.costUsd !== "number" || !Number.isFinite(report.costUsd) || report.costUsd < 0)) throw new Error("worker session cost must be non-negative USD or null");
@@ -393,7 +393,7 @@ function expectTokenUsage(value: unknown, label: string): void {
   if (value === undefined) return;
   const usage = expectRecord(value, label);
   expectKeys(usage, [...TOKEN_USAGE_COMPONENTS, "costUsd", "costEstimated"], label);
-  if (usage.costEstimated !== undefined && typeof usage.costEstimated !== "boolean") throw new Error(label + " costEstimated must be a boolean");
+  if (usage.costEstimated !== undefined && usage.costEstimated !== true) throw new Error(label + " costEstimated must be true when present");
   for (const key of TOKEN_USAGE_COMPONENTS) {
     expectOptionalCount(usage[key], `${label} ${key}`);
   }

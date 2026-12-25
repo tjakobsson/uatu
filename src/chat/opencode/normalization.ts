@@ -41,7 +41,7 @@ export type ProviderEventMemory = {
   // answers when the event does not name it (the v2 record has no `parentID`).
   prompts: Map<string, string>;
   // Native starts name the model and agent; ends carry the bill for that message.
-  steps: Map<string, { agent?: string; model?: { providerId: string; modelId: string }; startedAt: number }>;
+  steps: Map<string, { agent?: string; model?: { providerId: string; modelId: string }; startedAt?: number }>;
   // Bounded text-part start times, shared by native and classic text paths.
   textStarts?: Map<string, TextStart>;
   // Classic session.compacted carries only a session id, not the summary's time.

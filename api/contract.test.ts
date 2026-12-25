@@ -123,6 +123,9 @@ describe("API contract structure", () => {
       workerSession: { model: "listed", effort: null, costUsd: 0.0036, costEstimated: true } };
     expect(validate(worker), JSON.stringify(validate.errors)).toBe(true);
     expect(parseConversationItem(worker)).toEqual(worker);
+    // Published as present only as `true`, on both carriers.
+    expect(validate({ ...live[0]!, usage: { costUsd: 0.01, costEstimated: false } })).toBe(false);
+    expect(validate({ ...worker, workerSession: { ...worker.workerSession, costEstimated: false } })).toBe(false);
   });
   test("a steer-refused notice fits the closed notice schema and names its request through its id", async () => {
     const { parseConversationItem } = await import("../src/chat/validation");
