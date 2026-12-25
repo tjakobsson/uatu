@@ -40,6 +40,7 @@ for (const engine of ["chromium", "webkit"] as const) for (const touch of [false
         if (i >= 3) await request.post("/__e2e/chat", { data: { action: "opencode", op: "settleWorker", childId: worker.childId, workerState: i === 4 ? "error" : "completed" } });
       }
       await page.locator("#chat-input").fill("Check the remaining layout details");
+      await expect(page.locator("#chat-send")).toBeEnabled();
       const firstQueued = page.waitForResponse(response => response.url().endsWith("/prompts") && response.request().method() === "POST");
       await page.locator("#chat-input").press("Alt+Enter"); await firstQueued;
       const card = page.locator("#chat-compact-workers"), pending = page.locator("[data-pending-toggle]");
@@ -140,6 +141,7 @@ for (const engine of ["chromium", "webkit"] as const) for (const touch of [false
       }
       for (let i = 1; i < 20; i++) {
         await page.locator("#chat-input").fill(`Follow-up layout check ${i}`);
+        await expect(page.locator("#chat-send")).toBeEnabled();
         const accepted = page.waitForResponse(response => response.url().endsWith("/prompts") && response.request().method() === "POST");
         await page.locator("#chat-input").press("Alt+Enter"); await accepted;
         await expect(page.locator(".chat-queued-message")).toHaveCount(i + 1);

@@ -113,7 +113,7 @@ money spent: the plan covers the usage. The wire marks such a figure with
   refreshes keep failing, it stops using a copy that no fetch has validated for
   a day. Tests
   use a fake catalog and make no request.
-- **Arithmetic.** OpenCode's own, as of the 2.4.4 client Uatu pins: per step,
+- **Arithmetic.** OpenCode's own, as of the 2.6.7 client Uatu pins: per step,
   with the step's context (input plus cache read and write) choosing a
   long-context tier, reasoning priced as output, and the first listed
   cache-write rate.

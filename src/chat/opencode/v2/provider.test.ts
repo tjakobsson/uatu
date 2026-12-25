@@ -10,7 +10,9 @@ import type { FormCancelled, FormCreated, FormReplied, PermissionAsked, Permissi
 import { InvalidQuestionAnswerError, ReversibleHistoryTargetError } from "../../provider";
 import { createOpenCodeV2Provider, formAnswerFromChoices, type OpenCodeV2Provider } from "./provider";
 import { ListPrices, priceTable } from "./list-prices";
-import { ChatAdapter, SteerAlreadyDeliveredError, SteerWithdrawalUnconfirmedError } from "../../adapter";
+import { ChatAdapter } from "../../adapter";
+import { SteerAlreadyDeliveredError, SteerWithdrawalUnconfirmedError } from "../../adapter/errors";
+import { LruProjectionStore, type ConversationProjection } from "../../adapter/conversation-projection";
 import { ProviderUpdateCoalescer } from "../../coalescer";
 import { HistoryChangedError } from "../../history-position";
 import { conversationTotals } from "../../conversation-totals";
@@ -19,6 +21,7 @@ import { workerState, workerExecutionClockRuns, workerCanStop, workerStateLabel 
 import { workerDismissalIdentities } from "../../worker-dismissal-identity";
 import { visibleWorkers } from "../../worker-dismissal-client";
 import { startOpenCodeV2Fake } from "../../../../tests/e2e/opencode-v2-fake";
+import { backgroundRecoveryGate } from "../../../../tests/background-recovery-gate";
 import { MultiAgentChatService } from "../../agents";
 import { VisualReadError, VisualStore } from "../../visual-store";
 import type { WorkspaceChatService } from "../../service";
@@ -166,7 +169,8 @@ async function visualExecutionFixture(markdown?: string) {
   provider.events = async function* (signal) {
     for await (const event of events(signal)) { yield event; if (event.eventType === "diagnostic.visual.applied") applied(); }
   };
-  const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
   await adapter.history("ses_visual"); // Opens the real provider stream and seeds native history.
   let frame = 0;
   const emit = async (type: string, data: Record<string, unknown> = {}) => {
@@ -183,7 +187,7 @@ async function visualExecutionFixture(markdown?: string) {
     subscribe: (id: string, options?: { cursor?: string; signal?: AbortSignal }) => adapter.subscribe(id, options),
     dispose: async () => {},
   } as unknown as WorkspaceChatService;
-  return { state, adapter, provider, emit, service };
+  return { state, adapter, projectionStore, provider, emit, service };
 }
 
 test.each([
@@ -223,7 +227,7 @@ test.each([
     expect(answer(client.snapshot).visuals?.[0]?.status).toBe("pending");
     const iterator = client.events[Symbol.asyncIterator]();
     const drain = async () => {
-      const marker = h.adapter.projectionForTests("ses_visual").replay.publish({ type: "conversation.configuration", configuration: {} });
+      const marker = h.projectionStore.open("ses_visual").replay.publish({ type: "conversation.configuration", configuration: {} });
       const received: ChatEvent[] = [];
       while (true) {
         const next = await iterator.next();
@@ -317,7 +321,7 @@ test.each([
     expect(reads).toBe(1);
     const iterator = attach.events[Symbol.asyncIterator]();
     const drain = async () => {
-      const marker = h.adapter.projectionForTests("ses_visual").replay.publish({ type: "conversation.configuration", configuration: {} });
+      const marker = h.projectionStore.open("ses_visual").replay.publish({ type: "conversation.configuration", configuration: {} });
       const received: ChatEvent[] = [];
       while (true) {
         const next = await iterator.next();
@@ -371,7 +375,7 @@ test("V2 stored-only execution end refreshes equal-JSON projection rows without 
     h.state.records.push({ id: "missed-end", type: "idle", time: { created: 20 }, outcome: "succeeded" },
       { id: "new-prompt", type: "user", time: { created: 21 }, text: "New execution" });
     await h.emit("session.execution.started");
-    const projection = h.adapter.projectionForTests("ses_visual");
+    const projection = h.projectionStore.open("ses_visual");
     const observer = await h.adapter.subscribe("ses_visual");
     const before = projection.replay.latestCursor();
     const recovered = await h.adapter.history("ses_visual");
@@ -1551,7 +1555,8 @@ function ancestorRewriteFixture(levels: number, remaining: number, stagedRoot = 
   });
   const provider = server.provider(), events = provider.events.bind(provider);
   provider.events = async function* (signal) { for await (const event of events(signal)) { yield event; if (event.eventType === "diagnostic.ancestor.applied") applied(); } };
-  const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
   const history = adapter.history.bind(adapter), historyIds = new Set<string>();
   adapter.history = (...args) => { historyIds.add(args[0]); return history(...args); };
   const emit = async (batch: Array<Record<string, unknown>>) => {
@@ -1565,7 +1570,7 @@ function ancestorRewriteFixture(levels: number, remaining: number, stagedRoot = 
     return row?.type === "tool" ? row.descendants?.find(line => line.id === `tool:${launches.at(-1)!.content[0].id}`) : undefined;
   };
   const dispose = async () => { await adapter.dispose(); expect(closed).toBe(opened); };
-  return { adapter, provider, server, state, launches, sibling, middleSibling, peer, chain, emit, receipt, historyIds, dispose };
+  return { adapter, projectionStore, provider, server, state, launches, sibling, middleSibling, peer, chain, emit, receipt, historyIds, dispose };
 }
 
 for (const levels of [1, 3]) for (const remaining of [0.5, 0]) for (const inspect of [true, false])
@@ -1630,7 +1635,7 @@ test(`mixed projected ancestors accept their own exact rewrite publications (${l
 
 for (const levels of [2, 4]) for (const outcome of ["healthy", "equivalent", "equivalent-during-apply", "clone-proof", "native-sibling", "foreign-parent", "foreign-workspace", "expired", "cancel", "generation", "replayed-rejected", "coalesced-rejected"] as const)
 test(`mixed projected ancestors advance only their own accepted publication (${levels}/${outcome})`, async () => {
-  const { adapter, provider, state, chain, launches, middleSibling, emit, dispose } = ancestorRewriteFixture(levels, 0.5, true);
+  const { adapter, projectionStore, provider, state, chain, launches, middleSibling, emit, dispose } = ancestorRewriteFixture(levels, 0.5, true);
   state.includeMiddleSibling = outcome === "native-sibling";
   const history = adapter.history.bind(adapter), list = provider.listMessages.bind(provider), events = provider.events.bind(provider);
   const near = chain[1]!;
@@ -1660,7 +1665,7 @@ test(`mixed projected ancestors advance only their own accepted publication (${l
   try {
     for (const id of ["ses_root", ...chain.slice(1, -2).filter((_, index) => index % 2 === 0)]) await adapter.history(id);
     await adapter.history("ses_leaf");
-    const projection = adapter.projectionForTests(near), apply = projection.apply.bind(projection);
+    const projection = projectionStore.open(near), apply = projection.apply.bind(projection);
     observed = spyOn(projection, "apply").mockImplementation(update => {
       const event = apply(update);
       if (state.boundary && event?.type === "item.upsert" && event.item.type === "tool" && receipt([event.item])?.usage?.costUsd === 0.5) {
@@ -1778,7 +1783,7 @@ test(`mixed projected ancestors do not borrow another rewrite context (${levels}
 
 for (const levels of [1, 3]) for (const change of ["input-root", "clock-root", "input-middle", "clock-middle", "input-leaf-launch", "clock-leaf-launch", "missing-proof", "hidden-root", "hidden-middle"] as const)
 test(`ancestor-only rewrite withholds an unproven retained path (${levels}/${change})`, async () => {
-  const { adapter, state, launches, chain, receipt, emit, dispose } = ancestorRewriteFixture(levels, 0.5);
+  const { adapter, projectionStore, state, launches, chain, receipt, emit, dispose } = ancestorRewriteFixture(levels, 0.5);
   try {
     const initial = await adapter.history("ses_root");
     expect(receipt(initial.items)).toMatchObject({ usage: { costUsd: 0.75 }, model: "leaf-model" });
@@ -1791,7 +1796,7 @@ test(`ancestor-only rewrite withholds an unproven retained path (${levels}/${cha
     if (change === "hidden-root") state.hidden.set("ses_root", launches[0]!.id);
     if (change === "hidden-middle") state.hidden.set(chain.at(-2)!, launches.at(-1)!.id);
     if (change === "missing-proof") {
-      const projection = adapter.projectionForTests("ses_root"), row = initial.items.find(item => item.type === "tool" && item.id === "tool:root") as import("../../types").ToolItem;
+      const projection = projectionStore.open("ses_root"), row = initial.items.find(item => item.type === "tool" && item.id === "tool:root") as import("../../types").ToolItem;
       projection.refreshEquivalentTool(row, { ...row, descendants: row.descendants!.map(line => ({ ...line })) });
     }
     expect(await adapter.undo("ses_leaf", "unproven-ancestor-undo")).toMatchObject({ outcome: "changed" });
@@ -1871,7 +1876,7 @@ test(`ancestor-only rewrite fences an asynchronous ancestor query (${levels}/${o
 
 for (const levels of [1, 3]) for (const outcome of ["healthy", "foreign-parent", "foreign-workspace", "clone-proof", "cancel", "expired"] as const)
 test(`ancestor-only rewrite validates its lease at queued publication (${levels}/${outcome})`, async () => {
-  const { adapter, provider, state, chain, launches, receipt, emit, dispose } = ancestorRewriteFixture(levels, 0.5, true);
+  const { adapter, projectionStore, provider, state, chain, launches, receipt, emit, dispose } = ancestorRewriteFixture(levels, 0.5, true);
   const history = adapter.history.bind(adapter), push = ProviderUpdateCoalescer.prototype.push, list = provider.listMessages.bind(provider);
   provider.listMessages = (...args) => state.failRoot && args[0] === "ses_root" ? Promise.reject(new Error("Held parent transcript unavailable")) : list(...args);
   let entered!: () => void, release!: () => void, queued!: () => void;
@@ -1906,7 +1911,7 @@ test(`ancestor-only rewrite validates its lease at queued publication (${levels}
       await provider.getSession(outcome === "foreign-parent" ? chain.at(-2)! : "ses_leaf");
     }
     if (outcome === "clone-proof") {
-      const projection = adapter.projectionForTests("ses_root"), row = before.snapshot.items.find(item => item.type === "tool" && item.id === "tool:root") as import("../../types").ToolItem;
+      const projection = projectionStore.open("ses_root"), row = before.snapshot.items.find(item => item.type === "tool" && item.id === "tool:root") as import("../../types").ToolItem;
       projection.refreshEquivalentTool(row, { ...row, descendants: row.descendants!.map(line => ({ ...line })) });
     }
     if (outcome === "cancel") stopping = adapter.stopEventPump();
@@ -2155,7 +2160,8 @@ test(`prompt own child accounting survives unavailable grandchild ownership (${d
     if (holdStartup && event.eventType === "server.connected") { startupEntered(); await startup; }
     yield event; if (event.eventType === "diagnostic.own-proof.applied") applied();
   } };
-  const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
   const now = Date.now(); let elapsed = 0;
   const clock = spyOn(Date, "now").mockImplementation(() => now + elapsed);
   const id = depth === "root" ? "ses_root" : "ses_parent";
@@ -2197,7 +2203,7 @@ test(`prompt own child accounting survives unavailable grandchild ownership (${d
     }
     if (fence === "cancel" || fence === "generation") {
       await expect(reading).rejects.toThrow();
-      expect(carrier(adapter.projectionForTests(id).items())).toMatchObject({ usage: { costUsd: 0.5 }, model: "child-model" });
+      expect(carrier(projectionStore.open(id).items())).toMatchObject({ usage: { costUsd: 0.5 }, model: "child-model" });
       ownCost = 0.75;
       releaseStartup();
       const fresh = await adapter.history(id), retained = await adapter.subscribe(id); retained.events.cancel();
@@ -2304,7 +2310,8 @@ test(`own-only inventory cannot renew a deeper receipt beneath an unproven paren
     if (holdStartup && event.eventType === "server.connected") { startupEntered(); await startup; }
     yield event; if (event.eventType === "diagnostic.deeper-binding.applied") applied();
   } };
-  const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
   const now = Date.now(); let elapsed = 0;
   const clock = spyOn(Date, "now").mockImplementation(() => now + elapsed);
   const lines = (items: import("../../types").ConversationItem[]) => items.flatMap(item => item.type === "tool" ? item.descendants ?? [] : []);
@@ -2339,7 +2346,7 @@ test(`own-only inventory cannot renew a deeper receipt beneath an unproven paren
     // row. No intermediate ancestor view is opened for root/deep recovery.
     await adapter.history("ses_child");
     if (proof !== "intact") {
-      const projection = adapter.projectionForTests(id);
+      const projection = projectionStore.open(id);
       for (const row of projection.items()) if (row.type === "tool" && row.descendants) projection.refreshEquivalentTool(row, { ...row,
         descendants: row.descendants.map(line => proof === "clone" || line.id === "tool:call_nested" ? { ...line } : line) });
     }
@@ -2368,7 +2375,7 @@ test(`own-only inventory cannot renew a deeper receipt beneath an unproven paren
     }
     if (fence === "cancel" || fence === "generation") {
       await expect(reading).rejects.toThrow();
-      expect(carrier(adapter.projectionForTests(id).items())).toMatchObject({ usage: { costUsd: 0.5 } });
+      expect(carrier(projectionStore.open(id).items())).toMatchObject({ usage: { costUsd: 0.5 } });
       releaseStartup(); reading = read();
     }
     const current = await reading, next = await adapter.subscribe(id); next.events.cancel();
@@ -2505,7 +2512,8 @@ test(`readable deeper native occurrence invalidates only its old retained receip
     if (holdStartup && event.eventType === "server.connected") { startupEntered(); await startup; }
     yield event; if (event.eventType === "diagnostic.current-deeper.applied") applied();
   } };
-  const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
   const now = Date.now(); let elapsed = 0;
   const clock = spyOn(Date, "now").mockImplementation(() => now + elapsed);
   const lines = (items: import("../../types").ConversationItem[]) => items.flatMap(item => item.type === "tool" ? item.descendants ?? [] : []);
@@ -2545,7 +2553,7 @@ test(`readable deeper native occurrence invalidates only its old retained receip
       // inference from an unmaterialized sibling in an ancestor-only view.
       if (ordering === "live-after") await adapter.history("ses_parent");
       if (proof !== "intact") {
-        const projection = adapter.projectionForTests(id);
+        const projection = projectionStore.open(id);
         for (const row of projection.items()) if (row.type === "tool" && row.descendants) projection.refreshEquivalentTool(row, { ...row,
           descendants: row.descendants.map(line => proof === "clone" || line.id === "tool:call_nested" ? { ...line } : line) });
       }
@@ -2582,7 +2590,7 @@ test(`readable deeper native occurrence invalidates only its old retained receip
     }
     if (fence === "cancel" || fence === "generation") {
       await expect(reading).rejects.toThrow();
-      expect(carrier(adapter.projectionForTests(id).items())).toMatchObject({ usage: { costUsd: 0.5 } });
+      expect(carrier(projectionStore.open(id).items())).toMatchObject({ usage: { costUsd: 0.5 } });
       releaseStartup(); reading = read();
     }
     const current = await reading, next = await adapter.subscribe(id); next.events.cancel();
@@ -4010,8 +4018,15 @@ test(`deep cohort parent binding stays fenced (${outcome}/${surface})`, async ()
       wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ ...event, location: { directory: WORKSPACE } })}\n\n`));
     await ready;
   };
-  const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, coalesceWindowMs: coalesced ? 25 : 0,
-    ...(eviction ? { maxProjections: 2 } : {}), ...(expiredRenewal ? { historyReadTimeoutMs: 500 } : {}) });
+  // The live renewal event also schedules background recovery of the leaf's
+  // parent, which rereads its children on its own. Hold it for the rest of the
+  // test: it would add to the read count, or refill the grandchild record that
+  // the later degraded read must fetch.
+  const recoveries = outcome === "renewed-leaf-live" ? backgroundRecoveryGate() : undefined;
+  const projectionStore = new LruProjectionStore(eviction ? 2 : undefined);
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: WORKSPACE, coalesceWindowMs: coalesced ? 25 : 0,
+    ...(expiredRenewal ? { historyReadTimeoutMs: 500 } : {}),
+    ...(recoveries ? { taskScheduler: recoveries.taskScheduler } : {}) });
   const history = adapter.history.bind(adapter);
   let reconnectReads: Array<ReturnType<ChatAdapter["history"]>> | undefined;
   if (retiredGeneration) adapter.history = (...args) => {
@@ -4026,7 +4041,7 @@ test(`deep cohort parent binding stays fenced (${outcome}/${surface})`, async ()
   let pinnedNative: Awaited<ReturnType<ChatAdapter["subscribe"]>> | undefined;
   let priorLine: import("../../types").SubagentLine | undefined, projectedLine: import("../../types").SubagentLine | undefined;
   let renewing: ReturnType<ChatAdapter["history"]> | undefined;
-  let proofReadFence: ReturnType<ReturnType<ChatAdapter["projectionForTests"]>["beginHistoryRead"]> | undefined;
+  let proofReadFence: ReturnType<ConversationProjection["beginHistoryRead"]> | undefined;
   let pressureTail: (() => Promise<void>) | undefined;
   const tools = (items: import("../../types").ConversationItem[]) => items.filter((item): item is import("../../types").ToolItem => item.type === "tool");
   const rootRow = (items: import("../../types").ConversationItem[]) => tools(items).find(row => row.id === "tool:root")!;
@@ -4046,7 +4061,8 @@ test(`deep cohort parent binding stays fenced (${outcome}/${surface})`, async ()
       if (newerReference) pinnedRoot = await adapter.subscribe("ses_root");
       const firstRow = tools(initialChild.items).find(row => row.id === "tool:first")!;
       priorLine = firstRow.descendants!.find(line => line.id === "tool:leaf")!;
-      if (outcome === "renewed-leaf-read-fence") proofReadFence = adapter.projectionForTests("ses_child").beginHistoryRead();
+      if (outcome === "renewed-leaf-read-fence") proofReadFence = projectionStore.open("ses_child").beginHistoryRead();
+      await recoveries?.hold();
       const reads = ["ses_grandchild", "ses_leaf"].map(id => server.requests("GET", `/api/session/${id}/message`).length);
       // Both authoritative histories observe the new occurrence. Its parent,
       // public description and known amount are unchanged, so no wire frame
@@ -4055,7 +4071,7 @@ test(`deep cohort parent binding stays fenced (${outcome}/${surface})`, async ()
       if (clonedRenewal) {
         // The public projection test seam simulates a genuine in-memory line
         // clone; IDs and wire equality alone must not recreate private proof.
-        adapter.projectionForTests("ses_child").upsert({ ...firstRow, descendants: structuredClone(firstRow.descendants) });
+        projectionStore.open("ses_child").upsert({ ...firstRow, descendants: structuredClone(firstRow.descendants) });
       }
       if (outcome === "renewed-leaf-amount") renewalCost = 0.09;
       await emit(["ses_grandchild", "ses_leaf"].map(id => ({ type: "session.updated", created: 90, data: { info: session(id, { parentID: id === "ses_leaf" ? "ses_grandchild" : "ses_child", cost: id === "ses_leaf" ? renewalCost : 0.3 }) } })));
@@ -4158,7 +4174,7 @@ test(`deep cohort parent binding stays fenced (${outcome}/${surface})`, async ()
       if (outcome === "renewed-leaf-newer-reference-late-pressure") {
         pressureTail = async () => {
           // Deliver native pressure after the temporary observers retire.
-          const rootProjection = adapter.projectionForTests("ses_root");
+          const rootProjection = projectionStore.open("ses_root");
           expect(rootProjection.replay.subscriberCount()).toBeGreaterThan(0);
           await emit(Array.from({ length: 64 }, (_, index) => {
             const sessionID = `ses_proof_pressure_tail_${index}`, inboxID = `proof_tail_${index}`;
@@ -4169,7 +4185,7 @@ test(`deep cohort parent binding stays fenced (${outcome}/${surface})`, async ()
           }).flat());
           const tail = await adapter.subscribe("ses_proof_pressure_tail_63"); tail.events.cancel();
           expect(tail.snapshot.items).toContainEqual(expect.objectContaining({ id: "message:proof_tail_63", type: "user_message" }));
-          expect(adapter.projectionForTests("ses_root")).toBe(rootProjection);
+          expect(projectionStore.open("ses_root")).toBe(rootProjection);
           expect(rootProjection.replay.subscriberCount()).toBeGreaterThan(0);
         };
       }
@@ -4303,7 +4319,7 @@ test(`deep cohort parent binding stays fenced (${outcome}/${surface})`, async ()
     }
     expect(opened).toBe(generation || retiredGeneration ? 2 : 1);
     if (renewedProof && !noRenewal && outcome !== "renewed-leaf-unchanged") expect(projectedLine).not.toBe(priorLine);
-  } finally { releaseRenewal(); await renewing?.catch(() => undefined); proofReadFence?.release(); observer?.events.cancel(); pinnedRoot?.events.cancel(); pinnedNative?.events.cancel(); clock?.mockRestore(); await adapter.dispose(); expect(closed).toBe(opened); }
+  } finally { releaseRenewal(); recoveries?.release(); await renewing?.catch(() => undefined); proofReadFence?.release(); observer?.events.cancel(); pinnedRoot?.events.cancel(); pinnedNative?.events.cancel(); clock?.mockRestore(); await adapter.dispose(); expect(closed).toBe(opened); }
 });
 
 for (const outcome of ["second-input", "first-input", "second-occurrence", "first-occurrence", "healthy", "fresh-recovery", "zero-recovery", "root-only-recovery", "root-only-zero-recovery", "root-only-held-recovery", "root-only-tied-delivery-recovery",
@@ -4403,7 +4419,8 @@ test(`recursive allocation eligibility survives degraded nested history (${outco
       wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ ...event, location: { directory: WORKSPACE } })}\n\n`));
     await ready;
   };
-  const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, coalesceWindowMs: 0, ...(retired ? { historyReadTimeoutMs: 500 } : {}) });
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: WORKSPACE, coalesceWindowMs: 0, ...(retired ? { historyReadTimeoutMs: 500 } : {}) });
   const history = adapter.history.bind(adapter);
   adapter.history = (...args) => {
     const tracked = rootPhase && args[0] === "ses_child";
@@ -4475,7 +4492,7 @@ test(`recursive allocation eligibility survives degraded nested history (${outco
           else if (rootGeneration) { await adapter.stopEventPump(); holdFreshHistory = true; }
           else if (changedSource) { lateForeign = true; await provider.getSession("ses_grandchild"); }
           else if (newerPrivate) {
-            const projection = adapter.projectionForTests("ses_root");
+            const projection = projectionStore.open("ses_root");
             const previous = tools(projection.items()).find(row => row.id === "tool:root")!;
             // Wire-equal replacement, but its cloned lines have no private
             // proof. The held read must not overwrite/retroactively renew it.
@@ -5146,7 +5163,8 @@ test(`concurrent cached source authority covers newly published nested edges (${
     }
     return marker;
   };
-  const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
   const producer = arrival === "bank" ? adapter : new ChatAdapter({ provider: producerProvider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
   let older: Promise<unknown> | undefined;
   const assert = (items: import("../../types").ConversationItem[], foreign: boolean) => {
@@ -5171,7 +5189,7 @@ test(`concurrent cached source authority covers newly published nested edges (${
     if (arrival !== "bank") {
       // The receiving adapter has no accounting graph for these rows. Exercise
       // the projection's public publication paths with a real decorated copy.
-      const projection = adapter.projectionForTests("ses_parent");
+      const projection = projectionStore.open("ses_parent");
       if (arrival === "seed") projection.seed(newer.items);
       if (arrival === "replace") projection.replace(newer.items);
       if (arrival === "upsert") for (const item of newer.items) projection.upsert(item);
@@ -6477,8 +6495,9 @@ function nativeBackgroundStack() {
     return handle(request);
   }) as typeof globalThis.fetch;
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory: WORKSPACE, fetch }) as OpenCodeV2Provider;
-  const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, generation: "native-bootstrap", coalesceWindowMs: 0 });
-  return { fake, provider, adapter };
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: WORKSPACE, generation: "native-bootstrap", coalesceWindowMs: 0 });
+  return { fake, provider, adapter, projectionStore };
 }
 
 function observedNativeStream(provider: OpenCodeV2Provider) {
@@ -6544,7 +6563,7 @@ test(`native browser worker reports retain known own tokens beside current effor
 
 for (const evidence of ["model", "usage", "descendants", "session-model", "session-effort", "session-zero", "session-cost"] as const)
 test(`native live tokens cannot reuse retained allocation evidence after owner loss (${evidence})`, async () => {
-  const { fake, provider, adapter } = nativeBackgroundStack();
+  const { fake, provider, adapter, projectionStore } = nativeBackgroundStack();
   const processed: import("../../provider").NormalizedProviderEvent[] = [], events = provider.events.bind(provider);
   const waiters = new Set<{ matches: () => boolean; resolve: () => void }>();
   provider.events = async function* (signal) { for await (const event of events(signal)) {
@@ -6558,7 +6577,7 @@ test(`native live tokens cannot reuse retained allocation evidence after owner l
     await adapter.history(parent);
     const worker = fake.launchWorker(parent, true);
     await handled(event => event.conversationId === parent && event.eventType === "session.message.content.updated");
-    const projection = adapter.projectionForTests(parent), launcher = projection.get(`tool:${worker.callId}`);
+    const projection = projectionStore.open(parent), launcher = projection.get(`tool:${worker.callId}`);
     if (launcher?.type !== "tool") throw new Error("Expected native launcher");
     const retained: Partial<import("../../types").ToolItem> = evidence === "model" ? { model: "Retained model" }
       : evidence === "usage" ? { usage: { input: 77, output: 3, costUsd: 0.03 } }
@@ -8397,7 +8416,7 @@ describe("native bootstrap admission through the real adapter", () => {
   });
 
   test("native initial foreground work stays certain and detaches with its original identity", async () => {
-    const { fake, provider, adapter } = nativeBackgroundStack();
+    const { fake, provider, adapter, projectionStore } = nativeBackgroundStack();
     const pump = adapter.startEventPump(); void pump.catch(() => undefined);
     try {
       await provider.waitForEventStream(new AbortController().signal);
@@ -8405,7 +8424,7 @@ describe("native bootstrap admission through the real adapter", () => {
       await adapter.prompt(parent, "fixture-prompt", "Start fixture work");
       const worker = fake.launchWorker(parent, false);
       await adapter.history(parent);
-      expect(workerSummary(compactWorkers(adapter.projectionForTests(parent).items()))).toBe("1 working");
+      expect(workerSummary(compactWorkers(projectionStore.open(parent).items()))).toBe("1 working");
       expect((await provider.reconcileBackgroundTasks(parent)).filter(item => item.status === "running")).toEqual([]);
       await provider.backgroundBlockingWork(parent);
       let rows = await provider.reconcileBackgroundTasks(parent, { fresh: true });
@@ -8414,7 +8433,7 @@ describe("native bootstrap admission through the real adapter", () => {
       }
       expect(rows).toEqual([expect.objectContaining({ taskId: worker.taskId, childConversationId: worker.childId, stateUncertain: false })]);
       await adapter.history(parent);
-      expect(workerSummary(compactWorkers(adapter.projectionForTests(parent).items()))).toBe("1 working");
+      expect(workerSummary(compactWorkers(projectionStore.open(parent).items()))).toBe("1 working");
       await provider.stopTask(parent, worker.taskId);
       expect(fake.state().sessions[parent]?.running).toBe(true);
       expect(fake.state().calls.filter(call => call.startsWith(`POST /api/session/${worker.childId}/interrupt?`))).toHaveLength(1);
@@ -8459,7 +8478,7 @@ describe("native bootstrap admission through the real adapter", () => {
   });
 
   for (const order of ["live", "cold-history"] as const) test(`native bootstrap ${order} preserves three working rows and confined Stops`, async () => {
-    const { fake, provider, adapter } = nativeBackgroundStack();
+    const { fake, provider, adapter, projectionStore } = nativeBackgroundStack();
     let pump: Promise<void> | undefined;
     try {
       let parent: string;
@@ -8478,14 +8497,14 @@ describe("native bootstrap admission through the real adapter", () => {
       let summary = "";
       for (let attempt = 0; attempt < 100; attempt++) {
         await adapter.history(parent);
-        summary = workerSummary(compactWorkers(adapter.projectionForTests(parent).items()));
+        summary = workerSummary(compactWorkers(projectionStore.open(parent).items()));
         if (summary === "3 working") break;
         await Bun.sleep(1);
       }
       expect(summary).toBe("3 working");
       fake.settleWorker(first.childId, "completed", "Safe native report");
       await adapter.history(parent);
-      expect(workerSummary(compactWorkers(adapter.projectionForTests(parent).items()))).toBe("2 working · 1 finished");
+      expect(workerSummary(compactWorkers(projectionStore.open(parent).items()))).toBe("2 working · 1 finished");
       // Working is no longer a Stop-readiness signal. Wait for this separate
       // native control cohort rather than making activity depend on its ledger.
       let controllable = false;
@@ -9516,9 +9535,10 @@ describe("OpenCode 2.x provider: sessions", () => {
       "GET /api/permission/request": () => scoped([]),
       "GET /api/form": () => scoped([]),
     });
-    const adapter = new ChatAdapter({ provider: server.provider(), workspacePath: WORKSPACE, generation: "child-lookup", coalesceWindowMs: 0 });
+    const projectionStore = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore, provider: server.provider(), workspacePath: WORKSPACE, generation: "child-lookup", coalesceWindowMs: 0 });
     const pump = adapter.startEventPump();
-    const items = () => adapter.projectionForTests("ses_parent").items();
+    const items = () => projectionStore.open("ses_parent").items();
     const until = async (predicate: () => boolean) => {
       const deadline = Date.now() + 4_000;
       while (!predicate() && Date.now() < deadline) await Bun.sleep(5);
@@ -9924,7 +9944,8 @@ describe("OpenCode 2.x provider: sessions", () => {
         yield event;
       }
     };
-    const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, generation: "saturation", coalesceWindowMs: 0 });
+    const projectionStore = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: WORKSPACE, generation: "saturation", coalesceWindowMs: 0 });
     const pump = adapter.startEventPump();
     const until = async (predicate: () => boolean) => {
       const deadline = Date.now() + 4000;
@@ -9932,7 +9953,7 @@ describe("OpenCode 2.x provider: sessions", () => {
       if (!predicate()) throw new Error(`Saturation recovery stalled: ${JSON.stringify(rows().map(({ taskId, status, stateUncertain, resultId }) => ({ taskId, status, stateUncertain, resultId })))}; recent reads ${server.calls.slice(-12).map(call => `${call.method} ${call.path}`).join(", ")}`);
       expect(predicate()).toBe(true);
     };
-    const rows = () => adapter.projectionForTests("ses_parent").items().filter(item => item.type === "background_task");
+    const rows = () => projectionStore.open("ses_parent").items().filter(item => item.type === "background_task");
     try {
       await until(() => !!stream && server.requests("GET", "/api/session/ses_parent/message").length > 0);
       await until(() => rows().some(item => item.toolUseId === "retained_call" && !item.stateUncertain));
@@ -12012,10 +12033,11 @@ describe("OpenCode 2.x provider: prompting and events", () => {
     const provider = server.provider();
     const controller = new AbortController();
     const events = provider.events(controller.signal)[Symbol.asyncIterator]();
-    const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, steerWithdrawTimeoutMs: 100 });
+    const projectionStore = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: WORKSPACE, steerWithdrawTimeoutMs: 100 });
     try {
       await events.next();
-      adapter.projectionForTests("ses").statusUpdate("running");
+      projectionStore.open("ses").statusUpdate("running");
       const accepted = await adapter.prompt("ses", "original-request", "deliver once", undefined, undefined, undefined, undefined, "steer");
       expect((await provider.listMessages("ses", { timeline: true, limit: 50 })).timeline).toEqual([]);
       const reads = server.requests("GET", "/api/session/ses/message").length;
@@ -12023,13 +12045,16 @@ describe("OpenCode 2.x provider: prompting and events", () => {
       if (outcome === "delivered") messages = [{ id: accepted.messageId, type: "user", text: "deliver once", time: { created: 2 } }];
       const conversion = await adapter.changeDelivery("ses", accepted.messageId, "convert", "queue").catch(error => error);
       const withdrawalReads = server.requests("GET", "/api/session/ses/message").length;
-      const pending = [...adapter.pendingSteersForTests("ses")];
+      // The Dock's steers as a subscriber's snapshot lists them, before any inbox read.
+      const watched = await adapter.subscribe("ses");
+      watched.events.cancel();
+      const pending = (watched.snapshot.queued ?? []).filter(entry => entry.delivery === "steer");
       const snapshot = await adapter.history("ses");
       const prompts = server.requests("POST", "/api/session/ses/prompt").length;
       // Complete the parent and cross the public admission lane with an
       // independent submission. An incorrectly re-held steer would dispatch
       // here with a new identity, duplicating the already-delivered text.
-      adapter.projectionForTests("ses").statusUpdate("completed");
+      projectionStore.open("ses").statusUpdate("completed");
       await adapter.prompt("ses", "next-request", "independent next turn", undefined, undefined, undefined, undefined, "queue");
       expect(server.requests("POST", "/api/session/ses/prompt").filter(call => (call.body as { text: string }).text === "deliver once")).toHaveLength(1);
       expect(conversion).toBeInstanceOf(outcome === "delivered" ? SteerAlreadyDeliveredError : SteerWithdrawalUnconfirmedError);
@@ -13411,8 +13436,9 @@ test("an estimate recovered from history survives a live zero for the same step,
     "GET /api/permission/request": () => scoped([]), "GET /api/form": () => scoped([]),
   });
   const provider = server.provider(WORKSPACE, { listPrices: prices });
-  const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
-  const carrier = (id: string) => adapter.projectionForTests("ses_spend").get(`usage:${id}`) as AssistantMessageItem | undefined;
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
+  const carrier = (id: string) => projections.open("ses_spend").get(`usage:${id}`) as AssistantMessageItem | undefined;
   const until = async (check: () => boolean) => { for (let tries = 0; !check(); tries++) { if (tries > 500) throw new Error("timed out"); await new Promise(resolve => setTimeout(resolve, 10)); } };
   try {
     await adapter.history("ses_spend");
@@ -13460,8 +13486,9 @@ test("an unknown-price step's own update lands before its recovery reread, so th
   });
   const provider = server.provider(WORKSPACE, { listPrices: prices });
   // The default coalescing window: the live step's update waits in it.
-  const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, coalesceWindowMs: 50 });
-  const carrier = () => adapter.projectionForTests("ses_spend").get("usage:msg_unseen") as AssistantMessageItem | undefined;
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: WORKSPACE, coalesceWindowMs: 50 });
+  const carrier = () => projections.open("ses_spend").get("usage:msg_unseen") as AssistantMessageItem | undefined;
   carrierShown = () => carrier() !== undefined;
   const until = async (check: () => boolean) => { for (let tries = 0; !check(); tries++) { if (tries > 500) throw new Error("timed out"); await new Promise(resolve => setTimeout(resolve, 10)); } };
   try {

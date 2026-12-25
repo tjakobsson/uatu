@@ -1,7 +1,7 @@
 import type { APIRequestContext, Page } from "@playwright/test";
 import { expect, test as base } from "./fixtures";
 import { withEngineBrowsers } from "./page-diagnostics";
-import { installClipboardMock, openChatPanel, openChatPending, readClipboardMock } from "./chat-helpers";
+import { focusSend, installClipboardMock, openChatPanel, openChatPending, readClipboardMock } from "./chat-helpers";
 import { captureScreenshot, saveEvidence } from "./evidence";
 import { focusOnNewShape } from "./keyboard-helpers";
 
@@ -584,15 +584,17 @@ test("legacy Queue is ignored by tap and keyboard; Space hold queues without a m
   await page.locator("#chat-send").click();
   await expect(page.locator('.chat-queued-message[data-delivery="steer"]')).toHaveCount(1);
   await page.locator("#chat-input").fill("Accessible queue");
-  await page.locator("#chat-send").focus();
+  await focusSend(page);
   await page.keyboard.down("Space");
   await expect(page.locator('.chat-queued-message[data-delivery="queue"]')).toHaveCount(1);
   await page.keyboard.up("Space");
   await expect(page.locator('.chat-queued-message[data-delivery="queue"]')).toHaveCount(1);
   await page.locator("#chat-input").fill("Fixed keyboard steer");
+  await expect(page.locator("#chat-send")).toBeEnabled();
   await page.locator("#chat-input").press("Enter");
   await expect(page.locator('.chat-queued-message[data-delivery="steer"]')).toHaveCount(2);
   await page.locator("#chat-input").fill("Explicit keyboard queue");
+  await expect(page.locator("#chat-send")).toBeEnabled();
   await page.locator("#chat-input").press("Alt+Enter");
   await expect(page.locator('.chat-queued-message[data-delivery="queue"]')).toHaveCount(2);
 });
@@ -677,7 +679,7 @@ for (const cancellation of ["early Space release", "keyboard focus leaves Send"]
   test(`${cancellation} never sends through a later native click or timer`, async ({ page, request }) => {
     await boot(page, request);
     await page.locator("#chat-input").fill("Keep keyboard draft");
-    await page.locator("#chat-send").focus();
+    await focusSend(page);
     await page.clock.install();
     await page.keyboard.down("Space");
     await page.clock.runFor(550);

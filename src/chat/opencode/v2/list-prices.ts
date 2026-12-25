@@ -2,7 +2,7 @@
 // OpenCode itself reports as costing 0.
 //
 // Signed in with a ChatGPT plan, OpenCode 2.x clears the price of the `openai`
-// models the plan covers (anomalyco/opencode v2.4.4, matching the
+// models the plan covers (anomalyco/opencode v2.6.7, matching the
 // @opencode/client Uatu pins; packages/core/src/plugin/provider/openai.ts and
 // chatgpt.ts), so every step reports cost 0 and no OpenCode API exposes the
 // list price it cleared. Uatu prices those steps itself from the catalog
@@ -132,7 +132,7 @@ export function priceTable(catalog: unknown): PriceTable {
 }
 
 /**
- * One step's cost, as OpenCode computes it (v2.4.4
+ * One step's cost, as OpenCode computes it (v2.6.7
  * packages/core/src/session/usage.ts `calculateCost`, with no reported
  * context size, as on OpenAI's protocols): the step's context — input plus
  * cache read and write — picks the largest tier it exceeds, and reasoning is
