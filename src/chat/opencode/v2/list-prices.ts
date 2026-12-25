@@ -56,7 +56,9 @@ export type ModelRef = { providerId: string; modelId: string };
 const TTL_MS = 60 * 60 * 1000;
 // A catalog no fetch has validated for a day is too old to price from.
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
-const FETCH_TIMEOUT_MS = 30_000;
+// A download that delivers nothing for this long has stalled. The whole of it
+// has no limit: the catalog is about 12 MB, minutes on a slow link.
+const STALL_MS = 30_000;
 // After a failed load the next attempt waits a minute, doubling toward the TTL.
 const RETRY_MS = 60 * 1000;
 const DEFAULT_SOURCE = "https://models.opencode.ai";
@@ -74,6 +76,7 @@ function cacheWrite(cache: Json | undefined): number | undefined {
 }
 
 // A `when` that names only a context size is a tier; any other condition is left out (models-dev.ts `cost`).
+// OpenCode keeps `gt` and `gte` as one size and compares both with `>`, so the estimate does too.
 function tierSize(when: unknown): number | undefined {
   const condition = object(when);
   if (!condition || Object.keys(condition).length !== 1) return undefined;
@@ -192,6 +195,11 @@ export class ListPrices {
     }, () => { this.failures += 1; }).finally(() => { this.loading = undefined; });
   }
 
+  /** Whether a catalog can ever load: not where OpenCode's settings disable it. */
+  loads(): boolean {
+    return this.load !== undefined;
+  }
+
   /** Whether a current catalog is held: without one, a zero stays unpriced only for now. */
   available(): boolean {
     return this.table !== undefined && this.now() - this.validatedAt < this.maxAgeMs;
@@ -241,7 +249,7 @@ export class ListPrices {
 export type Pricer = UsagePricer;
 
 /** Loads the catalog the way OpenCode's settings say to; undefined when they disable it. */
-export function catalogLoader(env: NodeJS.ProcessEnv = process.env, fetchImpl: (url: string, init: RequestInit) => Promise<Response> = fetch, cwd?: string): CatalogLoad | undefined {
+export function catalogLoader(env: NodeJS.ProcessEnv = process.env, fetchImpl: (url: string, init: RequestInit) => Promise<Response> = fetch, cwd?: string, stallMs = STALL_MS): CatalogLoad | undefined {
   const file = env.OPENCODE_MODELS_PATH;
   if (file) {
     const resolved = cwd ? path.resolve(cwd, file) : file;
@@ -249,14 +257,27 @@ export function catalogLoader(env: NodeJS.ProcessEnv = process.env, fetchImpl: (
   }
   const disabled = env.OPENCODE_DISABLE_MODELS_FETCH;
   if (disabled === "1" || disabled?.toLowerCase() === "true") return undefined;
+  // Joined as OpenCode joins it (models-dev.ts `fetchApi`), so both ask a mirror for the same URL.
   const url = `${env.OPENCODE_MODELS_URL || DEFAULT_SOURCE}${CATALOG_PATH}`;
   return async etag => {
-    const response = await fetchImpl(url, { headers: etag ? { "If-None-Match": etag } : {}, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-    if (etag && response.status === 304) return "unchanged";
-    if (!response.ok) throw new Error(`OpenCode's model catalog answered ${response.status}`);
-    const table = priceTable(await response.json());
-    const tag = response.headers.get("etag");
-    return { table, ...(tag ? { etag: tag } : {}) };
+    const stall = new AbortController();
+    const stalled = () => stall.abort(new Error("OpenCode's model catalog download stalled"));
+    let timer = setTimeout(stalled, stallMs);
+    try {
+      const response = await fetchImpl(url, { headers: etag ? { "If-None-Match": etag } : {}, signal: stall.signal });
+      if (etag && response.status === 304) return "unchanged";
+      if (!response.ok) throw new Error(`OpenCode's model catalog answered ${response.status}`);
+      const decoder = new TextDecoder();
+      let text = "";
+      for await (const chunk of response.body ?? []) {
+        clearTimeout(timer);
+        timer = setTimeout(stalled, stallMs);
+        text += decoder.decode(chunk, { stream: true });
+      }
+      const table = priceTable(JSON.parse(text + decoder.decode()));
+      const tag = response.headers.get("etag");
+      return { table, ...(tag ? { etag: tag } : {}) };
+    } finally { clearTimeout(timer); }
   };
 }
 

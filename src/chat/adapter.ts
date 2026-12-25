@@ -4,7 +4,7 @@ import type { AgentNotificationEvent } from "./notifications";
 
 import { boundedSet } from "../shared/bounded-map";
 import { ProviderUpdateCoalescer } from "./coalescer";
-import { chatTask, type ChatTaskScheduler } from "./task-scheduler";
+import { chatTask, chatTimeout, clearChatTimeout, type ChatTaskScheduler } from "./task-scheduler";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
 import type { NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle } from "./provider";
 import { InterruptNotAppliedError, UnsupportedVariantSelectionError, type ChatProvider, type ProviderAttachment, type ProviderSession } from "./provider";
@@ -52,6 +52,9 @@ type InventorySessionMetadata = {
 // Whole transcript/inbox/stream handoff, below the browser's ordinary 30s GET
 // budget. Independent of the shorter mutation and worker-recovery deadlines.
 const DEFAULT_HISTORY_READ_TIMEOUT_MS = 25_000;
+// A failed price reread is retried after this, doubling to the maximum.
+const PRICE_RETRY_MS = 1_000;
+const PRICE_RETRY_MAX_MS = 60_000;
 
 // Just the slice of MetricsRegistry the adapter needs, so chat does not depend
 // on the debug module's shape.
@@ -152,8 +155,9 @@ export class ChatAdapter {
   // next conversation starts from that process-local selection. A fresh
   // adapter falls back to OpenCode's durable config/recent-model policy.
   private newConversationDefaults: ConversationConfiguration | undefined;
-  // Conversations waiting for the reread a list-price catalog triggers.
-  private readonly priceRefreshes = new Set<string>();
+  // Conversations waiting for a reread for their prices, each with the retry
+  // timer of a read that failed.
+  private readonly priceRefreshes = new Map<string, ReturnType<typeof setTimeout> | undefined>();
   private eventCoalescer: ProviderUpdateCoalescer | null = null;
   private pumpController: AbortController | null = null;
   private pumpPromise: Promise<void> | null = null;
@@ -492,6 +496,8 @@ export class ChatAdapter {
   dispose(): Promise<void> {
     if (this.disposalPromise) return this.disposalPromise;
     this.disposed = true;
+    for (const timer of this.priceRefreshes.values()) clearChatTimeout(this.taskScheduler, timer);
+    this.priceRefreshes.clear();
     this.accounting.dispose();
     this.interactions.dispose();
     this.dock.dispose();
@@ -1173,8 +1179,23 @@ export class ChatAdapter {
   private rereadForPrices(id: string): void {
     this.historyReader.markDirty(id);
     if (this.priceRefreshes.has(id)) return;
-    this.priceRefreshes.add(id);
-    void this.runTask(`prices.history:${id}`, () => this.history(id).catch(() => undefined).finally(() => { this.priceRefreshes.delete(id); }));
+    this.readForPrices(id, PRICE_RETRY_MS);
+  }
+
+  // A catalog is announced once, so a read that fails is retried here until it
+  // succeeds, or until the conversation is no longer open or the stream is
+  // down (a restarted one rereads every open conversation itself).
+  private readForPrices(id: string, retryMs: number): void {
+    const wanted = () => !this.disposed && this.projections.get(id) !== undefined && (!this.provider.waitForEventStream || this.pumpPromise !== null);
+    this.priceRefreshes.set(id, undefined);
+    void this.runTask(`prices.history:${id}`, () => this.history(id).then(() => { this.priceRefreshes.delete(id); }, error => {
+      this.priceRefreshes.delete(id);
+      if (error instanceof ConversationNotFoundError || !wanted()) return;
+      this.priceRefreshes.set(id, chatTimeout(this.taskScheduler, `prices.retry:${id}`, () => {
+        this.priceRefreshes.delete(id);
+        if (wanted()) this.readForPrices(id, Math.min(retryMs * 2, PRICE_RETRY_MAX_MS));
+      }, retryMs));
+    }));
   }
 
   /**

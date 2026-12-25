@@ -2005,12 +2005,26 @@ test("real V2 live delivery completion and worker metadata survive an older in-f
   } finally { release(); await reading?.catch(() => undefined); await adapter.dispose(); await fake.stop(); }
 });
 
-/** A pass-through scheduler that records the rereads list prices ask for. */
+/** A pass-through scheduler that records the rereads list prices ask for, and holds their retries until `retry`. */
 function priceRefreshes() {
   const refreshes: string[] = [];
+  const delays: number[] = [];
+  const pending: { timer: ReturnType<typeof setTimeout>; work: () => void }[] = [];
   const { scheduler: base } = settlingScheduler();
-  const scheduler: typeof base = { ...base, run: (name, work) => { if (name.startsWith("prices.history:")) refreshes.push(name); return base.run(name, work); } };
-  return { scheduler, refreshes };
+  const scheduler: typeof base = { ...base, run: (name, work) => { if (name.startsWith("prices.history:")) refreshes.push(name); return base.run(name, work); },
+    setTimeout(name, work, delay) {
+      if (!name.startsWith("prices.retry:")) return base.setTimeout(name, work, delay);
+      const timer = setTimeout(() => undefined, 0);
+      delays.push(delay);
+      pending.push({ timer, work });
+      return timer;
+    },
+    clearTimeout(timer) {
+      const index = pending.findIndex(entry => entry.timer === timer);
+      if (index >= 0) pending.splice(index, 1);
+      base.clearTimeout(timer);
+    } };
+  return { scheduler, refreshes, delays, pending, retry: () => pending.shift()!.work() };
 }
 
 test("a late list-price catalog rereads what is open: zeros become estimates on the receipt, the task row and the worker row, and a real cost stands (#591)", async () => {
@@ -2282,6 +2296,64 @@ test("evicted worker accounting keeps the retained cost with its estimate label 
     expect(workerOf(refreshed.items, native.childId)?.workerSession).toEqual({ model: "paid", effort: "low", costUsd: 0.05 });
     expect(workerOf(refreshed.items, native.childId)?.workerSession?.costEstimated).toBeUndefined();
   } finally { await adapter.dispose(); await fake.stop(); }
+});
+
+test("a price reread that fails is retried with backoff until the open conversation is priced (#591)", async () => {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const prices = new ListPrices(async () => {
+    await gate;
+    return { table: priceTable({ openai: { id: "openai", models: { sub: { id: "Subscription Fixture", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+  });
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, listPrices: prices });
+  let failures = 0;
+  const list = provider.listMessages.bind(provider);
+  provider.listMessages = async (id, options) => {
+    if (failures > 0) { failures--; throw new Error("transient OpenCode error"); }
+    return list(id, options);
+  };
+  const { scheduler, refreshes, delays, pending, retry } = priceRefreshes();
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, taskScheduler: scheduler, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  try {
+    const session = await provider.createSession("Failed reread");
+    fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
+    await adapter.history(session.id);
+    const carrier = () => projections.open(session.id).items().find(item => item.type === "assistant_message" && item.id.startsWith("usage:")) as AssistantMessageItem;
+    expect(carrier().usage?.costUsd).toBe(0);
+    failures = 2;
+    release();
+    await waitUntil(() => pending.length === 1, 5_000);
+    expect(carrier().usage?.costUsd).toBe(0);
+    retry();
+    await waitUntil(() => pending.length === 1, 5_000);
+    retry();
+    // No second catalog announcement and no reload: the retry alone prices it.
+    await waitUntil(() => carrier().usage?.costEstimated === true, 5_000);
+    expect(delays).toEqual([1_000, 2_000]);
+    expect(refreshes).toHaveLength(3);
+    expect(pending).toHaveLength(0);
+  } finally { await adapter.dispose(); await fake.stop(); }
+});
+
+test("a pending price retry ends with the adapter (#591)", async () => {
+  const provider = new FakeProvider();
+  provider.sessions = [fixtureSession("open")];
+  const { scheduler, refreshes, pending } = priceRefreshes();
+  const adapter = new ChatAdapter({ provider, taskScheduler: scheduler, workspacePath: process.cwd(), coalesceWindowMs: 0 });
+  await adapter.history("open");
+  const pump = adapter.startEventPump();
+  provider.listMessages = async () => { throw new Error("transient OpenCode error"); };
+  provider.eventQueue.push({ normalized: { updates: [], eventType: "uatu.list-prices", outcome: "handled", pricesChanged: true } } as never);
+  await waitUntil(() => pending.length === 1);
+  const { work } = pending[0]!;
+  await adapter.dispose();
+  await pump;
+  expect(pending).toHaveLength(0);
+  work();
+  expect(refreshes).toEqual(["prices.history:open"]);
 });
 
 test("a nested subagent's unpriced step rereads every open ancestor, and only those (#591)", async () => {

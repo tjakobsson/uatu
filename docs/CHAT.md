@@ -108,8 +108,10 @@ money spent: the plan covers the usage. The wire marks such a figure with
 - **Prices.** They come from the model catalog OpenCode itself reads,
   `https://models.opencode.ai/experimental/v2.0/api.json`. The workspace server
   fetches it the first time a zero needs pricing, never waits for it, and
-  refreshes it at most hourly, revalidating with its ETag. A failed fetch is
-  retried after a minute, then at doubling intervals up to the hour. If
+  refreshes it at most hourly, revalidating with its ETag. A slow download may
+  take as long as it needs; one that delivers nothing for 30 seconds fails. A
+  failed fetch is retried after a minute, then at doubling intervals up to the
+  hour. If
   refreshes keep failing, it stops using a copy that no fetch has validated for
   a day. Tests
   use a fake catalog and make no request.
@@ -134,7 +136,9 @@ money spent: the plan covers the usage. The wire marks such a figure with
   figure and subagent launch in the conversation's history, not only its
   newest page, and rereads those subagents' accounting, so the whole receipt,
   its task rows and worker rows are priced without a reload. A conversation
-  that is not open is priced when it is next opened.
+  that is not open is priced when it is next opened. If one of those reads fails, Chat
+  retries it after a second, then at doubling intervals up to a minute, while
+  the conversation stays open.
 - **Never replaced.** A nonzero cost OpenCode reports always stands.
 - **Settings.** Chat follows OpenCode's catalog settings in the server's
   environment: `OPENCODE_MODELS_URL` names another source,

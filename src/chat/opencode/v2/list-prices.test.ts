@@ -57,6 +57,10 @@ describe("priceTable and stepCost replicate OpenCode's catalog pricing", () => {
     expect(stepCost(ratesFor(table, "openai", "gpt-6.1-sol")!, usage)).toBeCloseTo((1_000_000 * 4 + 150_000 * 15 + 200_000 * 0.2) / 1e6, 12);
     // Exactly at the size is not above it.
     expect(stepCost(ratesFor(table, "openai", "gpt-6.1-sol")!, { input: 272_000 })).toBeCloseTo(272_000 * 2 / 1e6, 12);
+    // Nor for a `gte` size: OpenCode compares both kinds with `>`, and the estimate is its arithmetic.
+    const gte = priceTable({ openai: { id: "openai", models: { m: { id: "m", cost: { text: { input: { price: 2, overrides: [{ when: { context: { gte: 272_000 } }, price: 4 }] }, output: { price: 10 } } } } } } });
+    expect(stepCost(ratesFor(gte, "openai", "m")!, { input: 272_000 })).toBeCloseTo(272_000 * 2 / 1e6, 12);
+    expect(stepCost(ratesFor(gte, "openai", "m")!, { input: 272_001 })).toBeCloseTo(272_001 * 4 / 1e6, 12);
     expect(stepCost(ratesFor(table, "openai", "gpt-6.1-sol")!, { input: 271_000, cacheWrite: 1_001 })).toBeCloseTo((271_000 * 4 + 1_001 * 5) / 1e6, 12);
   });
 
@@ -296,6 +300,36 @@ describe("catalogLoader follows OpenCode's own catalog settings", () => {
     const load = catalogLoader({ OPENCODE_MODELS_URL: "https://mirror.example" }, async input => { urls.push(String(input)); return response(503); })!;
     await expect(load(undefined)).rejects.toThrow();
     expect(urls).toEqual(["https://mirror.example/experimental/v2.0/api.json?type=chat"]);
+  });
+
+  // A catalog body that arrives in `chunks` pieces, `gapMs` apart, and stops for good when `stalls`.
+  const trickle = (chunks: number, gapMs: number, stalls = false) => async (_url: string, init: RequestInit): Promise<Response> => {
+    const bytes = new TextEncoder().encode(JSON.stringify(CATALOG));
+    const size = Math.ceil(bytes.length / chunks);
+    let sent = 0;
+    return new Response(new ReadableStream<Uint8Array>({
+      start(controller) { init.signal?.addEventListener("abort", () => controller.error(init.signal!.reason), { once: true }); },
+      async pull(controller) {
+        if (stalls && sent > 0) return new Promise(() => {});
+        await Bun.sleep(gapMs);
+        if (init.signal?.aborted) return;
+        controller.enqueue(bytes.slice(sent, sent += size));
+        if (sent >= bytes.length) controller.close();
+      },
+    }), { status: 200, headers: { etag: '"v1"' } });
+  };
+
+  test("a slow link that keeps delivering loads the catalog, however long the whole download takes (#591)", async () => {
+    // Twelve pieces 50 ms apart: well past the 400 ms limit in all, never near it between two pieces.
+    const loaded = await catalogLoader({}, trickle(12, 50), undefined, 400)!(undefined);
+    expect(loaded !== "unchanged" && ratesFor(loaded.table, "openai", "gpt-6.1-sol") !== undefined).toBe(true);
+    expect(loaded !== "unchanged" && loaded.etag).toBe('"v1"');
+  });
+
+  test("a download that stops delivering, before or after its headers, fails instead of holding the load open (#591)", async () => {
+    await expect(catalogLoader({}, trickle(4, 0, true), undefined, 20)!(undefined)).rejects.toThrow(/stalled/);
+    const silent = (_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => { init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true }); });
+    await expect(catalogLoader({}, silent, undefined, 20)!(undefined)).rejects.toThrow(/stalled/);
   });
 
   test("OPENCODE_DISABLE_MODELS_FETCH disables it, and OPENCODE_MODELS_PATH reads a file instead of the network", async () => {
