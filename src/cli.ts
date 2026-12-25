@@ -314,7 +314,7 @@ async function runWatch(options: WatchOptions, childPolicy: ReturnType<typeof re
           }
         : undefined) as WebSocketHandler<Parameters<NonNullable<typeof terminalServer>["open"]>[0]["data"]>,
     });
-    boundary = startMediaHttpBoundary({ server: inner, hostname: "127.0.0.1", port: chosenPort,
+    boundary = startMediaHttpBoundary({ server: inner, hostname: "127.0.0.1", port: chosenPort, metrics,
       isMediaRequest: request => new URL(request.url).pathname === mediaPath,
       fetch: request => (workspaceRoutes[mediaPath] as { GET(request: Request): Response | Promise<Response>; HEAD(request: Request): Response | Promise<Response> })[request.method as "GET" | "HEAD"](request),
     });

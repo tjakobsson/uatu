@@ -3,6 +3,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { testRunningSession } from "../../tests/contracts/session-link";
+import { expectRefusedUpgradeNotReused } from "../../tests/raw-http-assertions";
+import { openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http";
+import { PeakMetrics } from "../../tests/upgrade-metrics";
+import { UPGRADE_METRICS } from "../server/media-http-boundary";
+import { waitForArmedLinger, withDefaultLingerHeld } from "../../tests/media-boundary-doubles";
+import { waitFor } from "../../tests/wait";
 import { HubSessionStore, hubCookieName } from "./auth";
 import { EMPTY_CREDENTIAL_CONTEXT_RESOLVER } from "./credential-context";
 import { PersonalWorkspaceStateStore } from "./personal-state";
@@ -14,6 +20,8 @@ import { SessionManager } from "./sessions";
 // The scripted child supplies observable HTTP/WS lifecycles without a PTY.
 let directory = "", origin = "", cookie = "", bearer = "";
 let hub: ReturnType<typeof startHubServer>;
+// What the shared Hub was started with, so a test can start a fresh one.
+let hubDeps: Parameters<typeof startHubServer>[0];
 let child: ReturnType<typeof Bun.serve<{ takeover: boolean }>>;
 let sessions: SessionManager;
 let stream: ReadableStreamDefaultController<Uint8Array> | null = null;
@@ -24,13 +32,11 @@ const wsCloses: Array<{ code: number; reason: string }> = [];
 const credential = "synthetic-boundary-child-credential";
 const encoder = new TextEncoder();
 
-async function waitFor(predicate: () => boolean, what: string, timeoutMs = 4000) {
-  const deadline = Date.now() + timeoutMs;
-  while (!predicate()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(5);
-  }
-}
+/** A terminal WebSocket handshake with a forged token and no session
+ * cookie, from the Hub's own origin (`hubOrigin`): the Hub refuses it with a
+ * 401. */
+const signedOutTerminalHandshake = (hubOrigin: string) =>
+  websocketUpgradeRequest("/s/project/api/terminal?t=forged", new URL(hubOrigin).host, { Origin: hubOrigin });
 
 beforeAll(async () => {
   directory = await mkdtemp(path.join(os.tmpdir(), "uatu-boundary-regressions-"));
@@ -83,8 +89,9 @@ beforeAll(async () => {
   bearer = (await sessionStore.issue("test", "synthetic boundary device")).id;
   const personalState = new PersonalWorkspaceStateStore(path.join(directory, "personal.json"));
   await personalState.load();
-  hub = startHubServer({ config: { host: "127.0.0.1", port: 0, tls: null, stateDir: directory,
-    users: [{ name: "test", passwordHash: "unused" }] }, registry, sessions, sessionStore, personalState });
+  hubDeps = { config: { host: "127.0.0.1", port: 0, tls: null, stateDir: directory,
+    users: [{ name: "test", passwordHash: "unused" }] }, registry, sessions, sessionStore, personalState };
+  hub = startHubServer(hubDeps);
   origin = `http://127.0.0.1:${hub.port}`;
   cookie = `${hubCookieName(new URL(origin))}=${bearer}`;
 });
@@ -164,6 +171,54 @@ describe("media boundary preserves the other Hub protocols", () => {
       await waitFor(() => wsActive === 0, "takeover child release");
     } finally { takeover.socket.close(); }
   });
+
+  test("a refused WebSocket upgrade does not answer the browser's next request on that connection", async () => {
+    // WebKit reuses the connection a refused upgrade arrived on for its next
+    // fetch; that fetch must not be handled as the refused upgrade's URL.
+    // Never forwarded: the browser retries on a fresh connection.
+    const host = `127.0.0.1:${hub.port}`;
+    await expectRefusedUpgradeNotReused({ port: hub.port!, status: 401,
+      upgrade: signedOutTerminalHandshake(origin),
+      nextRequest: `GET /s/project/api/state HTTP/1.1\r\nHost: ${host}\r\nCookie: ${cookie}\r\n\r\n` });
+  });
+
+  test("the Hub's media boundary records its upgrade gauges in the Hub's metrics registry", async () => {
+    // A fresh Hub with its own registry, so no earlier test's upgrade can be
+    // retiring in it: its gauges show this request alone.
+    const metrics = new PeakMetrics();
+    const fresh = startHubServer({ ...hubDeps, metrics });
+    const freshOrigin = `http://127.0.0.1:${fresh.port}`;
+    try {
+      await fresh.ready;
+      // The Hub runs in this process, so its default linger timer is held:
+      // the connection ends the way the test drives it, not when a real
+      // timer fires.
+      await withDefaultLingerHeld(async timers => {
+        const connection = openRawHttpConnection(fresh.port!, { allowHalfOpen: true });
+        try {
+          connection.socket.write(signedOutTerminalHandshake(freshOrigin));
+          // The refusal drains and the connection lingers: its timer is armed.
+          const linger = await waitForArmedLinger(connection, timers);
+          expect(connection.contentLengthResponse()?.status).toBe(401);
+          expect(metrics.get(UPGRADE_METRICS.retiring)).toBe(1);
+          // The client ends its side, which ends the linger: the connection
+          // closes, the timer is cleared unfired, and nothing is retiring.
+          connection.socket.end();
+          // The Hub has processed the client's end once its retirement has
+          // finished; only then is the timer's state settled.
+          await waitFor(() => connection.closed() && metrics.get(UPGRADE_METRICS.retiring) === 0, "the lingering connection to close at the client's end and its retirement to finish");
+          expect({ cleared: linger.cleared, fired: linger.fired }).toEqual({ cleared: true, fired: false });
+          // The relayed answer bytes are counted whatever the read
+          // boundaries: exactly what the client received, the refusal.
+          expect(metrics.get(UPGRADE_METRICS.answerBytes)).toBe(connection.received().length);
+          expect(metrics.peak(UPGRADE_METRICS.retiring)).toBe(1);
+        } finally { connection.socket.destroy(); }
+      });
+    } finally {
+      fresh.live.endAll(); fresh.liveBroker.dispose(); await fresh.cloneJobs.close(); await fresh.stop(true);
+    }
+  });
+
 
   test("login rate limiting retains the trusted proxy's last client-IP hop", async () => {
     const login = async (forwardedFor: string) => {
