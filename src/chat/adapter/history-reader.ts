@@ -80,7 +80,8 @@ export type HistoryReaderContext = {
 
 export class HistoryReader {
   // The one reusable display read per conversation and stream.
-  private readonly reusable = new Map<string, { stream: AbortController | null; promise: Promise<ConversationSnapshot>; recovery: { dirty: boolean } }>();
+  // A read that has `ended` no longer notices a dirty mark, so it is not shared.
+  private readonly reusable = new Map<string, { stream: AbortController | null; promise: Promise<ConversationSnapshot>; recovery: { dirty: boolean; ended?: true } }>();
   // Unlike the reusable read, this set also covers paging and reversible
   // replacement. Each bounded owner retires in readCovered's finally.
   private readonly owners = new Map<string, Set<CoveredOwner>>();
@@ -97,8 +98,8 @@ export class HistoryReader {
     const stream = this.ctx.streamController();
     const reusable = !options.cursor && options.limit === undefined;
     const pending = this.reusable.get(id);
-    if (reusable && pending?.stream === stream) return pending.promise;
-    const recovery = { dirty: false };
+    if (reusable && pending?.stream === stream && !pending.recovery.ended) return pending.promise;
+    const recovery: { dirty: boolean; ended?: true } = { dirty: false };
     const promise = this.readCovered(id, options, recovery);
     if (reusable) {
       const owner = { stream, promise, recovery };
@@ -227,7 +228,7 @@ export class HistoryReader {
     return false;
   }
 
-  private async readCovered(id: string, options: HistoryReadOptions, recovery: { dirty: boolean }, replacement?: { isCurrent?: () => boolean }): Promise<ConversationSnapshot> {
+  private async readCovered(id: string, options: HistoryReadOptions, recovery: { dirty: boolean; ended?: true }, replacement?: { isCurrent?: () => boolean }): Promise<ConversationSnapshot> {
     // Pin only already-known native identities for this bounded read owner.
     // Pending owners can depart, and the global delivery cache can evict,
     // before a native history row (including a dirty reread) is applied.
@@ -292,7 +293,7 @@ export class HistoryReader {
             const snapshot = await this.read(id, options, { signal: attemptSignal, projection: readProjection, workerSources, cachedAssociations, refreshAttribution, assertCurrent, dirty: () => recovery.dirty, revertExclusions, merge: fence.merge, changed: fence.changed, conversation: fence.conversation, inboxReconciled, markInboxReconciled: () => { inboxReconciled = true; }, steerCorrelations, questionTick, ...(replacement ? { replacement: true } : {}) });
             inboxReconciled = true;
             assertCurrent();
-            if (!recovery.dirty) return snapshot;
+            if (!recovery.dirty) { recovery.ended = true; return snapshot; }
           } catch (error) {
             if (!(error instanceof HistoryReadChangedError)) throw error;
             // Retry current association proof without deleting another read's

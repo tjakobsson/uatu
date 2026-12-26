@@ -2150,6 +2150,37 @@ test("a changed revert boundary judges the whole timeline's restored rows by tha
   } finally { await adapter.dispose(); }
 });
 
+test("a history read asked for after a change never shares a read that ended without it, however close the two are (#591)", async () => {
+  // The change lands a given number of microtasks after the older read's page, until that read has ended first.
+  for (let ticks = 0, ended = false; !ended; ticks++) {
+    const provider = Object.assign(new FakeProvider(), { waitForEventStream: async (_signal: AbortSignal) => {} });
+    provider.sessions = [fixtureSession("session")];
+    const gate = Promise.withResolvers<void>();
+    let entered = false, text = "before";
+    provider.listMessages = async () => {
+      const items: ConversationItem[] = [{ id: "reply", type: "assistant_message", markdown: text, createdAt: 1 }];
+      entered = true;
+      await gate.promise;
+      return { items, accounting: [] };
+    };
+    const c = coordinator(provider);
+    try {
+      const older = c.history("session").finally(() => { ended = true; });
+      await waitUntil(() => entered);
+      ended = false;
+      gate.resolve();
+      for (let tick = 0; tick < ticks; tick++) await null;
+      const late = ended;
+      text = "after";
+      c.reader.markDirty("session");
+      const { items } = await c.history("session");
+      expect(items, `${ticks} microtasks after the page`).toMatchObject([{ markdown: "after" }]);
+      await older;
+      ended = late;
+    } finally { gate.resolve(); await c.dispose(); }
+  }
+});
+
 describe("covered read association watch", () => {
   // Retained graph edges get a read-owned invalidation watch before any
   // transport can hang; the read gives it back however it ends.
