@@ -55,6 +55,10 @@ const DEFAULT_HISTORY_READ_TIMEOUT_MS = 25_000;
 // A failed price reread is retried after this, doubling to the maximum.
 const PRICE_RETRY_MS = 1_000;
 const PRICE_RETRY_MAX_MS = 60_000;
+// Rereads for a subagent whose own accounting read keeps failing while the
+// conversation's succeeds: about three minutes of them, as it may never be
+// readable again (deleted, or too slow for the accounting deadline).
+const PRICE_SUBAGENT_RETRIES = 8;
 
 // Just the slice of MetricsRegistry the adapter needs, so chat does not depend
 // on the debug module's shape.
@@ -1184,17 +1188,25 @@ export class ChatAdapter {
 
   // A catalog is announced once, so a read that fails is retried here until it
   // succeeds, or until the conversation is no longer open or the stream is
-  // down (a restarted one rereads every open conversation itself).
-  private readForPrices(id: string, retryMs: number): void {
+  // down (a restarted one rereads every open conversation itself). A read also
+  // succeeds without a subagent it could not read; that is retried a bounded
+  // number of times, after which the next ordinary read prices the subagent.
+  private readForPrices(id: string, retryMs: number, subagentRetries = PRICE_SUBAGENT_RETRIES): void {
     const wanted = () => !this.disposed && this.projections.get(id) !== undefined && (!this.provider.waitForEventStream || this.pumpPromise !== null);
-    this.priceRefreshes.set(id, undefined);
-    void this.runTask(`prices.history:${id}`, () => this.history(id).then(() => { this.priceRefreshes.delete(id); }, error => {
-      this.priceRefreshes.delete(id);
-      if (error instanceof ConversationNotFoundError || !wanted()) return;
+    const retry = (subagentRetries: number) => {
+      if (!wanted()) return;
       this.priceRefreshes.set(id, chatTimeout(this.taskScheduler, `prices.retry:${id}`, () => {
         this.priceRefreshes.delete(id);
-        if (wanted()) this.readForPrices(id, Math.min(retryMs * 2, PRICE_RETRY_MAX_MS));
+        if (wanted()) this.readForPrices(id, Math.min(retryMs * 2, PRICE_RETRY_MAX_MS), subagentRetries);
       }, retryMs));
+    };
+    this.priceRefreshes.set(id, undefined);
+    void this.runTask(`prices.history:${id}`, () => this.history(id).then(({ items }) => {
+      this.priceRefreshes.delete(id);
+      if (subagentRetries > 0 && this.accounting.hasUnreadSubagent(id, items)) retry(subagentRetries - 1);
+    }, error => {
+      this.priceRefreshes.delete(id);
+      if (!(error instanceof ConversationNotFoundError)) retry(subagentRetries);
     }));
   }
 

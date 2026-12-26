@@ -819,6 +819,13 @@ export class WorkerAccounting {
     this.completeAttributions.clear();
   }
 
+  /** Whether a subagent launched in `items`, a read of `id`, still lacks its
+   * stored accounting: that read, or one nested beneath it, failed or expired. */
+  hasUnreadSubagent(id: string, items: readonly ConversationItem[]): boolean {
+    return items.some(item => (item.type === "tool" || item.type === "background_task") && item.childConversationId !== undefined
+      && !this.completeAttributions.has(attributionKey(id, item.childConversationId)));
+  }
+
   /**
    * A live step of `id` could not be priced: its accounting is read again
    * under every ancestor, retiring reads that began before the step ended.

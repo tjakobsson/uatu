@@ -2010,8 +2010,13 @@ function priceRefreshes() {
   const refreshes: string[] = [];
   const delays: number[] = [];
   const pending: { timer: ReturnType<typeof setTimeout>; work: () => void }[] = [];
+  const running: Promise<unknown>[] = [];
   const { scheduler: base } = settlingScheduler();
-  const scheduler: typeof base = { ...base, run: (name, work) => { if (name.startsWith("prices.history:")) refreshes.push(name); return base.run(name, work); },
+  const scheduler: typeof base = { ...base, run: (name, work) => {
+    const result = base.run(name, work);
+    if (name.startsWith("prices.history:")) { refreshes.push(name); running.push(result); }
+    return result;
+  },
     setTimeout(name, work, delay) {
       if (!name.startsWith("prices.retry:")) return base.setTimeout(name, work, delay);
       const timer = setTimeout(() => undefined, 0);
@@ -2024,7 +2029,9 @@ function priceRefreshes() {
       if (index >= 0) pending.splice(index, 1);
       base.clearTimeout(timer);
     } };
-  return { scheduler, refreshes, delays, pending, retry: () => pending.shift()!.work() };
+  /** Every reread asked for so far has ended, and scheduled its retry if it wants one. */
+  const settled = async () => { await Promise.all(running); };
+  return { scheduler, refreshes, delays, pending, settled, retry: () => pending.shift()!.work() };
 }
 
 test("a late list-price catalog rereads what is open: zeros become estimates on the receipt, the task row and the worker row, and a real cost stands (#591)", async () => {
@@ -2336,6 +2343,113 @@ test("a price reread that fails is retried with backoff until the open conversat
     expect(refreshes).toHaveLength(3);
     expect(pending).toHaveLength(0);
   } finally { await adapter.dispose(); await fake.stop(); }
+});
+
+/** An open conversation with a worker and the worker's own subagent, all read at OpenCode's zero before `release` brings the
+ * catalog. `intercept` runs before each accounting read of a subagent. */
+async function unpricedWorkers(options: { maxProjections?: number } = {}) {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const prices = new ListPrices(async () => {
+    await gate;
+    return { table: priceTable({ openai: { id: "openai", models: { sub: { id: "Subscription Fixture", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+  });
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, listPrices: prices });
+  const child = { intercept: undefined as ((id: string, signal?: AbortSignal) => Promise<void>) | undefined };
+  const refresh = priceRefreshes();
+  const projections = new LruProjectionStore(options.maxProjections);
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, taskScheduler: refresh.scheduler, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  const session = await provider.createSession("Unpriced workers");
+  const list = provider.listMessages.bind(provider);
+  provider.listMessages = async (id, options) => {
+    if (id !== session.id) await child.intercept?.(id, options.signal);
+    return list(id, options);
+  };
+  await adapter.prompt(session.id, "initial", "Initial work");
+  const worker = fake.launchWorker(session.id, true);
+  const nested = fake.launchWorker(worker.childId, true);
+  for (const id of [session.id, worker.childId, nested.childId]) fake.workerReport(id, "Subscription Fixture", "high", 0, "openai");
+  await adapter.history(session.id);
+  const items = () => projections.open(session.id).items();
+  const task = () => items().find(item => item.type === "tool" && item.childConversationId === worker.childId) as ToolItem | undefined;
+  const estimated = {
+    receipt: () => items().some(item => item.type === "assistant_message" && item.usage?.costEstimated === true),
+    worker: () => task()?.usage?.costEstimated === true
+      && items().some(item => item.type === "background_task" && item.childConversationId === worker.childId && item.workerSession?.costEstimated === true),
+    nested: () => task()?.descendants?.some(line => line.conversationId === nested.childId && line.usage?.costEstimated === true) === true,
+  };
+  expect(task()?.usage?.costUsd).toBe(0);
+  return { ...refresh, adapter, provider, session, worker, nested, child, estimated, release, stop: async () => { await adapter.dispose(); await fake.stop(); } };
+}
+
+for (const [level, failure] of [["worker", "fails"], ["worker", "expires"], ["nested", "fails"]] as const) {
+  test(`a ${level} subagent whose accounting read ${failure} once when the catalog arrives is read again until it is priced (#591)`, async () => {
+    const f = await unpricedWorkers();
+    try {
+      f.child.intercept = async (id, signal) => {
+        if (id !== f[level].childId) return;
+        f.child.intercept = undefined;
+        if (failure === "fails") throw new Error("transient OpenCode error");
+        await new Promise<void>(resolve => { signal!.addEventListener("abort", () => resolve(), { once: true }); });
+      };
+      f.release();
+      await waitUntil(() => f.pending.length === 1, 3_000);
+      // The conversation's own read succeeded; only the subagent's did not.
+      expect(f.estimated.receipt()).toBe(true);
+      expect(f.estimated[level]()).toBe(false);
+      f.retry();
+      await waitUntil(() => f.estimated.worker() && f.estimated.nested(), 5_000);
+      await f.settled();
+      expect(f.delays).toEqual([1_000]);
+      expect(f.refreshes).toHaveLength(2);
+      expect(f.pending).toHaveLength(0);
+    } finally { await f.stop(); }
+  });
+}
+
+test("a subagent that stays unreadable stops asking for price rereads, and the next ordinary read prices it (#591)", async () => {
+  const f = await unpricedWorkers();
+  try {
+    f.child.intercept = async id => { if (id === f.worker.childId) throw new Error("Session not found"); };
+    f.release();
+    for (let retry = 0; retry < 8; retry++) {
+      await waitUntil(() => f.pending.length === 1, 3_000);
+      f.retry();
+    }
+    await f.settled();
+    expect(f.delays).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000]);
+    expect(f.refreshes).toHaveLength(9);
+    expect(f.pending).toHaveLength(0);
+    // An ordinary read gains no retry of its own, and prices the subagent once it can be read.
+    await f.adapter.history(f.session.id);
+    expect(f.pending).toHaveLength(0);
+    expect(f.estimated.worker()).toBe(false);
+    f.child.intercept = undefined;
+    await f.adapter.history(f.session.id);
+    expect(f.estimated.worker()).toBe(true);
+    expect(f.refreshes).toHaveLength(9);
+  } finally { await f.stop(); }
+});
+
+for (const [ending, end] of [
+  ["the conversation closes", async f => { await f.adapter.history((await f.provider.createSession("Other")).id); }],
+  ["the stream stops", async f => { await f.adapter.stopEventPump(); }],
+  ["the adapter is disposed", async f => { await f.adapter.dispose(); }],
+] as [string, (f: Awaited<ReturnType<typeof unpricedWorkers>>) => Promise<void>][]) test(`a retry pending for an unread subagent ends when ${ending} (#591)`, async () => {
+  const f = await unpricedWorkers({ maxProjections: 1 });
+  try {
+    f.child.intercept = async id => { if (id === f.worker.childId) throw new Error("transient OpenCode error"); };
+    f.release();
+    await waitUntil(() => f.pending.length === 1, 3_000);
+    const { work } = f.pending.shift()!;
+    await end(f);
+    work();
+    await f.settled();
+    expect(f.refreshes).toHaveLength(1);
+    expect(f.pending).toHaveLength(0);
+  } finally { await f.stop(); }
 });
 
 test("a pending price retry ends with the adapter (#591)", async () => {

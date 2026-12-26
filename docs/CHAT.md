@@ -138,7 +138,10 @@ money spent: the plan covers the usage. The wire marks such a figure with
   its task rows and worker rows are priced without a reload. A conversation
   that is not open is priced when it is next opened. If one of those reads fails, Chat
   retries it after a second, then at doubling intervals up to a minute, while
-  the conversation stays open.
+  the conversation stays open. If the conversation was read but one of its
+  subagents was not, Chat retries at the same intervals at most eight times,
+  about three minutes. A subagent still unread then, such as a deleted one,
+  is read again whenever Chat next reads the conversation.
 - **Never replaced.** A nonzero cost OpenCode reports always stands.
 - **Settings.** Chat follows OpenCode's catalog settings in the server's
   environment: `OPENCODE_MODELS_URL` names another source,

@@ -401,7 +401,8 @@ export type SubagentLine = {
 };
 
 /** Latest child execution and cumulative child-session cost, not task or parent cost.
- * Null means unreported/incomplete; a reported zero remains zero. USD is the SDK unit.
+ * Null means unreported/incomplete. A reported zero stays 0 here, but the worker
+ * row shows it as a dash, "No price reported". USD is the SDK unit.
  */
 export type WorkerSessionReport = { model?: string; effort: string | null; costUsd: number | null; costEstimated?: true };
 
