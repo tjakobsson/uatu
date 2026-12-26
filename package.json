@@ -78,7 +78,7 @@
     "ajv-formats": "^3.0.1",
     "astro": "^7.0.6",
     "bun-types": "^1.4.0",
-    "fast-check": "^4.9.0",
+    "fast-check": "^5.0.0",
     "linkedom": "^0.18.13",
     "mitata": "^1.0.34",
     "openapi-diff": "^0.24.1",
