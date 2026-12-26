@@ -3,6 +3,7 @@ import type { APIRequestContext, Page, TestInfo } from "@playwright/test";
 import { openChatPanel } from "./chat-helpers";
 import { applyChatInventoryFixture } from "./chat-inventory-fixture";
 import { expect, test } from "./fixtures";
+import { evidenceRequested } from "./evidence";
 
 async function control(request: APIRequestContext, body: Record<string, unknown>): Promise<any> {
   const response = await request.post("/__e2e/chat", { data: body });
@@ -27,6 +28,7 @@ async function boot(page: Page, request: APIRequestContext): Promise<void> {
 }
 
 async function capture(page: Page, testInfo: TestInfo, name: string): Promise<void> {
+  if (!evidenceRequested()) return;
   await page.evaluate(() => document.fonts.ready);
   const outputPath = testInfo.outputPath(`${name}.png`);
   await page.screenshot({ path: outputPath, animations: "disabled", caret: "hide" });

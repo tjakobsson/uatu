@@ -2,6 +2,8 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
 
+import { readApiChangelog } from "./changelog";
+
 type JsonObject = Record<string, unknown>;
 
 function object(value: unknown, label: string): JsonObject {
@@ -13,7 +15,8 @@ export async function validateStructural(root = "api"): Promise<void> {
   const openApi = object(parseYaml(await readFile(path.join(root, "openapi.yaml"), "utf8")), "openapi.yaml");
   const streaming = object(parseYaml(await readFile(path.join(root, "streaming.yaml"), "utf8")), "streaming.yaml");
   const metadata = object(JSON.parse(await readFile(path.join(root, "contract.json"), "utf8")), "contract.json");
-  const changelog = await readFile(path.join(root, "CHANGELOG.md"), "utf8");
+  // Also parses every unreleased fragment, so a malformed one fails here.
+  const changelog = await readApiChangelog(path.join(root, "CHANGELOG.md"));
   if (openApi.openapi !== "3.1.0") throw new Error(`openapi.yaml: expected OpenAPI 3.1.0, got ${String(openApi.openapi)}`);
   object(openApi.paths, "openapi.yaml paths");
   if (!streaming.asyncapi && !streaming.channels && !streaming.protocols) {

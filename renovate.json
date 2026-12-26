@@ -14,6 +14,28 @@
       "matchPackageNames": ["*"],
       "semanticCommitType": "chore",
       "semanticCommitScope": "deps"
+    },
+    {
+      "description": "One weekly PR for non-major npm updates, so CI runs once for all of them.",
+      "matchManagers": ["bun", "npm"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "non-major npm dependencies",
+      "groupSlug": "npm-non-major",
+      "schedule": ["before 6am on monday"]
+    },
+    {
+      "description": "Agent SDKs stay one PR each, as soon as released: their guard and coverage tests break per SDK, and a break must not hold back the rest.",
+      "matchPackageNames": ["@anthropic-ai/claude-agent-sdk", "@anthropic-ai/sdk", "@opencode-ai/sdk", "@opencode/client", "@agentclientprotocol/sdk"],
+      "groupName": null,
+      "schedule": ["at any time"]
+    },
+    {
+      "description": "One weekly PR for non-major GitHub Actions updates.",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pinDigest"],
+      "groupName": "GitHub Actions",
+      "groupSlug": "github-actions-non-major",
+      "schedule": ["before 6am on monday"]
     }
   ],
   "lockFileMaintenance": { "enabled": true },

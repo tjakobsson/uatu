@@ -7,12 +7,18 @@ Notify users when an agent needs an answer or finishes a turn, even when their U
 ## Requirements
 
 ### Requirement: Notifications require explicit device opt-in
-Hub-served Uatu SHALL offer feature-detected notification opt-in in supported secure contexts from dashboard and workspaces. Permission SHALL be requested only following Enable notifications, never on installation, page load, or agent-event receipt. The UI SHALL report permission/subscription state and explain enrollment prerequisites without blocking ordinary use. Enrollment SHALL require current feed positions for every covered running workspace and preserve existing enrollment on refusal.
+Hub-served Uatu SHALL offer feature-detected notification opt-in in supported secure contexts from the Hub's Settings page only. Permission SHALL be requested only following Enable notifications. The UI SHALL report permission/subscription state and explain enrollment prerequisites without blocking ordinary use. Enrollment SHALL require current feed positions for every covered running workspace and preserve existing enrollment on refusal.
 
 #### Scenario: Permission enrollment follows explicit supported-context intent
 - **WHEN** Enable notifications is activated
 - **THEN** permission SHALL be requested only after that action, never at installation, page load, or agent-event receipt
-- **AND** enrollment SHALL use feature detection from dashboard and hub-served workspaces
+- **AND** enrollment SHALL use feature detection on the Hub's Settings page
+
+#### Scenario: Enrollment lives in the Hub's Settings only
+- **WHEN** a hub-served workspace is shown in desktop mode, with the sidebar collapsed to its rail, or in touch mode's Files tab, or the Hub dashboard or Add workspace is shown
+- **THEN** it shows no Notifications control
+- **AND** Settings (reached from the workspace switcher's footer, which opens it at its top with the Notifications control in view) shows the Notifications control, whose dialog lists every accessible workspace for this device
+- **AND** a workspace page, the dashboard and Add workspace still keep an existing enrollment's push worker registered, without prompting, and remove the enrollment when permission has been denied since
 
 #### Scenario: Permission and platform information precedes enrollment
 - **WHEN** notification controls are displayed, before Enable notifications is activated as well as afterwards
@@ -69,7 +75,7 @@ Each enrolled profile/app SHALL have authenticated-user-associated, device-speci
 #### Scenario: Enrollment defaults and submission record a device's explicit choices
 - **WHEN** the enrollment form opens
 - **THEN** it SHALL offer All workspaces or explicit accessible-workspace selection and independently toggle needs-answer and successful-turn-completion categories in either mode
-- **AND** both categories SHALL default selected, All workspaces off, with current workspace preselected from a workspace and none preselected from dashboard
+- **AND** both categories SHALL default selected, All workspaces off, and no workspace preselected
 - **AND** submitting SHALL confirm choices
 
 #### Scenario: Reported device state always identifies its workspace selection

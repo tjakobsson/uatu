@@ -5,7 +5,7 @@ import type { APIRequestContext, Locator, Page } from "@playwright/test";
 import { openChatPanel } from "./chat-helpers";
 import { frames, position, settleScroll } from "./chat-shell-helpers";
 import { workspacePath } from "./config";
-import { captureScreenshot } from "./evidence";
+import { captureScreenshot, evidenceRequested } from "./evidence";
 import { expect, test } from "./fixtures";
 import { withEngineBrowsers } from "./page-diagnostics";
 import {
@@ -111,7 +111,7 @@ test.describe("agent inline visuals", () => {
       await page.locator(".media-viewer-close").click();
       await expectViewerClosed(page);
       await visual.scrollIntoViewIfNeeded();
-      await page.screenshot({ path: testInfo.outputPath(`${viewport.name}-inline-svg.png`) });
+      if (evidenceRequested()) await page.screenshot({ path: testInfo.outputPath(`${viewport.name}-inline-svg.png`) });
     });
     test(`${viewport.name}: viewBox-only SVG has visible inline and enlarged dimensions`, async ({ page, request }) => {
       const conversationId = await boot(page, request);

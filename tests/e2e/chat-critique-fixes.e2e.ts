@@ -1,7 +1,7 @@
 import type { Page, APIRequestContext } from "@playwright/test";
 import { test as base, expect } from "./fixtures";
 import { withEngineBrowsers } from "./page-diagnostics";
-import { openChatPanel } from "./chat-helpers";
+import { focusSend, openChatPanel } from "./chat-helpers";
 import { expectWorkControlVisible, expectWorkLayoutReady, expectWorkTranscriptBudget } from "./work-panel-assertions";
 const test = withEngineBrowsers(base);
 
@@ -37,17 +37,20 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`critique re
     await input.fill("Discover queue"); await expect(hint).toBeVisible();
     await input.fill("/btw Explain"); await expect(hint).toBeHidden();
     await input.fill("Discover queue"); await expect(hint).toBeVisible();
-    await send.focus(); await page.keyboard.down("Space"); await page.waitForTimeout(350); await page.keyboard.press("Escape"); await page.keyboard.up("Space");
+    await focusSend(page); await page.keyboard.down("Space"); await page.waitForTimeout(350); await page.keyboard.press("Escape"); await page.keyboard.up("Space");
     await expect(hint).toBeVisible(); await expect(page.locator(".chat-queued-message")).toHaveCount(0);
     await send.click(); await expect(page.locator(".chat-queued-message")).toHaveCount(1);
     await input.fill("Refused hold");
     await page.route("**/prompts", route => route.fulfill({ status: 400, json: { error: "Refused" } }));
     const refused = page.waitForResponse(r => r.url().endsWith("/prompts") && r.status() === 400);
-    await send.focus(); await page.keyboard.down("Space"); await refused; await page.keyboard.up("Space");
+    await focusSend(page); await page.keyboard.down("Space"); await refused; await page.keyboard.up("Space");
     await expect(input).toHaveValue("Refused hold"); await expect(hint).toBeVisible();
     await page.unroute("**/prompts");
-    await send.focus(); await page.keyboard.down("Space"); await expect(page.locator('.chat-queued-message[data-delivery="queue"]')).toHaveCount(1); await page.keyboard.up("Space");
-    await input.fill("Already learned"); await expect(hint).toBeHidden();
+    await focusSend(page); await page.keyboard.down("Space"); await expect(page.locator('.chat-queued-message[data-delivery="queue"]')).toHaveCount(1); await page.keyboard.up("Space");
+    await input.fill("Already learned");
+    // The hint is always hidden while Send is disabled, so wait for the held
+    // message's submission to finish before reading it.
+    await expect(send).toBeEnabled(); await expect(hint).toBeHidden();
     await page.reload(); await expect(input).toHaveValue("Already learned"); await expect(hint).toBeHidden();
   });
 
@@ -141,7 +144,7 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`critique re
     const id = await page.locator("#chat-conversation-select").inputValue();
     const origin = '<img src=x onerror="window.receiptXss=true"> original';
     await page.locator("#chat-input").fill(origin);
-    await page.locator("#chat-send").focus(); await page.keyboard.down("Space");
+    await focusSend(page); await page.keyboard.down("Space");
     await expect(page.locator('.chat-queued-message[data-delivery="queue"]')).toHaveCount(1); await page.keyboard.up("Space");
     await page.locator("[data-pending-toggle]").click();
     const steer = page.locator("[data-queue-steer]");

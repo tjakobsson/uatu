@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { createOpenCodeV2Provider } from "./provider";
 import { startOpenCodeV2Fake } from "../../../../tests/e2e/opencode-v2-fake";
+import { backgroundRecoveryGate } from "../../../../tests/background-recovery-gate";
 import { ChatAdapter } from "../../adapter";
 import { LruProjectionStore } from "../../adapter/conversation-projection";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -4490,7 +4491,8 @@ for (const read of ["listMessages", "reconcileBackgroundTasks", "adapter-history
 for (const change of read === "adapter-history" ? ["competing-launch", "ordinary-output"] as const : ["competing-launch", "ordinary-output", "replay"] as const)
 for (const cachedTerminal of read === "adapter-history" && change === "competing-launch" ? [false, true] : [false])
 for (const parentReport of cachedTerminal ? [false, true] : [false])
-test(`${read} fences ${change} in the consumed parent launch inventory (cached terminal: ${cachedTerminal}, parent report: ${parentReport})`, async () => {
+for (const inventory of read === "adapter-history" ? ["shared", "alone"] as const : ["shared"] as const)
+test(`${read} fences ${change} in the consumed parent launch inventory (cached terminal: ${cachedTerminal}, parent report: ${parentReport}, inventory: ${inventory})`, async () => {
   const directory = process.cwd(), fake = startOpenCodeV2Fake({ directory });
   let parent: string | undefined, child: string | undefined, armed = false, heldOnce = false, changed = false;
   let first: any, competitor: any;
@@ -4533,10 +4535,13 @@ test(`${read} fences ${change} in the consumed parent launch inventory (cached t
     yield event;
   } };
   const abort = new AbortController();
+  // "alone" holds background recovery, so history() runs its own inventory after
+  // the change. "shared" lets it join the recovery cycle the child frame starts.
+  const recoveries = inventory === "alone" ? backgroundRecoveryGate() : undefined;
   // Overlapping either read, the connect recovery would take the child hold
   // below in place of the reads under test.
   const { taskScheduler, warmed, connectRecovery } = connectRecoveryAfterWarmRead(() => parent);
-  const adapter = read === "adapter-history" ? new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, taskScheduler }) : undefined;
+  const adapter = read === "adapter-history" ? new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, taskScheduler: recoveries?.taskScheduler ?? taskScheduler }) : undefined;
   let pump: Promise<void> | undefined;
   let recovery: Promise<import("../../provider").ProviderHistoryPage | import("../../types").ConversationSnapshot | import("../../types").BackgroundTaskItem[]> | undefined;
   try {
@@ -4546,12 +4551,13 @@ test(`${read} fences ${change} in the consumed parent launch inventory (cached t
     if (adapter) {
       const snapshot = await adapter.history(parent);
       expect(snapshot.items).toContainEqual(expect.objectContaining({ taskId: worker.taskId, status: cachedTerminal ? "completed" : "running" }));
-      warmed(); await connectRecovery;
+      warmed(); if (!recoveries) await connectRecovery;
     }
     else {
       pump = (async () => { for await (const _event of provider.events(abort.signal)) {} })();
       await provider.waitForEventStream!(abort.signal);
     }
+    await recoveries?.hold();
     // Arm first: the adapter may start recovering before this frame is acknowledged.
     armed = true;
     // A native ordinary update expires only transport reuse, not outcome proof.
@@ -4561,11 +4567,12 @@ test(`${read} fences ${change} in the consumed parent launch inventory (cached t
       : adapter ? adapter.history(parent) : provider.reconcileBackgroundTasks!(parent, { fresh: true, signal: abort.signal });
     void recovery.catch(() => undefined);
     await atPublication;
-    // The child frame above also starts the adapter's own recovery read, which this
-    // history read shares. Hold the change until that inventory has consumed the old
-    // parent too: one that starts after the change sees both launches and infers
-    // nothing, so its row rightly carries no withheld outcome.
-    if (cachedTerminal) await inventoryConsumedParent;
+    // Shared: the child frame above also starts the adapter's own recovery read,
+    // which this history read joins. Hold the change until that inventory has
+    // consumed the old parent too. Alone: history()'s inventory starts after the
+    // change and restates the execution as running, and must keep the denial its
+    // own page read established.
+    if (cachedTerminal && !recoveries) await inventoryConsumedParent;
     changed = change === "competing-launch";
     const processed = new Promise<void>(resolve => { applied = resolve; });
     frame("session.message.content.updated", { sessionID: parent,
@@ -4590,7 +4597,7 @@ test(`${read} fences ${change} in the consumed parent launch inventory (cached t
     expect(fresh).toHaveLength(changed ? 2 : 1);
     expect(fresh.find(task => task.taskId === worker.taskId)?.status).toBe(changed && !parentReport ? "running" : "completed");
     if (changed) expect(fresh).toContainEqual(expect.objectContaining(competingTask));
-  } finally { warmed(); release(); abort.abort(); await pump; await recovery?.catch(() => undefined); if (adapter) await adapter.dispose(); else await provider.dispose!(); await fake.stop(); }
+  } finally { warmed(); release(); recoveries?.release(); abort.abort(); await pump; await recovery?.catch(() => undefined); if (adapter) await adapter.dispose(); else await provider.dispose!(); await fake.stop(); }
 }, 10_000);
 
 for (const change of ["finished", "append"] as const)

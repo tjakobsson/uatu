@@ -128,7 +128,20 @@ function parseChatStartupDiagnostics(value: unknown): ChatStartupDiagnostics {
 
 export function parseChatModel(value: unknown): ChatModel {
   const record = expectRecord(value, "chat model");
-  expectKeys(record, ["selection", "provider", "name", "variants", "contextLimit", "contextWindow", "inputLimit", "outputLimit", "imageInput", "detail", "default", "resolvesTo"], "chat model");
+  expectKeys(record, [
+    "contextLimit",
+    "contextWindow",
+    "default",
+    "detail",
+    "imageInput",
+    "inputLimit",
+    "name",
+    "outputLimit",
+    "provider",
+    "resolvesTo",
+    "selection",
+    "variants",
+  ], "chat model");
   expectModelSelection(record.selection);
   expectNonEmptyString(record.provider, "model provider");
   expectNonEmptyString(record.name, "model name");
@@ -276,11 +289,25 @@ export function parseInteractionRequest(value: unknown): InteractionRequest {
 
 export function parsePermissionRequest(value: unknown): PermissionRequest {
   const record = expectRecord(value, "permission request");
-  expectKeys(
-    record,
-    ["id", "type", "createdAt", "requestId", "conversationId", "queueOrder", "action", "resources", "alwaysPatterns", "status", "outcome", "diff", "plan", "choices", "choiceId", "sourceToolId", "mcp"],
-    "permission request",
-  );
+  expectKeys(record, [
+    "action",
+    "alwaysPatterns",
+    "choiceId",
+    "choices",
+    "conversationId",
+    "createdAt",
+    "diff",
+    "id",
+    "mcp",
+    "outcome",
+    "plan",
+    "queueOrder",
+    "requestId",
+    "resources",
+    "sourceToolId",
+    "status",
+    "type",
+  ], "permission request");
   expectOptionalIdentity(record.conversationId, "permission owning conversation");
   expectTimelineBase(record, "permission");
   expectIdentity(record.requestId, "permission request id");
@@ -324,7 +351,20 @@ export function parsePermissionRequest(value: unknown): PermissionRequest {
 
 export function parseQuestionRequest(value: unknown): QuestionRequest {
   const record = expectRecord(value, "question request");
-  expectKeys(record, ["id", "type", "createdAt", "requestId", "conversationId", "questions", "status", "outcome", "source", "intro", "link", "schema"], "question request");
+  expectKeys(record, [
+    "conversationId",
+    "createdAt",
+    "id",
+    "intro",
+    "link",
+    "outcome",
+    "questions",
+    "requestId",
+    "schema",
+    "source",
+    "status",
+    "type",
+  ], "question request");
   if (record.source !== undefined) expectOneOf(record.source, ["dialog", "elicitation"], "question source");
   if (record.intro !== undefined) expectNonEmptyString(record.intro, "question intro");
   if (record.link !== undefined) {
@@ -423,7 +463,16 @@ export function parseConversationItem(value: unknown): ConversationItem {
 
   switch (type) {
     case "user_message":
-      expectKeys(record, ["id", "type", "createdAt", "text", "requestId", "attachments", "origin", "wakeupId"], type);
+      expectKeys(record, [
+        "attachments",
+        "createdAt",
+        "id",
+        "origin",
+        "requestId",
+        "text",
+        "type",
+        "wakeupId",
+      ], type);
       expectString(record.text, "user message text");
       expectOptionalIdentity(record.requestId, "user message request id");
       if (record.origin !== undefined) expectOneOf(record.origin, ["wakeup"], "user message origin");
@@ -523,7 +572,15 @@ export function parseConversationItem(value: unknown): ConversationItem {
       if (record.plan !== undefined) expectPlanUtilization(record.plan, "context report plan");
       if (record.session !== undefined) {
         const session = expectRecord(record.session, "context report session");
-        expectKeys(session, ["costUsd", "apiDurationMs", "durationMs", "linesAdded", "linesRemoved", "models", "since"], "context report session");
+        expectKeys(session, [
+          "apiDurationMs",
+          "costUsd",
+          "durationMs",
+          "linesAdded",
+          "linesRemoved",
+          "models",
+          "since",
+        ], "context report session");
         for (const key of ["costUsd", "apiDurationMs", "durationMs", "linesAdded", "linesRemoved"] as const) {
           if (session[key] === undefined) throw new Error(`context report session ${key} must be a non-negative number`);
           expectOptionalNonNegative(session[key], `context report session ${key}`);
@@ -565,10 +622,45 @@ export function parseConversationItem(value: unknown): ConversationItem {
       expectContextWindow(record.window);
       break;
     case "background_task":
-      expectKeys(record, ["id", "type", "createdAt", "taskId", "description", "taskType", "toolUseId", "status", "progress", "summary", "subagentType", "prompt", "usage", "outputFile", "childConversationId", "foreground", "stateUncertain", "outcomeWithheld", "resultId", "toolUseIds", "workerSession", "terminalReportedAt", "activity", "control"], type);
+      expectKeys(record, [
+        "activity",
+        "childConversationId",
+        "control",
+        "createdAt",
+        "description",
+        "foreground",
+        "id",
+        "outcomeWithheld",
+        "outputFile",
+        "progress",
+        "prompt",
+        "resultId",
+        "stateUncertain",
+        "status",
+        "subagentType",
+        "summary",
+        "taskId",
+        "taskType",
+        "terminalReportedAt",
+        "toolUseId",
+        "toolUseIds",
+        "type",
+        "usage",
+        "workerSession",
+      ], type);
       if (record.activity !== undefined) {
         const activity = expectRecord(record.activity, "worker activity");
-        expectKeys(activity, ["kind", "launchRef", "observedAt", "endedAt", "executionId", "executionAliases", "generation", "reason", "request"], "worker activity");
+        expectKeys(activity, [
+          "endedAt",
+          "executionAliases",
+          "executionId",
+          "generation",
+          "kind",
+          "launchRef",
+          "observedAt",
+          "reason",
+          "request",
+        ], "worker activity");
         expectOneOf(activity.kind, ["working", "needs-answer", "checking", "session-active", "unavailable", "ended"], "worker activity kind");
         expectOptionalTimestamp(activity.observedAt, "worker observation time");
         expectOptionalTimestamp(activity.endedAt, "worker end time");
@@ -626,7 +718,19 @@ export function parseConversationItem(value: unknown): ConversationItem {
       stripUnless(record, "foreground", value => value === true);
       break;
     case "scheduled_wakeup":
-      expectKeys(record, ["id", "type", "createdAt", "wakeupId", "prompt", "recurring", "schedule", "nextFireAt", "status", "firedTurnId", "message"], type);
+      expectKeys(record, [
+        "createdAt",
+        "firedTurnId",
+        "id",
+        "message",
+        "nextFireAt",
+        "prompt",
+        "recurring",
+        "schedule",
+        "status",
+        "type",
+        "wakeupId",
+      ], type);
       expectIdentity(record.wakeupId, "scheduled wakeup id");
       expectString(record.prompt, "scheduled wakeup prompt");
       if (typeof record.recurring !== "boolean") throw new Error("scheduled wakeup recurring must be a boolean");
@@ -711,7 +815,18 @@ export function parseQueuedMessages(value: unknown): QueuedMessage[] {
   if (!Array.isArray(value)) throw new Error("queued messages must be an array");
   for (const entry of value) {
     const record = expectRecord(entry, "queued message");
-    expectKeys(record, ["id", "submissionId", "text", "queuedAt", "delivery", "paused", "unconfirmed", "admissionUncertaintyId", "requestId", "attachments"], "queued message");
+    expectKeys(record, [
+      "admissionUncertaintyId",
+      "attachments",
+      "delivery",
+      "id",
+      "paused",
+      "queuedAt",
+      "requestId",
+      "submissionId",
+      "text",
+      "unconfirmed",
+    ], "queued message");
     expectIdentity(record.id, "queued message id");
     if (record.submissionId !== undefined) expectIdentity(record.submissionId, "queued message submissionId");
     expectString(record.text, "queued message text");
