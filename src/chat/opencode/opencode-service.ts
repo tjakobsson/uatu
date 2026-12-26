@@ -6,6 +6,7 @@ import { discoverExecutableCandidates } from "../executable";
 import { describeProbe } from "../diagnostics";
 import { BoundedTextCapture, ManagedProcess, type KillGroup, type SpawnedProcess } from "../managed-process";
 import { preparePresentationGuidanceFile, removePresentationGuidanceFile, withPresentationInstructions } from "../presentation-guidance";
+import type { UatuToolRegistry } from "../uatu-tools/registry";
 
 const HOSTNAME = "127.0.0.1";
 // Generous by design. Too long only means Chat appears a moment late behind the
@@ -71,7 +72,11 @@ export type OpenCodeServiceOptions = {
   termGraceMs?: number;
   stderrLimitBytes?: number;
   bindAttempts?: number;
-  presentationGuidanceFile?: { prepare(env: NodeJS.ProcessEnv): Promise<string>; remove(file: string): Promise<void> };
+  presentationGuidanceFile?: { prepare(env: NodeJS.ProcessEnv, additional?: string): Promise<string>; remove(file: string): Promise<void> };
+  // Uatu's tool groups: their guidance joins the presentation instructions
+  // (D6). No permission rule is written for them; the 2.x provider answers
+  // asks for its own connection's safe tools (v2/uatu-tools.ts).
+  uatuTools?: UatuToolRegistry;
 };
 
 export class OpenCodeService {
@@ -102,6 +107,7 @@ export class OpenCodeService {
   private closed = false;
   private guidanceFile: string | null = null;
   private readonly guidanceFiles: NonNullable<OpenCodeServiceOptions["presentationGuidanceFile"]>;
+  private readonly uatuTools: UatuToolRegistry | undefined;
 
   constructor(options: OpenCodeServiceOptions) {
     this.workspacePath = options.workspacePath;
@@ -126,6 +132,7 @@ export class OpenCodeService {
     this.stderrLimitBytes = options.stderrLimitBytes ?? STDERR_LIMIT_BYTES;
     this.bindAttempts = options.bindAttempts ?? BIND_ATTEMPTS;
     this.guidanceFiles = options.presentationGuidanceFile ?? { prepare: preparePresentationGuidanceFile, remove: removePresentationGuidanceFile };
+    this.uatuTools = options.uatuTools;
   }
 
   /**
@@ -172,7 +179,7 @@ export class OpenCodeService {
     let guidanceForStart: string | undefined;
     try {
       withPresentationInstructions(this.env.OPENCODE_CONFIG_CONTENT, "validation-only");
-      this.guidanceFile ??= await this.guidanceFiles.prepare(this.env);
+      this.guidanceFile ??= await this.guidanceFiles.prepare(this.env, this.uatuTools?.guidance() || undefined);
       guidanceForStart = this.guidanceFile;
     } catch (error) {
       const reason = error instanceof Error && error.message.startsWith("Uatu cannot add chat guidance:")
@@ -487,7 +494,9 @@ export function buildOpenCodeEnvironment(source: NodeJS.ProcessEnv, password: st
   env.OPENCODE_SERVER_PASSWORD = password;
   // Both generations support runtime inline config. They combine instruction
   // entries across config documents, retaining native agent/project guidance.
-  if (guidanceFile) env.OPENCODE_CONFIG_CONTENT = withPresentationInstructions(source.OPENCODE_CONFIG_CONTENT, guidanceFile);
+  let content = source.OPENCODE_CONFIG_CONTENT;
+  if (guidanceFile) content = withPresentationInstructions(content, guidanceFile);
+  if (content !== undefined) env.OPENCODE_CONFIG_CONTENT = content;
   return env;
 }
 

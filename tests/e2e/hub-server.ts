@@ -79,6 +79,7 @@ import {
 import { PersonalWorkspaceStateStore } from "../../src/hub/personal-state";
 import { PersonalChatPreferencesStore } from "../../src/hub/personal-chat-preferences";
 import { WorkerDismissalsStore } from "../../src/hub/worker-dismissals";
+import { ReviewCommentStore } from "../../src/hub/review-comments";
 import { WorkspaceRegistry, type WorkspaceEntry } from "../../src/hub/registry";
 import { startHubServer } from "../../src/hub/server";
 import { SessionManager } from "../../src/hub/sessions";
@@ -316,6 +317,8 @@ await personalChatPreferences.load();
 const workerDismissalsPath = path.join(tempRoot, "worker-dismissals.json");
 let workerDismissals = WORKER_DISMISSALS ? new WorkerDismissalsStore(workerDismissalsPath) : undefined;
 await workerDismissals?.load();
+const reviewComments = new ReviewCommentStore(path.join(tempRoot, "review-comments.json"));
+await reviewComments.load();
 const sessionStore = new HubSessionStore(path.join(tempRoot, "sessions.json"));
 await sessionStore.load();
 const backend = new HarnessBackend();
@@ -470,7 +473,7 @@ const accountsControl = fakeAccounts ? Bun.serve({
   },
 }) : null;
 
-const startServer = () => startHubServer({ config, registry, sessions, sessionStore, personalState, personalChatPreferences, notifications,
+const startServer = () => startHubServer({ config, registry, sessions, sessionStore, personalState, personalChatPreferences, notifications, reviewComments,
   ...(workerDismissals ? { workerDismissals } : {}),
   ...(agentAccounts ? { agentAccounts } : {}),
   ...(PUSH ? { presenceGraceMs: PRESENCE_GRACE_MS } : {}),
@@ -531,6 +534,7 @@ async function resetForTest(): Promise<void> {
   }));
   for (const entry of registry.list()) await personalState.removeWorkspace(entry.id);
   for (const entry of registry.list()) await workerDismissals?.forgetWorkspace(entry.id);
+  for (const entry of registry.list()) await reviewComments.forgetWorkspace(entry.id);
 }
 
 async function restartWorkerDismissals(): Promise<void> {

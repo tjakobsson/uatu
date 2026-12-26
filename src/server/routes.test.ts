@@ -235,6 +235,55 @@ describe("buildRoutes — watch context", () => {
       expect((await document.GET(new Request(`http://127.0.0.1/api/document?id=${encodeURIComponent(path.join(directory, "excluded.md"))}&showIgnored=1`))).status).toBe(404);
     } finally { await session.stop(); await rm(directory, { recursive: true, force: true }); }
   });
+  test("the HTML view: authenticated minting, frame URLs in document payloads, and the token route", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "uatu-html-view-routes-"));
+    const page = path.join(directory, "site", "index.html");
+    await mkdir(path.dirname(page));
+    await writeFile(page, "<!doctype html><h1>Routed page</h1>");
+    const session = createWatchSession([{ kind: "dir", absolutePath: directory }], false);
+    try {
+      await session.start();
+      const routes = buildFontTestRoutes("/s/test/", (() => session) as never);
+      const mint = (routes["/s/test/api/html-view/tokens"] as { POST(request: Request): Promise<Response> }).POST;
+      const post = (body: unknown, headers: Record<string, string> = { origin: "http://127.0.0.1" }, credential = "?t=test-credential") =>
+        mint(new Request(`http://127.0.0.1/s/test/api/html-view/tokens${credential}`, { method: "POST", headers, body: JSON.stringify(body) }));
+      expect((await post({ id: page }, {}, "")).status).toBe(401);
+      expect((await post({ id: page }, { origin: "http://127.0.0.1:9999" })).status).toBe(403);
+      expect((await post({})).status).toBe(400);
+      expect((await post({ id: page, mode: "z" })).status).toBe(400);
+      expect((await post({ id: path.join(directory, "missing.html") })).status).toBe(404);
+      const minted = await post({ id: page, mode: "xn" });
+      expect(minted.status).toBe(200);
+      expect(minted.headers.get("cache-control")).toBe("no-store");
+      const { frameUrl } = await minted.json() as { frameUrl: string };
+      expect(frameUrl).toMatch(/^\/s\/test\/html-view\/[A-Za-z0-9_-]{43}\/xn\/0\/site\/index\.html$/);
+
+      const view = routes["/s/test/html-view/*"] as (request: Request) => Promise<Response>;
+      const served = await view(new Request(`http://127.0.0.1${frameUrl}`));
+      expect(served.status).toBe(200);
+      const servedText = await served.text();
+      expect(servedText).toContain('<h1 data-uatu-lines="1-1">Routed page</h1>');
+      const tokenPath = frameUrl.replace(/0\/site\/index\.html$/, "");
+      const nonce = /script-src 'nonce-([^']+)'/.exec(served.headers.get("content-security-policy") ?? "")![1];
+      expect(servedText).toStartWith(`<!doctype html><script nonce="${nonce}" src="${tokenPath}__uatu/bridge.js"></script>`);
+      expect(served.headers.get("content-security-policy")).toStartWith("sandbox allow-scripts; default-src * ");
+      const bridge = await view(new Request(`http://127.0.0.1${tokenPath}__uatu/bridge.js`));
+      expect(bridge.status).toBe(200);
+      expect(bridge.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+      expect(await bridge.text()).toContain("uatu-frame-bridge");
+      expect((await view(new Request(`http://127.0.0.1${frameUrl}`, { method: "POST" }))).status).toBe(405);
+
+      const document = routes["/s/test/api/document"] as { GET(request: Request): Promise<Response> };
+      const rendered = await (await document.GET(new Request(`http://127.0.0.1/s/test/api/document?id=${encodeURIComponent(page)}&view=rendered`))).json() as { kind: string; view: string; frameUrl: string; html: string };
+      expect(rendered).toMatchObject({ kind: "html", view: "rendered", html: "" });
+      expect(rendered.frameUrl).toMatch(/^\/s\/test\/html-view\/[A-Za-z0-9_-]{43}\/w\/0\/site\/index\.html$/);
+      expect(rendered.frameUrl.split("/")[4]).not.toBe(frameUrl.split("/")[4]);
+      expect((await view(new Request(`http://127.0.0.1${rendered.frameUrl}`))).status).toBe(200);
+      const source = await (await document.GET(new Request(`http://127.0.0.1/s/test/api/document?id=${encodeURIComponent(page)}&view=source`))).json() as { view: string; frameUrl?: string };
+      expect(source.view).toBe("source");
+      expect(source.frameUrl).toBeUndefined();
+    } finally { await session.stop(); await rm(directory, { recursive: true, force: true }); }
+  });
   test("index recovery and repository refresh retain credential and origin gates", async () => {
     let calls = 0;
     const routes = buildFontTestRoutes(undefined, (() => ({ recover: async () => { calls++; }, requestRepositoryRefresh: () => { calls++; } })) as never);

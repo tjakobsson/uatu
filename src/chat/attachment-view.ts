@@ -14,6 +14,11 @@ const TYPE = "data-attachment-view-type";
 // A control that opens an attachment in the viewer.
 export const ATTACHMENT_VIEW_SELECTOR = `[${SOURCE}]`;
 
+// A control that opens `source` in the viewer.
+export function attachmentViewSelectorFor(source: string): string {
+  return `[${SOURCE}="${CSS.escape(source)}"]`;
+}
+
 // The contract as HTML attributes, escaped, for markup built as a string.
 // Each value reads back exactly: a carriage return is written as a character
 // reference, which the HTML parser keeps, where a literal one (alone or in

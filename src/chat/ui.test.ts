@@ -6386,6 +6386,85 @@ describe("catalog revisions", () => {
   });
 });
 
+describe("quoted command reload", () => {
+  test("a command reload that returns after a switch to another agent's conversation leaves that conversation's commands alone", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const storage = new Map<string, string>();
+    Object.defineProperty(window, "localStorage", { configurable: true, value: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    } });
+    const quote = "In `docs/a.md` line 1:\n> Hello";
+    const { presentationLocalStorage } = await import("../shell/presentation-storage");
+    presentationLocalStorage()!.setItem("uatu:chat-presentation", JSON.stringify({
+      selectedId: "claude:one", lastAgentId: "claude", drafts: { "claude:one": "/claude-only" },
+      quotes: { "claude:one": [quote], "other:one": [quote] },
+    }));
+    const claude = { id: "claude", name: "Claude Code", capabilities: ["commands"] };
+    const other = { id: "other", name: "Other", capabilities: [] as string[] };
+    const descriptor = (described: { id: string; name: string }) => ({ id: described.id, name: described.name, login: TEST_LOGIN });
+    const summaries = [{ ...conversation("claude:one"), agent: descriptor(claude) }, { ...conversation("other:one"), agent: descriptor(other) }];
+    // Claude's first command read fails; its reload is held until the
+    // conversation has changed.
+    const held = deferred<ChatCommand[]>();
+    let claudeReadCount = 0;
+    const prompts: Array<{ conversationId: string; text: string }> = [];
+    const api = {
+      status: async () => [claude, other].map(agent => ({ agent: descriptor(agent), availability: { state: "ready", version: "test", agent } })),
+      conversations: async () => summaries,
+      models: async () => [],
+      commands: async (agentId: string) => {
+        if (agentId !== "claude") return [];
+        claudeReadCount += 1;
+        if (claudeReadCount === 1) throw new Error("inventory unavailable");
+        return await held.promise;
+      },
+      modes: async () => [],
+      snapshot: async (id: string) => ({ ...snapshot(id), conversation: summaries.find(summary => summary.id === id)! }),
+      stream: () => ({ close() {} }),
+      inventoryStream: () => ({ close() {} }),
+      attachmentUrl: (id: string) => `/api/chat/attachments/${id}`,
+      prompt: async (conversationId: string, _requestId: string, text: string) => {
+        prompts.push({ conversationId, text });
+        return { messageId: `message-${prompts.length}`, pending: false, delivery: "queue", configuration: {} };
+      },
+    } as unknown as ChatApiClient;
+    const { initChat } = await import(`./ui.ts?quoted-command-reload=${Math.random()}`);
+    initChat(api);
+    const select = document.querySelector<HTMLSelectElement>("#chat-conversation-select")!;
+    const form = document.querySelector<HTMLFormElement>("#chat-composer")!;
+    const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
+    const error = () => document.querySelector("#chat-composer-error")?.textContent ?? "";
+    const settled = () => !document.querySelector("#chat-timeline")!.hasAttribute("aria-busy");
+    try {
+      await waitUntil(() => select.value === "claude:one" && !form.hidden && claudeReadCount === 1 && settled(), () => `select ${select.value}, reads ${claudeReadCount}`);
+      // A quoted message that may be a command: the composer reloads
+      // Claude's commands first.
+      submit(form, input, "/claude-only");
+      await waitUntil(() => claudeReadCount === 2, () => `claude reads ${claudeReadCount}`);
+      select.value = "other:one";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await waitUntil(() => document.querySelector("#chat-context")?.textContent?.includes("Other") === true && !form.hidden && settled());
+      held.resolve([{ name: "claude-only", description: "Claude only", argumentHint: "", kind: "command" }]);
+      await held.promise;
+      await Bun.sleep(0);
+      // The other agent has no such command: the quoted message is sent.
+      submit(form, input, "/claude-only");
+      await waitUntil(() => prompts.length === 1 || error() !== "", () => `error ${error()}`);
+      expect(error()).toBe("");
+      expect(prompts[0]!.conversationId).toBe("other:one");
+    } finally {
+      await waitUntil(settled);
+      window.dispatchEvent(new Event("pagehide"));
+    }
+  });
+});
+
 describe("chat scheduled wakeups", () => {
   test("the composer lists pending wakeups and Release calls the control once, then the state clears", async () => {
     const { document, window } = parseHTML(html);

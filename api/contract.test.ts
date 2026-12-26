@@ -47,7 +47,7 @@ describe("API contract structure", () => {
   test("admission uncertainty remains optional, closed, and restricted to unconfirmed entries", async () => {
     const { parseQueuedMessages } = await import("../src/chat/validation");
     const { WORKSPACE_API_REVISION, HUB_API_REVISION, BUNDLED_WEB_REVISION } = await import("../src/shared/version");
-    expect([WORKSPACE_API_REVISION, HUB_API_REVISION, BUNDLED_WEB_REVISION]).toEqual([39, 15, 6]);
+    expect([WORKSPACE_API_REVISION, HUB_API_REVISION, BUNDLED_WEB_REVISION]).toEqual([40, 16, 7]);
     const spec = await readYaml<{ components: { schemas: Record<string, object> } }>("api/openapi.yaml");
     const schema = spec.components.schemas.QueuedMessage as { properties: Record<string, object> };
     const validate = createAjv().compile(schemaForAjv(schema, spec.components.schemas));
@@ -272,6 +272,19 @@ describe("API contract structure", () => {
     }
     for (const gitIgnoreStatus of [true, null, "clean"]) expect(validate({ ...doc, gitIgnoreStatus })).toBe(false);
     expect(validate({ ...doc, ignoreVisibilityException: "true" })).toBe(false);
+  });
+  test("document metadata classifies HTML as its own kind, which revision 39's closed enum rejects", async () => {
+    const spec = await readYaml<{ components: { schemas: Record<string, object> } }>("api/openapi.yaml");
+    const schemas = spec.components.schemas;
+    const validate = createAjv().compile(schemaForAjv(schemas.DocumentMeta, schemas));
+    const doc = { id: "/docs/index.html", rootId: "/docs", relativePath: "index.html", name: "index.html", kind: "html", mtimeMs: 1, revision: 2 };
+    expect(validate(doc), JSON.stringify(validate.errors)).toBe(true);
+    expect(validate({ ...doc, kind: "page" })).toBe(false);
+    const schema = schemas.DocumentMeta as { properties: Record<string, { enum?: string[] }> };
+    const previousKind = { enum: schema.properties.kind!.enum!.filter(kind => kind !== "html") };
+    const previous = createAjv().compile(schemaForAjv({ ...schema, properties: { ...schema.properties, kind: previousKind } }, schemas));
+    expect(previous(doc)).toBe(false);
+    expect(previous({ ...doc, kind: "text" })).toBe(true);
   });
   test("background task uncertainty and child inspection agree across strict wire validators", async () => {
     const { parseConversationItem } = await import("../src/chat/validation");

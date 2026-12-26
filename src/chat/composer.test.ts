@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { Composer, steersWhileBusy, type ComposerConversation, type ComposerPresentation, type ComposerTransport } from "./composer";
 import { ChatTransportError } from "./client";
+import { QUOTE_BOUNDARY } from "../preview/quote";
 import { ConversationProjection } from "./adapter/conversation-projection";
 import { ConversationReplay } from "./replay";
 import { IdempotencyReceipts } from "./receipts";
@@ -50,11 +51,15 @@ function fixture(overrides: Partial<ComposerTransport> = {}) {
     changed: () => {}, error: (text, id) => { errors.push([text, id]); }, note: text => { notes.push(text); },
     announce: () => {}, accepted: () => {}, heldByHold: () => {},
   };
-  const composer = new Composer(context, transport, { read: id => texts.get(id) ?? "", write: (id, text) => { texts.set(id, text); } }, presentation, {
+  const quotes = new Map<string, readonly string[]>();
+  const composer = new Composer(context, transport, {
+    read: id => texts.get(id) ?? "", write: (id, text) => { texts.set(id, text); },
+    readQuotes: id => quotes.get(id) ?? [], writeQuotes: (id, list) => { quotes.set(id, list); },
+  }, presentation, {
     create: () => { const url = `blob:preview-${created.length}`; created.push(url); return url; },
     release: url => { released.push(url); }, id: () => `request-${++count}`,
   });
-  return { composer, context, transport, presentation, texts, prompts, errors, notes, released, created, steering,
+  return { composer, context, transport, presentation, texts, quotes, prompts, errors, notes, released, created, steering,
     projection: () => projection,
     setProjection: (value: Partial<ChatProjection>) => { projection = { ...projection, ...value }; },
     select: (id: string) => { selected = id; projection = { ...projection, conversationId: id }; },
@@ -816,3 +821,162 @@ test("immediate steering: a steer awaiting confirmation is kept unconfirmed, set
   expect(f.texts.get("one")).toBe("Refused later");
   expect(f.errors.at(-1)).toEqual(["agy did not take it. Draft restored.", "one"]);
 });
+
+const B = QUOTE_BOUNDARY;
+const QUOTE_A = "In `docs/page.html` line 8 (`p#lede`):\n> Plans for every team.";
+const QUOTE_B = "In `docs/page.html`, 2 elements:\n\nElement `h2`, line 7:\n> Choose\n\nElement `ul`, lines 9–12:\n> One";
+
+test("quotes: the prompt is the typed text, then each quote in the order added; the draft and its quotes clear", async () => {
+  const f = fixture(); f.steering.set("one", false);
+  f.composer.edit("Please fix these:");
+  f.composer.attachQuotes("one", [QUOTE_A]); f.composer.attachQuotes("one", [`${QUOTE_B}\n\n`]);
+  expect(f.composer.pendingQuotes()).toEqual([QUOTE_A, QUOTE_B]);
+  await f.composer.submit();
+  expect(f.prompts[0]![2]).toBe(`Please fix these:\n\n${B}\n${QUOTE_A}\n\n${B}\n${QUOTE_B}`);
+  expect(f.texts.get("one")).toBe(""); expect(f.composer.pendingQuotes()).toEqual([]);
+});
+
+test("quotes: a message with only quotes is sent; removing one leaves the others", async () => {
+  const f = fixture(); f.steering.set("one", false);
+  f.composer.attachQuotes("one", [QUOTE_A, QUOTE_B, "In `a.md`:\n> c"]);
+  f.composer.removeQuote(1);
+  await f.composer.submit();
+  expect(f.prompts[0]![2]).toBe(`${B}\n${QUOTE_A}\n\n${B}\nIn \`a.md\`:\n> c`);
+});
+
+test("quotes: a refused send returns the typed text and the quotes as attachments, ahead of newer ones", async () => {
+  const response = deferred<ReturnType<typeof acceptance>>();
+  const f = fixture(); f.steering.set("one", false);
+  f.transport.prompt = async (...args) => { f.prompts.push(args); return response.promise; };
+  f.composer.edit("Typed"); f.composer.attachQuotes("one", [QUOTE_A]);
+  const sent = f.composer.submit();
+  f.composer.attachQuotes("one", [QUOTE_B]);
+  response.reject(new ChatTransportError("Refused", 400)); await sent;
+  expect(f.texts.get("one")).toBe("Typed");
+  expect(f.composer.pendingQuotes()).toEqual([QUOTE_A, QUOTE_B]);
+});
+
+test("quotes: a prompt over the byte limit is not sent and nothing is cleared", async () => {
+  const f = fixture(); f.steering.set("one", false);
+  const big = `In \`a.md\`:\n> ${"x".repeat(40 * 1024)}`;
+  f.composer.edit("Typed"); f.composer.attachQuotes("one", [big, big]);
+  await f.composer.submit();
+  expect(f.prompts).toHaveLength(0);
+  expect(f.texts.get("one")).toBe("Typed"); expect(f.composer.pendingQuotes()).toHaveLength(2);
+  expect(f.errors.at(-1)).toEqual(["This message is too large to send: 81 KiB with its quotes, and the limit is 64 KiB. Remove a quote or shorten the text, then send again.", "one"]);
+});
+
+test("quotes: history restoring a quoted message puts its quotes back as attachments", async () => {
+  const f = fixture();
+  f.transport.undo = async () => ({ outcome: "changed", state: { canUndo: false, canRedo: true, staged: true, revertedMessages: [] }, restoredDraft: { text: `Fix:\n\n${B}\n${QUOTE_A}` } });
+  f.composer.attachQuotes("one", [QUOTE_B]);
+  f.composer.edit("/undo"); await f.composer.submit();
+  expect(f.texts.get("one")).toBe("Fix:"); expect(f.composer.pendingQuotes()).toEqual([QUOTE_A]);
+});
+
+test("quotes: a send stopped by a failed upload returns its quotes and tells the attachment view after they are back", async () => {
+  const upload = deferred<{ id: string; mimeType: string; sizeBytes: number }>();
+  const f = fixture({ uploadAttachment: () => upload.promise }); f.steering.set("one", false);
+  const redraws: Array<readonly string[]> = [];
+  f.presentation.changed = (change, id) => {
+    if (change === "attachments" || change === "submit" || ((change === "edit" || change === "history" || change === "restored") && id === "one")) redraws.push(f.composer.pendingQuotes());
+  };
+  f.composer.edit("Typed"); f.composer.attachQuotes("one", [QUOTE_A]);
+  const attached = f.composer.attach([image()]); const sent = f.composer.submit();
+  expect(f.composer.pendingQuotes()).toEqual([]);
+  upload.reject(new Error("Upload failed")); await Promise.all([attached, sent]);
+  expect(f.prompts).toHaveLength(0);
+  expect(f.texts.get("one")).toBe("Typed"); expect(f.composer.pendingQuotes()).toEqual([QUOTE_A]);
+  // The strip was cleared on submit; its last redraw shows the quote again.
+  expect(redraws.at(-1)).toEqual([QUOTE_A]);
+});
+
+test("quotes: /btw with a quote staged is refused, keeping the question and the quote", async () => {
+  const f = fixture();
+  f.composer.attachQuotes("one", [QUOTE_A]); f.composer.edit("/btw Why?");
+  await f.composer.submit();
+  expect(f.composer.sideAnswer("one")).toBeUndefined(); expect(f.prompts).toHaveLength(0);
+  expect(f.texts.get("one")).toBe("/btw Why?"); expect(f.composer.pendingQuotes()).toEqual([QUOTE_A]);
+  expect(f.errors.at(-1)?.[0]).toContain("/btw uses existing conversation context only");
+});
+
+test("quotes: a slash command with a quote staged is refused, keeping the command and the quote", async () => {
+  const f = fixture(); f.steering.set("one", false);
+  f.context.commands = () => [{ name: "reload", description: "Reload", argumentHint: "", kind: "command" }];
+  f.composer.attachQuotes("one", [QUOTE_A]); f.composer.edit("/reload");
+  await f.composer.submit();
+  expect(f.prompts).toHaveLength(0);
+  expect(f.texts.get("one")).toBe("/reload"); expect(f.composer.pendingQuotes()).toEqual([QUOTE_A]);
+  expect(f.errors.at(-1)).toEqual(["/reload is a command and cannot carry quotes. Nothing was sent. Remove the quotes to run it, or send them in a message without the command.", "one"]);
+});
+
+test("quotes: a path that starts with a slash is prose and is sent with its quotes", async () => {
+  const f = fixture(); f.steering.set("one", false);
+  f.context.commands = () => [{ name: "reload", description: "Reload", argumentHint: "", kind: "command" }];
+  f.composer.attachQuotes("one", [QUOTE_A]); f.composer.edit("/docs/page.html is wrong");
+  await f.composer.submit();
+  expect(f.prompts[0]![2]).toBe(`/docs/page.html is wrong\n\n${B}\n${QUOTE_A}`);
+});
+
+test("quotes: a slash command with a quote staged waits for the command list before deciding", async () => {
+  const f = fixture(); f.steering.set("one", false);
+  let available = false;
+  f.context.commandsAvailable = () => available;
+  f.context.commands = () => available ? [{ name: "reload", description: "Reload", argumentHint: "", kind: "command" }] : [];
+  f.context.reloadCommands = async () => { available = true; return true; };
+  f.composer.attachQuotes("one", [QUOTE_A]); f.composer.edit("/reload");
+  await f.composer.submit();
+  expect(f.prompts).toHaveLength(0); expect(f.composer.pendingQuotes()).toEqual([QUOTE_A]);
+  expect(f.errors.at(-1)?.[0]).toContain("/reload is a command and cannot carry quotes");
+});
+
+test("quotes: a draft edited while the command list loads is not sent, and the newer draft is kept", async () => {
+  const f = fixture(); f.steering.set("one", false);
+  let available = false;
+  const reload = deferred<boolean>();
+  f.context.commandsAvailable = () => available;
+  f.context.reloadCommands = async () => { const loaded = await reload.promise; available = true; return loaded; };
+  f.composer.attachQuotes("one", [QUOTE_A, QUOTE_B]); f.composer.edit("/docs is wrong");
+  const sent = f.composer.submit();
+  f.composer.edit("/docs is wrong, and also this"); f.composer.removeQuote(1);
+  reload.resolve(true); await sent;
+  expect(f.prompts).toHaveLength(0);
+  expect(f.texts.get("one")).toBe("/docs is wrong, and also this"); expect(f.composer.pendingQuotes()).toEqual([QUOTE_A]);
+  expect(f.notes.at(-1)).toContain("changed while");
+});
+
+test("quotes: a draft left unchanged while the command list loads is sent", async () => {
+  const f = fixture(); f.steering.set("one", false);
+  let available = false;
+  f.context.commandsAvailable = () => available;
+  f.context.reloadCommands = async () => { available = true; return true; };
+  f.composer.attachQuotes("one", [QUOTE_A]); f.composer.edit("/docs is wrong");
+  await f.composer.submit();
+  expect(f.prompts[0]![2]).toBe(`/docs is wrong\n\n${B}\n${QUOTE_A}`);
+});
+
+// The views disable Send and the configuration trigger while a submission is
+// busy and re-enable them when told of a change: every refusal after the
+// command list loads must tell them once busy is cleared.
+for (const [name, text, quotes] of [
+  ["a command refusal", "/reload", [QUOTE_A]],
+  ["a byte-limit refusal", "/docs is wrong", [`In \`a.md\`:\n> ${"x".repeat(40 * 1024)}`, `In \`a.md\`:\n> ${"x".repeat(40 * 1024)}`]],
+] as const) {
+  test(`quotes: ${name} after the command list loads leaves the controls enabled`, async () => {
+    const f = fixture(); f.steering.set("one", false);
+    let available = false;
+    f.context.commandsAvailable = () => available;
+    f.context.commands = () => available ? [{ name: "reload", description: "Reload", argumentHint: "", kind: "command" }] : [];
+    f.context.reloadCommands = async () => { available = true; return true; };
+    const busyAtChange: boolean[] = [];
+    f.presentation.changed = () => { busyAtChange.push(f.composer.submitting); };
+    f.composer.attachQuotes("one", [...quotes]); f.composer.edit(text);
+    busyAtChange.length = 0;
+    await f.composer.submit();
+    expect(f.prompts).toHaveLength(0); expect(f.errors.at(-1)?.[0]).toBeTruthy();
+    expect(f.composer.submitting).toBe(false);
+    // The views last heard of the composer while it was idle.
+    expect(busyAtChange).toContain(true);
+    expect(busyAtChange.at(-1)).toBe(false);
+  });
+}

@@ -772,6 +772,11 @@ export class ChatAdapter {
     return next;
   }
 
+  /** The render tools' page for this conversation changed (D7). */
+  publishRenderPage(conversationId: string, path: string | null): void {
+    this.projection(conversationId).replay.publish({ type: "render.page", path });
+  }
+
   async renameConversation(conversationId: string, requestId: string, rawTitle: string): Promise<{ conversation: ConversationSummary }> {
     const title = rawTitle.trim();
     if (!title || Buffer.byteLength(title) > 200) throw new InvalidConversationTitleError();

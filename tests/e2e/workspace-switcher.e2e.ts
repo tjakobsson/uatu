@@ -16,6 +16,7 @@ import { captureScreenshot } from "./evidence";
 import { ensureStoppedWorktree, expect, expectListboxOwnsOnlyOptions, forgetHubWorkspace, openWorkspaceSwitcher, registerHubFolder, test, type HubE2EInfo } from "./hub-fixtures";
 import { centreMiss, expectTouchTarget, focusedElement } from "./touch-target-helpers";
 import { openTreeFile } from "./tree-helpers";
+import { chooseView, expectView } from "./view-helpers";
 
 test.use({ hubWorktrees: true, hubWorkspaces: ["atlas", "beacon"] });
 
@@ -935,8 +936,8 @@ test.describe("touch", () => {
 
       await openTreeFile(page, "README.md");
       await expect(page.locator("#preview-path")).toHaveText("README.md");
-      await page.locator("#view-diff").tap();
-      await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
+      await chooseView(page, "diff");
+      await expectView(page, "diff");
       await expect(page.locator(".uatu-diff-host")).toBeVisible();
       await expect(page.locator(".uatu-diff-host")).toContainText("grouped by repository");
       await captureScreenshot(page, testInfo, "switcher-touch-diff");

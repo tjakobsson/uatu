@@ -5,6 +5,7 @@ import { claudeTextBlockId } from "./normalization-types";
 import { CHAT_TEXT_SEAL, CHAT_TURN, provisionalTurn, type ChatTurnToken } from "../turn-liveness";
 import { CHAT_TEXT_BLOCKS, nativeVisualMessageIdentity, type ChatTextBlock } from "../visual-identity";
 import type { NormalizedProviderEvent, NormalizedProviderUpdate } from "../provider";
+import { toolImageFields } from "../tool-images";
 import { LOGIN_FAILED_NOTICE_CODE as LOGIN_FAILED_CODE, PLAN_WARNING_UTILIZATION, RATE_LIMIT_ITEM_ID, REAUTHENTICATING_NOTICE_CODE as REAUTHENTICATING_CODE, type BackgroundTaskUsage, type ContextReportItem, type ConversationItem, type MessageAttachment, type ModelSelection, type StructuredQuestion, type TokenUsage } from "../types";
 import { foldCommandMarkup, parseTaskNotification, readsAsTaskNotification, readsAsWakeupPrompt, scheduledWakeupPrompt, type TranscriptEntry } from "./transcript";
 
@@ -1106,6 +1107,7 @@ function toolResultUpdate(block: Block, envelope: Envelope, memory: ClaudeEventM
   const known = memory.tools.get(toolUseId);
   const failed = block.is_error === true;
   const output = block.content === undefined ? undefined : resultOutput(block.content);
+  const images = block.content === undefined ? {} : resultImages(block.content);
   // A Task completion names its subagent run: the child transcript becomes
   // an openable drill-down, and the store's own accounting lands as the
   // launching row's attribution (spec: the row states model and tokens).
@@ -1133,6 +1135,7 @@ function toolResultUpdate(block: Block, envelope: Envelope, memory: ClaudeEventM
     ...(envelope.reportedAt === undefined ? {} : { completedAt: envelope.reportedAt }),
     ...(known?.input === undefined ? {} : { input: known.input }),
     ...(output === undefined ? {} : failed ? { error: output } : { output }),
+    ...images,
     ...(childConversationId ? { childConversationId } : {}),
     ...(attributedModel ? { model: attributedModel } : {}),
     ...(attributedUsage ? { usage: attributedUsage } : {}),
@@ -1209,17 +1212,65 @@ function rememberLaunchedTask(taskId: string, facts: BackgroundTaskFacts, launch
  * stringifying the array printed the envelope — `[ { "type": "text", "text":
  * "…" } ]` — where a settled Agent row should read as the subagent's prose.
  * An all-text array is that prose with a wrapper around it, so it is unwrapped;
- * anything else (an image block, a shape we do not know) keeps the JSON view,
- * where nothing is lost. A result whose text IS JSON — a tool that answers in
- * it — is a string either way and reads exactly as before.
+ * image blocks are the row's images (`resultImages`), never printed; anything
+ * else (a shape we do not know) keeps the JSON view, where nothing is lost. A
+ * result whose text IS JSON — a tool that answers in it — is a string either
+ * way and reads exactly as before.
  */
-function resultOutput(content: unknown): string {
-  if (typeof content === "string") return content;
-  const blocks = contentBlocks(content);
+function resultOutput(content: unknown): string | undefined {
+  if (typeof content === "string") return withoutImagePlaceholders(content);
+  const all = contentBlocks(content);
+  const blocks = all.filter(block => block.type !== "image" && !isImagePlaceholderBlock(block));
+  if (blocks.length === 0 && all.length > 0) return undefined;
   if (blocks.length > 0 && blocks.every(block => block.type === "text" && typeof block.text === "string")) {
     return blocks.map(block => block.text as string).join("\n");
   }
-  return stringify(content);
+  return stringify(all.length > 0 ? blocks : content);
+}
+
+/**
+ * A result's image blocks (`{type: "image", source: {type: "base64",
+ * media_type, data}}`) as the row's images, or `imagesOmitted` where the
+ * block carries no bytes (a transcript that dropped them, a URL source).
+ */
+function resultImages(content: unknown): ReturnType<typeof toolImageFields> {
+  // Claude Code's placeholder with no image block beside it: the image was
+  // there, but this copy of the result does not carry it.
+  if (typeof content === "string") return content.split("\n").some(isImagePlaceholder) ? toolImageFields([{}]) : {};
+  const blocks = contentBlocks(content);
+  const images = blocks.filter(block => block.type === "image");
+  if (images.length === 0) return blocks.some(isImagePlaceholderBlock) ? toolImageFields([{}]) : {};
+  return toolImageFields(images.map(block => {
+    const source = asRecord(block.source);
+    return {
+      ...(typeof source.media_type === "string" ? { mimeType: source.media_type } : {}),
+      ...(source.type === "base64" && typeof source.data === "string" ? { data: source.data } : {}),
+    };
+  }));
+}
+
+/**
+ * Claude Code records each image a tool returned beside it as a text block
+ * naming the local file it saved: `[Image: source: /home/…/tool-results/
+ * <name>.png]`, sometimes with the image's dimensions after the path. The
+ * row shows the image itself (or "Screenshot not retained"), so the
+ * placeholder, which only exposes a local path, is dropped from the output.
+ */
+const IMAGE_PLACEHOLDER = /^\[Image: source: [^\]\n]+\]$/;
+
+function isImagePlaceholder(text: string): boolean {
+  return IMAGE_PLACEHOLDER.test(text.trim());
+}
+
+function isImagePlaceholderBlock(block: Block): boolean {
+  return block.type === "text" && typeof block.text === "string" && isImagePlaceholder(block.text);
+}
+
+function withoutImagePlaceholders(text: string): string | undefined {
+  const lines = text.split("\n");
+  if (!lines.some(isImagePlaceholder)) return text;
+  const kept = lines.filter(line => !isImagePlaceholder(line)).join("\n").trim();
+  return kept || undefined;
 }
 
 /** The text of a tool result's content: a string as is, text blocks joined. */

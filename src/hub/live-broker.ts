@@ -37,6 +37,11 @@
 //                 independent of whether the workspace's child is running —
 //                 a stopped parent's switcher still learns that its repository
 //                 changed.
+//   render        child /api/render/events — render requests from the
+//                 workspace's agents (add-html-view-and-agent-render D7).
+//                 One upstream per workspace, shared by every user's pages;
+//                 each request is written only to subscribers of the user it
+//                 names, without that name. No cursor, no buffer, no replay.
 //
 // Lifecycle: the first subscriber opens the upstream; the last leaving
 // starts a linger, after which the upstream is aborted — explicitly, so the
@@ -48,12 +53,16 @@
 // notification retries or fails at once instead of at the next tick.
 
 import { SESSION_REPLAY_RESYNC_HEADER } from "../session-contract/headers";
-import { SESSION_ACTIVITY_EVENT, SESSION_ACTIVITY_PATH, SESSION_CONVERSATION_OPEN_EVENT, SESSION_DOCUMENT_EVENTS_PATH, SESSION_INVENTORY_EVENTS_PATH, sessionConversationEventsPath } from "../session-contract/paths";
+import { SESSION_ACTIVITY_EVENT, SESSION_ACTIVITY_PATH, SESSION_CONVERSATION_OPEN_EVENT, SESSION_DOCUMENT_EVENTS_PATH, SESSION_INVENTORY_EVENTS_PATH, SESSION_RENDER_CLOSED_EVENT, SESSION_RENDER_EVENT, SESSION_RENDER_EVENTS_PATH, SESSION_RENDER_PAGE_EVENT, sessionConversationEventsPath } from "../session-contract/paths";
 import { decodeReplayCursor, type ReplayCursor } from "../chat/replay";
+import { RENDER_CLAIM_TIMEOUT_MS } from "../chat/uatu-tools/render-requests";
 import type { ActivityMarkSink } from "./activity-marks";
 import type { MetricsRegistry } from "../debug/metrics";
 import { UpstreamSubscriptionMetrics, type UpstreamTopic } from "../debug/stream-metrics";
 import {
+  parseRenderPageNotice,
+  parseRenderRequestNotice,
+  RENDER_TOPIC_CURSOR,
   sanitizeWorkspaceActivity,
   WORKTREE_INVALIDATION,
   WORKTREE_TOPIC_CURSOR,
@@ -61,6 +70,7 @@ import {
   type LiveEvent,
   type LiveSubscription,
   type LiveTopic,
+  type RenderRequestNotice,
   type WorkspaceActivity,
   LIVE_MAX_CURSOR_BYTES,
 } from "../shared/live-protocol";
@@ -106,7 +116,9 @@ export type LiveAttachment = {
 
 // Endpoint-validated transport intent for this attachment, separate from the
 // shared upstream's lifecycle and any other subscriber's recovery state.
-export type LiveAttachmentOptions = { reconnect?: boolean };
+// `user` is the stream's authenticated Hub user, required for the `render`
+// topic, whose requests go to their own user's streams only.
+export type LiveAttachmentOptions = { reconnect?: boolean; user?: string };
 
 export type LiveBrokerOptions = {
   // Internal test seam for the trailer-only watchdog, not user configuration.
@@ -266,12 +278,23 @@ const RETRY_MIN_MS = 1_000;
 const RETRY_MAX_MS = 15_000;
 const INVENTORY_OPEN_GRACE_MS = 250;
 
+// A render request kept for (re)attaching tabs: until the child says it can
+// no longer be claimed (claimed or settled), at most for the claim timeout,
+// and at most this many per upstream.
+// A tab dedupes by request id and the child arbitrates claims, so a repeat
+// is harmless.
+const RENDER_NOTICE_RETENTION_MS = RENDER_CLAIM_TIMEOUT_MS;
+const RENDER_NOTICE_LIMIT = 64;
+type RecentRenderNotice = { user: string; notice: RenderRequestNotice; at: number };
+
 type UpstreamState = "idle" | "opening" | "live" | "failed" | "unsupported" | "closed";
 
 // Personal state never enters shared workspace/topic maps, replay or metrics.
 type BrokerTopic = Exclude<LiveTopic, "personal">;
 type Subscriber = {
   reconnect: boolean;
+  // The stream's Hub user (render topic only).
+  user: string | undefined;
   sink: LiveSink;
   workspaceId: string;
   topic: BrokerTopic;
@@ -333,6 +356,10 @@ class Upstream {
   // The subscriber whose child replay is in flight. One per upstream: child
   // requests must not scale with the number of lagging clients.
   catchUpOwner: Subscriber | null = null;
+  // Render: the recent requests, oldest first, each with its user, so a tab
+  // that (re)attaches while this upstream stays open still gets the ones
+  // emitted while none of its user's tabs was attached.
+  renderNotices: RecentRenderNotice[] = [];
 
   constructor(
     readonly id: string,
@@ -515,16 +542,18 @@ export class LiveBroker implements PresenceSource {
   subscribe(sink: LiveSink, workspaceId: string, subscription: LiveSubscription, options: LiveAttachmentOptions = {}): LiveAttachment {
     if (subscription.topic === "personal") throw new Error("personal topics belong to the authenticated endpoint");
     if (this.disposed) throw new Error("live broker is disposed");
-    return this.attachSink(sink, workspaceId, subscription.topic, subscription.key, subscription.cursor, options.reconnect === true);
+    if (subscription.topic === "render" && options.user === undefined) throw new Error("the render topic needs the stream's user");
+    return this.attachSink(sink, workspaceId, subscription.topic, subscription.key, subscription.cursor, options.reconnect === true, options.user);
   }
 
   observeWorkerConversations(observer: LiveBrokerOptions["observeConversation"]): void {
     this.options.observeConversation = observer;
   }
 
-  private attachSink(sink: LiveSink, workspaceId: string, topic: BrokerTopic, key: string | undefined, cursor: string | undefined, reconnect = false): LiveAttachment {
+  private attachSink(sink: LiveSink, workspaceId: string, topic: BrokerTopic, key: string | undefined, cursor: string | undefined, reconnect = false, user?: string): LiveAttachment {
     const subscriber: Subscriber = {
       reconnect,
+      user,
       sink,
       workspaceId,
       topic,
@@ -854,6 +883,17 @@ export class LiveBroker implements PresenceSource {
         this.emitSignal(subscriber, { kind: "ready" }, upstream);
         return;
       }
+      case "render":
+        // Requests are written as they arrive; the recent ones for this
+        // subscriber's user are written first, in case they arrived while
+        // none of that user's tabs was attached (a reconnect while another
+        // user held the upstream open). Never another user's.
+        subscriber.live = true;
+        for (const recent of this.recentRenderNotices(upstream)) {
+          if (recent.user === subscriber.user) this.emitData(subscriber, recent.notice, RENDER_TOPIC_CURSOR);
+        }
+        this.emitSignal(subscriber, { kind: "ready" }, upstream);
+        return;
       case "conversation":
         this.attachConversation(upstream, subscriber);
         return;
@@ -1180,6 +1220,8 @@ export class LiveBroker implements PresenceSource {
       }
       case "activity":
         return SESSION_ACTIVITY_PATH;
+      case "render":
+        return SESSION_RENDER_EVENTS_PATH;
       case "worktrees":
         // Unreachable: open() never runs for a hub-local topic.
         throw new Error("the worktrees topic has no child upstream");
@@ -1297,6 +1339,10 @@ export class LiveBroker implements PresenceSource {
           if (next.done) break;
           if (upstream.abort !== controller) return;
           clearGrace();
+          // The render child writes pending requests right after its opening
+          // comment, often in the same chunk. Its notices reach only live
+          // subscribers, so the topic goes live before its first frames.
+          if (upstream.topic === "render" && upstream.state === "opening") this.becomeLive(upstream);
           for (const frame of parser.push(next.value)) {
             if ("comment" in frame) continue;
             if (this.handleFrame(upstream, frame)) {
@@ -1413,10 +1459,51 @@ export class LiveBroker implements PresenceSource {
         this.recordActivity(upstream, { ...sanitizeWorkspaceActivity({ running: true, ...record }), unresolved: record.unresolved === true });
         return false;
       }
+      case "render": {
+        if (frame.event === SESSION_RENDER_CLOSED_EVENT) {
+          const requestId = (parseJson(frame.data) as { requestId?: unknown } | undefined)?.requestId;
+          const recent = upstream.renderNotices;
+          const index = recent.findIndex(item => item.notice.requestId === requestId);
+          if (index >= 0) recent.splice(index, 1);
+          return false;
+        }
+        if (frame.event === SESSION_RENDER_PAGE_EVENT) {
+          // A user's render pages changed: told to that user's live tabs
+          // now, never kept for later ones (they read the pages on attach).
+          const data = parseJson(frame.data);
+          const user = (data as { user?: unknown } | undefined)?.user;
+          const notice = parseRenderPageNotice({ ...(data as object), type: "render.page" });
+          if (typeof user !== "string" || !notice) return false;
+          for (const subscriber of [...upstream.subscribers]) {
+            if (subscriber.live && subscriber.user === user) this.emitData(subscriber, notice, RENDER_TOPIC_CURSOR);
+          }
+          return false;
+        }
+        if (frame.event !== SESSION_RENDER_EVENT) return false;
+        const data = parseJson(frame.data);
+        const user = (data as { user?: unknown } | undefined)?.user;
+        const notice = parseRenderRequestNotice(data);
+        if (typeof user !== "string" || !notice) return false;
+        const recent = this.recentRenderNotices(upstream);
+        recent.push({ user, notice, at: this.now() });
+        if (recent.length > RENDER_NOTICE_LIMIT) recent.splice(0, recent.length - RENDER_NOTICE_LIMIT);
+        for (const subscriber of [...upstream.subscribers]) {
+          if (subscriber.live && subscriber.user === user) this.emitData(subscriber, notice, RENDER_TOPIC_CURSOR);
+        }
+        return false;
+      }
       case "worktrees":
         // Unreachable: no child stream feeds a hub-local topic.
         return false;
     }
+  }
+
+  // The upstream's render notices still within their claim timeout.
+  private recentRenderNotices(upstream: Upstream): RecentRenderNotice[] {
+    const cutoff = this.now() - RENDER_NOTICE_RETENTION_MS;
+    const firstLive = upstream.renderNotices.findIndex(recent => recent.at > cutoff);
+    upstream.renderNotices.splice(0, firstLive < 0 ? upstream.renderNotices.length : firstLive);
+    return upstream.renderNotices;
   }
 
   private observeConversation(workspaceId: string, conversationId: string, data: unknown): void {

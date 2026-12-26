@@ -387,7 +387,13 @@ when the keyboard has gone. Focus says only which pane it is for, and that
 pane is kept while a keyboard outlasts its field's focus. A surface hidden under
 Preview while its find field is typed in (`data-split-primary="hidden"`) is
 still the active tab: `chatSurfaceInView()` and the terminal's fit read the
-stamp, so Chat is not marked seen and the PTY keeps its grid.
+stamp, so Chat is not marked seen and the PTY keeps its grid. Bars and sheets
+over Preview (the picker's bar, review mode's sheet, the quote confirmation,
+Add to chat's placement) take Preview's own box from `previewOverlayInsets()`:
+its pane in a split, or the width beside the side insets and a rail above the
+tab bar. Preview's narrow rules apply to a phone-width pane too
+(`data-split-preview="narrow"`), and rendered HTML fills the pane, scrolling
+inside its frame.
 
 The e2e stand-ins for the iPhone Duo's displays are in
 `tests/e2e/foldable-helpers.ts`. Emulation does not reproduce the phone's
@@ -454,8 +460,12 @@ src/
 │                         and its turn has ended (turn-liveness.ts), the
 │                         holder for the permission and question requests
 │                         an agent waits on through callbacks
-│                         (pending-interactions.ts), and the async queue
-│                         behind a provider's events() (push-queue.ts).
+│                         (pending-interactions.ts), the async queue
+│                         behind a provider's events() (push-queue.ts),
+│                         tool-result images kept as images
+│                         (tool-images.ts), and uatu-tools/, the
+│                         agent-neutral registry of Uatu's own agent tools
+│                         (see "Uatu agent tools").
 │                         Agent-specific code lives below the seam, each
 │                         stack with a descriptor.ts (the agent's id, name
 │                         and declared login, which cli.ts registers and the
@@ -792,7 +802,7 @@ sequenceDiagram
 - **Cursors.** `document`, `inventory` and `conversation` have independent opaque replay cursors, advanced only by `data`. A reconnect presents their retained cursors, so a stale conversation cursor never forces a document resync. `activity`, `worktrees` and `personal` have no replay cursor: attachment/reconnect supplies fresh activity summaries, or invalidations prompting authoritative worktree/personal-state reads.
 - **Signals.** For upstream-backed subscriptions, `ready` means attached with owed replay written, `resync` requires a fresh snapshot and reattachment, and `unavailable` means upstream failure or child exit with retry while subscribed. For `personal`, `unavailable` instead reports failed or unconfirmed private dismissal persistence—not workspace liveness. There is no personal upstream retry loop; confirmed persistence recovery emits `ready` followed by a fresh data invalidation. Initial personal attachment emits data without requiring `ready`. Topic-scoped signals do not end the stream; private persistence trouble does not block chat or suppress canonical requests.
 
-**Fan-out at the hub.** `hub/live-broker.ts` holds one upstream subscription per (workspace, topic, key). The first interested client stream opens it and every later one shares it. The upstreams are the child's own SSE routes: `/api/events` for document state, `/api/chat/conversations/events` for the inventory, `/api/chat/conversations/<id>/events` for one conversation, and `/api/activity` for the workspace's content-free activity facts (`hub/live-sse.ts` parses them). When the last subscriber leaves, the upstream lingers for 3 s (`LIVE_LINGER_MS`), so a reload or a quick A→B→A switch doesn't churn the child. After that the broker aborts it explicitly, which cancels the request at the child. Each upstream keeps a 256 KB replay buffer (`LIVE_REPLAY_BUFFER_BYTES`). A client cursor inside the buffer replays from the hub; one behind it falls back to the child's own replay, or its resync. An upstream failure sends `unavailable` to each subscriber, leaves every client stream open, and retries with capped backoff while anyone is still subscribed. The `activity` topic is computed per user: the hub merges its own session state (`running`) with each running child's `/api/activity` summary, which the broker subscribes to on its own account rather than on a client's (below). Working includes a live parent turn or independently verified background activity. Providers without the new activity observation retain their existing authoritative background-status behavior.
+**Fan-out at the hub.** `hub/live-broker.ts` holds one upstream subscription per (workspace, topic, key). The first interested client stream opens it and every later one shares it. The upstreams are the child's own SSE routes: `/api/events` for document state, `/api/chat/conversations/events` for the inventory, `/api/chat/conversations/<id>/events` for one conversation, `/api/activity` for the workspace's content-free activity facts, and `/api/render/events` for render requests, each written only to subscribers of the Hub user it names (`hub/live-sse.ts` parses them). Render-page changes (`render-page`) go to that user's attached subscribers only and are not kept. The render upstream also keeps its recent requests (at most 64, each until the child's `render-closed` event says it was claimed or settled, and at most for the 15 s claim timeout) and writes the ones for a subscriber's own user when it attaches, so a tab that reconnects while another user holds the upstream open still gets a request emitted in the gap; tabs dedupe by request id and the session arbitrates claims. When the last subscriber leaves, the upstream lingers for 3 s (`LIVE_LINGER_MS`), so a reload or a quick A→B→A switch doesn't churn the child. After that the broker aborts it explicitly, which cancels the request at the child. Each upstream keeps a 256 KB replay buffer (`LIVE_REPLAY_BUFFER_BYTES`). A client cursor inside the buffer replays from the hub; one behind it falls back to the child's own replay, or its resync. An upstream failure sends `unavailable` to each subscriber, leaves every client stream open, and retries with capped backoff while anyone is still subscribed. The `activity` topic is computed per user: the hub merges its own session state (`running`) with each running child's `/api/activity` summary, which the broker subscribes to on its own account rather than on a client's (below). Working includes a live parent turn or independently verified background activity. Providers without the new activity observation retain their existing authoritative background-status behavior.
 
 **Bulk conversation recovery is a bounded commit.** The adapter's validated history and background-worker recovery use `ConversationProjection.recover()` (`src/chat/adapter/conversation-projection.ts`): stage merged rows and provenance hooks against the old view, recheck source/mutation ownership, then synchronously commit the complete projection and replay boundary. `ConversationReplay.prepareBatch()` retains candidate events within 1 MiB minus a 64 KiB reserve, including a 256-byte allowance per event for framing. A fitting batch is delivered in order; an oversized batch emits one existing `conversation-rewritten` resync, with no incremental prefix. A subscriber whose existing backlog cannot accommodate a fitting batch receives resync instead. This is read-only snapshot recovery, not a provider history mutation. The client fetches the complete state and reattaches from its cursor on the same page channel. Equivalent effective rows still refresh private proof/hooks but emit no event or cursor change, so unchanged rereads do not repeat resync. Ordinary updates retain the exact 1 MiB stalled-subscriber limit; replay retention and Hub 64 KiB pacing are unchanged. The regression reproduces child overflow from clustered worker recovery; the exact producer of the observed live interruption remains unproven.
 
@@ -830,6 +840,134 @@ untrusted forwarding headers grant no authority. The listener facade retains
 readiness, request-IP, upgrade, and graceful/forced shutdown semantics. Production,
 E2E, and compiled servers use this same boundary. Media remains an internal
 child-proxied protocol classified in `api/exclusions.yaml`, not a public Hub API.
+
+### The HTML view (token route)
+
+Rendered HTML (`add-html-view-and-agent-render` D1–D4) is not rendered by
+Uatu: `render-dispatch` answers `{kind: "html", view: "rendered", frameUrl}`
+for an `html` document (`.html`/`.htm`; `.svg` stays binary), and
+`preview/html-frame.ts` points an `iframe sandbox="allow-scripts"` at that URL.
+Source and Diff stay on the code path.
+
+- **Route.** `/html-view/<token>/<mode>/<root>/<path>` under the session's base
+  path (`server/html-view.ts`, mounted in `routes.ts` as `p("/html-view/*")`).
+  It accepts GET and HEAD only (405 otherwise) and resolves `<path>` with the
+  shared `resolveStaticFileRequest` policy (deny, ignore, realpath
+  containment) against the one root at index `<root>`. Relative URLs keep the
+  token and mode segments, so a page's assets inherit both. The bridge script
+  and the render wrapper sit under the same token path.
+- **Tokens.** `server/html-view-tokens.ts`: 32 random bytes per view (a frame,
+  a new tab, a render page), bound to one root and one mode, in memory only.
+  Each accepted request slides the expiry to one hour idle; at 256 entries,
+  minting evicts the token idle longest; a wrong-root or wrong-mode
+  presentation (a page, the bridge script or the render wrapper) is refused
+  without sliding, so a page cannot reach a looser mode through its own token
+  and every mode change mints a new one. `POST /api/html-view/tokens {id, mode?}` mints one for an indexed
+  document; it is authenticated and same-origin like other browser mutations.
+  A request without a valid token (refused, expired, or a malformed view
+  path) answers 404, and a navigation gets the "This link expired" page;
+  both come from `session-contract/html-view-refusal.ts`, which the Hub also
+  answers with (below). The cross-origin frame cannot detect a refusal, so the client never
+  reuses a URL: a payload's own `frameUrl` (mode `w`) is used once, and every
+  other mount mints afresh.
+- **Modes.** Every response carries `sandbox allow-scripts` in its CSP, so the
+  page keeps an opaque origin wherever its URL is opened, plus `nosniff`,
+  `no-referrer`, `no-cache` and `Access-Control-Allow-Origin: *` (so the opaque
+  origin's CORS-mode requests, such as `fetch` and module scripts, can read
+  its own files). `w` limits `default-src` to the
+  absolute token-path source; `x` allows any origin; `wn` and `xn` add
+  `script-src 'nonce-…'`, so only the bridge tag runs, and limit
+  `frame-src`, `child-src` and `object-src` to the token path (with
+  `worker-src 'none'`): a nested document inherits the sandbox's
+  `allow-scripts`, so with scripts off it may come only from the token path,
+  whose responses carry the same mode's CSP, even when `xn` admits external
+  images and styles. The token-path source
+  names the host the browser used: behind the Hub, from the Hub-set
+  `x-uatu-hub-public-host` header (`session-contract/headers.ts`), which a
+  caller cannot supply. The client chooses the mode from the per-file,
+  per-device switches in `preview/html-view-prefs.ts`.
+- **Bridge injection.** For HTML responses `server/html-view-bridge.ts`
+  splices `data-uatu-lines` into start tags (`render/html-lines.ts`) and adds a
+  `<script nonce>` tag for `<token-path>__uatu/bridge.js`, the bundled
+  `src/preview/frame-bridge/` script, leaving every other byte unchanged.
+  The same splice takes out authored referrer policies, in every mode: each
+  `referrerpolicy` attribute (duplicates too) is removed and a
+  `<meta name="referrer">` gets `content="no-referrer"`, so markup cannot lift
+  the route's `no-referrer` and send the token URL to a third party (a page
+  script can still set one at runtime, the accepted scripts-on risk). An
+  `<iframe srcdoc>` document sends the parent's token URL as its referrer, so
+  its decoded markup gets the same neutralization, recursively, and is
+  re-encoded into a double-quoted value (characters past latin1 as character
+  references); it gets no line attributes and no bridge, a srcdoc with no
+  policy keeps its bytes, and one nested past eight levels becomes empty. A
+  page that is not valid UTF-8 is read as latin1 (one code unit per byte) and
+  written back the same way, and served as `text/html` without a charset, so
+  its own declaration (`<meta charset=windows-1252>`, say) decides how it
+  decodes. The
+  bridge talks to the host page over origin-checked, schema-validated
+  `postMessage`: selections (and `clear-selection`, sent only to the bound
+  load, once a selection's quote is taken, naming the id the frame gave
+  that selection, so a selection made since is kept) and the element picker's marked set (each element
+  naming the workspace path of the page now in the frame, which a followed
+  link may have changed), the element picker itself, which keeps its set of
+  at most 10 elements inside the frame and reports all of it on every change
+  (`marks`; `picker-clear` empties it, and the host adds it only on the
+  user's confirmation), scroll capture and restore across file-edit reloads, CSP
+  violation reports (the blocked-resources notice), and the workspace files
+  each load fetched from its own token path (resource timing entries, reported
+  with the page's own path, once per load even when it fetched nothing). The
+  channel is bound to one document load (`frame-bridge/host.ts`): each bridge
+  announces a random load id in `ready` and obeys only commands carrying it,
+  the host sends only to the load whose `ready` came last and counts a
+  reply only from the load its request went to, and between documents
+  commands wait. Every document with the bridge brings one `ready` and one
+  frame `load` event, in either order. A `load` event names no document, so
+  a load left over from a page without the bridge cannot be told from the
+  next page's own load by counting: when a `load` is still unpaired after
+  1 s, the host sends a `probe` (carrying no particular load id) that
+  whichever document the frame shows by then answers with `present` under
+  its load id if it has the bridge, which binds the channel and drops the
+  stale count. Only a probe unanswered for 0.5 s is a document without the
+  bridge (the page's script took the frame outside the workspace), which
+  retires the channel: waiting and pending commands fail, and later ones
+  fail at once until a bridge says `ready` again. A document
+  restored from the back/forward cache says `restored` instead: it binds the
+  channel like `ready` but pairs with no `load` (a restore fires none), and
+  clears the unpaired counts of the documents it replaced. A
+  change to one of those files, or to a page a link inside the frame led to,
+  reloads the page now in the frame in place, like an edit of the page itself
+  (`preview/html-frame.ts`). While a followed link shows another page, the
+  header names it ("Showing <path> · Back"; Back reopens the opened file at
+  its top in the same modes), "Open in new tab" opens it, and
+  `currentHtmlFramePage()` gives review mode and the agent-viewing badge the
+  page shown. A link that leaves the workspace retires the channel, and the
+  notice then reads "Showing a page outside the workspace · Back": no
+  workspace file is shown (`htmlFrameOutsideWorkspace()`, which
+  `shownPath()` checks before anything else), so the badge and review mode
+  stop naming the page it left or the opened file, and "Open in new tab"
+  hides.
+  `currentHtmlFrameBridge()` is null there and frame listeners hear
+  `onPageLoad`, so the picker and "Add to chat" end and the picker toggle
+  hides until Back. The
+  bridge's find message (Ctrl/⌘+F inside the page) counts only while the
+  frame has the keyboard in a focused window, since the page's own scripts
+  can forge it. Only loads the host started restore the kept scroll, so a
+  linked page starts at its top. Every navigation of the frame, and every mint
+  started for one, takes the frame's next navigation number; only the latest
+  may navigate, and only while the switches still show the modes it was
+  minted in, so a slow reload cannot bring back a mode the user turned off.
+- **Hub forwarding.** The frame sends no Hub cookie, so
+  `classifySessionPath` (`session-contract/paths.ts`) names the
+  `/s/<id>/html-view/` prefix `html-view` for GET/HEAD and the Hub forwards it
+  ahead of its login gate and CSRF check; any other method is 405 at the Hub.
+  A stopped or unknown workspace, or a non-canonical spelling of a slug
+  (`%6Dyproject`, which would reach the session outside its base prefix),
+  gets the session's own answer to a request without a valid token, built by the same `htmlViewRefusal` and streamed
+  through the proxy's relay (`framedAsProxied`), so status, body, headers
+  and framing match and an anonymous caller cannot tell which workspaces
+  exist or run. The proxy leaves these
+  HTML bodies untransformed. The exception is recorded in
+  `api/exclusions.yaml` (`workspace-html-view`).
 
 ### Files presentation and ignored visibility
 
@@ -1184,6 +1322,18 @@ resendable draft; pending Edit transfers input only after confirmed removal;
 successful history restoration replaces that conversation's draft and attachments.
 Uploaded server bytes are not deleted when browser previews are released.
 `pagehide` flushes draft storage but does not dispose Composer or replay work.
+
+A draft also holds quote attachments: the preview's marked quotes, added through
+`chat/draft-insert.ts` and kept by the drafts adapter beside the draft text (in
+the chat presentation state, so they survive a reload as the text does; staged
+images stay in memory). On send, Composer checks the 64 KiB prompt limit and
+sends one plain-text prompt, the typed text followed by each quote
+(`quotedPrompt` in `preview/quote.ts`), so agents need no quote support. The
+wire and the agents' histories keep only that text, so every path that turns a
+sent prompt back into a draft (refused send, refused steer, pending Edit,
+history restoration) and the timeline's user, pending and queued rows read the
+quotes back with `splitQuotedPrompt`, the parser beside the formatter;
+`chat/quote-chip.ts` renders them as chips that open the quote read-only.
 
 `composer.test.ts` exercises the interface without a DOM using deferred transport
 results, committed-event evidence and tracked preview resources. Existing UI and
@@ -1568,6 +1718,24 @@ There are two runtime kinds:
 - **An executable found on `PATH`, with no idle process.** `PathAgentRuntime` (`src/chat/path-agent-runtime.ts`) is configured by a binary name, a display name, probe arguments (`--version` by default), a version parser and, optionally, message overrides. Availability is executable discovery (`executable.ts`; the first match is probed, the rest are reported as shadowed in diagnostics) and one coalesced probe. The probe answers within 10 s of starting its child: a child still running then is sent SIGKILL and reported as a timeout, and output pipes a descendant still holds open are released, keeping what was read (the first 16 KiB of each, through `BoundedTextCapture`'s start retention, so the version line survives a long answer); a child that had already exited keeps its exit code. The probe runs as a process-group leader, and once it has answered its group is ended in the background (SIGTERM, a 500 ms grace, SIGKILL), so no helper it started outlives it. Its states are idle, starting, ready and unavailable (not installed or failed to start), with `endpoint: null` in diagnostics. `restart()` waits for a probe in flight, then probes again. Claude Code's `ClaudeRuntime` (`src/chat/claude/runtime.ts`) and Antigravity's `AntigravityRuntime` (`src/chat/antigravity/runtime.ts`, `agy --version`) are its configurations, and `pathAgentRuntime(runtime, createProvider)` turns one into an `AgentRuntime` whose provider gets the executable the probe found. The Hub's Agent accounts use `ClaudeRuntime` directly.
 
 A runtime that owns a long-lived child process (OpenCode's server, a per-conversation stdio child) stops it through `ManagedProcess` (`src/chat/managed-process.ts`): SIGTERM to the child's process group (the child itself on Windows), a grace period, then SIGKILL, joined by every caller. By default the child itself decides: SIGKILL follows only if it is still running after the grace, and termination finishes once its captured stderr has drained. That is OpenCode's mode. A per-conversation stdio child that starts its own workers opts into `escalation: "group"`: SIGKILL goes to the whole group if any member is still alive after the grace, even once the child has exited, and the waits for its exit and for the capture are each bounded by the grace, so termination ends within three grace periods; a capture still open then is released (`BoundedTextCapture.release()` cancels its read, freeing the pipe and keeping what it collected). Group escalation is POSIX-only: on Windows both modes signal only the direct child, as today. `BoundedTextCapture` keeps the last bytes of a stream for diagnostics and takes an optional scrubber; OpenCode's redacts its server password, both literally and in its Basic credential form. Spawning stays with each runtime, so stdio choices are its own: OpenCode ignores stdin, and a stdio child may pipe it. The version probe `PathAgentRuntime` runs (Claude Code's included) is not one of these: it SIGKILLs its own short-lived child directly 10 s after starting it and answers then, releasing output pipes a descendant still holds (`add-antigravity-chat` gives the probe this hard answer deadline).
+
+### Uatu agent tools
+
+Uatu offers its own tools to agents through MCP, in named groups, through one agent-neutral registry (`src/chat/uatu-tools/registry.ts`, `add-html-view-and-agent-render` D6). A `UatuToolGroup` is `{ name, safe, guidance, tools }`; each tool has a Zod input schema and a handler `(args, { conversationId, rootConversationId, signal }) → { content: (text | image)[], isError? }`. `rootConversationId` is the top-level conversation the call belongs to: the conversation itself, or for an OpenCode subagent's child session the session its `parentID` chain leads to (Claude Code subagents call through their parent's servers, so their calls are the parent's). Each group reaches an agent as one MCP server named `uatu-<group>`. The registry owns only what every agent shares: definitions, argument validation, conversation attribution and the result shape. `invokeUatuTool` runs every call. A call it cannot attribute to an agent-qualified conversation (`<agentId>:<providerId>`) is refused as a tool error before the handler runs, as are invalid arguments; a handler that throws becomes a tool error.
+
+`registeredChatAgents()` holds one `UatuToolRegistry` and hands it to the agents that receive the tools. Each adapts it to its own transport:
+
+- **Claude Code** (`src/chat/claude/uatu-tools.ts`): per conversation, one in-process `createSdkMcpServer({ name: "uatu-<group>" })` per group in the query's top-level `mcpServers`, with handlers bound to `claude:<sessionId>`. A safe group is pre-approved by `allowedTools: ["mcp__uatu-<group>__*"]`, which the CLI checks before `canUseTool`; every other tool still goes through `canUseTool` and its permission card. The groups' guidance follows the presentation hints in the `additionalContext` of the flag-tier `SessionStart` command hook (#656), which reaches startup, resume, fork and compaction alike.
+- **OpenCode 2.x** (`src/chat/opencode/v2/uatu-tools.ts`): one `connectClientMcp` connection per server and group, with the server's basic-auth header. OpenCode names the calling session; the provider answers `opencode:<sessionID>` only for a session of this workspace (`getSession`), so an unknown or foreign session is refused. `OpenCodeService` adds the guidance to the presentation instructions file and writes no permission rule. On 2.5.1 a client MCP tool runs unasked by default and asks under a user's blanket `{"*": "ask"}`, as `uatu-<group>_<tool>` with only `*` resources. That name is all the ask carries, so a config rule matching it would also approve a server Uatu did not supply: any `uatu-*` server on 1.x, which never connects these tools, or a user's own `uatu-*` server on 2.x. Instead the 2.x provider answers "once", with no card, an ask that its own connection claims (`OpenCodeUatuTools.approves`): the exact `<server>_<tool>` of a safe group's tool, while that group's socket is open, when no configured MCP server could own the same action. OpenCode's `mcp.list` reports configured servers and never client connections, and it is read fresh for each such ask. A configured server named like a Uatu group shares its prefix (OpenCode merges both servers' tools under one name), so Uatu's tools then ask like any other and a `collision` warning names the server once. Uatu does not refuse to connect under a colliding name: OpenCode loads a location's configured servers lazily (on 2.5.1 the first `mcp.list` after start returned none, then the configured server a second later), so a check at connect time would miss the collision it was meant to catch. The provider drops the answered ask's `permission.replied` too, and answers such asks found in the pending list on reconnect; a failed list read or reply leaves the card. `real-opencode.integration.test.ts` shows the answer suppressing the card under a blanket ask, and the card appearing without it. The connection is optional: the client reconnects on its own, and a refused or dropped connection is reported once per failure streak as a warning naming the server, while chat goes on without the tools. Because the spawned server's generation is known only after it answers, the guidance is written for both generations; it says to use the tools when they appear in the tool list.
+- **OpenCode 1.x and Antigravity** do not receive the tools.
+
+An agent that receives the tools declares the `uatu-tools` capability when at least one group is registered. Tool results can carry images: each normalizer keeps a result's image blocks as `ToolItem.images` (base64 raster, at most four, bounded in size, `src/chat/tool-images.ts`), or sets `imagesOmitted` when the agent's history kept no bytes. The timeline turns the bytes into `blob:` URLs and shows thumbnails that open in the shared media viewer, or "Screenshot not retained". The timeline step and the viewer caption name a Uatu tool for people ("Render: open", "Render: screenshot") through `uatuToolDisplayName` (`src/chat/uatu-tools/display-name.ts`), which reads Claude Code's `mcp__uatu-<group>__<tool>` and OpenCode 2.x's `uatu-<group>_<tool>` by the registry's naming rule: the group name capitalized, then the tool name without its `<group>_` prefix. Only the groups and tools Uatu offers are renamed (`UATU_OFFERED_TOOLS` beside it, browser-safe; `display-name.test.ts` keeps it equal to the registered render group), so a user's own server named `uatu-<something>` keeps its name. The raw name stays on the step's label as its `title`; any other tool name renders as before.
+
+**Render requests** (`src/chat/uatu-tools/render-requests.ts`, D7). Render tools act through the user's open Uatu tab. `RenderRequests.request(conversationId, op, args, { newPage?, rootConversationId?, signal? })` names the Hub user who last sent the root conversation a signed chat action (the session records the verified policy principal of each prompt when the workspace admits it, in memory, through the `admit` hook of `ChatActionContext`: the adapter runs it inside the prompt's receipt, before the agent is handed the message, so a tool call made while the prompt call is still running sees its sender, and a cached receipt's replay records nothing; a definite refusal undoes it, restoring the previous prompter unless another prompt was recorded since. Sending a queued message now leaves it as it is, since that message's prompt recorded its sender) and publishes the request on the internal `/api/render/events` stream. The Hub's broker relays it as the `render` live topic to that user's streams only. A page claims it at `POST /api/render/<requestId>/claim` (first claim wins, 409 after) and posts `{claimId, page, seq, data, image?}` or `{claimId, page, seq, error}` to `…/result?claimId=<claimId>` (the query names the claim even when an oversized body is refused unread, so only the winner's oversized result fails the call); the Hub stamps its authenticated user on both (`HUB_USER_HEADER`) and the session refuses another user's with 403. The winner of a new-page request holds the conversation's render page; later requests carry its claim id, and only it may claim them. The page belongs to the user whose tab opened it: when the latest prompter is someone else, a request for the existing page fails at once with "no page" and is not published, so the new prompter opens their own page rather than reaching the earlier one's. The holder ends the page itself with `POST /api/render/pages/<conversationId>/release {claimId}` (same user stamp): the session forgets the page, publishes `render.page` null, and answers the next call "render page lost" at once. When the held page navigates itself to another workspace file between calls (its own script), the holder reports it with `POST /api/render/pages/<conversationId>/moved {claimId, page, seq}` (same stamp and refusals), and the session publishes the new path, so the indicator and the preview badge follow the page without waiting for the next call. `seq` numbers the claim's moves 1, 2, 3…; a report at or below the last applied one is stale (409), so moves apply in the holder's order however the POSTs arrive. A result's `seq` is the number of moves its page had reported when it was made: a result made before the last applied move settles its call but never puts the older path back, and one made after moves not yet reported makes their late reports stale. A page that left the workspace reports `page: null`: the session keeps it held, so its next call says it left, but publishes no path for it again, whatever a later result reports, until the next `render_open`. Bounds: 4 in flight per session, 15 s to claim (then "no tab", or "render page lost" for an existing page), 30 s to finish, PNG images up to 2 MiB. Each result names the page's path; a change goes out on the conversation's stream as the `render.page` event, and on the render stream as `event: render-page` (`{conversationId, user}`, also when another user's tab takes the page over), which the broker hands that user's attached `render` subscribers as `{type: "render.page", conversationId}`, never replayed. A tab that shows the viewing indicator before its chat surface has loaded (`chat/render-indicator.ts`, from `GET /api/render/pages`) reads its pages again on that notice and when its `render` subscription attaches, so another tab's page ending clears its badge at once. Until a new holder reports a path, the page list names none for it: another user's earlier path is never listed as the new holder's. A session stopping abandons every request.
+
+**Render flow, end to end.** The `uatu-render` tools (`render-tools.ts`) validate arguments, resolve `render_open`'s path through `server/render-paths.ts` (the static-file policy, and only HTML, Markdown, AsciiDoc or SVG), and size the page from `shared/render-viewport.ts`. Each tool is one request through `RenderRequests`, published on the session's `/api/render/events` SSE and relayed by the Hub as the `render` topic to the prompting user's visible tabs. In each tab `preview/render-performer.ts` claims it (`POST /api/render/<requestId>/claim`). The winner keeps the conversation's page in a hidden, inert, transparent frame at the requested viewport, loaded at a fresh token URL in the mode that user's per-file switches choose; Markdown, AsciiDoc and SVG load through the render wrapper (`__uatu/render`, URL rules in `shared/render-wrapper-url.ts`, theme CSS from `server/render-wrapper-css.ts`). A newer open of the conversation's page cancels an open still claiming or minting its token, and a tab that becomes hidden (or fires `pagehide`) drops every render page and pending open it holds and releases each page (a best-effort keepalive POST), so every tab's indicator clears at once and the next call reports the page lost. A hidden tab claims nothing; a claim that resolves after its tab was hidden is answered with an error instead of performed. The performer sends the frame bridge one `render` command (`frame-bridge/render-ops.ts`: info, snapshot, click/fill/press/scroll, screenshot) and takes back one `render-result`; the tab then posts it to `…/result`, and the tool words it for the agent. Snapshot refs are per page load, so a stale ref is refused. Clicks follow links only within the token path: for any `a` element with an `href` or (SVG) `xlink:href`, the bridge cancels the click natively in a capturing listener before any page handler runs and then navigates by hand to the URL it classified, so a handler that rewrites the href and stops propagation cannot move the frame; a handler that cancels the click (a script router) keeps the page. An open notice marks the conversation's open attempt before its claim goes out, so an earlier open whose claim answer arrives late reports "A newer render_open replaced this one." to its claim instead of replacing the newer page. When the page's own script takes the frame outside the workspace, the bridge connection retires (see Bridge injection) and the performer marks the page as left: that call and every later one fail with "The render page left the workspace; call render_open again.", and nothing more is sent into the frame. Screenshots are DOM-based (`html-to-image`) and bounded. The fonts a page has loaded are inlined by the bridge itself (`loadedFontCss`): in the opaque-origin frame a linked stylesheet's rules cannot be read, so it fetches and parses that sheet apart from the page; a font it cannot fetch within 5 s is drawn in a fallback. Every tab showing the conversation shows the indicator from the `render.page` event. `chat/render-indicator.ts` is its one owner: it holds the selected conversation's page (path, and whether this tab holds it), paints the composer line and the touch Chat tab's viewing mark (a hollow ring, with "agent is viewing a page" in the tab's accessible name, which `chat/tab-label.ts` composes with the inventory's part), and notifies subscribers. `preview/render-badge.ts` subscribes and shows "Agent is viewing this file" in the preview header while the page's path equals the previewed document's `relativePath` (both relative to the watched root's folder; the page path names no root, so equal relative paths in two roots both match), repainting when the header's path line changes. Only the holder offers Watch, beside the composer line and the badge alike (`preview/render-watch.ts`), which restyles the held frame in place so it never reloads.
+
+`add-chat-as-unit` should register its planned `uatu-chat` notes and tasks tools as a group on this registry instead of wiring each agent again; its Hub round-trip stays its own concern. See "Add a Uatu tool group" under How to extend.
 
 ### Antigravity over ACP
 
@@ -2727,6 +2895,12 @@ unchanged: spaces kept (`pre-wrap`), a long name wrapped in full.
 3. Update `src/server/render-dispatch.ts`'s `renderDocument` to dispatch to your renderer.
 4. If the file type has a custom preview shape (image, binary, etc.), add it under `src/preview/` and route it from `src/preview/mount.ts`'s `loadDocument`.
 5. Cover the new path in `tests/e2e/preview-renderers.e2e.ts`.
+
+### Add a Uatu tool group
+
+1. Create the group in a module of its own (for example `src/chat/uatu-tools/<group>.ts`): a `UatuToolGroup` with a lowercase `name` (the server becomes `uatu-<name>`), `safe` (whether calls run without a permission prompt), one or two sentences of `guidance` naming the tools and their purpose, and `tools`, each with a `[a-zA-Z0-9_-]+` name (`<group>_<verb>`, so the timeline names it "<Group>: <verb>"), a description, a `z.object(...)` input schema and a handler. The handler gets the parsed arguments and `{ conversationId, rootConversationId, signal }`; act only for that conversation's workspace, and return `{ content, isError? }` with text and image entries.
+2. Register it once on the registry `registeredChatAgents()` receives (`registry.register(group)`). Claude Code and OpenCode 2.x then offer it to every conversation without per-agent code, and declare `uatu-tools`.
+3. Unit-test the handlers directly, and attribution through `invokeUatuTool`. The real-agent checks in `src/chat/claude/real-claude.integration.test.ts` (`UATU_REAL_CLAUDE=1`) and `src/chat/opencode/real-opencode.integration.test.ts` (`UATU_REAL_OPENCODE=1`) show how to prove a tool call end to end with a fixture group.
 
 ### Add an HTTP route
 

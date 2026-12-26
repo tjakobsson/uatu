@@ -59,19 +59,23 @@ export type ProxyHttpOptions = {
   // stale tab whose slug is later reused for a different folder never writes
   // Back against the replacement.
   hubWorkspacePath?: string;
+  // The authenticated Hub user. Stamped on render claims, results, page releases and moves
+  // (the contract's `render-action`), where the session answers only the
+  // render request's own user.
+  hubUser?: string;
 };
 
 export async function proxyHttp(request: Request, session: RunningSession, policy?: VerifiedChatPolicy,
   options: ProxyHttpOptions = {}): Promise<Response> {
-  const { observeSnapshot, hubUserScope, hubWorkspacePath } = options;
+  const { observeSnapshot, hubUserScope, hubWorkspacePath, hubUser } = options;
   const { link } = session;
   const requestUrl = new URL(request.url);
   const target = link.url(requestUrl);
   const transport = classifyProxyTransport(requestUrl.pathname);
-  const requestHeaders = link.forwardHeaders(request);
+  const pathClass = classifySessionRequest(request.method, requestUrl.pathname, link.basePath);
+  const requestHeaders = link.forwardHeaders(request, pathClass === "render-action" && hubUser !== undefined ? { user: hubUser } : {});
   let requestBody: BodyInit | null = request.body;
   let policyUnavailable = false;
-  const pathClass = classifySessionRequest(request.method, requestUrl.pathname, link.basePath);
   const localDiscard = pathClass === "local-discard";
   if (policy && (localDiscard || pathClass === "policy-action")) {
     const reader = request.body?.getReader();
@@ -218,7 +222,9 @@ export async function proxyHttp(request: Request, session: RunningSession, polic
       return Response.json({ error: "Steer outcome unconfirmed; refresh status without repeating it", code: "operation_outcome_unknown" }, { status: 409, headers: { "cache-control": "no-store" } });
     }
   }
-  if (!noTransform && upstream.status === 200 && upstream.headers.get("content-type")?.includes("text/html")) {
+  // The HTML view's pages are workspace bytes in a sandbox, not Uatu pages:
+  // they get no Hub markers.
+  if (!noTransform && pathClass !== "html-view" && upstream.status === 200 && upstream.headers.get("content-type")?.includes("text/html")) {
     upstream = new HTMLRewriter().on("head", { element(head) {
       const userScope = hubUserScope && /^[A-Za-z0-9_-]+$/.test(hubUserScope)
         ? `<meta name="${HUB_USER_SCOPE_META}" content="${hubUserScope}">` : "";
@@ -285,6 +291,19 @@ export async function proxyHttp(request: Request, session: RunningSession, polic
     status: upstream.status,
     statusText: upstream.statusText,
     headers,
+  });
+}
+
+// A Hub-made answer framed as proxyHttp frames a session's: the body streams
+// through the same relay, so its transfer framing (chunked, no
+// Content-Length) is the same too. For answers that must be
+// indistinguishable from a session's (the HTML view's refusal).
+export function framedAsProxied(response: Response): Response {
+  if (response.body === null) return response;
+  return new Response(cancellableBody(response.body, () => {}), {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
   });
 }
 

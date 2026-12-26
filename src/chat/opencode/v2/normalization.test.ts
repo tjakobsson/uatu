@@ -1205,3 +1205,27 @@ test("OpenCode 2.x normalization conforms to the liveness contract", () => {
   expect([...facts.authorities]).toEqual(["authoritative"]);
   expect(livenessConformance([...history, ...live]).mixed).toEqual([]);
 });
+
+describe("2.x tool-result images", () => {
+  const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  test("a client MCP image result in a live tool success becomes the row's image, never text", () => {
+    const normalize = createOpenCodeV2Normalizer(WORKSPACE), memory = createOpenCodeV2Memory();
+    const at = (type: string, data: Record<string, unknown>) => normalize({ type, created: 30, location: { directory: WORKSPACE }, data: { sessionID: "ses_parent", ...data } }, memory);
+    at("session.tool.input.started", { id: "call_shot", name: "uatu-render_render_screenshot" });
+    at("session.tool.called", { id: "call_shot", input: {} });
+    const result = at("session.tool.success", { id: "call_shot", assistantMessageID: "msg", executed: true, content: [{ type: "text", text: "Captured" }, { type: "file", mime: "image/png", uri: `data:image/png;base64,${PNG}` }] });
+    const row = upserts(result).find(item => item.type === "tool")!;
+    expect(row).toMatchObject({ id: "tool:call_shot", output: "Captured", images: [{ mimeType: "image/png", data: PNG }] });
+    expect(JSON.stringify((row as { output?: string }).output)).not.toContain(PNG);
+    expect(parseConversationItem(JSON.parse(JSON.stringify(row)))).toMatchObject({ images: [{ mimeType: "image/png" }] });
+  });
+
+  test("a stored tool part whose image names no bytes is marked not retained", () => {
+    const items = normalizeStoredMessage({ id: "msg", type: "assistant", time: { created: 10 }, content: [
+      { type: "tool", id: "call_shot", name: "uatu-render_render_screenshot", time: { created: 10, completed: 11 }, state: { status: "completed", input: {}, content: [{ type: "text", text: "Captured" }, { type: "file", mime: "image/png", uri: "file:///tmp/shot.png" }] } },
+    ] });
+    const row = items.find(item => item.type === "tool")!;
+    expect(row).toMatchObject({ output: "Captured", imagesOmitted: true });
+    expect(row).not.toHaveProperty("images");
+  });
+});

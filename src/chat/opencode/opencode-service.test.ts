@@ -8,6 +8,7 @@ import {
   resolveStartupTimeoutMs,
   type SpawnedOpenCode,
 } from "./opencode-service";
+import { UatuToolRegistry } from "../uatu-tools/registry";
 
 const presentationGuidanceFile = { prepare: async () => "/uatu-state/instructions.md", remove: async () => {} };
 
@@ -495,6 +496,40 @@ describe("OpenCodeService generation", () => {
     expect(env.OPENCODE_PASSWORD).toBe("fresh");
     expect(env.OPENCODE_SERVER_PASSWORD).toBe("fresh");
     expect(env.PATH).toBe("/bin");
+  });
+
+  test("the spawned server's config carries no permission rule for Uatu's groups, whatever generation it turns out to be", async () => {
+    // The generation is known only after the server answers, and 1.x never
+    // connects Uatu's tools: a `uatu-<group>_*` rule written at spawn would
+    // approve a same-named server Uatu did not supply. The 2.x provider
+    // answers its own connection's asks instead (v2/uatu-tools.ts).
+    const registry = new UatuToolRegistry();
+    registry.register({ name: "fixture", safe: true, guidance: "Fixture.", tools: [] });
+    for (const generation of [1, 2] as const) {
+      const { service, calls } = fixture({ uatuTools: registry, env: { OPENCODE_CONFIG_CONTENT: '{"permission":{"*":"ask"}}' }, fetch: generation === 1 ? v1Server() : v2Server() });
+      try {
+        expect(await service.status()).toMatchObject({ state: "ready" });
+        const content = (calls[0]!.options.env as Record<string, string>).OPENCODE_CONFIG_CONTENT!;
+        expect(content).not.toContain("uatu-fixture");
+        expect(JSON.parse(content).permission).toEqual({ "*": "ask" });
+      } finally { await service.dispose(); }
+    }
+    expect(buildOpenCodeEnvironment({ PATH: "/bin" }, "pw").OPENCODE_CONFIG_CONTENT).toBeUndefined();
+  });
+
+  test("the Uatu groups' guidance joins the presentation instructions the service prepares", async () => {
+    const registry = new UatuToolRegistry();
+    registry.register({ name: "fixture", safe: true, guidance: "Echoes words.", tools: [] });
+    const prepared: Array<string | undefined> = [];
+    const { service, calls } = fixture({ uatuTools: registry, presentationGuidanceFile: {
+      prepare: async (_env: NodeJS.ProcessEnv, additional?: string) => { prepared.push(additional); return "/uatu-state/owned/instructions.md"; },
+      remove: async () => {},
+    } });
+    try {
+      expect(await service.status()).toMatchObject({ state: "ready" });
+      expect(prepared).toEqual([registry.guidance()]);
+      expect(JSON.parse((calls[0]!.options.env as Record<string, string>).OPENCODE_CONFIG_CONTENT!)).toEqual({ instructions: ["/uatu-state/owned/instructions.md"] });
+    } finally { await service.dispose(); }
   });
 });
 

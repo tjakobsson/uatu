@@ -9,9 +9,17 @@ import {
   highlightCodeBlocks,
   markdownSanitizeSchema,
   renderCodeAsHtml,
-  renderMarkdownToHtml,
+  renderMarkdownToHtml as renderTraced,
   SYNTAX_HIGHLIGHT_BYTES_LIMIT,
 } from "./markdown";
+
+// The existing expectations describe the visible markup; source-line tracing
+// adds only `data-uatu-lines`, which has its own tests below.
+const LINES_ATTRIBUTE = / data-uatu-lines=(?:"\d+-\d+"|\d+-\d+)/g;
+function renderMarkdownToHtml(source: string): ReturnType<typeof renderTraced> {
+  const rendered = renderTraced(source);
+  return { ...rendered, html: rendered.html.replaceAll(LINES_ATTRIBUTE, "") };
+}
 
 describe("renderMarkdownToHtml", () => {
   test("renders common GFM features", () => {
@@ -379,5 +387,57 @@ describe("renderCodeAsHtml", () => {
     expect(html).toContain('<pre class="uatu-source-pre"><code class="hljs">');
     expect(html).not.toContain("hljs-");
     expect(html).not.toContain("language-javascript");
+  });
+});
+
+describe("source line tracing", () => {
+  const lines = (source: string): string[] =>
+    [...renderTraced(source).html.matchAll(/<(\w+)[^>]* data-uatu-lines="(\d+-\d+)"/g)].map(m => `${m[1]}:${m[2]}`);
+
+  test("paragraphs and headings carry their 1-based inclusive range", () => {
+    expect(lines("# Title\n\nfirst\nsecond\n\nSetext\n===\n")).toEqual(["h1:1-1", "p:3-4", "h1:6-7"]);
+  });
+
+  test("frontmatter lines count toward positions", () => {
+    expect(lines("---\ntitle: x\n---\n\nBody\n")).toEqual(["p:5-5"]);
+  });
+
+  test("lists and list items trace each item, nested and loose", () => {
+    expect(lines("- a\n- b\n  - c\n")).toEqual(["ul:1-3", "li:1-1", "li:2-3", "ul:3-3", "li:3-3"]);
+    expect(lines("1. x\n\n   y\n\n2. z\n")).toEqual(["ol:1-5", "li:1-3", "p:1-1", "p:3-3", "li:5-5", "p:5-5"]);
+  });
+
+  test("blockquotes, thematic breaks and tables", () => {
+    expect(lines("> q\n> r\n\n---\n\n| a | b |\n|---|---|\n| 1 | 2 |\n")).toEqual([
+      "blockquote:1-2",
+      "p:1-2",
+      "hr:4-4",
+      "table:6-8",
+    ]);
+  });
+
+  test("fenced and indented code blocks keep the code marker and trace the pre", () => {
+    const fenced = renderTraced("text\n\n```js\nx\n```\n").html;
+    expect(fenced).toContain('<pre data-uatu-lines="3-5" data-uatu-markdown-code><code class="hljs language-js">');
+    expect(renderTraced("    indented\n").html).toContain('<pre data-uatu-lines="1-1" data-uatu-markdown-code>');
+  });
+
+  test("raw HTML blocks are traced", () => {
+    expect(lines("<div>\nhi\n</div>\n")).toEqual(["div:1-3"]);
+  });
+
+  test("tracing changes nothing but the attribute", () => {
+    const source = "# T\n\n- a\n- b\n\n> q\n\n```\nc\n```\n\n| a |\n|---|\n| 1 |\n";
+    expect(renderTraced(source).html.replaceAll(LINES_ATTRIBUTE, "")).toBe(
+      "<h1>T</h1>\n<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n<blockquote>\n<p>q</p>\n</blockquote>\n" +
+        '<pre data-uatu-markdown-code><code class="hljs">c\n</code></pre>\n' +
+        "<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>1</td>\n</tr>\n</tbody>\n</table>\n",
+    );
+  });
+
+  test("the sanitizer accepts only a well-formed range", () => {
+    const html = renderTraced('x <span data-uatu-lines="9-9 z">a</span> <span data-uatu-lines="5-6">b</span>\n').html;
+    expect(html).not.toContain("9-9");
+    expect(html).toContain('<span data-uatu-lines="5-6">b</span>');
   });
 });

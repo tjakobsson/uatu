@@ -32,6 +32,7 @@ import { WorkspaceOnboardingCoordinator } from "./onboarding";
 import { PersonalWorkspaceStateStore } from "./personal-state";
 import { HubPreferencesStore } from "./preferences";
 import { PersonalChatPreferencesStore } from "./personal-chat-preferences";
+import { ReviewCommentStore } from "./review-comments";
 import { WorkerDismissalsStore } from "./worker-dismissals";
 import { WorkspaceRegistry } from "./registry";
 import { startHubServer } from "./server";
@@ -86,6 +87,7 @@ let cloneJobs: CloneJobManager;
 let reservations: PathReservationCoordinator;
 let preferences: HubPreferencesStore;
 let personalChatPreferences: PersonalChatPreferencesStore;
+let reviewComments: ReviewCommentStore;
 let notifications: HubNotifications;
 const managedCloneStarts: Array<CloneCredentialProcessContext | undefined> = [];
 const managedCloneAssignments: string[] = [];
@@ -216,6 +218,8 @@ beforeAll(async () => {
   await preferences.load();
   personalChatPreferences = new PersonalChatPreferencesStore(path.join(tempRoot, "personal-chat-preferences.json"));
   await personalChatPreferences.load();
+  reviewComments = new ReviewCommentStore(path.join(tempRoot, "review-comments.json"));
+  await reviewComments.load();
   const onboarding = new WorkspaceOnboardingCoordinator({
     journalPath: path.join(tempRoot, "pending-onboarding.json"),
     recoveryJournalPaths: [path.join(tempRoot, "pending-folder-mutation.json")],
@@ -258,6 +262,7 @@ beforeAll(async () => {
     notifications,
     preferences,
     personalChatPreferences,
+    reviewComments,
     onboarding,
     cloneJobs,
     folderManager,
@@ -889,6 +894,77 @@ describe("hub end to end", () => {
 
     const dashboard = await fetch(`${origin}/`, { headers: { cookie, accept: "text/html" } });
     expect(dashboard.headers.get("cache-control")).toBe("no-store");
+  });
+
+  test("the HTML view is forwarded without the hub cookie for GET/HEAD only, authorized by its token", async () => {
+    await writeFile(path.join(workspace, "page.html"), "<!doctype html><html><head><title>p</title></head><body><h1>Rendered page</h1></body></html>");
+    const minted = await fetch(`${origin}/s/myproject/api/html-view/tokens`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie, origin },
+      body: JSON.stringify({ id: path.join(workspace, "page.html") }),
+    });
+    expect(minted.status).toBe(200);
+    const { frameUrl } = await minted.json() as { frameUrl: string };
+    expect(frameUrl).toMatch(/^\/s\/myproject\/html-view\/[A-Za-z0-9_-]{43}\/w\/0\/page\.html$/);
+    // Minting is a session API: no cookie, no token.
+    expect((await fetch(`${origin}/s/myproject/api/html-view/tokens`, { method: "POST", headers: { "content-type": "application/json", origin }, body: "{}" })).status).toBe(401);
+
+    // Cookieless, as from an opaque-origin frame.
+    const page = await fetch(`${origin}${frameUrl}`, { headers: { "sec-fetch-dest": "iframe" } });
+    expect(page.status).toBe(200);
+    const body = await page.text();
+    expect(body).toMatch(/<h1(?: data-uatu-lines="\d+-\d+")?>Rendered page<\/h1>/);
+    // Workspace bytes, not a Uatu page: no Hub markers are injected.
+    expect(body).not.toContain("uatu-hub");
+    const token = frameUrl.split("/")[4];
+    expect(page.headers.get("content-security-policy")).toBe(`sandbox allow-scripts; default-src ${new URL(origin).host}/s/myproject/html-view/${token}/w/ 'unsafe-inline' 'unsafe-eval' data: blob:`);
+    expect((await fetch(`${origin}${frameUrl}`, { method: "HEAD" })).status).toBe(200);
+
+    // A mutating method never reaches the session.
+    const posted = await fetch(`${origin}${frameUrl}`, { method: "POST", body: "x" });
+    expect(posted.status).toBe(405);
+    expect(posted.headers.get("allow")).toBe("GET, HEAD");
+    // A token the session never minted, and an unknown workspace.
+    const forged = await fetch(`${origin}${frameUrl.replace(token!, "A".repeat(43))}`, { headers: { "sec-fetch-dest": "document" } });
+    expect(forged.status).toBe(404);
+    expect(await forged.text()).toContain("This link expired");
+    expect((await fetch(`${origin}${frameUrl.replace("/s/myproject/", "/s/nosuch/")}`)).status).toBe(404);
+    // The rest of the session prefix still requires the login.
+    expect((await fetch(`${origin}/s/myproject/api/state`)).status).toBe(401);
+  });
+
+  test("an anonymous HTML-view probe cannot tell a running workspace from an unknown one", async () => {
+    const forgedToken = "A".repeat(43);
+    const shapes: Array<{ name: string; suffix: string; init: RequestInit }> = [
+      { name: "navigation", suffix: `html-view/${forgedToken}/w/0/page.html`, init: { headers: { "sec-fetch-dest": "document" } } },
+      { name: "frame", suffix: `html-view/${forgedToken}/xn/0/page.html`, init: { headers: { "sec-fetch-dest": "iframe" } } },
+      { name: "accept html", suffix: `html-view/${forgedToken}/w/0/page.html`, init: { headers: { accept: "text/html" } } },
+      { name: "subresource", suffix: `html-view/${forgedToken}/w/0/style.css`, init: { headers: { "sec-fetch-dest": "style" } } },
+      { name: "no fetch metadata", suffix: `html-view/${forgedToken}/w/0/page.html`, init: {} },
+      { name: "HEAD", suffix: `html-view/${forgedToken}/w/0/page.html`, init: { method: "HEAD", headers: { "sec-fetch-dest": "document" } } },
+      { name: "bridge", suffix: `html-view/${forgedToken}/w/__uatu/bridge.js`, init: { headers: { "sec-fetch-dest": "script" } } },
+      { name: "render wrapper", suffix: `html-view/${forgedToken}/w/__uatu/render?path=a.md`, init: { headers: { "sec-fetch-dest": "iframe" } } },
+      { name: "malformed mode", suffix: `html-view/${forgedToken}/zz/0/page.html`, init: { headers: { "sec-fetch-dest": "document" } } },
+    ];
+    const answer = async (workspace: string, suffix: string, init: RequestInit) => {
+      const response = await fetch(`${origin}/s/${workspace}/${suffix}`, init);
+      const headers = [...response.headers].filter(([name]) => name !== "date").sort(([a], [b]) => a.localeCompare(b));
+      return { status: response.status, headers, body: await response.text() };
+    };
+    const started = await fetch(`${origin}/api/hub/sessions/myproject/start`, { method: "POST", headers: { cookie, origin } });
+    expect(started.status).toBe(200);
+    expect(sessions.isRunning("myproject")).toBe(true);
+    for (const shape of shapes) {
+      const running = await answer("myproject", shape.suffix, shape.init);
+      expect(running.status, shape.name).toBe(404);
+      expect(running.headers.find(([name]) => name === "content-security-policy")?.[1], shape.name).toStartWith("sandbox;");
+      expect(await answer("nosuch", shape.suffix, shape.init), shape.name).toEqual(running);
+      expect(await answer("%E0%A4%A", shape.suffix, shape.init), shape.name).toEqual(running);
+      // An encoded spelling of the running workspace's slug is not that
+      // workspace: the session would see a path outside its base prefix.
+      expect(await answer("%6Dyproject", shape.suffix, shape.init), shape.name).toEqual(running);
+      expect(await answer("myprojec%74", shape.suffix, shape.init), shape.name).toEqual(running);
+    }
   });
 
   test("stylesheet assets (the bundled font) resolve through the prefix", async () => {
@@ -3392,6 +3468,30 @@ describe("hub end to end", () => {
     expect(refreshed.status).toBe(200);
     await assertContract("GET", "/api/hub/settings/chat-preferences", refreshed.clone());
     expect(await refreshed.json()).toEqual({ version: 1, revision: state.revision + 1, autoBackgroundOnSteer: false });
+  });
+
+  test("review comments black-box contracts include successful reads, writes and stale conflicts", async () => {
+    const url = `${origin}/api/hub/review-comments?workspace=myproject&path=${encodeURIComponent(registry.byId("myproject")!.path)}`;
+    const initial = await fetch(url, { headers: { cookie } });
+    expect(initial.status).toBe(200);
+    await assertContract("GET", "/api/hub/review-comments", initial.clone());
+    const state = await initial.json() as { revision: number; comments: unknown[] };
+    const comment = { id: "c1", path: "docs/page.html", lines: { start: 3, end: 5 }, elementPath: "main > h1", quote: "Title", note: "Bigger" };
+    const save = () => fetch(url, {
+      method: "PUT", headers: { cookie, origin, "content-type": "application/json" },
+      body: JSON.stringify({ expectedRevision: state.revision, comments: [comment] }),
+    });
+    const updated = await save();
+    expect(updated.status).toBe(200);
+    await assertContract("PUT", "/api/hub/review-comments", updated.clone());
+    expect(await updated.json()).toMatchObject({ revision: state.revision + 1, comments: [comment] });
+    const conflict = await save();
+    expect(conflict.status).toBe(409);
+    await assertContract("PUT", "/api/hub/review-comments", conflict.clone());
+    const refreshed = await fetch(url, { headers: { authorization: `Bearer ${bearerId}` } });
+    expect(refreshed.status).toBe(200);
+    await assertContract("GET", "/api/hub/review-comments", refreshed.clone());
+    expect(await refreshed.json()).toMatchObject({ revision: state.revision + 1, comments: [comment] });
   });
 
   test("personal worker dismissals black-box contracts include successful reads and durable writes", async () => {

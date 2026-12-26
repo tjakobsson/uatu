@@ -55,7 +55,12 @@ src/
 │                   task-inspection drives the running-task drill-down —
 │                   an agent task's live child transcript, a shell task's
 │                   output tail, and the re-read from disk that follows a
-│                   run which streams nothing; surface says whether the
+│                   run which streams nothing; draft-insert is how the
+│                   preview attaches quotes to the selected (or a new)
+│                   conversation's draft, never as draft text;
+│                   quote-chip renders a quote attachment as a chip (the
+│                   composer strip, sent and queued messages) and opens
+│                   it read-only; surface says whether the
 │                   chat is the surface in front, which the hub switcher's
 │                   viewed acknowledgement also reads; login-action says
 │                   where a missing login is fixed: the Hub's Settings, or
@@ -79,7 +84,32 @@ src/
 │                   requests an agent waits on through callbacks (settle
 │                   once, cancellation, abandonment, reconnect lists);
 │                   push-queue is the async queue behind a provider's
-│                   events());
+│                   events(); tool-images keeps a tool result's images as
+│                   images (thumbnails, or "Screenshot not retained"), never
+│                   as text; uatu-tools/ is the agent-neutral registry of
+│                   Uatu's own agent tools, offered in named groups as MCP
+│                   servers `uatu-<group>` (Zod schemas, handlers given the
+│                   qualified conversation id, unattributed calls refused),
+│                   which Claude Code (claude/uatu-tools: an SDK server per
+│                   group per conversation) and OpenCode 2.x
+│                   (opencode/v2/uatu-tools: client MCP per server) adapt,
+│                   and the shared seam `add-chat-as-unit`'s `uatu-chat`
+│                   group registers on; uatu-tools/display-name names those
+│                   tools for people ("Render: open") from either agent's
+│                   raw name, only for the groups and tools it lists as
+│                   offered; uatu-tools/render-requests holds the
+│                   session's render requests for the user's open tabs: the
+│                   conversation's latest prompter, settle once, first claim
+│                   wins, the page holder's claim id, bounds and timeouts) and
+│                   render-tools is the `uatu-render` group built on it
+│                   (render_open and the page's snapshot, actions and
+│                   screenshots, wording the tab's answer for the agent);
+│                   render-indicator owns the selected conversation's
+│                   render page: the composer's "Agent is viewing <path>"
+│                   line, the touch Chat tab's viewing mark, and the state
+│                   the preview header's badge reads; the preview connects
+│                   its Watch control at boot; tab-label composes the touch
+│                   Chat tab's accessible name from its owners' parts;
 │                   agent-specific stacks below the seam, each with a
 │                   descriptor.ts (the agent's id, name and declared login,
 │                   which cli.ts registers and the Hub's Agent accounts read), in
@@ -133,7 +163,8 @@ src/
 │                   writes it to <html>), split (touch
 │                   mode's split view: Preview beside the active tab on a
 │                   roomy viewport, with its control, divider and
-│                   reading-position carry; split-layout holds its pure
+│                   reading-position carry, and where a bar or sheet over
+│                   Preview goes; split-layout holds its pure
 │                   rules), scroll-clamp (puts back a window the platform
 │                   left scrolled past its document), switcher (the
 │                   workspace switcher: the tab bar's fifth button, the
@@ -155,7 +186,9 @@ src/
 │                   attention-notice (the in-page "needs your answer"
 │                   notice for other workspaces), front-surface (whether
 │                   the Preview is the surface in front, and its change
-│                   event) — the app-wide chrome and
+│                   event), personal-live (the page's one shared
+│                   `personal` subscription), document-changes (tells
+│                   views the known documents changed) — the app-wide chrome and
 │                   the appState singleton
 ├── preview/        the right pane — mounting rendered HTML, view-mode
 │                   chooser, layout (split/stacked), diff view,
@@ -167,7 +200,34 @@ src/
 │                   responsive-pick (a responsive image's source selection
 │                   and the pick the viewer waits for), anchors,
 │                   image/binary fallbacks,
-│                   metadata card, code-block decorations
+│                   metadata card, code-block decorations; frame-bridge/ is
+│                   the bridge script inside sandboxed HTML preview frames
+│                   (added by this change) and the element path, line lookup
+│                   and element picker it shares with the in-page preview,
+│                   with mark-set (the picker's pure box and set rules: the
+│                   blocks a box covers by half or more, tap to toggle, at most
+│                   10), press-rules (tap, scroll or long-press box,
+│                   the finger scroll's fling, and edge auto-scroll speed)
+│                   and scroll-chain (which scrolling area a finger drag,
+│                   fling or box edge moves: the nearest that can, out to
+│                   the viewport);
+│                   its snapshot (bounded outline with per-load refs),
+│                   actions (click/fill/press/scroll, contained to the token
+│                   path), screenshot (html-to-image, bounded) and render-ops
+│                   (one `render` command to one `render-result`) serve an
+│                   agent's render page; render-performer is the tab that
+│                   claims a render request and runs it in a hidden frame,
+│                   and render-watch shows that frame in a panel by
+│                   restyling it in place; render-badge is the header's
+│                   "Agent is viewing this file" badge;
+│                   marking for chat: quote (the one quote format, also
+│                   for several elements, the prompt quotes are sent in,
+│                   and the parser that reads them back), marking
+│                   (what can be marked, adding a quote, the confirmation),
+│                   add-to-chat (the selection action), element-picker;
+│                   review mode: review (toggle and panel), review-store
+│                   (the Hub's per-user comment list, revisioned writes),
+│                   review-model (its pure order, message and flag rules)
 ├── media/          page-local controller (one source/generation/captured order),
 │                   paused preview presentation, persistent dock, and measured
 │                   viewport reservation; playback never enters personal state
@@ -226,7 +286,10 @@ src/
 │                   newest-document (incremental Follow catch-up),
 │                   roots (resolution + one-shot scanning),
 │                   search (content sweep over the watched roots),
-│                   render-dispatch, static-files, navigation, port-probe
+│                   render-dispatch, render-paths (which workspace file a
+│                   render_open path may name), render-wrapper-css (build-time
+│                   theme CSS for the Markdown/AsciiDoc/SVG render wrapper),
+│                   static-files, navigation, port-probe
 ├── document/       document + repository git concerns — metadata, diff,
 │                   classify, git-base-ref, git-data (the repository-level
 │                   sweep: changed files, commit log, repo metadata),
@@ -268,7 +331,10 @@ src/
 │                   (chat-policy signing and verification), paths (the
 │                   `/s/<id>/` base path, the internal session paths, and
 │                   `classifySessionPath`, which says what the Hub does with a
-│                   session path), headers (what crosses the hop), token (the
+│                   session path), html-view-refusal (the one answer to an
+│                   unauthorized HTML-view request, from the session or the
+│                   Hub, so probes learn nothing), headers (what crosses the
+│                   hop), token (the
 │                   session token), link (the session link: the Hub's one
 │                   handle to a running session); its real-process check is
 │                   `session.integration.test.ts`, its test adapter
@@ -293,8 +359,15 @@ src/
                     restores its original state),
                     srcset (a srcset's candidates by the HTML parsing rules,
                     shared by the preview's pick and render/'s sanitizer),
+                    render-wrapper-url (the render wrapper's URL rules, shared
+                    by the token route, the frame bridge and the performer),
+                    render-viewport (the viewports render_open may ask for),
                     link-click (whether a link click carries a modifier,
                     shared by inline zoom and the preview's anchors),
+                    review-comments (the review comment shape and limits,
+                    shared by the Hub store and the review panel),
+                    chat-limits (the chat prompt's byte limit, shared by
+                    the prompt route and the review panel),
                     page-scroller (which element scrolls the page: the body
                     in an installed app in touch mode, the document's
                     scroller anywhere else),

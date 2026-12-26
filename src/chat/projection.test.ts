@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ChatEvent, ConversationSnapshot } from "./types";
 import { ConversationProjection } from "./adapter/conversation-projection";
-import { addAcceptedDraft, applyChatEvent, catchUpLoadedRange, ChatEventLog, confirmAcceptedDraft, dropQueuedMessage, noteQueuedMessage, prependSnapshot, projectionFromSnapshot, refreshFromSnapshot, markDraftUnconfirmed } from "./projection";
+import { addAcceptedDraft, applyChatEvent, catchUpLoadedRange, ChatEventLog, confirmAcceptedDraft, dropQueuedMessage, noteQueuedMessage, prependSnapshot, projectionFromSnapshot, refreshFromSnapshot, markDraftUnconfirmed, snapshotOfProjection } from "./projection";
 import { ConversationReplay } from "./replay";
 import { contextReadout } from "./context-readout";
 
@@ -352,6 +352,31 @@ describe("refreshing a held conversation from a fresh first page", () => {
     expect(refreshFromSnapshot(held, page([message("a", 1)], 7))).toBeNull();
     expect(refreshFromSnapshot(held, { ...page([], 9), conversation: { ...snapshot().conversation, id: "c2" } })).toBeNull();
     expect(refreshFromSnapshot(held, { ...page([], 9), generation: "g2" })).toBeNull();
+  });
+});
+
+describe("render page", () => {
+  test("comes from the snapshot and follows render.page events", () => {
+    const initial = projectionFromSnapshot({ ...snapshot(), renderPage: "site/index.html" });
+    expect(initial.renderPage).toBe("site/index.html");
+    expect(projectionFromSnapshot(snapshot()).renderPage).toBeNull();
+    const cleared = applyChatEvent(initial, { generation: "g1", sequence: 5, conversationId: "c1", type: "render.page", path: null });
+    expect(cleared.outcome).toBe("applied");
+    expect(cleared.projection.renderPage).toBeNull();
+    const reopened = applyChatEvent(cleared.projection, { generation: "g1", sequence: 6, conversationId: "c1", type: "render.page", path: "b.md" });
+    expect(reopened.projection.renderPage).toBe("b.md");
+    // Unrelated events keep it.
+    const kept = applyChatEvent(reopened.projection, { generation: "g1", sequence: 7, conversationId: "c1", type: "conversation.status", status: "idle" });
+    expect(kept.projection.renderPage).toBe("b.md");
+  });
+
+  test("a caught-up loaded range installs the page the events left, not the template's", () => {
+    const cursorAt = (s: number) => Buffer.from(JSON.stringify({ v: 1, g: "g1", s })).toString("base64url");
+    const range = { ...snapshot(), cursor: cursorAt(4), renderPage: "old.html" };
+    const closed = catchUpLoadedRange(range, new Map(), [{ event: { generation: "g1", sequence: 5, conversationId: "c1", type: "render.page", path: null }, cursor: cursorAt(5) }])!;
+    expect(snapshotOfProjection(closed, range).renderPage).toBeUndefined();
+    const opened = catchUpLoadedRange(range, new Map(), [{ event: { generation: "g1", sequence: 5, conversationId: "c1", type: "render.page", path: "new.html" }, cursor: cursorAt(5) }])!;
+    expect(projectionFromSnapshot(snapshotOfProjection(opened, range)).renderPage).toBe("new.html");
   });
 });
 

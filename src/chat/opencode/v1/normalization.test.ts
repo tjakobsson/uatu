@@ -1563,3 +1563,28 @@ test("OpenCode 1.x normalization conforms to the liveness contract", () => {
   expect(checker.result().continuations).toBeGreaterThan(0);
   expect(livenessConformance(history)).toMatchObject({ tokens: 0 });
 });
+
+describe("1.x tool-result images", () => {
+  const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  test("a completed tool part's image attachment becomes the row's image; a reference without bytes is marked not retained", () => {
+    const [row] = normalizeProviderMessage({
+      info: { id: "msg_a", sessionID: "s1", role: "assistant", time: { created: 6 } },
+      parts: [{ id: "prt_shot", type: "tool", tool: "playwright_screenshot", callID: "call_1", state: {
+        status: "completed", input: {}, output: "Captured", title: "", metadata: {}, time: { start: 6, end: 7 },
+        attachments: [{ id: "f1", sessionID: "s1", messageID: "msg_a", type: "file", mime: "image/png", url: `data:image/png;base64,${PNG}` }],
+      } }],
+    });
+    expect(row).toMatchObject({ id: "tool:prt_shot", type: "tool", output: "Captured", images: [{ mimeType: "image/png", data: PNG }] });
+    expect(parseConversationItem(JSON.parse(JSON.stringify(row)))).toMatchObject({ images: [{ mimeType: "image/png" }] });
+
+    const [dropped] = normalizeProviderMessage({
+      info: { id: "msg_b", sessionID: "s1", role: "assistant", time: { created: 8 } },
+      parts: [{ id: "prt_ref", type: "tool", tool: "playwright_screenshot", callID: "call_2", state: {
+        status: "completed", input: {}, output: "Captured", title: "", metadata: {}, time: { start: 8, end: 9 },
+        attachments: [{ id: "f2", sessionID: "s1", messageID: "msg_b", type: "file", mime: "image/png", url: "file:///tmp/shot.png" }],
+      } }],
+    });
+    expect(dropped).toMatchObject({ output: "Captured", imagesOmitted: true });
+    expect(dropped).not.toHaveProperty("images");
+  });
+});

@@ -17,6 +17,10 @@ import fontNoticesAsset from "./assets/fonts/NOTICES.md" with { type: "file" };
 import index from "./index.html";
 import { parseCommand, serveRemovedText, usageText, versionText, type WatchOptions } from "./cli/parse";
 import { MultiAgentChatService } from "./chat/agents";
+import { RenderRequests } from "./chat/uatu-tools/render-requests";
+import { UatuToolRegistry } from "./chat/uatu-tools/registry";
+import { createRenderToolGroup } from "./chat/uatu-tools/render-tools";
+import { resolveRenderPath } from "./server/render-paths";
 import { registeredChatAgents } from "./chat/registered-agents";
 import { selectCanonicalChatRoot } from "./chat/workspace";
 import { runHashPassword, runHub } from "./hub/main";
@@ -185,6 +189,17 @@ async function runWatch(options: WatchOptions, childPolicy: ReturnType<typeof re
   let server: ReturnType<typeof Bun.serve> | null = null;
   let terminalServer: ReturnType<typeof createTerminalServer> | null = null;
   let chatService: MultiAgentChatService | null = null;
+  // Render requests for the user's open tabs (add-html-view-and-agent-render
+  // D7), shared by the routes and the render tools. The render page reaches
+  // the conversation's stream through the chat service.
+  const renderRequests = new RenderRequests({ publishPage: (conversationId, path) => chatService?.publishRenderPage(conversationId, path) });
+  // The Uatu tool groups every Claude Code and OpenCode 2.x conversation
+  // receives (D6): the render tools act through the user's open tab.
+  const uatuTools = new UatuToolRegistry();
+  uatuTools.register(createRenderToolGroup({
+    requests: renderRequests,
+    resolvePath: path => watchSession ? resolveRenderPath(watchSession, path) : Promise.resolve({ ok: false, error: "The workspace is still starting." }),
+  }));
 
   // Resolve the actual port to bind. When the user passed `--port`, honor it
   // strictly (no roll). When they didn't, pre-flight probe for a free port
@@ -206,7 +221,7 @@ async function runWatch(options: WatchOptions, childPolicy: ReturnType<typeof re
   try {
     chatService = new MultiAgentChatService({
       workspacePath: chatRoot,
-      agents: registeredChatAgents({ workspacePath: chatRoot, metrics }),
+      agents: registeredChatAgents({ workspacePath: chatRoot, metrics, uatuTools }),
     });
     watchSession = createWatchSession(rootEntries, options.follow, {
       respectGitignore: options.respectGitignore,
@@ -284,6 +299,7 @@ async function runWatch(options: WatchOptions, childPolicy: ReturnType<typeof re
           },
           getSession: () => watchSession!,
           chatService: chatService!,
+          renderRequests,
           getWorkspaceCredential: () => sessionToken,
           basePath: options.basePath,
           childPolicy: childPolicy?.basePath === options.basePath ? childPolicy : undefined,
@@ -383,6 +399,7 @@ async function runWatch(options: WatchOptions, childPolicy: ReturnType<typeof re
     }
     shuttingDown = true;
     childPolicy?.dispose();
+    renderRequests.dispose();
     console.error("uatu: shutting down");
 
     // The OpenCode child is detached as its own process group, so dispose it

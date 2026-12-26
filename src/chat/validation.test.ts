@@ -313,6 +313,10 @@ describe("chat domain validation", () => {
     expect(parseConversationSnapshot(snapshot)).toBeDefined();
     // Absent means empty; a producer without a queue concept stays parseable.
     expect(parseConversationSnapshot({ ...snapshot, queued: undefined })).toBeDefined();
+    // The render page the agent is viewing: a non-empty path when present.
+    expect(parseConversationSnapshot({ ...snapshot, renderPage: "site/index.html" })).toBeDefined();
+    expect(() => parseConversationSnapshot({ ...snapshot, renderPage: "" })).toThrow();
+    expect(() => parseConversationSnapshot({ ...snapshot, renderPage: null })).toThrow();
   });
 
   test("snapshot page frontiers are optional, public and closed", () => {
@@ -663,4 +667,13 @@ describe("chat domain validation", () => {
 test("an agent declaration accepts immediate-steering and a name this client does not know", () => {
   const agent = { id: "antigravity", name: "Antigravity", capabilities: ["immediate-steering", "send-now", "a-future-capability"] };
   expect(parseChatAgent(agent) as unknown).toEqual(agent);
+});
+
+test("render.page carries a path or null and nothing else", () => {
+  const base = { type: "render.page", conversationId: "opencode:a", generation: "g", sequence: 1 };
+  expect(parseChatEvent({ ...base, path: "site/index.html" })).toBeDefined();
+  expect(parseChatEvent({ ...base, path: null })).toBeDefined();
+  expect(() => parseChatEvent({ ...base, path: "" })).toThrow();
+  expect(() => parseChatEvent(base)).toThrow();
+  expect(() => parseChatEvent({ ...base, path: null, extra: 1 })).toThrow();
 });

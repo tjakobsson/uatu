@@ -50,7 +50,7 @@ export function closedCounter(transport: StreamTransport, outcome: StreamOutcome
 // after its last subscriber left, `failed` an upstream that rejected,
 // answered non-2xx, or ended unexpectedly. The topic is the whole identity:
 // never the workspace, the conversation, or the cursor.
-export const UPSTREAM_TOPICS = ["document", "inventory", "conversation", "activity"] as const;
+export const UPSTREAM_TOPICS = ["document", "inventory", "conversation", "activity", "render"] as const;
 export type UpstreamTopic = (typeof UPSTREAM_TOPICS)[number];
 export const UPSTREAM_OUTCOMES = ["opened", "released", "failed"] as const;
 export type UpstreamOutcome = (typeof UPSTREAM_OUTCOMES)[number];

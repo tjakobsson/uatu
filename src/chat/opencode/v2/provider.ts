@@ -33,6 +33,9 @@ import type { ChatAccountChange, ChatAgent, ChatCommand, ChatLoginState, ChatMod
 import { TASK_OUTPUT_TAIL_MAX_BYTES } from "../../types";
 import { catalogContextWindow } from "../context-window";
 import { SessionChanges } from "./session-changes";
+import type { UatuToolRegistry } from "../../uatu-tools/registry";
+import { OPENCODE_AGENT } from "../descriptor";
+import { connectOpenCodeUatuTools, type ConnectClientMcp, type OpenCodeUatuTools, type UatuToolsDiagnostic } from "./uatu-tools";
 import { V2NativeHistory, pendingOutcomeSignature, parentCounterproofMaxFacts, parentCounterproofMaxBytes, type PendingOutcomeRead } from "./native-history";
 
 /**
@@ -89,6 +92,12 @@ export function createOpenCodeV2Provider(options: {
   // Read-only test observer of each consumer's actual complete history,
   // including shared loads and cache hits. It grants no recovery authority.
   observeHistoryConsumption?: (sessionId: string, messages: readonly unknown[]) => void;
+  // Uatu's own tool groups, connected to this server as client MCP (D6).
+  uatuTools?: UatuToolRegistry;
+  // Test seams for that connection.
+  connectClientMcp?: ConnectClientMcp;
+  uatuToolsWebSocket?: typeof WebSocket;
+  onUatuToolsDiagnostic?: (diagnostic: UatuToolsDiagnostic) => void;
 }): ChatProvider {
   const authorization = `Basic ${Buffer.from(`opencode:${options.password}`).toString("base64")}`;
   const client = OpenCode.make({
@@ -96,7 +105,20 @@ export function createOpenCodeV2Provider(options: {
     headers: { authorization },
     ...(options.fetch ? { fetch: options.fetch } : {}),
   });
-  return new OpenCodeV2Provider(client, options.directory, options.commandAdmissionMs, options.reloadSettleMs, options.observeHistoryConsumption);
+  const provider = new OpenCodeV2Provider(client, options.directory, options.commandAdmissionMs, options.reloadSettleMs, options.observeHistoryConsumption);
+  if (options.uatuTools?.groups().length) {
+    provider.attachUatuTools(connectOpenCodeUatuTools({
+      registry: options.uatuTools,
+      url: options.endpoint,
+      authorization,
+      directory: options.directory,
+      resolveConversation: sessionID => provider.resolveUatuConversation(sessionID),
+      ...(options.onUatuToolsDiagnostic ? { onDiagnostic: options.onUatuToolsDiagnostic } : {}),
+      ...(options.connectClientMcp ? { connect: options.connectClientMcp } : {}),
+      ...(options.uatuToolsWebSocket ? { WebSocket: options.uatuToolsWebSocket } : {}),
+    }));
+  }
+  return provider;
 }
 
 export class OpenCodeV2Provider implements ChatProvider {
@@ -211,6 +233,81 @@ export class OpenCodeV2Provider implements ChatProvider {
     return { location: { directory: this.directory } };
   }
 
+  private uatuTools: OpenCodeUatuTools | undefined;
+  // Asks answered for Uatu's own tools, until their `permission.replied`
+  // arrives (and is dropped too), so neither leaves a card. Bounded: a reply
+  // a stream gap swallowed must not keep its id forever.
+  private readonly uatuAnswered = new Set<string>();
+
+  /** Holds the Uatu tool connection for this server: declared, and closed on dispose. */
+  attachUatuTools(connection: OpenCodeUatuTools): void {
+    this.uatuTools = connection;
+  }
+
+  /**
+   * Whether a pending ask is for a safe Uatu tool on Uatu's own connection
+   * (`OpenCodeUatuTools.approves`) and was answered "once" here. The
+   * configured-server list is read fresh for each such ask, so a server
+   * added since cannot borrow the approval; a failed read, or a failed
+   * reply, leaves the ask to its card.
+   */
+  private async answerUatuAsk(ask: { requestId: string; conversationId: string; action: string; resources: readonly string[] }): Promise<boolean> {
+    const tools = this.uatuTools;
+    if (!tools?.approves(ask, [])) return false;
+    let configured: string[];
+    try { configured = await this.mcpServerNames(); } catch { return false; }
+    if (!tools.approves(ask, configured)) return false;
+    this.uatuAnswered.add(ask.requestId);
+    while (this.uatuAnswered.size > 256) this.uatuAnswered.delete(this.uatuAnswered.values().next().value!);
+    try {
+      await this.client.permission.reply({ sessionID: ask.conversationId, requestID: ask.requestId, decision: "once" });
+      return true;
+    } catch {
+      this.uatuAnswered.delete(ask.requestId);
+      return false;
+    }
+  }
+
+  /** The event without the cards of asks answered for Uatu's own tools. */
+  private async withoutUatuAsks(event: NormalizedProviderEvent): Promise<NormalizedProviderEvent> {
+    const kept: NormalizedProviderEvent["updates"] = [];
+    for (const update of event.updates) {
+      if (update.kind === "upsert" && update.item.type === "permission") {
+        const item = update.item;
+        const conversationId = item.conversationId ?? event.conversationId;
+        if (item.status === "pending" && conversationId && await this.answerUatuAsk({ ...item, conversationId })) continue;
+        if (item.status === "resolved" && this.uatuAnswered.delete(item.requestId)) continue;
+      }
+      kept.push(update);
+    }
+    return kept.length === event.updates.length ? event : { ...event, updates: kept };
+  }
+
+  /**
+   * The qualified conversation a Uatu tool call came from, or null when
+   * OpenCode named no session or one that is not this workspace's (an
+   * unknown id, another directory's session): such a call is refused.
+   */
+  // A Uatu tool call's conversation: the calling session when it is one of
+  // this workspace's, and the top-level session its parentID chain leads to
+  // (a subagent's child session runs for its parent's user). The walk stops
+  // at a parent it cannot read, and after 8 levels.
+  async resolveUatuConversation(sessionID: string | undefined): Promise<{ conversationId: string; rootConversationId: string } | null> {
+    if (!sessionID) return null;
+    let info = await this.lookupSession(sessionID).catch(() => null);
+    if (!info) return null;
+    let root = sessionID;
+    for (let depth = 0; depth < 8; depth++) {
+      const parent = stringValue(info.parentID);
+      if (!parent || parent === root) break;
+      const parentInfo = await this.lookupSession(parent).catch(() => null);
+      if (!parentInfo) break;
+      root = parent;
+      info = parentInfo;
+    }
+    return { conversationId: `${OPENCODE_AGENT.id}:${sessionID}`, rootConversationId: `${OPENCODE_AGENT.id}:${root}` };
+  }
+
   // Everything below is implemented against a live OpenCode 2.0.13 server
   // (sandboxed home, free public model). Usage reporting has no 2.x
   // equivalent found yet, so it stays undeclared.
@@ -221,7 +318,8 @@ export class OpenCodeV2Provider implements ChatProvider {
       // `steering` and `send-now` ride the 2.x session inbox: a steer is an
       // inbox entry OpenCode delivers at the next step boundary and can
       // cancel before then (opencode-v2-steering D2).
-      capabilities: ["modes", "models", "commands", "questions", "permissions", "subagents", "variants", "context", "context-total", "conversation-rename", "attachments", "reversible-history", "steering", "send-now", "background-tasks", "background-blocking-work", "side-generation"],
+      capabilities: ["modes", "models", "commands", "questions", "permissions", "subagents", "variants", "context", "context-total", "conversation-rename", "attachments", "reversible-history", "steering", "send-now", "background-tasks", "background-blocking-work", "side-generation",
+        ...(this.uatuTools ? ["uatu-tools" as const] : [])],
       permissionScopeNote: OPENCODE_PERMISSION_SCOPE_NOTE,
     };
   }
@@ -2136,6 +2234,10 @@ export class OpenCodeV2Provider implements ChatProvider {
           }
           if (streamReadSignal.aborted) break;
           normalized = this.normalize.prepared(prepared, memory);
+          // Awaited only when it has an ask to look at: an extra turn on every
+          // event would reorder the stream against concurrent reads.
+          if (this.uatuTools && (!evidence.directory || path.resolve(evidence.directory) === this.workspace)
+            && normalized.updates.some(update => update.kind === "upsert" && update.item.type === "permission")) normalized = await this.withoutUatuAsks(normalized);
           if (normalized.conversationId) {
             // Keep activity authority covered after the inventory transport
             // returns too. A first/late start or replay is not a contradiction;
@@ -2470,6 +2572,7 @@ export class OpenCodeV2Provider implements ChatProvider {
   }
 
   async dispose(): Promise<void> {
+    void this.uatuTools?.close();
     this.readLifetime.abort();
     for (const ready of this.streamReadyWaiters) ready(false);
     this.nativeHistory.dispose();
@@ -2801,11 +2904,17 @@ export class OpenCodeV2Provider implements ChatProvider {
     // The workspace-scoped pending list, with the owning session on each row:
     // filtering is the adapter's job, so a parent can find its children's.
     const { data } = await this.client.permission.request.list(this.scope);
-    const pending: PendingPermission[] = data.flatMap(request => {
+    let pending: PendingPermission[] = data.flatMap(request => {
       if (!request.id || !request.sessionID) return [];
       const fields = pendingPermissionFields(request as Record<string, unknown>);
       return [{ requestId: request.id, conversationId: request.sessionID, ...fields, action: fields.action || "permission" }];
     });
+    // An ask for Uatu's own tool missed while the stream was down is
+    // answered now, as a live one would have been.
+    if (this.uatuTools) {
+      const answered = await Promise.all(pending.map(entry => this.answerUatuAsk(entry)));
+      if (answered.some(Boolean)) pending = pending.filter((_, index) => !answered[index]);
+    }
     // The recovered card names the server as a live one would.
     const candidates = pending.filter(entry => looksLikeMcpPermission(entry.action, entry.resources));
     const servers = candidates.length ? await this.mcpServerNames().catch(() => []) : [];

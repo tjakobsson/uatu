@@ -3186,3 +3186,28 @@ describe("workspace activity merges across agents", () => {
     expect((await disposed.next()).done).toBe(true);
   });
 });
+
+test("the newest snapshot page carries the conversation's render page, and render.page reaches the agent's stream", async () => {
+  const published: Array<[string, string | null]> = [];
+  const provider = {
+    history: async (id: string) => ({ ...snapshot(id), items: [] }),
+    publishRenderPage: (id: string, path: string | null) => published.push([id, path]),
+    dispose: async () => {},
+  } as unknown as WorkspaceChatService;
+  const service = new MultiAgentChatService({ workspacePath: "/workspace", agents: [{ descriptor: OPENCODE_AGENT, service: provider }] });
+  try {
+    expect((await service.history("opencode:c")).renderPage).toBeUndefined();
+    service.publishRenderPage("opencode:c", "site/index.html");
+    expect(published).toEqual([["c", "site/index.html"]]);
+    expect((await service.history("opencode:c")).renderPage).toBe("site/index.html");
+    // Older pages describe the past; only the newest names the page.
+    expect((await service.history("opencode:c", { cursor: "older" })).renderPage).toBeUndefined();
+    service.publishRenderPage("opencode:c", null);
+    expect((await service.history("opencode:c")).renderPage).toBeUndefined();
+    // An unknown agent is ignored rather than thrown.
+    service.publishRenderPage("nobody:c", "x.html");
+    expect(published).toEqual([["c", "site/index.html"], ["c", null]]);
+  } finally {
+    await service.dispose();
+  }
+});

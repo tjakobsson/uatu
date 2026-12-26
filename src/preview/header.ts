@@ -54,7 +54,7 @@ export function hidePreviewActionBar(): void {
 }
 
 type PreviewTypePayload = {
-  kind: "markdown" | "asciidoc" | "text";
+  kind: "markdown" | "asciidoc" | "html" | "text";
   view: "rendered" | "source" | "diff";
   language: string | null;
 };
@@ -65,13 +65,15 @@ export function setPreviewType(payload: PreviewTypePayload) {
       ? "markdown"
       : payload.kind === "asciidoc"
         ? "asciidoc"
-        : payload.language ?? "text";
-  // When the user has flipped a markdown / asciidoc document into source
-  // view, surface that in the type badge so it is obvious why the body looks
-  // different. Text / source files are always source-rendered and do not get
-  // the suffix.
+        : payload.kind === "html"
+          ? "html"
+          : payload.language ?? "text";
+  // When the user has flipped a markdown / asciidoc / html document into
+  // source view, surface that in the type badge so it is obvious why the body
+  // looks different. Text / source files are always source-rendered and do
+  // not get the suffix.
   const label =
-    payload.view === "source" && (payload.kind === "markdown" || payload.kind === "asciidoc")
+    payload.view === "source" && payload.kind !== "text"
       ? `${baseLabel} (source)`
       : baseLabel;
   previewTypeElement.textContent = label;
