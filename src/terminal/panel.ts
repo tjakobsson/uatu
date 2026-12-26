@@ -68,7 +68,7 @@ import {
   tabBarBottomInset,
   tabBarRestingInset,
 } from "../shell/tab-bar";
-import { closeSidebarDrawer } from "../shell/sidebar-visibility";
+import { closeSidebarDrawer, sidebarDrawerOpen } from "../shell/sidebar-visibility";
 
 const TERMINAL_TOKEN_KEY_LOCAL = "uatu:terminal-token";
 
@@ -2272,6 +2272,8 @@ export function setupTerminalPanel(
       if (event.key === "Escape") {
         // Yield to an earlier capture handler that already consumed Escape.
         if (event.defaultPrevented) return;
+        // An open drawer lies over the terminal: the key closes the drawer.
+        if (sidebarDrawerOpen()) return;
         // Beside Preview in a split, an Escape typed in Preview's pane or its
         // outline is Preview's: the find bar or the outline closes on it, and
         // the Terminal tab stays.
@@ -2281,7 +2283,9 @@ export function setupTerminalPanel(
           switcherOpen: isSwitcherOpen(),
           selectionSheetOpen: activeEntry?.handle.isSelectionSheetOpen() ?? false,
           confirmModalOpen: !modal!.hasAttribute("hidden"),
-          storedDisplayMode: touchModeNow() ? state.displayMode : effectiveDisplayMode(),
+          // Filling the work area for want of room is no choice to leave: the
+          // key stays the shell's.
+          storedDisplayMode: state.displayMode,
           touchMode: touchModeNow(),
           terminalTabActive: activeTab() === "terminal",
         });

@@ -5653,7 +5653,7 @@ In touch mode, staged attachments SHALL appear immediately above the composer in
 
 ### Requirement: Touch plan usage is a one-line indicator in the Chat header
 
-In touch mode, plan usage SHALL be one line at the right end of the workspace line above the conversation picker, the label truncating first and the line no taller. Where a short band hides that line, it SHALL sit on the composer action row. It is touch's composer summary for plan standing. It SHALL open the usage readout and be hidden while the keyboard is open. Desktop keeps its chips.
+In touch mode, plan usage SHALL be one line at the right end of the workspace line above the conversation picker, the label truncating first and the line no taller. Where the visible band is at most 450px high, it SHALL sit on the composer action row. It is touch's composer summary for plan standing. It SHALL open the usage readout and be hidden while the keyboard is open. Desktop keeps its chips.
 
 #### Scenario: The indicator shows the most-used window in the header
 - **WHEN** an agent reports a week window at 77% and a session window at 9%, and a touch user views Chat at 390×844 or 320×568 with the keyboard closed
@@ -5662,7 +5662,7 @@ In touch mode, plan usage SHALL be one line at the right end of the workspace li
 - **AND** the composer action row holds only Attach, the model pill, Send and Stop
 
 #### Scenario: Short landscape puts it on the action row
-- **WHEN** a touch user views Chat at 844×390, where the short band hides the workspace line
+- **WHEN** a touch user views Chat at 844×390, a band of at most 450px
 - **THEN** the indicator is a 44px-tall chip on the composer action row, every row control keeping its 44px target with 8px gaps
 - **AND** on a narrow row (568×320) the model pill gives way first, then the chip truncates, never below 44px, keeping Stop inside the row; its accessible name and the readout keep the full words
 - **AND** it returns to the workspace line when the band is tall again
@@ -5720,8 +5720,8 @@ In touch mode the composer SHALL end at its last visible row plus its normal pad
 - **THEN** the composer adds no bottom safe-area inset of its own, because the tab bar accounts for it
 
 #### Scenario: Hardware-keyboard editing keeps one inset
-- **WHEN** a touch user edits with no software keyboard present and the tab bar hidden
-- **THEN** the composer adds the bottom safe-area inset exactly once
+- **WHEN** a touch user edits with no software keyboard present
+- **THEN** the tab bar stays visible and accounts for the bottom safe-area inset, and the composer adds none of its own
 
 ### Requirement: Touch composer layout is the same for every agent
 

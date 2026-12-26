@@ -275,6 +275,15 @@ test("an address without a document says so once and helps to look for it", asyn
   await expect(page.locator("#preview-title")).toHaveText("Moved");
 });
 
+test("the page of a missing document stands while other files change", async ({ page }) => {
+  await page.goto("/docs/moved.md");
+  const search = page.locator("#preview button[data-search-text]");
+  await search.focus();
+  await fs.writeFile(workspacePath("guides", "setup.md"), "# Setup\n\nChanged elsewhere.\n", "utf8");
+  await waitForAppliedDocumentFrame(page, { changed: "guides/setup.md" });
+  await expect(search).toBeFocused();
+});
+
 test("on a phone a missing document's name is looked for in the Files tab", async ({ page, request }) => {
   await request.post("/__e2e/reset", { data: { extras: { "notes/moved.md": "# Moved\n" } } });
   await page.setViewportSize({ width: 390, height: 844 });

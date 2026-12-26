@@ -59,9 +59,12 @@ export function renderEmptyPreview(title: string, body: string, detail = "\u00a0
 // An address with no file behind it: a stale link, or a file since moved. The
 // buttons are wired in shell/skip-links.ts.
 export function renderDocumentNotFound(path: string): void {
+  // It stands while other files change: drawn anew, its buttons would lose
+  // focus or a press under way.
+  if (previewElement.querySelector<HTMLElement>(":scope > .empty-message")?.dataset.missing === path) return;
   renderEmptyPreview("Document not found", "", path);
   const name = escapeHtml(path.split("/").filter(Boolean).pop() ?? path);
-  previewElement.innerHTML = `<div class="empty-message">
+  previewElement.innerHTML = `<div class="empty-message" data-missing="${escapeHtml(path)}">
     <p>There is no document at this path. It may have been moved, renamed or deleted.</p>
     <div class="empty-actions">
       <button type="button" data-find-file="${name}">Find ${name} in Files</button>

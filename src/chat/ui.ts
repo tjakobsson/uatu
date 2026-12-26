@@ -1056,7 +1056,8 @@ export function initChat(api = new ChatApiClient()): void {
   // scrolls the transcript, and says so to its scroll owner.
   for (const scroller of [timeline, drilldownTimeline]) scroller?.parentElement?.addEventListener("wheel", event => {
     if (event.ctrlKey || event.defaultPrevented || !(event.target instanceof Element)) return;
-    if (event.target !== scroller.parentElement && !event.target.matches(".chat-latest")) return;
+    // The subagent view is inside the transcript area, and has a Latest of its own.
+    if (event.target !== scroller.parentElement && !(event.target.matches(".chat-latest") && event.target.parentElement === scroller.parentElement)) return;
     const top = wheelDeltaToPixels(event, 16, scroller.clientHeight);
     if (top === 0) return;
     scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: top }));

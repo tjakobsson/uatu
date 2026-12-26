@@ -403,8 +403,8 @@ height and the active tab, it returns `off`, `side` or `stacked` and the two
 pane rectangles. `shell/split.ts` writes them to `<html>` (`data-split`, the
 pane properties), owns the control in the tab bar and the divider, and
 announces changes through `onSplitLayoutChange`. A viewport is roomy enough for a split by its size in
-points, with the tab bar counted whether or not Chat has hidden it for a
-focused input. Preview-bound navigation leaves the active tab alone while
+points, with the tab bar counted whether or not a software keyboard has
+hidden it. Preview-bound navigation leaves the active tab alone while
 Preview is showing in a pane (`previewShowsBesideActiveTab()`). A navigation
 and Find both need Preview on screen at once (`revealPreviewSurface()`), as
 Project Search needs Files (`revealFilesSurface()`) and the terminal's new-pane

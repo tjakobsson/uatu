@@ -162,14 +162,14 @@ export function attachPopstateHandler() {
     for (const interceptor of [...backInterceptors].reverse()) {
       if (interceptor(event)) return;
     }
-    const returnedToChat = followChatReturn(event.state);
+    const surfaceChanged = followChatReturn(event.state);
     // Same-document hash-only navigation: the user clicked an in-page anchor
     // (e.g. a TOC entry) which pushed a `#fragment` history entry, then hit
     // back. Pathname is unchanged so we MUST NOT reload the document, and we
     // MUST NOT disable follow mode — TOC navigation is not a document switch.
     if (isSameDocumentHashOnlyNavigation()) {
-      // Chat came back over the document it named: Preview stays where it was.
-      if (returnedToChat) return;
+      // Only the surface in front of this document changed: Preview stays where it was.
+      if (surfaceChanged) return;
       if (window.location.hash) {
         scrollToFragment(window.location.hash.slice(1));
       } else {

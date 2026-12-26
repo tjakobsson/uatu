@@ -1667,9 +1667,9 @@ test.describe("unfolded iPhone Duo in portrait", () => {
     await waitForShell(page);
     const host = page.locator(".terminal-pane-host").first();
     // A program that prints its terminal's rows whenever they change, and
-    // counts its turns. The typed line does not hold the marker. It looks
+    // counts its turns. It prints a mark left for it. The typed line does not hold the marker. It looks
     // every 20 ms, so a size the terminal had for two frames is seen.
-    await typeInTerminal(page, "n=0; p=; while :; do s=$(stty size); [ \"$s\" = \"$p\" ] || { echo; echo \"grid-${s% *}x\"; p=$s; }; sleep 0.02; n=$((n+1)); echo $n > " + `${directory}/n; done`);
+    await typeInTerminal(page, "n=0; p=; while :; do s=$(stty size); [ \"$s\" = \"$p\" ] || { echo; echo \"grid-${s% *}x\"; p=$s; }; [ -e " + `${directory}/mark` + " ] && { cat " + `${directory}/mark; rm ${directory}/mark` + "; }; sleep 0.02; n=$((n+1)); echo $n > " + `${directory}/n; done`);
     const shown = async () => await host.locator(".xterm").textContent() ?? "";
     const turn = async () => Number(await fs.readFile(`${directory}/n`, "utf8").catch(() => "-1"));
     const grids = async () => (await shown()).match(/grid-\d+x/g) ?? [];
@@ -1678,7 +1678,14 @@ test.describe("unfolded iPhone Duo in portrait", () => {
       const from = await turn();
       await expect.poll(turn).toBeGreaterThanOrEqual(from + 2);
     };
+    /** What the program printed so far is on the screen, not only written. */
+    const drawn = async (mark: string) => {
+      await fs.writeFile(`${directory}/next`, `\n${mark}\n`);
+      await fs.rename(`${directory}/next`, `${directory}/mark`);
+      await expect.poll(shown).toContain(mark);
+    };
     await expect.poll(turn).toBeGreaterThanOrEqual(1);
+    await drawn("mark-one");
     const resting = await grids();
     expect(resting.length).toBe(1);
     const hideUnderFind = async () => {
@@ -1703,6 +1710,7 @@ test.describe("unfolded iPhone Duo in portrait", () => {
     await expect(page.locator("html")).toHaveAttribute("data-active-tab", "terminal");
     await expect(page.locator(".terminal-panel")).toBeVisible();
     await twoTurns();
+    await drawn("mark-two");
     // One size from start to here: the one it began with.
     expect(await grids()).toEqual(resting);
     // The program does see a change that is real: the split turned off gives it the whole height.

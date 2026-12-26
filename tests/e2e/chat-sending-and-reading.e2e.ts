@@ -1,13 +1,10 @@
-import { writeFile } from "node:fs/promises";
-
 import type { APIRequestContext, Page } from "@playwright/test";
 
-import { chooseChatModel, openChatConfiguration, openChatPanel, openChatPending } from "./chat-helpers";
+import { chooseChatModel, openChatConfiguration, openChatPanel, openChatPending, openChatWorkers } from "./chat-helpers";
 import { captureScreenshot } from "./evidence";
 import { expect, test } from "./fixtures";
 import { expectLineAtCut } from "./overflow-helpers";
 import { treeRow } from "./tree-helpers";
-import { workspacePath } from "./config";
 
 const at = (index: number) => Date.UTC(2026, 8, 20, 10, index);
 const exchange = (index: number) => [
@@ -22,8 +19,8 @@ const control = async (request: APIRequestContext, data: Record<string, unknown>
   return response.json();
 };
 
-async function boot(page: Page, request: APIRequestContext, items: unknown[]): Promise<string> {
-  await request.post("/__e2e/reset");
+async function boot(page: Page, request: APIRequestContext, items: unknown[], extras: Record<string, string> = {}): Promise<string> {
+  await request.post("/__e2e/reset", { data: { extras } });
   const seeded = await control(request, { action: "seed", title: "Reading", items }) as { conversation: { id: string } };
   const { token } = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string };
   await page.goto(`/?t=${encodeURIComponent(token)}`);
@@ -53,6 +50,30 @@ test("a message sent while reading back is shown, and content that arrives on it
   await expect(page.locator("#chat-items .chat-user-message").last()).toBeInViewport();
   await expect(page.locator("#chat-items .chat-user-message").last()).toContainText("Where did this go?");
   await expect.poll(() => distanceFromEnd(page)).toBeLessThanOrEqual(48);
+});
+
+test("a wheel over a subagent's Latest scrolls that transcript, not the conversation behind it", async ({ page, request }) => {
+  await request.post("/__e2e/reset");
+  const child = await control(request, { action: "seed", child: true, title: "Child", items: exchanges(12) }) as { conversation: { id: string } };
+  const task = { id: "tool:t", type: "tool", name: "task", status: "completed", createdAt: at(40), input: JSON.stringify({ description: "Long child", subagent_type: "explore" }), childConversationId: child.conversation.id };
+  await control(request, { action: "seed", title: "Parent", items: [...exchanges(12), task] });
+  const { token } = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string };
+  await page.goto(`/?t=${encodeURIComponent(token)}`);
+  await openChatPanel(page);
+  await openChatWorkers(page);
+  await page.locator(".chat-worker-inspect").first().click();
+  const timeline = page.locator("#chat-drilldown-timeline"), latest = page.locator("#chat-drilldown-latest"), parent = page.locator("#chat-timeline");
+  await expect(timeline).toContainText("Answer 11");
+  await timeline.hover();
+  await page.mouse.wheel(0, -900);
+  await expect(latest).toBeVisible();
+  const before = await parent.evaluate(element => element.scrollTop);
+  expect(before).toBeGreaterThan(0);
+  const reading = await timeline.evaluate(element => element.scrollTop);
+  await latest.hover();
+  await page.mouse.wheel(0, -300);
+  await expect.poll(() => timeline.evaluate(element => element.scrollTop)).toBeLessThan(reading);
+  expect(await parent.evaluate(element => element.scrollTop)).toBe(before);
 });
 
 test("a message that waits in the dock leaves the reader where they are, and the button describes queueing", async ({ page, request }) => {
@@ -359,9 +380,7 @@ test.describe("touch", () => {
 
   test("Back to Chat and Forward keep the place in both documents, though Chat hides them", async ({ page, request }) => {
     const long = (title: string) => `# ${title}\n\n${Array.from({ length: 60 }, (_, index) => `Paragraph ${index} of ${title}.`).join("\n\n")}\n`;
-    await boot(page, request, [exchange(0)[0], { id: "part:a", type: "assistant_message", createdAt: at(1), completedAt: at(1), markdown: "See `guides/setup.md`." }]);
-    await writeFile(workspacePath("links-demo.md"), long("First"));
-    await writeFile(workspacePath("guides", "setup.md"), long("Second"));
+    await boot(page, request, [exchange(0)[0], { id: "part:a", type: "assistant_message", createdAt: at(1), completedAt: at(1), markdown: "See `long/second.md`." }], { "long/second.md": long("Second"), "first.md": long("First") });
     const path = page.locator("#preview-path"), preview = page.locator("#touch-tab-preview"), chat = page.locator("#touch-tab-chat");
     const top = () => page.evaluate(() => (document.scrollingElement ?? document.documentElement).scrollTop);
     const scrollTo = async (y: number) => {
@@ -369,13 +388,13 @@ test.describe("touch", () => {
       await expect.poll(top).toBe(y);
     };
     await page.locator("#touch-tab-files").tap();
-    await treeRow(page, "links-demo.md").tap();
-    await expect(path).toHaveText("links-demo.md");
+    await treeRow(page, "first.md").tap();
+    await expect(path).toHaveText("first.md");
     await expect(page.locator("#preview")).toContainText("Paragraph 59 of First");
     await scrollTo(700);
     await chat.tap();
-    await page.getByRole("button", { name: "guides/setup.md" }).tap();
-    await expect(path).toHaveText("guides/setup.md");
+    await page.getByRole("button", { name: "long/second.md" }).tap();
+    await expect(path).toHaveText("long/second.md");
     await expect(page.locator("#preview")).toContainText("Paragraph 59 of Second");
     await expect.poll(top).toBe(0);
     await scrollTo(400);
@@ -389,6 +408,26 @@ test.describe("touch", () => {
     await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
     await expect(page.locator("#preview")).toContainText("Paragraph 59 of Second");
     await expect.poll(async () => Math.abs(await top() - 400)).toBeLessThanOrEqual(2);
+    // The same for a file that is shown already, where only the surface changes.
+    await chat.tap();
+    await page.getByRole("button", { name: "long/second.md" }).tap();
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
+    await scrollTo(300);
+    await page.goBack();
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "chat");
+    // A scroll to the top may lose to the place being kept, so it must not be asked for.
+    await page.evaluate(() => {
+      const original = Element.prototype.scrollTo;
+      Element.prototype.scrollTo = function (this: Element, ...args: unknown[]) {
+        const options = args[0] as ScrollToOptions | undefined;
+        if (options?.top === 0 && options.behavior === "smooth") document.documentElement.dataset.e2eToTop = "";
+        Reflect.apply(original, this, args);
+      } as typeof original;
+    });
+    await page.goForward();
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
+    await expect.poll(async () => Math.abs(await top() - 300)).toBeLessThanOrEqual(2);
+    await expect(page.locator("html")).not.toHaveAttribute("data-e2e-to-top");
   });
 });
 

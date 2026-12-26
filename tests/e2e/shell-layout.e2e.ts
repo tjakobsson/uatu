@@ -320,6 +320,40 @@ test.describe("desktop", () => {
     await expect(html(page)).toHaveAttribute("data-chat-panel", "collapsed");
   });
 
+  test("Escape closes the drawer over a fullscreen terminal, and the terminal keeps its size", async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 900 });
+    await page.locator("#rail-terminal-toggle").click();
+    await waitForTerminalReady(page);
+    const panel = page.locator("#terminal-panel");
+    await page.locator("#terminal-fullscreen").click();
+    await expect(panel).toHaveAttribute("data-display", "fullscreen");
+    await page.locator("#sidebar-expand").click();
+    await expect(sidebar(page)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(sidebar(page)).toBeHidden();
+    await expect(panel).toHaveAttribute("data-display", "fullscreen");
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveAttribute("data-display", "normal");
+  });
+
+  test("Escape stays the shell's where a short window gave the terminal the work area", async ({ page, request }) => {
+    await page.setViewportSize({ width: 640, height: 700 });
+    await openConversation(page, request);
+    await page.locator("#rail-terminal-toggle").click();
+    await waitForTerminalReady(page);
+    await page.setViewportSize({ width: 640, height: 430 });
+    const panel = page.locator("#terminal-panel");
+    if (await panel.getAttribute("data-display") !== "fullscreen") await page.locator("#rail-terminal-toggle").click();
+    await expect(panel).toHaveAttribute("data-display", "fullscreen");
+    await page.locator(".xterm-helper-textarea").first().focus();
+    // The shell prints the key it reads.
+    await page.keyboard.type("read -rsn1 k; printf 'key-%q\\n' \"$k\"");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#terminal-panel .xterm").first()).toContainText("key-$'\\E'");
+    await expect(panel).toHaveAttribute("data-display", "fullscreen");
+  });
+
   test("a minimized terminal leaves a window too short for it and Chat's composer, and its buttons bring it back", async ({ page, request }) => {
     await page.setViewportSize({ width: 640, height: 700 });
     await openConversation(page, request);

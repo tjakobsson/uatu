@@ -45,7 +45,7 @@ export function openFromChat<T>(open: () => T): T {
   return result;
 }
 
-/** Follows a Back or Forward between the two entries. True when it returned to Chat. */
+/** Follows a Back or Forward between the two entries. True when it changed the surface in front. */
 export function followChatReturn(state: unknown): boolean {
   const arrived = state as ChatReturnState;
   const left = shown;
@@ -62,6 +62,7 @@ export function followChatReturn(state: unknown): boolean {
   if (shown !== null && shown !== left) {
     if (touch) setActiveTab("preview");
     else uncoverPreview();
+    return true;
   }
   return false;
 }

@@ -3,7 +3,7 @@
 // page opens at is tab-place.ts's.
 
 import { previewScrollRoot } from "../shell/preview-scroll-root";
-import { readingPlaced } from "../shell/reading-anchor";
+import { readingPlaced, settleReading } from "../shell/reading-anchor";
 import { appState } from "../shell/state";
 
 type LeftAt = { view: string; layout: string; top: number };
@@ -39,6 +39,9 @@ export function documentShown(documentId: string): void {
 /** Something else is about to take the preview: note where the reader was. */
 export function leaveShownDocument(): void {
   if (shown === null) return;
+  // A link in Chat brings the preview forward and leaves its document in one
+  // go: the reader is put back in it first, or their place reads as the top.
+  settleReading();
   const top = onScreen() && !arrival ? previewScrollRoot().scrollTop : hiddenAt;
   leftAt.set(shown, { view: appState.viewMode, layout: appState.viewLayout, top });
   shown = null;

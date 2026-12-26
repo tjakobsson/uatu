@@ -317,6 +317,22 @@ test("Add workspace goes straight to a typed folder, up by its whole row, and cr
 
     await captureScreenshot(page, info, "add-workspace-folder");
 
+    // The folder in view goes away while something is made in it: its parent
+    // comes up, and the path says so.
+    await mkdir(path.join(root, "vanishing"));
+    await folder.fill(path.join(root, "vanishing"));
+    await page.keyboard.press("Enter");
+    await expect(page.locator("[data-browse-target]").first()).toHaveText(path.join(root, "vanishing"));
+    await page.route("**/api/hub/folders/create", async route => {
+      await rm(path.join(root, "vanishing"), { recursive: true });
+      await route.fulfill({ json: {} });
+    });
+    await page.getByLabel("New folder name").fill("late");
+    await page.getByRole("button", { name: "Create folder only", exact: true }).click();
+    await expect(refusal).toContainText("no longer available. Showing its parent");
+    await expect(folder).toHaveValue(root);
+    await page.unroute("**/api/hub/folders/create");
+
     // The typed name is not asked for again, and the action in focus opens the
     // new workspace; Create stopped leaves it stopped.
     // A name that cannot be used is refused at that field, before any dialog.
@@ -466,6 +482,7 @@ for (const colorScheme of ["light", "dark"] as const) {
     for (const label of ["Folder path", "New folder name", "Git URL", "Folder name (optional", "Workspace name (optional"]) {
       await expect(page.getByLabel(label).first()).toBeVisible();
     }
+    await expect(page.locator("#browser .chip").first()).toBeVisible();
     for (const chip of await page.locator("#browser .chip").all()) {
       expect(await contrast(chip)).toBeGreaterThanOrEqual(4.5);
       expect(await chip.evaluate(node => Number.parseFloat(getComputedStyle(node).fontSize))).toBeGreaterThanOrEqual(11);

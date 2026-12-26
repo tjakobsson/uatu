@@ -576,7 +576,7 @@ The collapsed touch defaults are an explicit exception to desktop automatic expa
 - **WHEN** touch Chat renders empty or nonempty pending-message and worker sets, including updates or reselection
 - **THEN** Touch chat SHALL show at most one initially collapsed pending-message summary and one initially collapsed worker summary, omitting an empty summary.
 - **AND** Pending text SHALL identify only nonzero steer/queued categories without repeating the total, such as `1 queued` or `2 steers · 1 queued`.
-- **AND** Its header and inline pending actions SHALL use the approved 32px minimum density exception with independent 8px gaps including before Remove, preserving existing confirmations.
+- **AND** Its header and inline pending actions SHALL use at least 36 points of height with independent 12px gaps including before Remove, preserving existing confirmations.
 - **AND** Cards SHALL share compact delivery labels and message content on a line where space permits rather than forcing three rows; long messages and warnings SHALL remain readable.
 
 #### Scenario: Touch worker summaries distinguish current activity from uncertainty
@@ -605,7 +605,7 @@ The collapsed touch defaults are an explicit exception to desktop automatic expa
 #### Scenario: Pending and worker cards retain nonhorizontal geometry and accessible actions
 - **WHEN** pending or worker cards are displayed on desktop or touch, whether or not replacement changes their actions
 - **THEN** Cards and their shared height budget SHALL NOT acquire horizontal scrolling.
-- **AND** Actions SHALL retain at least 32px targets and independent 8px gaps, and SHALL be fully exposable within all clipping ancestors.
+- **AND** Actions SHALL retain at least 32px targets with 8px gaps on desktop, and at least 36 points with 12px gaps in touch mode, and SHALL be fully exposable within all clipping ancestors.
 
 #### Scenario: The reader expands pending or worker details while replacement, batch, or operation warnings exist
 - **WHEN** pending or worker details are expanded or collapsed, with or without replacement, batch or operation warnings

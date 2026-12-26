@@ -2145,6 +2145,9 @@ async function loadBrowser({ fallbackToParent = false, target = browsePath } = {
     const response = await fetch("/api/hub/browse" + query);
     if (!response.ok) {
       if (fallbackToParent && response.status === 404 && browseParent) {
+        const pathField = document.getElementById("browse-path");
+        // The vanished folder's path is not one being typed.
+        if (pathField.value === browsePath) pathField.value = "";
         browsePath = browseParent;
         if (await loadBrowser()) {
           setLocalError(document.getElementById("browser-error"), "The folder being viewed is no longer available. Showing its parent; another client may have renamed or removed it.");
