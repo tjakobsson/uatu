@@ -49,41 +49,43 @@ Design study (copies of a real session, ids rewritten per copy):
 | 1 GB | 2.0 s | 850 MiB | ≈27% of file |
 | 4 GB | 8.7 s | 2.5 GiB | ≈27% of file |
 
-Phase 1 (the benchmark also has a "resume crons, attribution changed" step: the phase-1 rebuild risk; figures in the small run below), `bun run bench:claude-transcript -- --gb 1 --dir /var/tmp/...`
-(synthetic seed, shared development machine):
+Phase 1, measured on 2026-12-26 with a synthetic seed on a shared development
+machine (Bun 1.5.0). Each run completed every step.
+
+`bun run bench:claude-transcript -- --gb 1 --dir /var/tmp` (1.01 GiB written):
 
 | Step | Time | Bytes read | Longest stall |
 | --- | --- | --- | --- |
-| Cold read (index, newest page) | 3,348 ms | 1,029 MiB | 31 ms |
-| Older page | 1 ms | 0 | 0 ms |
-| Resume crons (warm index) | 0 ms | 0 | 0 ms |
-| Recovery scan (whole file, worst case) | 1,384 ms | 1,029 MiB | 11 ms |
-
-Process: peak RSS 2,887 MiB; after GC heap 1,089 MiB, RSS 1,340 MiB.
-
-Past 2 GiB (the size whose whole-file reads used to throw), `bun run bench:claude-transcript -- --gb 3 --dir /var/tmp/...` (3.01 GiB written, synthetic seed, shared development machine; every step completed):
-
-| Step | Time | Bytes read | Longest stall |
-| --- | --- | --- | --- |
-| Recovery scan (whole file, worst case) | 3,872 ms | 3,079 MiB | 21 ms |
-| Cold read (index, newest page) | 12,761 ms | 3,079 MiB | 119 ms |
+| Recovery scan (whole file, worst case) | 979 ms | 1,029 MiB | 7 ms |
+| Cold read (index, newest page) | 3,329 ms | 1,029 MiB | 40 ms |
 | Older page | 0 ms | 0 | 0 ms |
 | Resume crons (warm index) | 0 ms | 0 | 0 ms |
-| Resume crons, attribution changed (rebuild) | 11,795 ms | 3,079 MiB | 85 ms |
+| Resume crons, attribution changed (rebuild) | 3,259 ms | 1,029 MiB | 50 ms |
 
-Process: peak RSS 6,919 MiB; after GC heap 3,263 MiB, RSS 3,954 MiB. Readable, but far over the 512 MiB ceiling that phases 2–3 deliver.
+Process: peak RSS 2,621 MiB; after GC heap 1,089 MiB, RSS 1,691 MiB.
 
-Small run (`bun run bench:claude-transcript -- --gb 0.02`; 0.03 GiB actually
-written, 26.6 MiB read per full pass, shared development machine):
+Past 2 GiB (the size whose whole-file reads used to throw), `--gb 3` (3.01 GiB written):
 
 | Step | Time | Bytes read | Longest stall |
 | --- | --- | --- | --- |
-| Recovery scan | 204 ms | 26.6 MiB | 101 ms |
-| Cold read (index, newest page) | 437 ms | 26.6 MiB | 162 ms |
-| Older page | 7 ms | 0 | 0 ms |
-| Resume crons (warm index) | 1 ms | 0 | 0 ms |
-| Resume crons, attribution changed (rebuild) | 291 ms | 26.6 MiB | 90 ms |
+| Recovery scan (whole file, worst case) | 3,098 ms | 3,079 MiB | 9 ms |
+| Cold read (index, newest page) | 11,039 ms | 3,079 MiB | 222 ms |
+| Older page | 0 ms | 0 | 0 ms |
+| Resume crons (warm index) | 0 ms | 0 | 0 ms |
+| Resume crons, attribution changed (rebuild) | 10,100 ms | 3,079 MiB | 91 ms |
 
-Process: peak RSS 185 MiB; after GC heap 31 MiB, RSS 110 MiB. The
+Process: peak RSS 6,987 MiB; after GC heap 3,263 MiB, RSS 4,323 MiB. Readable, but far over the 512 MiB ceiling that phases 2–3 deliver.
+
+Small run, `--gb 0.02` (0.03 GiB written):
+
+| Step | Time | Bytes read | Longest stall |
+| --- | --- | --- | --- |
+| Recovery scan (whole file, worst case) | 38 ms | 26.6 MiB | 9 ms |
+| Cold read (index, newest page) | 88 ms | 26.6 MiB | 20 ms |
+| Older page | 0 ms | 0 | 0 ms |
+| Resume crons (warm index) | 0 ms | 0 | 0 ms |
+| Resume crons, attribution changed (rebuild) | 69 ms | 26.6 MiB | 14 ms |
+
+Process: peak RSS 179 MiB; after GC heap 31 MiB, RSS 118 MiB. The
 attribution-change resume rereads the whole file (one extra index rebuild),
 as D6 expects.

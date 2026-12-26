@@ -155,7 +155,9 @@ async function measure(transcript: string, report: (step: NamedStep) => void): P
   await run("resumeCronsAttributionChanged", () => step(bytes, async () => ({ crons: (await index.read(changed)).crons(Date.now()).alive.length, rebuilds: index.work.rebuilds })));
   Bun.gc(true);
   const memory = process.memoryUsage();
-  const retained = (await index.read(source)).length;
+  // The attribution the index was last read with: any other would rebuild it
+  // here, outside the reported steps but inside the peak.
+  const retained = (await index.read(changed)).length;
   return {
     fileBytes,
     steps: { ...steps, coldRead: { ...steps.coldRead, retainedItems: retained } },
