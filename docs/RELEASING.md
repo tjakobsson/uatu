@@ -70,11 +70,13 @@ should require the normal CI checks on the generated release PR.
    stable-to-stable user-facing delta. Correct unwanted entries through commit
    overrides on their source PRs, rerun Release Please, and wait for all
    required checks.
-4. Stamp `api/CHANGELOG.md`. Every entry still headed `Unreleased` ships in
-   this release, so replace `Unreleased` with the version the release PR
-   proposes (`- vX.Y.Z`) in a docs-only PR and merge it before the release
-   PR. The compatibility gate matches entries by revision pair, so the
-   suffix is free text.
+4. Release the API changelog. Every fragment in `api/changelog.d/` ships in
+   this release. On a branch, run
+   `bun run scripts/api-contract/changelog.ts release vX.Y.Z` with the
+   version the release PR proposes: it moves the fragments into
+   `api/CHANGELOG.md` under `- vX.Y.Z` and deletes them. Merge that change
+   in a docs-only PR before the release PR. The compatibility gate matches
+   entries by revision pair, so the label does not affect it.
 5. Merge the release PR when its contents represent the intended release.
 6. Release Please creates `vX.Y.Z` and a draft GitHub Release.
 7. The tag triggers `.github/workflows/release.yml`, which validates that the
@@ -88,7 +90,8 @@ should require the normal CI checks on the generated release PR.
 
 Do not manually bump `package.json`, manually maintain future sections of the
 root `CHANGELOG.md`, or manually create the normal release tag. The API
-changelog under `api/` is hand-written; Release Please does not touch it.
+changelog under `api/` is hand-written as one fragment per change; Release
+Please does not touch it.
 
 ### First activation check
 
