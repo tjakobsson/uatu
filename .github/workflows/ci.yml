@@ -118,7 +118,7 @@ jobs:
             code=false
             while IFS= read -r file; do
               case "$file" in
-                docs/*|openspec/*|.agents/*|.claude/*|.opencode/*|desktop/macos/*|ARCHITECTURE.md|CHANGELOG.md|CLAUDE.md|CONTRIBUTING.md|README.md|SECURITY.md|LICENSE|LICENSES/*|.github/*)
+                docs/*|openspec/*|.agents/*|.claude/*|.opencode/*|desktop/macos/*|ARCHITECTURE.md|CHANGELOG.md|CLAUDE.md|CONTRIBUTING.md|README.md|SECURITY.md|LICENSE|LICENSES/*|.github/*|src/*/README.md)
                   ;;
                 *)
                   # Unknown paths are code until explicitly classified above.
@@ -448,3 +448,8 @@ jobs:
 
       - name: Check the generated OpenSpec skills
         run: bun run openspec:skills --check
+
+      # A documentation-only change skips the unit job, but can still remove a
+      # folder's README.md or its line in CLAUDE.md.
+      - name: Check the folder READMEs
+        run: bun test tests/folder-readme-discipline.test.ts

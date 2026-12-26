@@ -72,6 +72,57 @@ The generated OpenSpec skills are committed in `.agents/skills/`, and
 selection, so machine-local settings cannot change it, and CI fails when the
 committed skills differ from what the pinned version generates.
 
+## Avoiding merge conflicts
+
+Several branches are usually open at once, and the same few files collect
+most of the conflicts: large modules that many features grow
+(`src/chat/ui.ts`, `src/styles.css`, `src/hub/pages.ts`,
+`src/index.html`), shared registries (the e2e harness and
+fixtures, union types, validator key lists), and shared documents
+(`CLAUDE.md`, `ARCHITECTURE.md`, `GLOSSARY.md`, `api/CHANGELOG.md`). These
+rules decide where a change lands and how long its branch lives. When a
+needed change cannot follow one, make the change anyway and say why in the
+pull request.
+
+Shape the change:
+
+- **Give new behavior its own module.** Put a new feature's code,
+  stylesheet, test file, and test fixtures in new files beside the code they
+  extend, and register them in the shared file with one line. Before
+  changing a concept inside a large module, extract that concept into its own
+  module as a separate commit or pull request.
+- **Write shared lists one entry per line, in sorted order, with trailing
+  commas**: imports, union members, validator key lists, fixture options,
+  glossary terms. Two branches then add different lines instead of rewriting
+  the same one. Leave the wrapping of paragraphs and lists you are not
+  changing as it is.
+- **Describe a module next to its code**, in its header comment. Folder
+  detail belongs in `src/<folder>/README.md`, one bullet per new module, sorted by
+  module name (older modules may be missing); architecture detail belongs in `docs/architecture/`.
+  `CLAUDE.md` and `ARCHITECTURE.md` stay indexes.
+- **Regenerate generated files instead of merging them.** For `bun.lock`,
+  take `main`'s copy and run `bun install`. Refresh `tests/unit-timings.json`
+  in its own pull request. Add an API change's changelog entry as its own
+  file in `api/changelog.d/`, and bump an API revision after the branch's last
+  sync with `main`.
+
+Manage the branch:
+
+- **Keep branches short.** Merge `main` into your branch every day or two
+  while it is open, and aim to merge within about a week. Split work that
+  grows past about 3,000 changed lines into reviewable steps, unless it is a
+  mechanical move.
+- **Stack at most one level.** Build on `main` or on a single unmerged
+  branch, and merge that base before stacking further.
+- **Land mechanical moves first and alone.** Announce a file split, move, or
+  rename in its issue or pull request and merge it promptly; branches that
+  touch the same files then sync with `main`.
+- **Sync deliberately.** Rebase only a branch you have not pushed; merge
+  `main` into any pushed one. `git config rerere.enabled true` replays
+  conflict resolutions you have already made. After every sync, run
+  `bun run test:ci` before pushing, because two changes can merge cleanly and
+  still break each other.
+
 ## Pull requests and commits
 
 Pull requests are squash-merged, so the PR title becomes the commit seen by
