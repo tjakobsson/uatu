@@ -46,8 +46,9 @@ const ALLOWED_FILES = new Set([
 const ALLOWED_DIRS = ["src/server/", "src/cli/", "src/watchdog/", "src/debug/", "src/hub/", "src/session-contract/"];
 
 // A root-relative URL literal is only an offense when it is not the direct
-// argument of the appUrl() chokepoint.
-const URL_LITERAL = /(?<!appUrl\()(?<!hubUrl\()["'`]\/(api\/|api["'`]|assets\/|s\/|sw\.js|push-worker\.js|manifest\.webmanifest)/;
+// argument of the appUrl() chokepoint (or of hubWorkspaceAppUrl(), its
+// counterpart for another workspace's session).
+const URL_LITERAL = /(?<!appUrl\()(?<!hubUrl\()(?<!hubWorkspaceAppUrl\([^,()]*, )["'`]\/(api\/|api["'`]|assets\/|s\/|sw\.js|push-worker\.js|manifest\.webmanifest)/;
 
 function* walkTsFiles(dir: string): Generator<string> {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {

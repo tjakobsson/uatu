@@ -7,11 +7,17 @@
 // loads exclusively through the dynamic import below.
 import type { SupportedLanguages } from "@pierre/diffs";
 import type { DiffStyle, FileFacts } from "../shared/types";
+import type { DocumentDiffReview } from "../shared/github-contract";
+import { attachReviewLineKeys, type ReviewLine } from "./diff-review-lines";
+import { FIND_SKIP_ATTRIBUTE } from "../find/text-index";
+import { markFindRedrawn } from "../find/stand-in";
+import { diffRowsFindText } from "./diff-review-model";
 
 // The server's diff route attaches `fileFacts` on top of the diff variants
 // so a diff-first load can populate the facts strip without a separate
-// /api/document fetch.
-export type DocumentDiffPayload = DocumentDiffVariant & { fileFacts?: FileFacts };
+// /api/document fetch, and `review` when the checked-out branch has a pull
+// request (src/github/anchoring.ts, design D8).
+export type DocumentDiffPayload = DocumentDiffVariant & { fileFacts?: FileFacts; review?: DocumentDiffReview };
 
 type DocumentDiffVariant =
   | {
@@ -104,6 +110,31 @@ async function loadLanguage(lang: string): Promise<void> {
     themes: ["github-light", "github-dark"],
     langs: [lang] as unknown as Parameters<typeof pierre.preloadHighlighter>[0]["langs"],
   });
+}
+
+// A language's first tokenization compiles its grammar's rules, which made
+// the first highlighted diff on a page its longest task. A few typical lines
+// tokenized in a task of their own take that cost apart from the diff's.
+const warmedLangs = new Set<string>();
+const WARM_SAMPLE = `import { thing } from "./module";
+// A comment, then the usual shapes.
+export const value = compute("text", 42, { scale: 1.5 });
+function name(input: string): number { return input.trim().length; }
+if (value > 1) return items.map(item => item.count * 2);
+`;
+async function warmLanguage(lang: string): Promise<void> {
+  if (warmedLangs.has(lang)) return;
+  warmedLangs.add(lang);
+  const pierre = await getPierre();
+  const highlighter = pierre.getHighlighterIfLoaded({ lang: lang as SupportedLanguages });
+  if (!highlighter) return;
+  await new Promise(resolve => setTimeout(resolve, 0));
+  try {
+    highlighter.codeToTokens(WARM_SAMPLE, { lang: lang as SupportedLanguages, themes: { light: "github-light", dark: "github-dark" } });
+  } catch {
+    // Only a warm-up: the diff's own render reports what fails.
+  }
+  await new Promise(resolve => setTimeout(resolve, 0));
 }
 
 // Total decoded size of a text payload: patch bytes plus both blobs when
@@ -230,12 +261,51 @@ export async function renderDocumentDiff(
   await renderWithPierre(body, payload, plainText ? null : languageHint, diffStyle, options.wrap ?? false, plainText);
 }
 
+// Inline review on top of a Pierre diff (design D10): threads and pending
+// comments render as Pierre line annotations below their line, and the
+// gutter's hover "+" (or a tap on a line number, for touch) asks the caller
+// to open a composer there. The caller owns what the annotations contain.
+export type DiffAnnotationSide = "deletions" | "additions";
+export type DiffReviewAnnotation<T> = { side: DiffAnnotationSide; lineNumber: number; metadata: T };
+export type DiffReviewOptions<T> = {
+  // Read once the render no longer waits, right before Pierre draws: what
+  // they show may change while a grammar loads.
+  annotations: () => DiffReviewAnnotation<T>[];
+  // Nothing (undefined) leaves the line without a card.
+  renderAnnotation: (annotation: DiffReviewAnnotation<T>) => HTMLElement | undefined;
+  // Whether the caller still wants this render (Files changed rebuilds its
+  // files meanwhile on a layout change): once it doesn't, the render stops
+  // without touching the host or asking for annotations.
+  current?: () => boolean;
+  onStartComment: (position: { side: DiffAnnotationSide; lineNumber: number }) => void;
+  // A tap on a line's code opens its composer too (touch).
+  rowTap?: () => boolean;
+};
+// Replaces the annotations on the rendered diff in place (no new FileDiff),
+// so posting a comment keeps the reader's scroll position.
+export type DiffReviewHandle<T> = {
+  setAnnotations: (annotations: DiffReviewAnnotation<T>[]) => void;
+  // Drops the line highlight Pierre leaves on the line the "+" was used on.
+  clearSelection: () => void;
+  // The keyboard path (src/preview/diff-review-lines.ts): the diff's lines,
+  // and focus on one line's number.
+  lines: () => (ReviewLine & { text: string; changed: boolean })[];
+  focusLine: (line: ReviewLine) => boolean;
+  focusedLine: () => ReviewLine | null;
+  // Scrolls every code column back to its start (a thread revealed in Split
+  // must not leave the new side scrolled sideways).
+  resetHorizontalScroll: () => void;
+};
+
 // Inside Pierre's shadow root, every diff: the line-number column and the
 // change bar read their sizes from custom properties, which inherit through
 // the shadow boundary. styles.css sets them where horizontal space is scarce
 // (touch mode, phone widths): a smaller number font, less padding and a
 // slimmer bar, with Pierre's own --diffs-min-number-column-width letting the
-// column be as wide as its digits. Unset, Pierre's sizes stand.
+// column be as wide as its digits. Unset, Pierre's sizes stand. Touch mode
+// also drops the gutter "+": a tap reveals it over the narrow number it was
+// meant to sit beside, and the tap's click would land on it instead of the
+// line number (which opens the same composer).
 const COMPACT_NUMBERS_CSS = `
 [data-column-number], [data-gutter-buffer] {
   padding-left: var(--uatu-diff-number-pad-start, 2ch);
@@ -244,16 +314,211 @@ const COMPACT_NUMBERS_CSS = `
 [data-column-number] { font-size: var(--uatu-diff-number-size, inherit); }
 [data-line] { padding-inline: var(--uatu-diff-line-pad, 1ch); }
 [data-indicators=bars] [data-line-type][data-column-number]::before { width: var(--uatu-diff-bar-width, 4px); }
-[data-separator=line-info], [data-separator=line-info-basic], [data-separator=metadata] { height: var(--uatu-diff-separator-height, 32px); }`;
+[data-gutter-utility-slot] { display: var(--uatu-diff-gutter-utility, flex); }
+[data-separator=line-info], [data-separator=line-info-basic], [data-separator=metadata] { height: var(--uatu-diff-separator-height, 32px); }
+/* Wrapped lines (Wrap on): the code's own indentation stays on the first
+   row with the text after it (an indented line breaks inside its text
+   rather than after its leading whitespace, which used to leave an empty
+   first row), and continuation rows hang 2ch past that indentation.
+   --uatu-indent is the line's leading whitespace, set per line by
+   markIndentedLines after every render. */
+[data-overflow=wrap] [data-line] {
+  padding-left: calc(var(--uatu-diff-line-pad, 1ch) + var(--uatu-indent, 0ch) + 2ch);
+  text-indent: calc(-1 * (var(--uatu-indent, 0ch) + 2ch));
+}
+[data-overflow=wrap] [data-line][data-uatu-indented] { word-break: break-all; }
+/* Dark: a changed word's emphasis is a lighter fill than its line, which
+   leaves dim tokens (a comment's grey) hard to read on it; their colours
+   are lifted toward white there. Light keeps the theme's colours. */
+[data-line-type=change-addition] [data-diff-span], [data-line-type=change-addition] [data-diff-span] span,
+[data-line-type=change-deletion] [data-diff-span], [data-line-type=change-deletion] [data-diff-span] span {
+  color: light-dark(var(--diffs-token-light, var(--diffs-light)), color-mix(in srgb, var(--diffs-token-dark, var(--diffs-dark)) 55%, #fff));
+}`;
 
-async function renderWithPierre(
+// The leading whitespace of one line, in columns (a tab is `tabSize`).
+export function leadingColumns(text: string, tabSize = 4): number {
+  let columns = 0;
+  for (const character of text) {
+    if (character === " ") columns += 1;
+    else if (character === "\t") columns += tabSize - (columns % tabSize);
+    else break;
+  }
+  return columns;
+}
+
+// Marks every rendered line with its indentation (see the wrap rules above).
+// Runs after each Pierre render: a re-render replaces the lines.
+function markIndentedLines(host: HTMLElement): void {
+  const root = host.querySelector("diffs-container")?.shadowRoot;
+  if (!root) return;
+  let tabSize: number | null = null;
+  for (const line of root.querySelectorAll<HTMLElement>("[data-line]")) {
+    const text = line.textContent ?? "";
+    if (text === "" || (text[0] !== " " && text[0] !== "\t")) {
+      if (line.hasAttribute("data-uatu-indented")) {
+        line.removeAttribute("data-uatu-indented");
+        line.style.removeProperty("--uatu-indent");
+      }
+      continue;
+    }
+    tabSize ??= Number.parseInt(getComputedStyle(line).tabSize, 10) || 4;
+    line.setAttribute("data-uatu-indented", "");
+    line.style.setProperty("--uatu-indent", `${leadingColumns(text, tabSize)}ch`);
+  }
+}
+
+// Keeps a review diff's chrome out of ⌘F: the gutter's line numbers, the
+// "N unmodified lines" separators and the no-newline marker. Find reads the
+// lines' content only, the text Files changed gives it for a diff not
+// rendered yet (diffFindText, src/preview/diff-review-model.ts), so a file's
+// matches are the same before and after it renders. Runs after each Pierre
+// render: a re-render replaces the rows.
+function markFindChrome(host: HTMLElement): void {
+  const root = host.querySelector("diffs-container")?.shadowRoot;
+  for (const element of root?.querySelectorAll("[data-gutter], [data-separator], [data-no-newline]") ?? []) {
+    element.setAttribute(FIND_SKIP_ATTRIBUTE, "");
+  }
+}
+
+// Scrolls the code column holding `range` sideways so the range shows in
+// it, clear of the column's pinned line numbers: with Wrap off a long line
+// scrolls within its column (Unified's one, or Split's side), and a match
+// past the column's edge is clipped however the page scrolls. A range in no
+// such column, or already showing, moves nothing.
+export function revealRangeInColumn(range: Range): void {
+  const column = range.startContainer.parentElement?.closest<HTMLElement>("[data-code]");
+  if (!column || column.scrollWidth <= column.clientWidth) return;
+  const box = column.getBoundingClientRect();
+  const numbers = column.querySelector<HTMLElement>(":scope > [data-gutter]")?.getBoundingClientRect().width ?? 0;
+  const margin = 16;
+  const left = box.left + numbers + margin;
+  const right = box.left + column.clientWidth - margin;
+  const rect = range.getBoundingClientRect();
+  let delta = rect.right > right ? rect.right - right : 0;
+  // Wider than the room: its start shows.
+  if (rect.left - delta < left) delta = rect.left - left;
+  if (Math.abs(delta) >= 1) column.scrollLeft += delta;
+}
+
+// ⌘F's text for a review diff given as both sides (the fake's files), before
+// it renders (diffRowsFindText, src/preview/diff-review-model.ts): Pierre
+// diffs the sides here as its render will, and its row cursor lists the rows
+// the render draws, an unchanged run short enough to show whole included.
+// Resolves once Pierre has loaded; the function it gives is synchronous.
+export function loadSidesFindText(): Promise<(oldContents: string, newContents: string, split: boolean) => string> {
+  return getPierre().then(pierre => (oldContents, newContents, split) => {
+    let diff: ReturnType<typeof pierre.parseDiffFromFile>;
+    try {
+      diff = pierre.parseDiffFromFile({ name: "old", contents: oldContents }, { name: "new", contents: newContents });
+    } catch {
+      // Sides Pierre can't diff (the same text) render no lines either.
+      return "";
+    }
+    const cursor = new pierre.DiffRowCursor({ diff, diffStyle: "unified", collapsedContextThreshold: pierre.DEFAULT_COLLAPSED_CONTEXT_THRESHOLD });
+    const line = (text: string | undefined) => (text ?? "").replace(/\r?\n$/, "");
+    function* rows() {
+      while (cursor.next()) {
+        yield {
+          ...(cursor.hasDeletion ? { old: line(diff.deletionLines[cursor.deletionLineIndex]) } : {}),
+          ...(cursor.hasAddition ? { new: line(diff.additionLines[cursor.additionLineIndex]) } : {}),
+        };
+      }
+    }
+    return diffRowsFindText(rows(), split);
+  });
+}
+
+// Inside Pierre's shadow root: the line-number buttons' focus ring. Custom
+// properties inherit through the shadow boundary.
+const REVIEW_CSS = `
+[data-column-number][role="button"] { cursor: pointer; }
+/* The hover "+" has a column of its own, right of the line number, so it
+   never covers the number (Pierre lays it over the number's last digit).
+   Touch, which has no "+", sets the room to 0 (styles.css). */
+[data-column-number] { padding-right: calc(var(--uatu-diff-number-pad-end, 1ch) + var(--uatu-diff-plus-room, calc(1lh + 4px))); }
+[data-utility-button] { margin-right: 2px; }
+[data-column-number][role="button"]:focus-visible,
+[data-expand-button]:focus-visible {
+  outline: 2px solid var(--accent, #0969da);
+  outline-offset: -2px;
+  border-radius: 3px;
+}`;
+
+// One pull request file: both sides (expandable context), or GitHub's
+// patch alone (the hunks GitHub shows). Always Pierre (the review UI needs
+// annotations), highlighted unless it is large. With neither, GitHub sent no
+// diff (a binary or very large file) and a note says so.
+export async function renderReviewDiff<T>(
+  host: HTMLElement,
+  file: { path: string; oldContents?: string; newContents?: string; patch?: string; languageHint: string | null },
+  // `plainText`: without syntax highlighting whatever its size (Files
+  // changed's long diffs, src/preview/diff-review-model.ts).
+  options: { diffStyle: DiffStyle; wrap: boolean; review: DiffReviewOptions<T>; plainText?: boolean },
+): Promise<DiffReviewHandle<T> | null> {
+  const encoder = new TextEncoder();
+  const both = file.oldContents !== undefined && file.newContents !== undefined;
+  if (!both && !file.patch) {
+    clearHost(host);
+    const note = document.createElement("p");
+    note.className = "uatu-diff-note pr-muted";
+    note.textContent = "GitHub sends no diff for this file (binary or too large); see it on GitHub.";
+    // Chrome, not the file's lines: ⌘F counted nothing for the file before
+    // it rendered (Files changed has no stand-in text for it), and counts
+    // the same after.
+    note.setAttribute(FIND_SKIP_ATTRIBUTE, "");
+    host.appendChild(note);
+    return null;
+  }
+  const bytes = both
+    ? encoder.encode(file.oldContents!).length + encoder.encode(file.newContents!).length
+    : encoder.encode(file.patch!).length;
+  const plainText = options.plainText === true || bytes >= DIFF_MAX_HIGHLIGHT_BYTES;
+  // What the render awaits comes first, so whatever the host shows (Files
+  // changed's placeholder) gives way to the diff in one task, never to an
+  // empty host for a frame. A failure here is the render's to report.
+  await ensureHighlighter()
+    .then(() => (plainText || !file.languageHint ? undefined : loadLanguage(file.languageHint).then(() => warmLanguage(file.languageHint!))))
+    .catch(() => undefined);
+  if (options.review.current?.() === false) return null;
+  clearHost(host);
+  const payload: Extract<DocumentDiffPayload, { kind: "text" }> = {
+    kind: "text",
+    baseRef: "",
+    patch: both ? `--- a/${file.path}\n+++ b/${file.path}\n` : file.patch!,
+    bytes,
+    addedLines: 0,
+    deletedLines: 0,
+    ...(both ? { oldContents: file.oldContents!, newContents: file.newContents! } : {}),
+  };
+  const body = document.createElement("div");
+  body.className = "uatu-diff-body";
+  host.appendChild(body);
+  const keys = attachReviewLineKeys(body, () => options.diffStyle === "split", file.path, options.review.rowTap);
+  const handle = await renderWithPierre(body, payload, plainText ? null : file.languageHint, options.diffStyle, options.wrap, plainText, options.review, keys.decorate);
+  if (!handle) return null;
+  keys.decorate();
+  return {
+    ...handle,
+    lines: keys.lines,
+    focusLine: keys.focus,
+    focusedLine: keys.focused,
+    resetHorizontalScroll: () => {
+      const root = body.querySelector("diffs-container")?.shadowRoot;
+      for (const element of root?.querySelectorAll<HTMLElement>("pre, code, [data-code]") ?? []) element.scrollLeft = 0;
+    },
+  };
+}
+
+async function renderWithPierre<T = undefined>(
   host: HTMLElement,
   payload: Extract<DocumentDiffPayload, { kind: "text" }>,
   languageHint: string | null,
   diffStyle: DiffStyle,
   wrap: boolean,
   plainText = false,
-): Promise<void> {
+  review?: DiffReviewOptions<T>,
+  afterRender?: () => void,
+): Promise<Pick<DiffReviewHandle<T>, "setAnnotations" | "clearSelection"> | null> {
   // Anything thrown by Pierre or its Shiki peer is caught here and surfaced
   // as a state card so the user sees an explanation instead of an empty
   // pane. Without this guard, a render-time error in the dynamically loaded
@@ -264,9 +529,30 @@ async function renderWithPierre(
     if (languageHint) {
       await loadLanguage(languageHint);
     }
+    if (review?.current?.() === false) return null;
 
-    const diff = new pierre.FileDiff({
-      unsafeCSS: COMPACT_NUMBERS_CSS,
+    // Set once the first render has drawn: what follows is a redraw.
+    let drawn = false;
+    const diff = new pierre.FileDiff<T>({
+      ...(review ? {
+        // The review surface draws its own per-file header.
+        disableFileHeader: true,
+        renderAnnotation: annotation => review.renderAnnotation(annotation as DiffReviewAnnotation<T>),
+        enableGutterUtility: true,
+        onGutterUtilityClick: range => review.onStartComment({ side: range.endSide ?? range.side ?? "additions", lineNumber: range.end }),
+        onLineNumberClick: props => review.onStartComment({ side: props.annotationSide, lineNumber: props.lineNumber }),
+      } : {}),
+      onPostRender: () => {
+        if (wrap) markIndentedLines(host);
+        if (review) markFindChrome(host);
+        afterRender?.();
+        // Pierre draws in its shadow root, and may draw again later (once a
+        // grammar it had to load has, the plain rows give way to
+        // highlighted ones): an open ⌘F re-reads the rows each time. The
+        // first drawing comes with the host's own changes, which find sees.
+        if (drawn) markFindRedrawn(host);
+      },
+      unsafeCSS: review ? COMPACT_NUMBERS_CSS + REVIEW_CSS : COMPACT_NUMBERS_CSS,
       // Dual theme + system themeType: Pierre emits both palettes and
       // switches on `prefers-color-scheme` itself, so an OS scheme flip
       // restyles an already-rendered diff without a re-render.
@@ -285,6 +571,9 @@ async function renderWithPierre(
       // is interactive by default whenever Pierre has the source to
       // expand to — i.e., the two-blob render path below.
     });
+
+    // Read now, with nothing left to wait for: Pierre draws them at once.
+    const lineAnnotations = review ? { lineAnnotations: review.annotations() as unknown as Parameters<typeof diff.setLineAnnotations>[0] } : {};
 
     // Two render paths, picked by what the server gave us:
     //
@@ -312,22 +601,40 @@ async function renderWithPierre(
         oldFile: { name: oldName, contents: payload.oldContents, ...(forcedLang ? { lang: forcedLang } : {}) },
         newFile: { name: newName, contents: payload.newContents, ...(forcedLang ? { lang: forcedLang } : {}) },
         containerWrapper: host,
+        ...lineAnnotations,
       });
     } else {
       const parsed = pierre.parsePatchFiles(payload.patch);
       const fileDiff = parsed[0]?.files[0];
       if (!fileDiff) {
-        host.appendChild(stateCard("Diff could not be parsed."));
-        return;
+        host.appendChild(reviewStateCard("Diff could not be parsed.", review !== undefined));
+        return null;
       }
       if (forcedLang) {
         fileDiff.lang = forcedLang;
       }
-      diff.render({ fileDiff, containerWrapper: host });
+      // The review's annotations go with the patch too: a real pull
+      // request's files are patches, and its threads must be there when the
+      // render returns (a revealed thread is looked for then).
+      diff.render({ fileDiff, containerWrapper: host, ...lineAnnotations });
     }
+    drawn = true;
+    if (wrap) markIndentedLines(host);
+    if (review) markFindChrome(host);
+    return review
+      ? {
+          // setLineAnnotations only stages the data; rerender() applies it.
+          setAnnotations: annotations => {
+            diff.setLineAnnotations(annotations as unknown as Parameters<typeof diff.setLineAnnotations>[0]);
+            diff.rerender();
+          },
+          clearSelection: () => diff.setSelectedLines(null),
+        }
+      : null;
   } catch (error) {
     const message = error instanceof Error ? error.message : "render error";
-    host.appendChild(stateCard(`Diff render failed: ${message}`));
+    host.appendChild(reviewStateCard(`Diff render failed: ${message}`, review !== undefined));
+    return null;
   }
 }
 
@@ -385,6 +692,15 @@ function stateCard(text: string): HTMLElement {
   div.className = "uatu-diff-state";
   div.textContent = text;
   return div;
+}
+
+// A review diff's card (Files changed) is chrome to ⌘F, like the no-diff
+// note: it stands where the lines would be, and find's count of the file
+// must not change as it renders.
+function reviewStateCard(text: string, review: boolean): HTMLElement {
+  const card = stateCard(text);
+  if (review) card.setAttribute(FIND_SKIP_ATTRIBUTE, "");
+  return card;
 }
 
 function renderLightweightFallback(patch: string, exceedsBytes: boolean): HTMLElement {

@@ -7,9 +7,17 @@
 import { appUrl } from "../shared/app-url";
 import { contextualAppUrl } from "../shell/watch-context";
 import { findDocumentById } from "../shell/storage";
-import { prepareDiffRender, renderDocumentDiff, type DocumentDiffPayload } from "./diff-view";
+import { diffRenderTier, prepareDiffRender, renderDocumentDiff, type DocumentDiffPayload } from "./diff-view";
+import { diffReviewNoteHtml, diffReviewPlan, type DiffReviewPlan } from "./diff-pr-review";
+import { mountFilesChanged, type FilesChangedView } from "./diff-review";
+import { githubApi } from "../github/client";
+import type { DocumentDiffReview } from "../shared/github-contract";
 import { createLoadingSignal, type LoadingSignal } from "./loading-signal";
 import { releasePreviewZoom } from "./media-zoom";
+import { pullRequestFileFor } from "./pr-file-link";
+import { pullRequestStore, type PullRequestPreviewParams } from "../github/pull-request-store";
+import { buildPullRequestPreviewPath } from "../shell/pull-request-path";
+import type { RepositorySnapshot, RootGroup } from "../shared/types";
 import { writeDiffStylePreference, type DiffStyle, type DocumentMeta } from "../shared/types";
 import { appState, safeLocalStorage } from "../shell/state";
 import {
@@ -58,6 +66,10 @@ import { documentRevisionKey } from "../shell/document-state";
 import { diffInputKey } from "./diff-input-key";
 let diffLoadGeneration = 0;
 
+// The diff's `review` answer (D8) also depends on the checked-out branch's
+// pull request base: a fetch can make a stale base exact without moving the
+// merge base (the branch still forks from the same commit), so the base's
+// state is part of the key for the repositories holding the document.
 function currentDiffInputKey(documentId: string): string {
   return diffInputKey(documentId, appState.repositories, appState.compareTarget);
 }
@@ -238,13 +250,35 @@ export async function renderDiffIntoPreview(
   const host = document.createElement("div");
   host.className = "uatu-diff-host";
   previewElement.appendChild(host);
-  await renderDocumentDiff(host, payload, languageHint, {
-    diffStyle: appState.diffStyle,
-    wrap: appState.wrap,
-    onDiffStyleChange: next => {
-      void applyDiffStyle(next);
-    },
-  });
+  // The checked-out branch's pull request (D8, src/preview/diff-pr-review.ts):
+  // when this diff is provably its diff of the file, that file's Files
+  // changed takes the comments; otherwise the local diff, with why not.
+  const review = doc ? reviewFor(doc, payload) : null;
+  const plan = review ? diffReviewPlan(review.review, payload.kind === "text" ? diffRenderTier(payload) : null, pullRequestStore.detail(review.review.number)) : { kind: "none" as const };
+  reviewShown = review ? { host, documentId, payload, planKey: planKey(plan), view: null } : null;
+  if (plan.kind === "inline" && review) {
+    const detail = pullRequestStore.detail(plan.number)!;
+    const section = document.createElement("section");
+    section.className = "pr-view pr-file-diff-view uatu-diff-pr-review";
+    section.dataset.prTab = "files";
+    host.append(section);
+    reviewShown!.view = mountFilesChanged(section, detail, review.repositoryId, { only: plan.path, fromCheckout: true });
+    linkTarget = null;
+  } else {
+    await renderDocumentDiff(host, payload, languageHint, {
+      diffStyle: appState.diffStyle,
+      wrap: appState.wrap,
+      onDiffStyleChange: next => {
+        void applyDiffStyle(next);
+      },
+    });
+    if (plan.kind === "list" && review) host.prepend(reviewNote(plan, review.repositoryId));
+    // A file the current pull request changes: the way to review it there,
+    // in the Diff view's header row beside its layout toggle (again once the
+    // pull request's files are read, if they weren't yet).
+    linkTarget = doc ? { host, doc } : null;
+    syncPullRequestFileLink();
+  }
 
   // The Source / Rendered cache is cleared on every file selection, so
   // `currentRenderedPayload()` returns null while the diff view is the
@@ -255,6 +289,121 @@ export async function renderDiffIntoPreview(
   const choicePayload = doc ? renderedDocumentStubFromMeta(doc) : null;
   syncViewToggle(choicePayload);
   syncLayoutChooser(choicePayload);
+}
+
+// --- the pull request review on a document's Diff (D8) ---------------------
+
+// Opens a pull request preview from the Diff's links. Injected by app.ts:
+// importing shell/url here closes an import cycle with shell/events.ts, which
+// Bun's dev bundle can't evaluate (tests/e2e/dev-bundle.e2e.ts).
+let openPullRequest: (params: PullRequestPreviewParams) => void = () => {};
+export function onDiffOpenPullRequest(handler: (params: PullRequestPreviewParams) => void): void { openPullRequest = handler; }
+
+// The review answer for a document of the store's repository (the only one
+// whose pull request the page reads), with that repository.
+function reviewFor(doc: DocumentMeta, payload: DocumentDiffPayload): { review: DocumentDiffReview; repositoryId: string } | null {
+  if (payload.kind !== "text" || !payload.review) return null;
+  const repositoryId = pullRequestStore.state.repositoryId;
+  const repository = appState.repositories.find(candidate => candidate.id === repositoryId);
+  if (!repositoryId || !repository?.watchedRootIds.includes(doc.rootId)) return null;
+  return { review: payload.review, repositoryId };
+}
+
+const planKey = (plan: DiffReviewPlan) => plan.kind === "list"
+  ? JSON.stringify([plan.kind, plan.reason, plan.threads.map(thread => [thread.id, thread.comments.length, thread.isResolved, thread.isOutdated, thread.line])])
+  : plan.kind;
+
+// The Diff on screen that carries a review, so the store's changes (the
+// pull request's detail read, a write) can update it.
+let reviewShown: { host: HTMLElement; documentId: string; payload: DocumentDiffPayload; planKey: string; view: FilesChangedView | null } | null = null;
+pullRequestStore.subscribe(syncDiffReview);
+
+function syncDiffReview(): void {
+  const shown = reviewShown;
+  if (!shown?.host.isConnected) { reviewShown = null; return; }
+  const doc = findDocumentById(shown.documentId);
+  const review = doc ? reviewFor(doc, shown.payload) : null;
+  const detail = review ? pullRequestStore.detail(review.review.number) : null;
+  const plan = review ? diffReviewPlan(review.review, shown.payload.kind === "text" ? diffRenderTier(shown.payload) : null, detail) : { kind: "none" as const };
+  if (planKey(plan) !== shown.planKey) {
+    void renderDiffIntoPreview(shown.documentId, shown.payload);
+    return;
+  }
+  if (shown.view && detail) shown.view.update(detail);
+}
+
+function reviewNote(plan: Extract<DiffReviewPlan, { kind: "list" }>, repositoryId: string): HTMLElement {
+  const wrapper = document.createElement("div");
+  const repository = appState.repositories.find(candidate => candidate.id === repositoryId);
+  const filesHref = (thread?: string) => buildPullRequestPreviewPath(repositoryId, plan.number, "files", thread ? { thread } : plan.path);
+  wrapper.innerHTML = diffReviewNoteHtml(plan, { checkoutCommit: repository?.metadata.commitShort?.slice(0, 7) ?? null, filesHref });
+  const note = wrapper.firstElementChild as HTMLElement;
+  for (const link of note.querySelectorAll<HTMLAnchorElement>("[data-diff-review-open]")) {
+    link.addEventListener("click", event => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+      event.preventDefault();
+      const thread = link.dataset.diffReviewOpen || undefined;
+      openPullRequest({ repositoryId, number: plan.number, tab: "files", ...(thread ? { thread } : { file: plan.path }) });
+    });
+  }
+  const fetchButton = note.querySelector<HTMLButtonElement>("[data-diff-review-fetch]");
+  fetchButton?.addEventListener("click", async () => {
+    const status = note.querySelector<HTMLElement>("[data-diff-review-status]");
+    fetchButton.disabled = true;
+    if (status) status.textContent = "Fetching…";
+    try {
+      await githubApi.fetchHead({ repository: repositoryId, number: plan.number });
+      // The session collects Git data again; the Diff follows the new base.
+      if (status) status.textContent = `Fetched #${plan.number}'s refs.`;
+    } catch (error) {
+      fetchButton.disabled = false;
+      if (status) status.textContent = `Couldn't fetch: ${error instanceof Error ? error.message : "the request failed."}`;
+    }
+  });
+  return note;
+}
+
+// The link, for the Diff view's header row; null when the document isn't in
+// the current pull request (or its files aren't read yet).
+// The rendered Diff the review link belongs to; the store's changes (the
+// pull request's files read, another pull request current) re-check it.
+let linkTarget: { host: HTMLElement; doc: DocumentMeta } | null = null;
+pullRequestStore.subscribe(syncPullRequestFileLink);
+
+function syncPullRequestFileLink(): void {
+  if (!linkTarget?.host.isConnected) { linkTarget = null; return; }
+  const { host, doc } = linkTarget;
+  const link = pullRequestFileLink(doc, appState.roots, appState.repositories);
+  const current = host.querySelector<HTMLAnchorElement>(":scope > .uatu-diff-header > .uatu-diff-pr-link");
+  if (current?.getAttribute("href") === link?.getAttribute("href")) return;
+  let row = host.querySelector<HTMLElement>(":scope > .uatu-diff-header");
+  if (!row) {
+    row = document.createElement("div");
+    row.className = "uatu-diff-header";
+    const toolbar = host.querySelector<HTMLElement>(":scope > .uatu-diff-toolbar");
+    host.insertBefore(row, toolbar ?? host.firstChild);
+    if (toolbar) row.append(toolbar);
+  }
+  current?.remove();
+  if (link) row.append(link);
+}
+
+function pullRequestFileLink(doc: Pick<DocumentMeta, "rootId" | "relativePath">, roots: readonly RootGroup[], repositories: readonly RepositorySnapshot[]): HTMLElement | null {
+  const number = pullRequestStore.currentNumber();
+  const detail = number === null ? null : pullRequestStore.detail(number);
+  const target = pullRequestFileFor(doc, roots, repositories, { repositoryId: pullRequestStore.state.repositoryId, number, files: detail?.files ?? null });
+  if (!target) return null;
+  const link = document.createElement("a");
+  link.className = "uatu-diff-pr-link";
+  link.href = buildPullRequestPreviewPath(target.repositoryId, target.number, "files", target.path);
+  link.title = `Comment on this file's lines in pull request #${target.number}'s Files changed`;
+  link.innerHTML = `Review this file in #${target.number} <span aria-hidden="true">→</span>`;
+  link.addEventListener("click", event => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+    event.preventDefault();
+    openPullRequest({ repositoryId: target.repositoryId, number: target.number, tab: "files", file: target.path });
+  });
+  return link;
 }
 
 // One paint-cycle yield. Guarded for non-browser (unit test) environments

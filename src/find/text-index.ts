@@ -52,7 +52,19 @@ export type TextIndex = {
   // inside a shadow tree, so the painter needs to know which roots it must
   // teach. Same constraint `tree-view.ts` works around for its reveal cue.
   shadowRoots: ShadowRoot[];
+  // Text read from stand-ins (see `find/stand-in.ts`) rather than from text
+  // nodes, in document order: no entry backs it, so `locateSpan` refuses a
+  // span in it, and the engine counts such a match without painting it.
+  standIns: StandInSegment[];
+  // Where the content of the `anchor` element asked for begins in `text`:
+  // its stand-in's text, or what it renders, which reads the same. Null
+  // when no anchor was asked for or the walk never reached it.
+  anchorStart: number | null;
 };
+
+// Where a stand-in's text sits in the flattened string: half-open
+// [start, end).
+export type StandInSegment = { element: Element; start: number; end: number };
 
 export type TextSpan = { start: number; end: number };
 
@@ -103,17 +115,42 @@ function isSkippedElement(element: Element): boolean {
 // `#preview` with twelve characters of toolbar text and nothing else. Anything
 // inside the searched root is content the reader can see, whatever tree it
 // lives in.
-export function buildTextIndex(root: Node, options: { includeClosedDetails?: boolean } = {}): TextIndex {
+//
+// `standIn`, when given, is asked for each element whether it stands in for
+// content not rendered yet; its text, when it does, is read in place of the
+// element's children. `anchor`, when given, is an element whose content's
+// start the index reports (`anchorStart`).
+export function buildTextIndex(
+  root: Node,
+  options: { includeClosedDetails?: boolean; standIn?: (element: Element) => string | null; anchor?: Element | null } = {},
+): TextIndex {
   const entries: TextIndexEntry[] = [];
   const shadowRoots: ShadowRoot[] = [];
-  let text = "";
+  const standIns: StandInSegment[] = [];
+  let anchorStart: number | null = null;
+  // Built as parts and joined once: asking a growing string whether it ends
+  // in a newline flattens it each time, which turned indexing a large pull
+  // request's diffs (megabytes of stand-in text) into seconds.
+  const parts: string[] = [];
+  let length = 0;
+  let endsWithNewline = false;
+  const append = (data: string): void => {
+    parts.push(data);
+    length += data.length;
+    endsWithNewline = data.endsWith("\n");
+  };
+  const boundary = (): void => {
+    if (length > 0 && !endsWithNewline) {
+      append("\n");
+    }
+  };
 
   const visit = (node: Node): void => {
     if (node.nodeType === TEXT_NODE) {
       const data = (node as Text).data;
       if (data.length > 0) {
-        entries.push({ node: node as Text, start: text.length, end: text.length + data.length });
-        text += data;
+        entries.push({ node: node as Text, start: length, end: length + data.length });
+        append(data);
       }
       return;
     }
@@ -128,10 +165,19 @@ export function buildTextIndex(root: Node, options: { includeClosedDetails?: boo
       // The boundary holds on the way out as well: `<div>foo</div>bar` is two
       // visual lines, and marking only the entry would flatten it to `foobar`.
       const block = BLOCK_TAGS.has(element.tagName);
-      if (block && text.length > 0 && !text.endsWith("\n")) {
-        text += "\n";
+      if (block) {
+        boundary();
       }
-      if (element.tagName === "DETAILS" && !element.hasAttribute("open") && !options.includeClosedDetails) {
+      if (element === options.anchor) {
+        anchorStart = length;
+      }
+      const standIn = options.standIn?.(element) ?? null;
+      if (standIn !== null) {
+        if (standIn.length > 0) {
+          standIns.push({ element, start: length, end: length + standIn.length });
+          append(standIn);
+        }
+      } else if (element.tagName === "DETAILS" && !element.hasAttribute("open") && !options.includeClosedDetails) {
         // A closed `<details>` shows only its first `<summary>`; the rest of
         // the subtree exists in the DOM but not on screen, and a match there
         // would be reported yet never visible — and a project-search reveal
@@ -156,8 +202,8 @@ export function buildTextIndex(root: Node, options: { includeClosedDetails?: boo
           visit(child);
         }
       }
-      if (block && text.length > 0 && !text.endsWith("\n")) {
-        text += "\n";
+      if (block) {
+        boundary();
       }
       return;
     }
@@ -169,10 +215,36 @@ export function buildTextIndex(root: Node, options: { includeClosedDetails?: boo
   visit(root);
   // Boundary newlines separate content; one at the very end separates nothing,
   // and every document ending in a block element would otherwise carry it.
-  if (text.endsWith("\n")) {
+  let text = parts.join("");
+  if (endsWithNewline) {
     text = text.slice(0, -1);
   }
-  return { text, entries, shadowRoots };
+  return { text, entries, shadowRoots, standIns, anchorStart };
+}
+
+// The stand-in segment holding all of `span`, or null when the span is not
+// wholly inside one, or crosses one of its line breaks. Segments are in
+// document order and never overlap.
+//
+// A stand-in's lines are separate blocks once rendered (a diff's rows), and
+// `locateSpan` refuses a span across the newline between two blocks: the same
+// rule holds here, or a regular expression like `foo\s+bar` would count a
+// match across two lines only until they render.
+export function standInHolding(index: TextIndex, span: TextSpan): StandInSegment | null {
+  let low = 0;
+  let high = index.standIns.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    const segment = index.standIns[mid]!;
+    if (span.start < segment.start) {
+      high = mid - 1;
+    } else if (span.start >= segment.end) {
+      low = mid + 1;
+    } else {
+      return span.end <= segment.end && !index.text.slice(span.start, span.end).includes("\n") ? segment : null;
+    }
+  }
+  return null;
 }
 
 // Index of the entry containing `offset` as a start boundary:
