@@ -862,7 +862,7 @@ export class Dock {
       // The edit itself is done: a steer the agent does not take stays queued,
       // and one it does not answer for shows as unconfirmed in the dock.
       if (steer) await this.steerHeld(conversationId, held).catch(() => undefined);
-      this.scheduleDelivery(conversationId);
+      this.resumeAfterEdit(conversationId);
       return { messageId };
     }));
   }
@@ -1314,6 +1314,13 @@ export class Dock {
     }));
   }
 
+  /** Delivery that stopped at an open edit goes on once the edit is over. After
+   * a failed turn it was not the edit that stopped it: the queue waits for the
+   * user's next message. */
+  private resumeAfterEdit(conversationId: string): void {
+    if (this.ctx.projection(conversationId).status !== "failed") this.scheduleDelivery(conversationId);
+  }
+
   async removeQueued(conversationId: string, messageId: string, requestId: string): Promise<{ removed: true }> {
     // Removal runs through the same per-conversation admission lane as
     // dispatch, so it can never race a delivery: when it runs, the message is
@@ -1335,12 +1342,11 @@ export class Dock {
         this.publishPausedChanges(conversationId);
         return { removed: true as const };
       }
-      queue.splice(index, 1);
+      const [removed] = queue.splice(index, 1);
       if (queue.length === 0) this.heldQueues.delete(conversationId);
       this.publishQueue(conversationId, { kind: "removed", messageId });
       this.publishPausedChanges(conversationId);
-      // It may have been the message under edit that delivery stopped at.
-      this.scheduleDelivery(conversationId);
+      if (removed!.editId) this.resumeAfterEdit(conversationId);
       return { removed: true as const };
     }));
   }

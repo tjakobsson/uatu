@@ -174,6 +174,22 @@ test("Escape in Search clears the query, then returns to where it was opened; Es
   await expect(page.locator("#files-query")).toBeFocused();
 });
 
+test("Escape in a search result leaves the docked outline open", async ({ page, request }) => {
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await boot(page, request);
+  await page.locator("#outline-toggle").click();
+  await expect(page.locator(".uatu-outline")).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+Shift+f");
+  const query = page.locator("#search-query");
+  await query.fill("setup");
+  await expect(page.locator(".search-hit").first()).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator(".search-hit").first()).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(query).toBeFocused();
+  await expect(page.locator(".uatu-outline")).toBeVisible();
+});
+
 test("open folders are there after a reload, and in a new tab", async ({ page, request, context }) => {
   await boot(page, request);
   await treeRow(page, "guides/").click();

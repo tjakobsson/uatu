@@ -1528,7 +1528,7 @@ Users SHALL be able to submit content, queue follow-ups, edit or remove pending 
 - **AND** The user SHALL be able to remove any message that is still pending; a removed message is never delivered.
 - **AND** Removal of a message that has already been delivered SHALL be refused without altering the conversation.
 - **AND** The user SHALL be able to edit a pending message where it stands: it keeps its place in the list, and the invoking client's composer receives its text and attachments with Save and Cancel edit.
-- **AND** A message under edit SHALL NOT be delivered, sent now or steered, and no message behind it SHALL be delivered before it.
+- **AND** A message under edit SHALL NOT be delivered, sent now or steered, and no message behind it SHALL be delivered automatically before it. Steer and Send now on a message behind it still work.
 - **AND** A draft already in the composer SHALL NOT be mixed with the edited message; it is set aside as below.
 
 #### Scenario: The reader cancels work, later resumes a dormant queue, or encounters transport uncertainty

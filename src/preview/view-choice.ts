@@ -13,12 +13,14 @@ export function chooseView(choice: ViewChoice, next: ViewMode, kind: DocumentMet
   return { document: kind === "text" ? choice.document : next, diff: false };
 }
 
-/** The one value stored for a choice, and the choice a stored value stands for. */
+/** The one value stored for a choice, and the choice a stored value stands for.
+ *  "diff" says nothing about documents: `document` is their view as this
+ *  device last knew it. */
 export function storedView(choice: ViewChoice): ViewMode {
   return choice.diff ? "diff" : choice.document;
 }
-export function restoredChoice(stored: ViewMode): ViewChoice {
-  return stored === "diff" ? { document: "rendered", diff: true } : { document: stored, diff: false };
+export function restoredChoice(stored: ViewMode, document: ViewMode = "rendered"): ViewChoice {
+  return stored === "diff" ? { document: document === "source" ? "source" : "rendered", diff: true } : { document: stored, diff: false };
 }
 
 /** The view a file shows when its diff is not what is read. */

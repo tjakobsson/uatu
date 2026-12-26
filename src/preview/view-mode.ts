@@ -5,10 +5,11 @@
 
 import { languageForName } from "../document/languages";
 import { attachRadioKeys, syncRadioTabStop } from "../shared/radio-group";
-import { writePreviewWrapPreference, type DocumentMeta, type ViewMode, type WrapKind } from "../shared/types";
+import { readViewModePreference, writePreviewWrapPreference, writeViewModePreference, type DocumentMeta, type ViewMode, type WrapKind } from "../shared/types";
 import { appState, safeLocalStorage } from "../shell/state";
 import { findDocumentById } from "../shell/storage";
 import { persistPersonalWorkspaceState } from "../shell/personal-state";
+import { presentationLocalStorage } from "../shell/presentation-storage";
 import { applySourceWrap } from "./code-block";
 import { applyDiffForActiveDocument, syncDiffStyleControl } from "./diff";
 import { syncDiffNavigation } from "./diff-navigation";
@@ -195,8 +196,13 @@ export function hideViewToggle(): void {
 let choice: ViewChoice = restoredChoice(appState.viewMode);
 
 export function restoreViewChoice(stored: ViewMode): void {
-  choice = restoredChoice(stored);
+  choice = restoredChoice(stored, readViewModePreference(presentationLocalStorage()));
   appState.viewMode = stored;
+}
+
+function storeViewChoice(): void {
+  persistPersonalWorkspaceState({ previewMode: storedView(choice) });
+  writeViewModePreference(presentationLocalStorage(), choice.document);
 }
 
 function selectedDocument(): DocumentMeta | null {
@@ -218,7 +224,7 @@ export function applyViewMode(next: ViewMode): void {
   // Diff leaves the layout as it is; another view is chosen alone.
   endLayoutOnce(next !== "diff");
   choice = chooseView(choice, next, selectedDocument()?.kind ?? null);
-  persistPersonalWorkspaceState({ previewMode: storedView(choice) });
+  storeViewChoice();
   showView(next, alone);
 }
 
@@ -228,7 +234,7 @@ export function applyBothViews(): void {
   if (!doc || (inBoth() && splitShown())) return;
   diffCarriedTo = null;
   choice = { ...choice, diff: false };
-  persistPersonalWorkspaceState({ previewMode: storedView(choice) });
+  storeViewChoice();
   appState.viewMode = documentView(choice, doc.kind);
   if (appState.viewLayout === "single") applyViewLayout(chosenSplitLayout());
   else switchView(appState.viewMode);

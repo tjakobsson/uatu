@@ -997,7 +997,7 @@ export function initOutline(): void {
   });
   copySourceButton.addEventListener("click", () => void handleCopySource());
   document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && open) {
+    if (event.key === "Escape" && !event.defaultPrevented && open) {
       // Read on from a chosen heading, the focus stays in the document.
       const reading = document.querySelector("#preview")?.contains(document.activeElement);
       setOpen(false);

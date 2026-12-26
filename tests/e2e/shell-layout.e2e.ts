@@ -346,11 +346,13 @@ test.describe("desktop", () => {
     if (await panel.getAttribute("data-display") !== "fullscreen") await page.locator("#rail-terminal-toggle").click();
     await expect(panel).toHaveAttribute("data-display", "fullscreen");
     await page.locator(".xterm-helper-textarea").first().focus();
-    // The shell prints the key it reads.
-    await page.keyboard.type("read -rsn1 k; printf 'key-%q\\n' \"$k\"");
+    // The shell prints the byte it reads, whichever shell it is.
+    await page.keyboard.type("stty raw -echo; printf 'wait%s' ing; k=$(dd bs=1 count=1 2>/dev/null | od -An -tx1); stty sane; echo key-$k");
     await page.keyboard.press("Enter");
+    const screen = page.locator("#terminal-panel .xterm").first();
+    await expect(screen).toContainText("waiting");
     await page.keyboard.press("Escape");
-    await expect(page.locator("#terminal-panel .xterm").first()).toContainText("key-$'\\E'");
+    await expect(screen).toContainText(/key-\s*1b/);
     await expect(panel).toHaveAttribute("data-display", "fullscreen");
   });
 

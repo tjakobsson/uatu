@@ -608,6 +608,21 @@ test("Diff goes with the reader to changed files only", async ({ page, request }
   await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
 });
 
+test("a reload in Diff keeps Source as the view for documents without changes", async ({ page, request }) => {
+  await request.post("/__e2e/reset", { data: CHANGED_SOURCE });
+  await page.reload();
+  await openTreeFile(page, "README.md");
+  await page.locator("#view-source").click();
+  await expect(page.locator("pre.uatu-source-pre")).toBeVisible();
+  await page.locator("#view-diff").click();
+  await expect(page.locator("[data-line]").first()).toBeVisible();
+  await page.reload();
+  await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
+  await openTreeFile(page, "links-demo.md");
+  await expect(page.locator("pre.uatu-source-pre")).toContainText("Markdown Cross-Document Links");
+  await expect(page.locator("#view-source")).toHaveAttribute("aria-checked", "true");
+});
+
 test("a side by side diff falls back to Unified without room for two columns and returns with it", async ({ page, request }) => {
   await request.post("/__e2e/reset", { data: CHANGED_SOURCE });
   await page.reload();

@@ -8,7 +8,7 @@ Compatibility: breaking (workspace)
 
 ### Changes
 
-- `QueuedMessage` gains optional `editId`, present while someone edits that queued message. The entry keeps its place in `queued`, and neither it nor any later queued message is delivered until the edit is saved or cancelled. An open edit alone does not set `paused`.
+- `QueuedMessage` gains optional `editId`, present while someone edits that queued message. The entry keeps its place in `queued`, and neither it nor any later queued message is delivered automatically until the edit is saved or cancelled; a later message can still be steered or sent now explicitly. An open edit alone does not set `paused`.
 - `conversation.queue` changes gain the kinds `editing` (an edit began) and `edited` (it was saved or cancelled).
 - The Hub API and stored data are unchanged.
 

@@ -192,6 +192,10 @@ The view choice SHALL be global, persisted, and apply to the current and every l
 - **WHEN** the reader then opens a changed file
 - **THEN** it opens in Diff
 
+#### Scenario: Reload while Diff is read
+- **WHEN** the reader chooses Source on a document, then Diff, and reloads
+- **THEN** a document without changes opens in Source on that device
+
 #### Scenario: A file written a moment ago
 - **WHEN** Diff is chosen and the reader opens a file that the change list does not know about yet
 - **THEN** the file's own diff decides whether it opens in Diff

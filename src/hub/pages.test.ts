@@ -529,7 +529,7 @@ function cloneFinishFunction(html: string) {
       "cloneRetainedAuth",
       "cloneSigning",
       "cloneStartAfter",
-      "updateCloneCredentialState",
+      "updateCloneCredentials",
       "clearCloneState",
       "setClonePhase",
       "appendCloneOutput",

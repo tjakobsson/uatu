@@ -18,6 +18,12 @@ describe("the reader's choice of view", () => {
   });
 });
 
+test("a stored Diff comes back with the documents' view the device knew; any other value is that view", () => {
+  expect(restoredChoice("diff", "source")).toEqual({ document: "source", diff: true });
+  expect(restoredChoice("diff", "diff")).toEqual({ document: "rendered", diff: true });
+  expect(restoredChoice("rendered", "source")).toEqual({ document: "rendered", diff: false });
+});
+
 describe("the view a file opens in", () => {
   const diff = chooseView(rendered, "diff", "markdown");
   test("Diff goes to changed files, and to files whose change is not known", () => {

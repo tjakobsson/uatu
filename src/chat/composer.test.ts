@@ -467,6 +467,19 @@ test("a save whose only image does not upload leaves the edit open and the kept 
   expect(f.texts.get("one")).toBe(""); expect(f.kept.get("one")).toBe("My draft");
 });
 
+test("a save whose edit ends while its image uploads is kept as a draft, not sent as a message", async () => {
+  const upload = deferred<{ id: string; mimeType: string; sizeBytes: number }>();
+  const f = fixture({ uploadAttachment: () => upload.promise });
+  f.setProjection({ queued: [entry({ delivery: "queue", editId: "edit-1" })] });
+  await f.composer.pending("native-original", "edit"); f.composer.edit("Changed");
+  const attached = f.composer.attach([image()]), save = f.composer.submit();
+  f.setProjection({ queued: [] }); f.composer.observe(queueEvent([], "removed"), true);
+  expect(f.composer.editing()).toBeNull();
+  upload.resolve({ id: "late", mimeType: "image/png", sizeBytes: 5 }); await attached; await save;
+  expect(f.prompts).toEqual([]);
+  expect(f.texts.get("one")).toBe("Changed"); expect(f.composer.pendingAttachments()).toHaveLength(1);
+});
+
 test("an unanswered save is repeated under one request, and the queue settles one that stays unanswered", async () => {
   const requests: string[] = [];
   const f = fixture({ editQueued: async (_id, messageId, request, edit) => {

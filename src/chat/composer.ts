@@ -518,7 +518,7 @@ export class Composer {
     await this.send(id, text, options);
   }
   private async send(id: string, text: string, options: { delivery?: MessageDelivery; byHold?: boolean }): Promise<void> {
-    const refusals = this.refusals.get(id) ?? 0;
+    const refusals = this.refusals.get(id) ?? 0, edit = this.editing(id);
     // Clear before any yield: edits while uploads drain belong to the next draft.
     this.busy = true; this.presentation.error(null); this.drafts.write(id, ""); this.changed("draft", id);
     try {
@@ -529,11 +529,13 @@ export class Composer {
         if (this.disposed) return;
         if (this.conversation.read()?.conversationId !== id) { this.merge(id, text); return; }
       }
+      // Written to change a queued message, it is not sent as one of its own
+      // when that edit ended while its images were on their way.
+      if (this.editing(id)?.editId !== edit?.editId) { this.merge(id, text); this.presentation.note("Message not sent; draft kept"); return; }
       if ((this.refusals.get(id) ?? 0) !== refusals) { this.merge(id, text); this.presentation.note("Message not sent; draft kept"); return; }
       if (!text.trim() && !this.pendingAttachments(id).length) { if (!this.drafts.read(id).trim() && text) this.drafts.write(id, text); return; }
       const support = this.conversation.imageSupport();
       if (!support.supported && this.pendingAttachments(id).length) { this.merge(id, text); this.presentation.error(`${support.modelName} cannot see images. Remove them or pick a model with image support.`); return; }
-      const edit = this.editing(id);
       await (edit ? this.saveEdit(id, edit, text) : this.dispatch(id, text, options));
     } finally { this.busy = false; if (!this.editing(id)) this.returnKeptDraft(id); this.changed(); }
   }

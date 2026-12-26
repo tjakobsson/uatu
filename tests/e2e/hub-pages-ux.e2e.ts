@@ -381,6 +381,21 @@ test("Add workspace goes straight to a typed folder, up by its whole row, and cr
     await expect(dialog.getByRole("alert")).toBeVisible();
     const name = dialog.getByLabel("Folder name", { exact: true });
     await expect(name).toBeFocused();
+    await expect(name).toHaveAttribute("aria-invalid", "true");
+    // A refused workspace name is said at that field, though it was folded away.
+    await name.fill("n".repeat(65));
+    await page.keyboard.press("Enter");
+    const workspaceName = dialog.getByLabel("Workspace name", { exact: true });
+    await expect(workspaceName).toBeFocused();
+    await expect(workspaceName).toHaveAccessibleDescription("The workspace name must be at most 64 characters");
+    await expect(name).not.toHaveAttribute("aria-invalid");
+    // What is no field's fault marks none, and leaves the focus on the action.
+    await page.route("**/api/hub/workspaces/create", route => route.fulfill({ status: 500, json: { error: "workspace registration failed" } }));
+    await dialog.getByRole("button", { name: "Create stopped", exact: true }).click();
+    await expect(dialog.getByRole("alert")).toHaveText("workspace registration failed");
+    await expect(dialog.getByRole("button", { name: "Create stopped", exact: true })).toBeFocused();
+    await expect(dialog.locator("[aria-invalid]")).toHaveCount(0);
+    await page.unroute("**/api/hub/workspaces/create");
     await name.fill("second demo");
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/\/s\/second-demo\//);
@@ -615,6 +630,13 @@ test("cloning asks for a URL first, offers only credentials there are, and leads
     // A token signs nothing, so there is no list for it.
     await expect(clone.getByLabel("Commit signing")).toBeHidden();
     await captureScreenshot(page, info, "clone-options");
+    // A finished clone empties the form, and with it what is said of its URL.
+    await page.route("**/api/hub/clone-jobs", route => route.fulfill({ json: { jobId: "done" } }));
+    await page.route("**/api/hub/clone-jobs/done/events", route => route.fulfill({ contentType: "text/event-stream", body: 'event: result\ndata: {"status":"succeeded","running":false}\n\n' }));
+    await submit.click();
+    await expect(clone.locator("#clone-phase")).toContainText("Workspace added.");
+    await expect(url).toHaveValue("");
+    await expect(options).toHaveText("More options");
     await page.locator("#browser").getByRole("button", { name: /^Add workspace for/ }).first().click();
     const dialog = page.getByRole("dialog", { name: "Add workspace", exact: true });
     await dialog.getByText("Credentials (optional)").click();

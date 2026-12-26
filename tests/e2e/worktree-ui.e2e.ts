@@ -685,6 +685,13 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     await expect(row(one.workspaceId)).toContainText("Missing checkout", { timeout: 2_000 });
     await expect(row(one.workspaceId)).toContainText("or remove it from UatuCode");
     await expect(row(one.workspaceId).getByRole("button", { name: "Delete worktree", exact: true })).toHaveCount(0);
+    const more = row(one.workspaceId).getByRole("button", { name: /^More actions for / });
+    if (await more.isVisible()) {
+      await more.click();
+      await expect(page.getByRole("menuitem").first()).toBeVisible();
+      await expect(page.getByRole("menuitem", { name: "Delete worktree", exact: true })).toHaveCount(0);
+      await page.keyboard.press("Escape");
+    }
     await expect(row(one.workspaceId).getByRole("button", { name: `Start ${one.branch}`, exact: true })).toHaveCount(0);
     await row(one.workspaceId).getByRole("button", { name: `Remove ${one.branch} from UatuCode`, exact: true }).click();
     await expect(dialog).toContainText(`${parentId}-derelict / ${one.branch}`);

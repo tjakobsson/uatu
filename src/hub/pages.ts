@@ -886,6 +886,7 @@ function authenticatedPage(pageName: AuthenticatedPage, authenticatedUser: strin
       <details class="dialog-options">
         <summary>Workspace name<span data-names-credentials> and credentials</span> (optional)</summary>
         <label>Workspace name<input id="create-workspace-name" type="text" maxlength="64" /></label>
+        <p id="create-workspace-name-error" class="local-error" role="alert" hidden></p>
         <label>Authentication
           <select id="create-workspace-auth"><option value="">None</option></select>
         </label>
@@ -2779,6 +2780,7 @@ const createWorkspaceAuth = document.getElementById("create-workspace-auth");
 const createWorkspaceHost = document.getElementById("create-workspace-host");
 const createWorkspaceSigning = document.getElementById("create-workspace-signing");
 const createWorkspaceError = document.getElementById("create-workspace-error");
+const createWorkspaceNameError = document.getElementById("create-workspace-name-error");
 const createWorkspaceCancel = document.getElementById("create-workspace-cancel");
 const createWorkspaceOnly = document.getElementById("create-workspace-only");
 const createWorkspaceFolderLabel = document.getElementById("create-workspace-folder-label");
@@ -2974,6 +2976,7 @@ newFolderForm.onsubmit = event => {
   createWorkspaceName.value = createWorkspaceFolder.value;
   createNameLinked = true;
   setLocalError(createWorkspaceError, "");
+  setLocalError(createWorkspaceNameError, "");
   updateOnboardingCredentialSelects();
   setCreateWorkspaceBusy(false);
   createWorkspaceDialog.showModal();
@@ -2986,10 +2989,9 @@ createWorkspaceDialog.addEventListener("cancel", event => {
 async function createWorkspace(button, start) {
   if (createWorkspaceBusy) return;
   setLocalError(createWorkspaceError, "");
-  if (!createWorkspaceFolder.value.trim()) {
-    refuseField(createWorkspaceFolder, createWorkspaceError, "Enter a name for the folder.");
-    return;
-  }
+  setLocalError(createWorkspaceNameError, "");
+  const problem = folderNameProblem(createWorkspaceFolder.value);
+  if (problem) { refuseField(createWorkspaceFolder, createWorkspaceError, problem); return; }
   const authentication = authSelectionFrom(createWorkspaceAuth, createWorkspaceHost, createWorkspaceError);
   if (authentication === null) return;
   if (start && !(await unlockSelectedForStart(createWorkspaceAuth, createWorkspaceSigning))) return;
@@ -3016,15 +3018,26 @@ async function createWorkspace(button, start) {
     // Actionable failures preserve the form. A retained initialized
     // repository is called out with its retry path.
     const retained = error.payload && error.payload.retainedPath;
-    createWorkspaceFolderLabel.hidden = false;
-    createWorkspaceParent.textContent = "In " + (browsePath || "the default workspace folder");
     failure = retained
       ? error.message + ' Use "Add workspace" on the retained folder to finish adding it.'
       : error.message;
   }
   setCreateWorkspaceBusy(false);
   button.textContent = original;
-  if (failure) refuseField(createWorkspaceFolder, createWorkspaceError, failure);
+  if (!failure) return;
+  // The Hub names what it refuses: the workspace name, or the folder and the
+  // place it was to go. Anything else is no field's fault.
+  if (/^workspace display name /.test(failure)) {
+    createWorkspaceName.closest("details").open = true;
+    refuseField(createWorkspaceName, createWorkspaceNameError, failure.replace(/^workspace display name/, "The workspace name"));
+  } else if (/^(folderName|destination) /.test(failure)) {
+    createWorkspaceFolderLabel.hidden = false;
+    createWorkspaceParent.textContent = "In " + (browsePath || "the default workspace folder");
+    refuseField(createWorkspaceFolder, createWorkspaceError, failure);
+  } else {
+    setLocalError(createWorkspaceError, failure);
+    button.focus();
+  }
 }
 createWorkspaceForm.onsubmit = event => { event.preventDefault(); createWorkspace(createWorkspaceSubmit, true); };
 createWorkspaceOnly.onclick = () => createWorkspace(createWorkspaceOnly, false);
@@ -3212,8 +3225,8 @@ function resetCloneForm() {
   cloneCredential.value = "";
   cloneRetainedAuth.value = "";
   cloneSigning.value = "";
+  updateCloneCredentials();
   cloneStartAfter.checked = false;
-  updateCloneCredentialState();
 }
 function parseCloneEvent(event) {
   try { return JSON.parse(event.data); }
