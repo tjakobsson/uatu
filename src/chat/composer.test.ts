@@ -441,6 +441,32 @@ test("saving puts the edited text back in its place, never sends a prompt, and r
   expect(f.texts.get("one")).toBe("My draft"); expect(f.composer.hasKeptDraft()).toBe(false);
 });
 
+test("what is added while a save is on its way stays as a draft, images too", async () => {
+  const saved = deferred<QueueEditResult>(); const steps: QueueEdit[] = [];
+  const f = fixture({ editQueued: async (_id, messageId, _request, edit) => { steps.push(edit); return edit.action === "begin" ? { messageId, editId: "edit-1", text: "Pending" } : saved.promise; } });
+  f.setProjection({ queued: [entry({ delivery: "queue", editId: "edit-1" })] });
+  await f.composer.pending("native-original", "edit");
+  await f.composer.attach([image("with.png")]);
+  const save = f.composer.submit();
+  await f.composer.attach([image("after.png")]); f.composer.edit("Newer");
+  saved.resolve({ messageId: "native-original" }); await save;
+  expect(steps.at(-1)).toMatchObject({ action: "save", attachments: [{ name: "with.png" }] });
+  expect(f.composer.editing()).toBeNull(); expect(f.texts.get("one")).toBe("Newer");
+  expect(f.composer.pendingAttachments().map(held => held.name)).toEqual(["after.png"]);
+  expect(f.released).toEqual([f.created[0]!]);
+});
+
+test("a save whose only image does not upload leaves the edit open and the kept draft behind it", async () => {
+  const upload = deferred<never>();
+  const f = fixture({ uploadAttachment: () => upload.promise });
+  f.composer.edit("My draft"); f.setProjection({ queued: [entry({ delivery: "queue", editId: "edit-1" })] });
+  await f.composer.pending("native-original", "edit"); f.composer.edit("");
+  const attached = f.composer.attach([image()]), save = f.composer.submit();
+  upload.reject(new Error("offline")); await attached; await save;
+  expect(f.composer.editing()).not.toBeNull();
+  expect(f.texts.get("one")).toBe(""); expect(f.kept.get("one")).toBe("My draft");
+});
+
 test("an unanswered save is repeated under one request, and the queue settles one that stays unanswered", async () => {
   const requests: string[] = [];
   const f = fixture({ editQueued: async (_id, messageId, request, edit) => {

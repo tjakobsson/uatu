@@ -1339,6 +1339,8 @@ export class Dock {
       if (queue.length === 0) this.heldQueues.delete(conversationId);
       this.publishQueue(conversationId, { kind: "removed", messageId });
       this.publishPausedChanges(conversationId);
+      // It may have been the message under edit that delivery stopped at.
+      this.scheduleDelivery(conversationId);
       return { removed: true as const };
     }));
   }

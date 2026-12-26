@@ -3978,13 +3978,13 @@ html:not([data-ui-mode="touch"]) .sidebar-tools-row {
 }
 
 .modal-button-primary {
-  background: light-dark(#0969da, #1f6feb);
-  border-color: light-dark(#0969da, #1f6feb);
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
   color: #ffffff;
 }
 
 .modal-button-primary:hover {
-  background: light-dark(#0969da, #1f6feb);
+  background: var(--accent-fill);
   filter: brightness(0.94);
 }
 

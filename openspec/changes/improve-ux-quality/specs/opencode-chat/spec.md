@@ -1441,7 +1441,7 @@ Users SHALL be able to submit content, queue follow-ups, edit or remove pending 
 #### Scenario: The reply ends while a message is edited
 - **WHEN** the running turn ends while a pending message is under edit
 - **THEN** the messages before it are delivered in order, and it and the messages behind it wait
-- **AND** once the edit is saved or cancelled, delivery goes on unless a cancellation paused the queue
+- **AND** once the edit is saved or cancelled, or the message is removed, delivery goes on unless a cancellation paused the queue
 
 #### Scenario: An edit outlives the page
 - **WHEN** the page reloads or its connection is lost while a message is under edit
@@ -1457,6 +1457,7 @@ Users SHALL be able to submit content, queue follow-ups, edit or remove pending 
 - **THEN** the composer holds the pending message alone, and a notice says that the other draft is kept
 - **AND** the kept draft returns to the composer once the edit is saved or cancelled, and its text survives a reload
 - **AND** a refused Save leaves both as they were
+- **AND** text and images added while a Save is on its way stay in the composer as a draft
 
 #### Scenario: A third text would need a place
 - **WHEN** a draft is kept, the composer is not empty, and the user edits another pending message

@@ -251,7 +251,7 @@ export class Composer {
     }
     if (this.unseenEdits.has(edit.editId)) return;
     if (save && (entry ? !entry.editId && entry.text === save.text : current.items.some(item => item.type === "user_message" && item.text === save.text))) {
-      this.endEdit(id, this.drafts.read(id) === save.text);
+      this.endEdit(id, this.drafts.read(id) === save.text, save.attachments);
       this.presentation.error(null, id);
       return;
     }
@@ -262,17 +262,21 @@ export class Composer {
       : entry ? "The edit was ended somewhere else. Your text stays here as a draft."
       : "The message you were editing is no longer in the queue. Your text stays here as a draft.", id);
   }
-  /** The edited content leaves the composer, and a kept draft has it again. */
-  private endEdit(id: string, clear = true): void {
+  /** The edited content leaves the composer, and a kept draft has it again.
+   * Images attached after a save took its own (`saved`) are part of that draft. */
+  private endEdit(id: string, clear = true, saved?: string): void {
     const edit = this.editing(id);
     if (edit) { this.unseenEdits.delete(edit.editId); this.loadedEdits.delete(edit.editId); }
     this.drafts.writeEdit(id, null);
     this.saves.delete(id);
     if (clear) {
       this.drafts.write(id, "");
-      for (const entry of this.pendingAttachments(id)) this.release(entry.previewUrl);
+      const sent = saved?.split("\n");
+      const newer = this.pendingAttachments(id).filter(entry => sent && !sent.includes(entry.id));
+      for (const entry of this.pendingAttachments(id)) if (!newer.includes(entry)) this.release(entry.previewUrl);
       this.putAttachments(id, []); this.putUnavailable(id, []);
       this.returnKeptDraft(id);
+      if (newer.length) this.putAttachments(id, [...this.pendingAttachments(id), ...newer]);
     }
     this.changed("restored", id);
   }
@@ -319,7 +323,7 @@ export class Composer {
       this.presentation.error(null, id); this.presentation.note(null);
       // What was typed while the save was on its way is a draft of its own.
       const newer = this.drafts.read(id);
-      this.endEdit(id);
+      this.endEdit(id, true, attachments);
       if (newer) this.merge(id, newer);
     } catch (error) {
       if (this.disposed) return;
@@ -531,7 +535,7 @@ export class Composer {
       if (!support.supported && this.pendingAttachments(id).length) { this.merge(id, text); this.presentation.error(`${support.modelName} cannot see images. Remove them or pick a model with image support.`); return; }
       const edit = this.editing(id);
       await (edit ? this.saveEdit(id, edit, text) : this.dispatch(id, text, options));
-    } finally { this.busy = false; this.returnKeptDraft(id); this.changed(); }
+    } finally { this.busy = false; if (!this.editing(id)) this.returnKeptDraft(id); this.changed(); }
   }
   private async dispatch(id: string, text: string, options: { delivery?: MessageDelivery; byHold?: boolean }): Promise<void> {
     const staged = [...this.pendingAttachments(id)], missing = [...this.unavailableAttachments(id)];

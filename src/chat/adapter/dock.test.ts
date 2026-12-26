@@ -2740,6 +2740,23 @@ describe("steering (opencode-v2-steering)", () => {
     expect(provider.prompts[2]).toMatchObject({ text: "third" });
   });
 
+  test("removing the message under edit sends the one behind it", async () => {
+    const provider = new FakeProvider();
+    provider.sessions = [fixtureSession("session")];
+    const fixture = harness(provider);
+    await fixture.prompt("session", "r1", "first");
+    const second = await fixture.prompt("session", "r2", "second");
+    await fixture.prompt("session", "r3", "third");
+    await fixture.edit(second.messageId, "e-1", { action: "begin" });
+    fixture.status("completed");
+    await Bun.sleep(5);
+    expect(provider.prompts).toHaveLength(1);
+    await fixture.removeQueued("session", second.messageId, "remove");
+    await waitUntil(() => provider.prompts.length === 2);
+    expect(provider.prompts[1]).toMatchObject({ text: "third" });
+    expect(fixture.dock.queued("session")).toEqual([]);
+  });
+
   test("Cancel after Stop leaves the message unchanged and the queue paused; another client takes an open edit over or removes it", async () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("session")];
