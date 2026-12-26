@@ -6,7 +6,7 @@ import { applyFilesPaneFilter } from "../sidebar/files-filter";
 import { revealPane } from "../sidebar/panes";
 import { openSearchPane } from "../sidebar/search-pane";
 import { expandChatPanel, showWork } from "../chat/surface";
-import { focusPreview, setSidebarCollapsed } from "./sidebar-visibility";
+import { closeSidebarDrawer, focusPreview, setSidebarCollapsed } from "./sidebar-visibility";
 import { revealPreviewSurface, setActiveTab } from "./tab-bar";
 import { uiMode } from "./ui-mode";
 
@@ -40,7 +40,10 @@ const TARGETS: Record<string, () => void> = {
   terminal() {
     const shown = document.querySelector<HTMLElement>("#terminal-panel:not([hidden]):not([data-display=minimized])");
     if (uiMode() === "touch") setActiveTab("terminal");
-    else if (shown) shown.querySelector<HTMLElement>(".terminal-pane[data-active] textarea")?.focus({ preventScroll: true });
+    else if (shown) {
+      closeSidebarDrawer();
+      shown.querySelector<HTMLElement>(".terminal-pane[data-active] textarea")?.focus({ preventScroll: true });
+    }
     else document.getElementById("terminal-toggle")?.click();
   },
   // The switcher's own opener that is on screen, which gets the focus back

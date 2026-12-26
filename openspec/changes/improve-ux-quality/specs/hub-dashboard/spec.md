@@ -693,7 +693,7 @@ The workspace switcher SHALL focus on switching, on creating worktrees in the cu
 #### Scenario: Picker repository identity and grouping are unambiguous
 - **WHEN** the switcher shows workspaces with or without repository-family membership
 - **THEN** the status card SHALL name the current checkout's repository followed by its branch, identically for main and child, and the chip and touch button SHALL name the repository first and the branch as secondary text
-- **AND** workspace rows SHALL share one left edge without indentation or tree lines, naming a main checkout by its repository and a worktree by its branch, with the branch and one state on a muted second line; checkouts of more than one repository SHALL be grouped under compact repository headings (the current repository's first), and a row never repeats its repository
+- **AND** workspace rows SHALL share one left edge without indentation or tree lines, naming a main checkout by its repository and a worktree by its branch, with the branch and one state on a muted second line; checkouts of more than one repository SHALL be grouped under compact repository headings (by the row that needs the user most, the current repository first among equals), and a row never repeats its repository
 - **AND** workspaces without a repository family SHALL keep only their display name without branch; grouping and identity MUST NOT be inferred from names
 
 #### Scenario: Dashboard hierarchy preserves focused lifecycle and policy access

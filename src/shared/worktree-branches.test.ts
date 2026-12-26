@@ -6,6 +6,7 @@ import {
   validWorktreeBranch,
   worktreeDestinationCandidates,
   worktreeFolderName,
+  worktreeBranchProblem,
   WORKTREE_BRANCH_NAME_MAX_LENGTH,
 } from "./worktree-branches";
 import { WORKSPACE_DISPLAY_NAME_MAX_LENGTH } from "../hub/registry";
@@ -20,6 +21,13 @@ describe("branch names", () => {
   test("rejects option-like, revision and traversal spellings", () => {
     for (const branch of ["", "-f", "--force", "-", "@", "/leading", "a//b", "a..b", "a@{0}", "a b", "a~1", "a^", "a:b", "a?", "a*", "a\\b", "a[", "trailing/", "trailing.", ".hidden", "x/.hidden", "x.lock", "a\u0000b"]) {
       expect(`${JSON.stringify(branch)}:${validWorktreeBranch(branch)}`).toBe(`${JSON.stringify(branch)}:false`);
+    }
+  });
+
+  test("a name with spaces gets a suggestion only where that is a usable name", () => {
+    expect(worktreeBranchProblem(" my new idea ")).toBe("Branch names cannot contain spaces. Try my-new-idea.");
+    for (const branch of [" ", "my idea:", "- a", "my idea.lock"]) {
+      expect(worktreeBranchProblem(branch)).toBe("Branch names cannot contain spaces.");
     }
   });
 

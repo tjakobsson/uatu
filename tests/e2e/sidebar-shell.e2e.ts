@@ -131,10 +131,13 @@ test("the rail's dot follows the connection and starts the same recovery", async
   await expect(dot).toHaveClass(/is-reconnecting/, { timeout: 15_000 });
   await expect(dot).toHaveAttribute("title", (await page.locator("#connection-state").getAttribute("title"))!);
   expect(await dot.locator(".indicator-dot").evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe(live);
-  // The dot is the control the header has: a click reconnects.
-  await page.unroute("**/api/hub/live*");
+  // The dot is the control the header has: a click reconnects, and says so.
   await dot.click();
+  await expect(dot).toHaveAttribute("aria-busy", "true");
+  await expect(dot).toHaveClass(/is-attempting/);
+  await page.unroute("**/api/hub/live*");
   await expect(dot).toHaveClass(/is-live/, { timeout: 15_000 });
+  await expect(dot).not.toHaveAttribute("aria-busy");
 });
 
 test("the terminal's find bar takes a strip of its own above the first line", async ({ page, request }) => {

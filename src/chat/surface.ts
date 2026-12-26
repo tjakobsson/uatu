@@ -323,6 +323,8 @@ export function setChatPanelOpen(open: boolean): void {
 // Expand a collapsed panel before acting on Chat content: find-in-chat, a
 // notification, a programmatic reveal. A no-op when it shows already.
 export function expandChatPanel(): void {
+  // An open drawer lies over it, and holds what is under it inert.
+  closeSidebarDrawer();
   if (!isChatPanelOpen()) setChatPanelOpen(true);
   showWork();
 }
@@ -448,7 +450,6 @@ export function initChatPanel(): void {
         return;
       }
       expandChatPanel();
-      closeSidebarDrawer();
       document.getElementById("chat-surface")?.focus({ preventScroll: true });
     });
   }

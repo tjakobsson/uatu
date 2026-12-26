@@ -11,11 +11,12 @@ A structured UX evaluation of every browser surface (Hub, Files, Preview, Chat, 
 - Keep the date label and copy buttons clear of chat and code text.
 - Meet WCAG AA contrast in diffs, chips and buttons; give controls consistent focus indicators, names, keyboard behaviour and target sizes.
 - Render GitHub alerts and task lists, and AsciiDoc callouts, as readers expect.
+- Edit a queued message in place: it keeps its position in the queue, and nothing behind it is sent until the edit is saved or cancelled. This adds a session route and `editId` to the Workspace API (revision 40).
 - Use one vocabulary (workspace, worktree) and the app's own dialogs on Hub pages.
 
 ## Non-goals
 
-No new visual identity, no removed features or shortcuts, no change to the Hub or session APIs beyond what these signals need, and no change to the macOS app.
+No new visual identity, no removed features or shortcuts, no change to the Hub or session APIs beyond what these signals and the edit of a queued message need, and no change to the macOS app.
 
 ## Impact
 

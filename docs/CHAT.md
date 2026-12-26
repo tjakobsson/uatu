@@ -351,8 +351,8 @@ reasoning effort, cumulative tokens and cumulative child-session cost (USD).
 Wide desktop rows align on one line with separate 28px Stop targets; touch keeps
 44px targets and normally two lines. Very narrow phones use a third metadata
 line rather than hiding the agent/model. Finished workers use dense rows.
-An explicit dash means **not reported**, with an accessible label and tooltip;
-shell tasks have no reasoning/session cost. Reported zero is `$0.00`, sub-cent
+A value that is **not reported** leaves its place empty, and the tooltip there says
+so; shell tasks have no reasoning/session cost. Reported zero is `$0.00`, sub-cent
 costs retain four decimal places, and smaller nonzero costs show `<$0.0001`.
 Effort comes only from the child's own execution metadata: OpenCode 2.x reports
 `model.variant` on step-start/history assistant records. It is the agent's
@@ -559,8 +559,8 @@ On touch, Rename and New conversation stay beside the picker on the same row,
 with 44px targets even at enlarged text. New conversation uses a plus SVG with
 the same accessible name; desktop keeps its text label. Long selected titles
 yield width instead of pushing actions onto another row. In a narrow or short
-panel the waiting count and context usage move to the line below, so the title
-keeps its row. Header actions stay
+panel the waiting count and context usage move up to the workspace's line, so the
+title keeps its row. Header actions stay
 outside the paint boundary; no header-level overflow clipping is added.
 Touch transcript-edge navigation is contained within the transcript, so a
 Latest button taller than an enlarged short-landscape reading strip cannot
@@ -692,9 +692,9 @@ does not end a batch. Tablet desktop mode follows desktop disclosure policy even
 when its touch-first controls retain comfortable density.
 Desktop cards share only a measured capacity, never an outer scroller. When both
 are collapsed the cap is 40% of the measured chat panel (and 25rem), with the
-lesser of 12rem or 35% reserved for conversation. Expanded fine-pointer/hover
-desktop cards prefer a 50% reading reserve, bounded to 200–420px; physical action
-minimums can reduce it. Expanded desktop work first reserves a whole transcript
+lesser of 12rem or 35% reserved for conversation. Expanded cards in desktop mode
+prefer a 50% reading reserve, whatever the pointer, bounded to 200–420px;
+physical action minimums can reduce it. Expanded desktop work first reserves a whole transcript
 action plus its scroll insets. If both work panes cannot keep their full
 allocations, the inactive pane compacts before the dock falls back to Show work;
 both headers remain reachable when an inline action still fits.

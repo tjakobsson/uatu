@@ -685,9 +685,9 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
    *  scheme, and never dependent on a `color-mix()` of a `light-dark()`
    *  token, which does not follow the used color scheme in every engine.
    *  Same content,
-   *  same Start and open/Dismiss buttons, same role=status in both surfaces, because
+   *  same open/Dismiss buttons, same role=status in both surfaces, because
    *  both run THIS function. */
-  function showWorktreeConfirmation(message: string, open?: (button: HTMLButtonElement) => void): void {
+  function showWorktreeConfirmation(message: string, open?: (button: HTMLButtonElement) => void, openLabel = "Start and open"): void {
     document.querySelector("[data-worktree-confirmation]")?.remove();
     const notice = document.createElement("div");
     notice.dataset.worktreeConfirmation = "";
@@ -706,7 +706,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     let timer: ReturnType<typeof setTimeout> | undefined;
     let held = false;
     const label = document.createElement("span"); label.textContent = message; label.style.cssText = "min-width:0;overflow-wrap:anywhere"; notice.append(label);
-    if (open) { const button = document.createElement("button"); button.type = "button"; button.textContent = "Start and open"; button.style.cssText = "flex-shrink:0;min-width:var(--touch-target,44px);min-height:var(--touch-target,44px);padding:8px;border:0;background:transparent;color:inherit;cursor:pointer;font:inherit;font-weight:600;text-decoration:underline"; button.onclick = () => { held = true; clearTimeout(timer); open(button); }; notice.append(button); }
+    if (open) { const button = document.createElement("button"); button.type = "button"; button.textContent = openLabel; button.style.cssText = "flex-shrink:0;min-width:var(--touch-target,44px);min-height:var(--touch-target,44px);padding:8px;border:0;background:transparent;color:inherit;cursor:pointer;font:inherit;font-weight:600;text-decoration:underline"; button.onclick = () => { held = true; clearTimeout(timer); open(button); }; notice.append(button); }
     const dismiss = document.createElement("button"); dismiss.type = "button"; dismiss.textContent = "\u00d7"; dismiss.setAttribute("aria-label", "Dismiss confirmation"); dismiss.style.cssText = "flex-shrink:0;min-width:var(--touch-target,44px);min-height:var(--touch-target,44px);border:0;background:transparent;color:inherit;font:inherit;cursor:pointer"; dismiss.onclick = () => notice.remove(); notice.append(dismiss);
     document.body.append(notice);
     // It leaves on its own, but never from under a pointer or keyboard focus,
@@ -1191,12 +1191,13 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     }
 
     // A committed operation: the dialog closes, every open page is told, and
-    // the outcome is a small confirmation with an explicit Start and open, as
-    // the stopped row it is about says — never an
+    // the outcome is a small confirmation whose button says what the row it
+    // is about says, `Start and open` or, once `started`, `Open`: never an
     // automatic switch. `removedId` names a workspace this operation
     // unregistered: if this page is showing it, the existing safe exit is a
     // navigation back to the source rather than a toast over a dead session.
-    function committed(text: string, openId?: string, removedId?: string): void {
+    function committed(text: string, openId?: string, removedId?: string, started = false): void {
+      const openLabel = started ? "Open" : "Start and open";
       close();
       window.dispatchEvent(new CustomEvent("uatu:worktrees-changed", { detail: { createdId: openId } }));
       if (removedId !== undefined && location.pathname.startsWith(`/s/${encodeURIComponent(removedId)}/`)) {
@@ -1224,9 +1225,9 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
           openWorktreeDialog({ api, source, view: "result", id: openId, message: reason, error: true }, returnFocus);
         } catch (failure) {
           button.parentElement!.querySelector("span")!.textContent = failure instanceof Error ? failure.message : String(failure);
-          button.disabled = false; button.textContent = "Start and open";
+          button.disabled = false; button.textContent = openLabel;
         }
-      });
+      }, openLabel);
     }
 
     async function startWorkspace(id: string): Promise<void> {
@@ -1421,7 +1422,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
         const outcome = await request(`${api}/register`, value => parsers.parseWorktreeEndpointResult(value, "register"), { reference: row.id, start });
         if (outcome.ok === true) {
           const checkout = outcome.checkout;
-          committed(checkout?.branch ? `${checkout.ownership === "uatu" ? "Created" : "Added"} ${checkout.branch}` : "Worktree added.", checkout?.workspaceId);
+          committed(checkout?.branch ? `${checkout.ownership === "uatu" ? "Created" : "Added"} ${checkout.branch}` : "Worktree added.", checkout?.workspaceId, undefined, outcome.started);
           return;
         }
         endBusy();

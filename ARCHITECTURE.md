@@ -1446,7 +1446,7 @@ Touch work tracks share `#chat-work-dock`, bounded by `--chat-visual-height`
 independent Workers/Pending content scrollers separate from the transcript.
 Desktop queue height uses 40% of the measured panel height, not a fixed rem
 estimate of the viewport.
-Expanded fine-pointer desktop cards instead share the measured remaining space:
+Expanded cards in desktop mode, with any pointer, instead share the measured remaining space:
 the transcript prefers half, bounded to 200–420px. Measured work/action floors
 and short-window emergency behavior still take precedence. Comfortable/touch
 allocation is unchanged; cards retain independent scrolling and visible headers.

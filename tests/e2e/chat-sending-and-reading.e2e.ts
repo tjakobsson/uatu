@@ -1,9 +1,13 @@
+import { writeFile } from "node:fs/promises";
+
 import type { APIRequestContext, Page } from "@playwright/test";
 
 import { chooseChatModel, openChatConfiguration, openChatPanel, openChatPending } from "./chat-helpers";
 import { captureScreenshot } from "./evidence";
 import { expect, test } from "./fixtures";
 import { expectLineAtCut } from "./overflow-helpers";
+import { treeRow } from "./tree-helpers";
+import { workspacePath } from "./config";
 
 const at = (index: number) => Date.UTC(2026, 8, 20, 10, index);
 const exchange = (index: number) => [
@@ -351,6 +355,40 @@ test.describe("touch", () => {
       await expect(page.locator("#preview-path")).toHaveText("guides/setup.md");
       if (round === 0) await page.locator("#touch-tab-chat").tap();
     }
+  });
+
+  test("Back to Chat and Forward keep the place in both documents, though Chat hides them", async ({ page, request }) => {
+    const long = (title: string) => `# ${title}\n\n${Array.from({ length: 60 }, (_, index) => `Paragraph ${index} of ${title}.`).join("\n\n")}\n`;
+    await boot(page, request, [exchange(0)[0], { id: "part:a", type: "assistant_message", createdAt: at(1), completedAt: at(1), markdown: "See `guides/setup.md`." }]);
+    await writeFile(workspacePath("links-demo.md"), long("First"));
+    await writeFile(workspacePath("guides", "setup.md"), long("Second"));
+    const path = page.locator("#preview-path"), preview = page.locator("#touch-tab-preview"), chat = page.locator("#touch-tab-chat");
+    const top = () => page.evaluate(() => (document.scrollingElement ?? document.documentElement).scrollTop);
+    const scrollTo = async (y: number) => {
+      await page.evaluate(to => window.scrollTo({ top: to, behavior: "instant" }), y);
+      await expect.poll(top).toBe(y);
+    };
+    await page.locator("#touch-tab-files").tap();
+    await treeRow(page, "links-demo.md").tap();
+    await expect(path).toHaveText("links-demo.md");
+    await expect(page.locator("#preview")).toContainText("Paragraph 59 of First");
+    await scrollTo(700);
+    await chat.tap();
+    await page.getByRole("button", { name: "guides/setup.md" }).tap();
+    await expect(path).toHaveText("guides/setup.md");
+    await expect(page.locator("#preview")).toContainText("Paragraph 59 of Second");
+    await expect.poll(top).toBe(0);
+    await scrollTo(400);
+    await page.goBack();
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "chat");
+    await expect(page.locator("#preview")).toContainText("Paragraph 59 of First");
+    await preview.tap();
+    await expect.poll(async () => Math.abs(await top() - 700)).toBeLessThanOrEqual(2);
+    await chat.tap();
+    await page.goForward();
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
+    await expect(page.locator("#preview")).toContainText("Paragraph 59 of Second");
+    await expect.poll(async () => Math.abs(await top() - 400)).toBeLessThanOrEqual(2);
   });
 });
 

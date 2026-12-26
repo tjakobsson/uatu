@@ -48,6 +48,7 @@ if (process.env[CHILD_PROCESS_FLAG] !== "1") {
   const indicator = document.querySelector("#connection-state") as unknown as HTMLElement;
   const label = indicator.querySelector(".connection-label") as unknown as HTMLElement;
   const errorLine = document.querySelector("#connection-error") as unknown as HTMLElement;
+  const railErrorLine = document.querySelector("#rail-connection-error") as unknown as HTMLElement;
 
   const readIndicator = () => ({
     label: label.textContent,
@@ -467,6 +468,9 @@ if (process.env[CHILD_PROCESS_FLAG] !== "1") {
       await settled();
       expect(errorLine.hidden).toBe(false);
       expect(errorLine.textContent).toBe("a folder mutation is pending; try again shortly");
+      // Where the sidebar is hidden the rail says the same.
+      expect(railErrorLine.hidden).toBe(false);
+      expect(railErrorLine.textContent).toBe("a folder mutation is pending; try again shortly");
       expect(readIndicator().label).toBe("Stopped");
       expect(indicator.getAttribute("aria-disabled")).toBe("false");
       expect(indicator.classList.contains("is-attempting")).toBe(false);
@@ -475,6 +479,7 @@ if (process.env[CHILD_PROCESS_FLAG] !== "1") {
       // Trying again clears the old message first.
       click();
       expect(errorLine.hidden).toBe(true);
+      expect(railErrorLine.hidden).toBe(true);
       await settled();
       expect(h.starts).toHaveLength(2);
       expect(errorLine.hidden).toBe(false);

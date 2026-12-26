@@ -1176,7 +1176,10 @@ describe("registration and forgetting", () => {
     await settle();
     expect(h.requests.find(request => request.path === "/register")!.body)
       .toEqual({ sourceWorkspaceId: "atlas", reference: "c-ext", start: true });
-    expect(h.document.querySelector("[data-worktree-confirmation]")!.textContent).toContain("Added agent/ext");
+    const notice = h.document.querySelector("[data-worktree-confirmation]")!;
+    expect(notice.textContent).toContain("Added agent/ext");
+    // It was started as asked, so what is left is to open it.
+    expect([...notice.querySelectorAll("button")].map(button => button.textContent)[0]).toBe("Open");
   });
 
   test("a refused registration stays in the same flow on the same checkout", async () => {

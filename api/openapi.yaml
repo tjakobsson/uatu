@@ -1685,7 +1685,10 @@ components:
     Error:
       type: object
       required: [error]
-      properties: { error: { type: string }, needsInit: { type: boolean } }
+      properties:
+        error: { type: string }
+        needsInit: { type: boolean }
+        field: { enum: [url, folderName], description: The request field a refused clone names. }
       additionalProperties: false
     Accepted:
       type: object

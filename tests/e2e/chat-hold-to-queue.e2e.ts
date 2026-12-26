@@ -184,6 +184,36 @@ test("/btw answers natively without foreground admission or interruption", async
   await expect(page.locator("#chat-items")).not.toContainText("What does the current task mean?");
   await expect(page.locator("#chat-stop")).toBeEnabled();
 });
+test("the notice of a side answer can be pressed while the reader has scrolled up", async ({ page, request }, info) => {
+  await boot(page, request, false);
+  const prompt = Array.from({ length: 80 }, (_, index) => `Line ${index}`).join("\n");
+  await page.locator("#chat-input").fill(prompt);
+  await page.locator("#chat-send").click();
+  await expect(page.locator("#chat-items .chat-user-message")).toContainText("Line 79");
+  await page.route("**/aside", route => route.fulfill({ json: { text: "The answer." } }));
+  await page.locator("#chat-input").fill("/btw A question");
+  await page.locator("#chat-send").click();
+  const notice = page.locator("#chat-aside-ready"), latest = page.locator("#chat-latest");
+  await expect(notice).toBeVisible();
+  await expect(notice).toHaveText("Side answer ready");
+  await page.locator("#chat-timeline").hover();
+  await page.mouse.wheel(0, -1000);
+  await expect(latest).toBeVisible();
+  // Each has its own room in the strip.
+  const apart = async () => {
+    const [left, right] = [(await notice.boundingBox())!, (await latest.boundingBox())!];
+    expect(left.x + left.width).toBeLessThanOrEqual(right.x);
+    expect(Math.abs(left.y + left.height / 2 - right.y - right.height / 2)).toBeLessThanOrEqual(1);
+  };
+  await apart();
+  await captureScreenshot(page, info, "side-answer-over-latest");
+  await page.setViewportSize({ width: 960, height: 700 });
+  await expect(latest).toBeVisible();
+  await apart();
+  await captureScreenshot(page, info, "side-answer-over-latest-narrow");
+  await notice.click({ timeout: 5_000 });
+  await expect(page.locator("#chat-aside-answer")).toContainText("The answer.");
+});
 test("side reader uses safe chat markdown with locally scrolling tables", async ({ page, request }, info) => {
   await boot(page, request);
   const columns = Array.from({ length: 16 }, (_, i) => `Column ${i}`);

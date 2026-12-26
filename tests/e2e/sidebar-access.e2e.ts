@@ -333,8 +333,13 @@ test("search result headings line up with their hits, and each hit names its fil
   }));
   expect(lefts.heading).toBeLessThan(12);
   expect(await hitHeight(hit)).toBeGreaterThanOrEqual(24);
+  // Enter in the field opens the first of them, at its match.
+  const first = await page.locator(".search-file-path").first().getAttribute("title") ?? "";
+  expect(first).toMatch(/\.\w+$/);
   await page.locator("#search-query").press("Enter");
-  await expect(page.locator("#preview-path")).not.toBeEmpty();
+  await expect(page.locator("#preview-path")).toHaveText(first);
+  await expect(hit).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("#preview")).toContainText(/setup/i);
 });
 
 test("Change Overview shows all of its content at its own height", async ({ page, request }) => {

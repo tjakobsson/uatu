@@ -34,6 +34,7 @@ const connectionErrorElement: HTMLElement = connectionErrorElementMaybe;
 const buildBadgeElement: HTMLElement = buildBadgeElementMaybe;
 // The same indicator, as a dot, in the rail that stands in for the sidebar.
 const railConnectionElement = document.querySelector<HTMLElement>("#rail-connection");
+const railConnectionErrorElement = document.querySelector<HTMLElement>("#rail-connection-error");
 
 export type ConnectionRawState = "live" | "reconnecting" | "connecting";
 
@@ -60,13 +61,20 @@ export function setConnectionState(state: ConnectionRawState, _label: string) {
 }
 
 function clearConnectionError() {
-  connectionErrorElement.textContent = "";
-  connectionErrorElement.hidden = true;
+  for (const element of [connectionErrorElement, railConnectionErrorElement]) {
+    if (!element) continue;
+    element.textContent = "";
+    element.hidden = true;
+  }
 }
 
 function showConnectionError(message: string) {
-  connectionErrorElement.textContent = message;
-  connectionErrorElement.hidden = false;
+  // The one that is not on screen says nothing to a screen reader either.
+  for (const element of [connectionErrorElement, railConnectionErrorElement]) {
+    if (!element) continue;
+    element.textContent = message;
+    element.hidden = false;
+  }
 }
 
 function syncConnectionDisplay() {
@@ -157,9 +165,11 @@ for (const element of [connectionStateElement, railConnectionElement]) element?.
 
 function syncAttempting() {
   const inFlight = manualInFlight || startInFlight;
-  connectionStateElement.classList.toggle("is-attempting", inFlight);
-  if (inFlight) connectionStateElement.setAttribute("aria-busy", "true");
-  else connectionStateElement.removeAttribute("aria-busy");
+  for (const element of [connectionStateElement, railConnectionElement]) {
+    element?.classList.toggle("is-attempting", inFlight);
+    if (inFlight) element?.setAttribute("aria-busy", "true");
+    else element?.removeAttribute("aria-busy");
+  }
 }
 
 onManualRecovery(inFlight => {

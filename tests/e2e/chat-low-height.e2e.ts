@@ -182,8 +182,11 @@ for (const name of Object.keys(DUO) as (keyof typeof DUO)[]) {
     await page.setViewportSize(DUO[name].viewport);
     await emulateDuoDevice(page);
     await boot(page, request, [prompt, { id: "tool:t", type: "tool", name: "bash", status: "completed", createdAt: 2, input: JSON.stringify({ command: "bun test" }), output: "ok" }, reply, question]);
-    const least = (selector: string) => page.locator(selector).evaluateAll((elements, rest) => Math.min(...elements
-      .map(element => element.getBoundingClientRect()).filter(box => box.width > 0).map(box => Math.min(box.width, box.height) * rest)), DUO[name].rest);
+    const least = (selector: string) => page.locator(selector).evaluateAll((elements, rest) => {
+      const boxes = elements.map(element => element.getBoundingClientRect()).filter(box => box.width > 0);
+      // None on screen is no size at all, not a large one.
+      return boxes.length ? Math.min(...boxes.map(box => Math.min(box.width, box.height) * rest)) : 0;
+    }, DUO[name].rest);
     for (const selector of ["#chat-conversation-select", "#chat-rename-conversation", "#chat-new-conversation", "#chat-attach", "#chat-configuration-trigger", "#chat-send", ".chat-request-actions button"]) {
       expect(await least(selector), selector).toBeGreaterThanOrEqual(43.5);
     }

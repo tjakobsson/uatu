@@ -431,6 +431,35 @@ test.describe("desktop", () => {
     await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
   });
 
+  test("Chat and the terminal come out from under an open sidebar drawer", async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 900 });
+    const drawer = page.locator(".app-shell.is-sidebar-drawer-open");
+    const openDrawer = async () => {
+      await page.locator("#sidebar-expand").click();
+      await expect(drawer).toHaveCount(1);
+    };
+    const skipTo = async (name: string) => {
+      await page.getByRole("button", { name, exact: true }).focus();
+      await page.keyboard.press("Enter");
+      await expect(drawer).toHaveCount(0);
+    };
+    await openDrawer();
+    await skipTo("Skip to Chat");
+    await expect.poll(() => page.evaluate(() => document.querySelector("#chat-surface")!.contains(document.activeElement))).toBe(true);
+    await page.locator("#chat-collapse").click();
+
+    await openDrawer();
+    await page.locator("#terminal-toggle").click();
+    await expect(drawer).toHaveCount(0);
+    await waitForTerminalReady(page);
+    await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+
+    // One that shows already.
+    await openDrawer();
+    await skipTo("Skip to Terminal");
+    await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+  });
+
   test("keyboard focus has one ring, in documents too, and controls use the interface font", async ({ page }) => {
     await page.goto("/links-demo.md");
     await openChatPanel(page);

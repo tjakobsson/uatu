@@ -68,6 +68,7 @@ import {
   tabBarBottomInset,
   tabBarRestingInset,
 } from "../shell/tab-bar";
+import { closeSidebarDrawer } from "../shell/sidebar-visibility";
 
 const TERMINAL_TOKEN_KEY_LOCAL = "uatu:terminal-token";
 
@@ -1945,7 +1946,11 @@ export function setupTerminalPanel(
   function setVisible(visible: boolean, persist = true, focusOnShow = false, holdFocus = false) {
     if (visible) {
       syncDefaultFontSize();
-      if (focusOnShow) rememberFocusOrigin();
+      if (focusOnShow) {
+        rememberFocusOrigin();
+        // An open drawer lies over the terminal, and holds it inert.
+        closeSidebarDrawer();
+      }
       panel!.removeAttribute("hidden");
       resizer!.removeAttribute("hidden");
       // Restore display mode and dock from persisted state on each show.
@@ -2073,6 +2078,7 @@ export function setupTerminalPanel(
     if (effectiveDisplayMode() === "minimized") {
       setDisplayMode("normal");
       if (visible) {
+        closeSidebarDrawer();
         focusActivePane();
         return;
       }

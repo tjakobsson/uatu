@@ -15,7 +15,10 @@ export function createWorktreeBranchRules() {
   function worktreeBranchProblem(branch: string): string | null {
     if (!branch) return "Enter a branch name.";
     if ([...branch].length > WORKTREE_BRANCH_NAME_MAX_LENGTH) return `Branch names are limited to ${WORKTREE_BRANCH_NAME_MAX_LENGTH} characters in UatuCode.`;
-    if (/\s/.test(branch)) return `Branch names cannot contain spaces. Try ${branch.trim().replace(/\s+/g, "-")}.`;
+    if (/\s/.test(branch)) {
+      const hyphenated = branch.trim().replace(/\s+/g, "-");
+      return `Branch names cannot contain spaces.${worktreeBranchProblem(hyphenated) === null ? ` Try ${hyphenated}.` : ""}`;
+    }
     if (branch === "@") return "A branch cannot be named @.";
     if (/^[-/]/.test(branch)) return `Branch names cannot start with ${branch[0]}.`;
     const character = /[\x00-\x1f\x7f~^:?*\\\[]/.exec(branch)?.[0];
