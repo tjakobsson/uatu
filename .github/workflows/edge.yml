@@ -1,7 +1,7 @@
 name: Edge
 
-# Nightly bleeding-edge channel for uatu and UatuCode Desktop: builds main
-# with the same compile/smoke pipeline (CLI) and embed/sign/notarize
+# Bleeding-edge channel for uatu and UatuCode Desktop: builds main on every
+# merge with the same compile/smoke pipeline (CLI) and embed/sign/notarize
 # pipeline (desktop) as releases, and publishes everything to the rolling
 # `edge` prerelease that Formula/uatu-edge.rb and Casks/uatu-desktop@edge.rb
 # follow. (The formula token is uatu-edge, not uatu@edge: brew's
@@ -9,14 +9,20 @@ name: Edge
 # formula could never load; cask tokens have no such rule.)
 # Skips when main hasn't moved since the last edge build, and never
 # publishes unsigned desktop builds — with signing secrets unavailable the
-# run FAILS (red nightly) so a bad secret rotation can't silently stop the
-# channel.
+# run FAILS (red run) so a bad secret rotation can't silently stop the
+# channel. The nightly run is the retry: it publishes whatever a merge run
+# could not (no macOS runner available, a failed notarization or tap push).
 
 on:
+  push:
+    branches: [main]
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
 
+# One run at a time, never cancelled mid-publish. GitHub keeps only the newest
+# waiting run and the build checks out main itself, so merges that land during
+# a build share the next one instead of queueing a build each.
 concurrency:
   group: edge
   cancel-in-progress: false
@@ -73,7 +79,7 @@ jobs:
         if: steps.guard.outputs.changed == 'true'
         # Unlike releases there is no unsigned-artifact fallback: edge
         # exists to be installed, and an unsigned quarantined app is a
-        # support trap. Missing secrets FAIL the run (red nightly) rather
+        # support trap. Missing secrets FAIL the run (red run) rather
         # than skipping green, so a bad secret rotation surfaces instead
         # of silently stopping the channel.
         env:
@@ -131,7 +137,7 @@ jobs:
         if: steps.guard.outputs.changed == 'true'
         # The runner is arm64 macOS, so this artifact — an exact binary
         # being published — can be executed here. A failure stops the
-        # nightly before anything (CLI or desktop) is published.
+        # run before anything (CLI or desktop) is published.
         run: bun run smoke
         env:
           UATU_SMOKE_BINARY: dist/darwin-arm64/uatu
@@ -226,7 +232,7 @@ jobs:
           Stable channels: \`brew install tjakobsson/tap/uatu\` / \`brew install --cask tjakobsson/tap/uatu-desktop\`"
           # Assets first, tag last: the skip guard keys on the tag, so a
           # failed upload must leave the old tag in place — otherwise the
-          # next nightly would see "unchanged" and never retry, leaving
+          # next run would see "unchanged" and never retry, leaving
           # stale assets behind a moved tag.
           if ! gh release view edge > /dev/null 2>&1; then
             gh release create edge --prerelease --target "$commit" \
@@ -242,10 +248,10 @@ jobs:
           git push -f origin edge
 
   update-tap:
-    # Runs on every successful nightly — including skipped-build runs —
+    # Runs after every successful build job — including skipped-build runs —
     # and reconciles the formula and cask with whatever the edge release
     # currently holds, so a transiently failed tap push self-heals the
-    # next night without rebuilding.
+    # next run without rebuilding.
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
