@@ -141,7 +141,9 @@ money spent: the plan covers the usage. The wire marks such a figure with
   the conversation stays open. If the conversation was read but one of its
   subagents was not, Chat retries at the same intervals at most eight times,
   about three minutes. A subagent still unread then, such as a deleted one,
-  is read again whenever Chat next reads the conversation.
+  is read again whenever Chat next reads the conversation. Retries pause while
+  the event stream is down and continue once it is back. Any other read that
+  prices the whole conversation ends them.
 - **Never replaced.** A nonzero cost OpenCode reports always stands.
 - **Settings.** Chat follows OpenCode's catalog settings in the server's
   environment: `OPENCODE_MODELS_URL` names another source,

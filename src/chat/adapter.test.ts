@@ -2223,12 +2223,19 @@ test("a zero step still in the coalescing window when the catalog arrives never 
   } finally { await adapter.dispose(); await fake.stop(); }
 });
 
-test("a burst of catalog announcements rereads each open conversation once (#591)", async () => {
+test("a burst of catalog announcements rereads each open conversation at most once per arrival, one read at a time (#591)", async () => {
   const directory = process.cwd();
   const fake = startOpenCodeV2Fake({ directory });
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
-  const { scheduler, refreshes } = priceRefreshes();
+  const { scheduler, refreshes, settled } = priceRefreshes();
   const adapter = new ChatAdapter({ provider, taskScheduler: scheduler, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  let reads = 0, active = 0, peak = 0;
+  const list = provider.listMessages.bind(provider);
+  provider.listMessages = async (id, options) => {
+    reads++;
+    peak = Math.max(peak, ++active);
+    try { return await list(id, options); } finally { active--; }
+  };
   let announce = false;
   const events = provider.events.bind(provider);
   provider.events = async function* (signal) {
@@ -2246,11 +2253,14 @@ test("a burst of catalog announcements rereads each open conversation once (#591
     await adapter.history(session.id);
     const pump = adapter.startEventPump();
     try {
+      await adapter.history(session.id);
+      reads = 0;
       announce = true;
       fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
-      await waitUntil(() => !announce && refreshes.length > 0, 5_000);
-      await adapter.history(session.id);
-      expect(refreshes).toEqual([`prices.history:${session.id}`]);
+      await waitUntil(() => refreshes.length === 2, 5_000);
+      await settled();
+      expect(reads).toBeLessThanOrEqual(2);
+      expect(peak).toBe(1);
     } finally { await adapter.stopEventPump(); await pump; }
   } finally { await adapter.dispose(); await fake.stop(); }
 });
@@ -2363,7 +2373,8 @@ test("a price reread that fails is retried with backoff until the open conversat
 });
 
 /** An open conversation with a worker and the worker's own subagent, all read at OpenCode's zero before `release` brings the
- * catalog. `intercept` runs before each accounting read of a subagent. */
+ * catalog. `reads.intercept` runs before each stored read, `reads.peak` is the most reads of the conversation ever in
+ * flight at once, and `announce` repeats the catalog's arrival. */
 async function unpricedWorkers(options: { maxProjections?: number } = {}) {
   const directory = process.cwd();
   const fake = startOpenCodeV2Fake({ directory });
@@ -2373,16 +2384,22 @@ async function unpricedWorkers(options: { maxProjections?: number } = {}) {
     await gate;
     return { table: priceTable({ openai: { id: "openai", models: { sub: { id: "Subscription Fixture", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
   });
+  let announce!: () => void;
+  const onCatalog = prices.onCatalog.bind(prices);
+  prices.onCatalog = listener => { announce = listener; return onCatalog(listener); };
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, listPrices: prices });
-  const child = { intercept: undefined as ((id: string, signal?: AbortSignal) => Promise<void>) | undefined };
+  const reads = { intercept: undefined as ((id: string, signal?: AbortSignal) => Promise<void>) | undefined, active: 0, peak: 0 };
   const refresh = priceRefreshes();
   const projections = new LruProjectionStore(options.maxProjections);
   const adapter = new ChatAdapter({ projectionStore: projections, provider, taskScheduler: refresh.scheduler, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
   const session = await provider.createSession("Unpriced workers");
   const list = provider.listMessages.bind(provider);
   provider.listMessages = async (id, options) => {
-    if (id !== session.id) await child.intercept?.(id, options.signal);
-    return list(id, options);
+    if (id === session.id) reads.peak = Math.max(reads.peak, ++reads.active);
+    try {
+      await reads.intercept?.(id, options.signal);
+      return await list(id, options);
+    } finally { if (id === session.id) reads.active--; }
   };
   await adapter.prompt(session.id, "initial", "Initial work");
   const worker = fake.launchWorker(session.id, true);
@@ -2398,16 +2415,19 @@ async function unpricedWorkers(options: { maxProjections?: number } = {}) {
     nested: () => task()?.descendants?.some(line => line.conversationId === nested.childId && line.usage?.costEstimated === true) === true,
   };
   expect(task()?.usage?.costUsd).toBe(0);
-  return { ...refresh, adapter, provider, session, worker, nested, child, estimated, release, stop: async () => { await adapter.dispose(); await fake.stop(); } };
+  return { ...refresh, adapter, provider, session, worker, nested, reads, estimated, release, announce: () => announce(),
+    /** The stream ends on its own, as when OpenCode restarts. */
+    drop: async () => { const pump = adapter.startEventPump(); fake.disconnect(); await pump.catch(() => undefined); },
+    stop: async () => { await adapter.dispose(); await fake.stop(); } };
 }
 
 for (const [level, failure] of [["worker", "fails"], ["worker", "expires"], ["nested", "fails"]] as const) {
   test(`a ${level} subagent whose accounting read ${failure} once when the catalog arrives is read again until it is priced (#591)`, async () => {
     const f = await unpricedWorkers();
     try {
-      f.child.intercept = async (id, signal) => {
+      f.reads.intercept = async (id, signal) => {
         if (id !== f[level].childId) return;
-        f.child.intercept = undefined;
+        f.reads.intercept = undefined;
         if (failure === "fails") throw new Error("transient OpenCode error");
         await new Promise<void>(resolve => { signal!.addEventListener("abort", () => resolve(), { once: true }); });
       };
@@ -2429,7 +2449,7 @@ for (const [level, failure] of [["worker", "fails"], ["worker", "expires"], ["ne
 test("a subagent that stays unreadable stops asking for price rereads, and the next ordinary read prices it (#591)", async () => {
   const f = await unpricedWorkers();
   try {
-    f.child.intercept = async id => { if (id === f.worker.childId) throw new Error("Session not found"); };
+    f.reads.intercept = async id => { if (id === f.worker.childId) throw new Error("Session not found"); };
     f.release();
     for (let retry = 0; retry < 8; retry++) {
       await waitUntil(() => f.pending.length === 1, 3_000);
@@ -2443,7 +2463,7 @@ test("a subagent that stays unreadable stops asking for price rereads, and the n
     await f.adapter.history(f.session.id);
     expect(f.pending).toHaveLength(0);
     expect(f.estimated.worker()).toBe(false);
-    f.child.intercept = undefined;
+    f.reads.intercept = undefined;
     await f.adapter.history(f.session.id);
     expect(f.estimated.worker()).toBe(true);
     expect(f.refreshes).toHaveLength(9);
@@ -2452,12 +2472,12 @@ test("a subagent that stays unreadable stops asking for price rereads, and the n
 
 for (const [ending, end] of [
   ["the conversation closes", async f => { await f.adapter.history((await f.provider.createSession("Other")).id); }],
-  ["the stream stops", async f => { await f.adapter.stopEventPump(); }],
+  ["the stream has stopped", async f => { await f.adapter.stopEventPump(); }],
   ["the adapter is disposed", async f => { await f.adapter.dispose(); }],
-] as [string, (f: Awaited<ReturnType<typeof unpricedWorkers>>) => Promise<void>][]) test(`a retry pending for an unread subagent ends when ${ending} (#591)`, async () => {
+] as [string, (f: Awaited<ReturnType<typeof unpricedWorkers>>) => Promise<void>][]) test(`a retry pending for an unread subagent reads nothing once ${ending} (#591)`, async () => {
   const f = await unpricedWorkers({ maxProjections: 1 });
   try {
-    f.child.intercept = async id => { if (id === f.worker.childId) throw new Error("transient OpenCode error"); };
+    f.reads.intercept = async id => { if (id === f.worker.childId) throw new Error("transient OpenCode error"); };
     f.release();
     await waitUntil(() => f.pending.length === 1, 3_000);
     const { work } = f.pending.shift()!;
@@ -2467,6 +2487,157 @@ for (const [ending, end] of [
     expect(f.refreshes).toHaveLength(1);
     expect(f.pending).toHaveLength(0);
   } finally { await f.stop(); }
+});
+
+/** One read of `id` fails, or hangs until its stream ends; later ones pass. */
+function interceptOnce(f: Awaited<ReturnType<typeof unpricedWorkers>>, id: string, failure: "fails" | "hangs"): Promise<void> {
+  return new Promise(reached => {
+    f.reads.intercept = async (read, signal) => {
+      if (read !== id) return;
+      f.reads.intercept = undefined;
+      reached();
+      if (failure === "hangs") await new Promise<void>(resolve => { signal!.addEventListener("abort", () => resolve(), { once: true }); });
+      throw new Error("transient OpenCode error");
+    };
+  });
+}
+
+for (const outstanding of ["reread", "retry"] as const) for (const unread of ["conversation", "worker"] as const) {
+  test(`prices still wanted when the stream drops with a ${outstanding} outstanding survive a reconnect read that fails for the ${unread} (#591)`, async () => {
+    const f = await unpricedWorkers();
+    const target = unread === "worker" ? f.worker.childId : f.session.id;
+    try {
+      const reached = interceptOnce(f, f.session.id, outstanding === "reread" ? "hangs" : "fails");
+      f.release();
+      await reached;
+      if (outstanding === "retry") await waitUntil(() => f.pending.length === 1, 3_000);
+      await f.drop();
+      await f.settled();
+      // A retry that comes due while the stream is down reads nothing, and does not restart it.
+      if (outstanding === "retry") f.retry();
+      expect(f.pending).toHaveLength(0);
+      expect(f.refreshes).toHaveLength(1);
+      // The supervisor's restart; the catalog is not announced again.
+      const failed = interceptOnce(f, target, "fails");
+      void f.adapter.startEventPump();
+      await failed;
+      await waitUntil(() => f.pending.length === 1, 3_000);
+      expect(f.estimated.worker()).toBe(false);
+      f.retry();
+      await waitUntil(() => f.estimated.receipt() && f.estimated.worker() && f.estimated.nested(), 5_000);
+      await f.settled();
+      expect(f.pending).toHaveLength(0);
+      expect(f.refreshes).toHaveLength(2);
+      expect(f.reads.peak).toBe(1);
+    } finally { await f.stop(); }
+  });
+}
+
+test("a catalog announced as the stream stops is not forgotten (#591)", async () => {
+  const f = await unpricedWorkers();
+  try {
+    await f.adapter.stopEventPump();
+    let announced = false;
+    const events = f.provider.events.bind(f.provider);
+    f.provider.events = async function* (signal) {
+      for await (const event of events(signal)) {
+        if (event.pricesChanged) { announced = true; void f.adapter.stopEventPump(); }
+        yield event;
+      }
+    };
+    const pump = f.adapter.startEventPump();
+    await f.adapter.history(f.session.id);
+    f.release();
+    await waitUntil(() => announced, 3_000);
+    await pump;
+    const failed = interceptOnce(f, f.session.id, "fails");
+    void f.adapter.startEventPump();
+    await failed;
+    await waitUntil(() => f.pending.length === 1, 3_000);
+    f.retry();
+    await waitUntil(() => f.estimated.receipt() && f.estimated.worker(), 5_000);
+    expect(f.pending).toHaveLength(0);
+  } finally { await f.stop(); }
+});
+
+test("an ordinary read that prices everything ends the pending price retry (#591)", async () => {
+  const f = await unpricedWorkers();
+  try {
+    void interceptOnce(f, f.session.id, "fails");
+    f.release();
+    await waitUntil(() => f.pending.length === 1, 3_000);
+    await f.adapter.history(f.session.id);
+    expect(f.estimated.receipt() && f.estimated.worker() && f.estimated.nested()).toBe(true);
+    expect(f.pending).toHaveLength(0);
+    expect(f.refreshes).toHaveLength(1);
+  } finally { await f.stop(); }
+});
+
+test("a second catalog arrival during a pending retry reads at once, in its place (#591)", async () => {
+  const f = await unpricedWorkers();
+  try {
+    f.reads.intercept = async id => { if (id === f.worker.childId) throw new Error("transient OpenCode error"); };
+    f.release();
+    await waitUntil(() => f.pending.length === 1, 3_000);
+    f.retry();
+    await waitUntil(() => f.pending.length === 1, 3_000);
+    f.announce();
+    await waitUntil(() => f.refreshes.length === 3 && f.pending.length === 1, 3_000);
+    await f.settled();
+    // One retry waits, from the start of the backoff: a new arrival is a new need.
+    expect(f.delays).toEqual([1_000, 2_000, 1_000]);
+    expect(f.pending).toHaveLength(1);
+    f.reads.intercept = undefined;
+    f.retry();
+    await waitUntil(() => f.estimated.worker() && f.estimated.nested(), 5_000);
+    expect(f.pending).toHaveLength(0);
+    expect(f.reads.peak).toBe(1);
+  } finally { await f.stop(); }
+});
+
+test("reads with no price outstanding gain no retry: a reopened conversation, and a reconnect after pricing (#591)", async () => {
+  const f = await unpricedWorkers({ maxProjections: 1 });
+  try {
+    void interceptOnce(f, f.session.id, "fails");
+    f.release();
+    await waitUntil(() => f.pending.length === 1, 3_000);
+    await f.adapter.history((await f.provider.createSession("Other")).id);
+    expect(f.pending).toHaveLength(0);
+    // Reopened: the read that opens it prices it, and one that fails is the reader's to repeat.
+    void interceptOnce(f, f.session.id, "fails");
+    await expect(f.adapter.history(f.session.id)).rejects.toThrow("transient OpenCode error");
+    expect(f.pending).toHaveLength(0);
+    await f.adapter.history(f.session.id);
+    expect(f.estimated.receipt() && f.estimated.worker()).toBe(true);
+    await f.adapter.stopEventPump();
+    const failed = interceptOnce(f, f.worker.childId, "fails");
+    void f.adapter.startEventPump();
+    await failed;
+    await f.adapter.history(f.session.id);
+    expect(f.pending).toHaveLength(0);
+    expect(f.refreshes).toHaveLength(1);
+  } finally { await f.stop(); }
+});
+
+test("an unpriced step whose parentage cannot be read rereads every open conversation (#591)", async () => {
+  const provider = new FakeProvider();
+  provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
+  const { scheduler, refreshes } = priceRefreshes();
+  const adapter = new ChatAdapter({ provider, taskScheduler: scheduler, workspacePath: process.cwd(), coalesceWindowMs: 0 });
+  await adapter.history("parent");
+  // The event is confined by one lookup; the two that ask for the parent fail.
+  const lookup = provider.getSession.bind(provider);
+  let lookups = 0;
+  provider.getSession = async id => {
+    if (id === "child" && ++lookups > 1) throw new Error("transient OpenCode error");
+    return lookup(id);
+  };
+  const pump = adapter.startEventPump();
+  try {
+    provider.eventQueue.push({ normalized: { conversationId: "child", updates: [], eventType: "session.step.ended", outcome: "handled", assistantUsage: { messageId: "m1", usage: { input: 100 } }, priceUnknown: true } } as never);
+    await waitUntil(() => refreshes.length > 0);
+    expect(refreshes).toEqual(["prices.history:parent"]);
+  } finally { await adapter.dispose(); await pump; }
 });
 
 test("a pending price retry ends with the adapter (#591)", async () => {

@@ -834,12 +834,13 @@ export class WorkerAccounting {
   /**
    * A live step of `id` could not be priced: its accounting is read again
    * under every ancestor, retiring reads that began before the step ended.
-   * Returns `id` and its ancestors, nearest first.
+   * Returns `id` and its ancestors, nearest first; rejects when a parent
+   * cannot be looked up.
    */
   async retireUnpriced(id: string): Promise<string[]> {
     const chain = [id];
     for (let lower = id; ;) {
-      const upper = await this.parentOf(lower).catch(() => null);
+      const upper = await this.parentOf(lower);
       if (!upper || chain.includes(upper)) return chain;
       this.nativeAccountingReads.get(attributionKey(upper, lower))?.controller.abort();
       this.completeAttributions.delete(attributionKey(upper, lower));

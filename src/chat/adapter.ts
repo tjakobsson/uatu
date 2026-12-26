@@ -60,6 +60,10 @@ const PRICE_RETRY_MAX_MS = 60_000;
 // readable again (deleted, or too slow for the accounting deadline).
 const PRICE_SUBAGENT_RETRIES = 8;
 
+/** What an open conversation's price reads have left: the next retry's delay,
+ * the retries for an unread subagent, and the retry waiting, if any. */
+type PriceNeed = { retryMs: number; subagentRetries: number; timer?: ReturnType<typeof setTimeout> };
+
 // Just the slice of MetricsRegistry the adapter needs, so chat does not depend
 // on the debug module's shape.
 export type ChatEventMetrics = { inc(name: string, delta?: number): void };
@@ -159,9 +163,9 @@ export class ChatAdapter {
   // next conversation starts from that process-local selection. A fresh
   // adapter falls back to OpenCode's durable config/recent-model policy.
   private newConversationDefaults: ConversationConfiguration | undefined;
-  // Conversations waiting for a reread for their prices, each with the retry
-  // timer of a read that failed.
-  private readonly priceRefreshes = new Map<string, ReturnType<typeof setTimeout> | undefined>();
+  // Open conversations whose usage still has to be read again for its prices
+  // (see `needPrices`).
+  private readonly priceNeeds = new Map<string, PriceNeed>();
   private eventCoalescer: ProviderUpdateCoalescer | null = null;
   private pumpController: AbortController | null = null;
   private pumpPromise: Promise<void> | null = null;
@@ -398,7 +402,10 @@ export class ChatAdapter {
 
   async history(id: string, options: { cursor?: string; limit?: number } = {}): Promise<ConversationSnapshot> {
     if (this.provider.waitForEventStream && !this.pumpPromise) void this.startEventPump().catch(() => undefined);
-    return this.historyReader.history(id, options);
+    const read = this.historyReader.history(id, options);
+    const need = options.cursor || options.limit !== undefined ? undefined : this.priceNeeds.get(id);
+    if (need) this.settlePriceNeed(id, need, read);
+    return read;
   }
 
   async subscribe(id: string, options: { cursor?: string; signal?: AbortSignal } = {}): Promise<{
@@ -500,8 +507,7 @@ export class ChatAdapter {
   dispose(): Promise<void> {
     if (this.disposalPromise) return this.disposalPromise;
     this.disposed = true;
-    for (const timer of this.priceRefreshes.values()) clearChatTimeout(this.taskScheduler, timer);
-    this.priceRefreshes.clear();
+    for (const id of [...this.priceNeeds.keys()]) this.dropPriceNeed(id);
     this.accounting.dispose();
     this.interactions.dispose();
     this.dock.dispose();
@@ -991,6 +997,14 @@ export class ChatAdapter {
         // delivery. The omitted-scheduler path adds no await or queued work.
         const finishTask = this.taskScheduler ? await this.eventTask(this.taskScheduler, normalized.eventType) : undefined;
         try {
+          // 0. A list-price catalog became usable. It is announced once, so it
+          //    counts even as the stream stops. Usage read before it lands
+          //    first, so it cannot undo the refresh's prices.
+          if (normalized.pricesChanged) {
+            coalescer.flushAll();
+            await coalescer.settled();
+            this.refreshForPrices();
+          }
           if (signal.aborted) break;
           // 1. A (re)connected stream: native history accounting from before
           //    it is void, background recovery restarts its stream evidence,
@@ -1002,17 +1016,9 @@ export class ChatAdapter {
           }
           // 2. Background recovery sees every event, before any filtering.
           this.background.observeEvent(normalized);
-          // 3. The coordinator's own bookkeeping: catalog revision, discard counts,
-          //    list prices.
+          // 3. The coordinator's own bookkeeping: catalog revision, discard counts.
           if (normalized.catalogsChanged) this.catalogsChanged();
           this.countDiscards(normalized);
-          //    A list-price catalog became usable: usage read before it lands
-          //    first, so it cannot undo the refresh's prices.
-          if (normalized.pricesChanged) {
-            coalescer.flushAll();
-            await coalescer.settled();
-            this.refreshForPrices();
-          }
           // 4. Session lifecycle: inventory, and the activity of a session that
           //    left. A deleted session is already gone. Its event metadata is
           //    the full confinement and parentage authority; never follow it
@@ -1170,54 +1176,72 @@ export class ChatAdapter {
 
   /**
    * A list-price catalog became usable: read every open conversation again
-   * through the ordinary history path, which prices from it. A read already
-   * in flight priced from the old catalog, so it reads again too. Each
-   * child's accounting is read again, so worker rows match the receipt.
+   * through the ordinary history path, which prices from it. Each child's
+   * accounting is read again, so worker rows match the receipt.
    */
   private refreshForPrices(): void {
     this.accounting.retireForPrices();
-    for (const id of Array.from(this.projections.entries(), ([id]) => id)) this.rereadForPrices(id);
-  }
-
-  /** One reread of an open conversation for its prices; a read in flight reads again. One already waiting is not queued twice. */
-  private rereadForPrices(id: string): void {
-    this.historyReader.markDirty(id);
-    if (this.priceRefreshes.has(id)) return;
-    this.readForPrices(id, PRICE_RETRY_MS);
-  }
-
-  // A catalog is announced once, so a read that fails is retried here until it
-  // succeeds, or until the conversation is no longer open or the stream is
-  // down (a restarted one rereads every open conversation itself). A read also
-  // succeeds without a subagent it could not read; that is retried a bounded
-  // number of times, after which the next ordinary read prices the subagent.
-  private readForPrices(id: string, retryMs: number, subagentRetries = PRICE_SUBAGENT_RETRIES): void {
-    const wanted = () => !this.disposed && this.projections.get(id) !== undefined && (!this.provider.waitForEventStream || this.pumpPromise !== null);
-    const retry = (subagentRetries: number) => {
-      if (!wanted()) return;
-      this.priceRefreshes.set(id, chatTimeout(this.taskScheduler, `prices.retry:${id}`, () => {
-        this.priceRefreshes.delete(id);
-        if (wanted()) this.readForPrices(id, Math.min(retryMs * 2, PRICE_RETRY_MAX_MS), subagentRetries);
-      }, retryMs));
-    };
-    this.priceRefreshes.set(id, undefined);
-    void this.runTask(`prices.history:${id}`, () => this.history(id).then(({ items }) => {
-      this.priceRefreshes.delete(id);
-      if (subagentRetries > 0 && this.accounting.hasUnreadSubagent(id, items)) retry(subagentRetries - 1);
-    }, error => {
-      this.priceRefreshes.delete(id);
-      if (!(error instanceof ConversationNotFoundError)) retry(subagentRetries);
-    }));
+    for (const id of Array.from(this.projections.entries(), ([id]) => id)) this.needPrices(id);
   }
 
   /**
    * A live step whose cost could not be priced: read the conversation again,
    * and every open ancestor with its descendants' accounting, so the receipt
-   * and the worker rows price it from history.
+   * and the worker rows price it from history. When its ancestors cannot be
+   * looked up, any open conversation may be one.
    */
   private rereadUnpriced(id: string): void {
     void this.runTask(`prices.unknown:${id}`, async () => {
-      for (const target of await this.accounting.retireUnpriced(id)) if (this.projections.get(target)) this.rereadForPrices(target);
+      const targets = await this.accounting.retireUnpriced(id).catch(() => undefined);
+      if (!targets) return this.refreshForPrices();
+      for (const target of targets) if (this.projections.get(target)) this.needPrices(target);
+    });
+  }
+
+  // An open conversation's need for prices. It is recorded once, when a
+  // catalog arrives or a step could not be priced, and ends when a history
+  // read satisfies it (`settlePriceNeed`), the conversation closes, or the
+  // adapter is disposed. Any display read counts, whoever asked for it, so a
+  // need that outlives its stream is met by the reread of the next one.
+  // A read in flight reads again and is shared, so one runs at a time.
+  private needPrices(id: string): void {
+    this.historyReader.markDirty(id);
+    this.dropPriceNeed(id);
+    this.priceNeeds.set(id, { retryMs: PRICE_RETRY_MS, subagentRetries: PRICE_SUBAGENT_RETRIES });
+    if (this.canReadPrices()) this.rereadHistory("prices.history", id);
+  }
+
+  private dropPriceNeed(id: string): void {
+    clearChatTimeout(this.taskScheduler, this.priceNeeds.get(id)?.timer);
+    this.priceNeeds.delete(id);
+  }
+
+  /** Whether a price read may start: never while a native stream is down, which a read would restart. */
+  private canReadPrices(): boolean {
+    return !this.disposed && (!this.provider.waitForEventStream || this.pumpController?.signal.aborted === false);
+  }
+
+  // Settles `need` by a display read that covers it. A failed read is retried
+  // until one succeeds. One that lacks a subagent's accounting is retried a
+  // bounded number of times, after which the next ordinary read prices it.
+  private settlePriceNeed(id: string, need: PriceNeed, read: Promise<ConversationSnapshot>): void {
+    const retry = () => {
+      if (need.timer !== undefined || !this.canReadPrices()) return false;
+      need.timer = chatTimeout(this.taskScheduler, `prices.retry:${id}`, () => {
+        need.timer = undefined;
+        if (this.priceNeeds.get(id) === need && this.canReadPrices()) this.rereadHistory("prices.history", id);
+      }, need.retryMs);
+      need.retryMs = Math.min(need.retryMs * 2, PRICE_RETRY_MAX_MS);
+      return true;
+    };
+    void read.then(({ items }) => {
+      if (this.priceNeeds.get(id) !== need) return;
+      if (need.subagentRetries === 0 || !this.accounting.hasUnreadSubagent(id, items)) this.dropPriceNeed(id);
+      else if (retry()) need.subagentRetries--;
+    }, error => {
+      if (this.priceNeeds.get(id) !== need) return;
+      if (error instanceof ConversationNotFoundError) this.dropPriceNeed(id);
+      else retry();
     });
   }
 
@@ -1355,6 +1379,7 @@ export class ChatAdapter {
 
   /** The store evicted `id`'s projection: drop what was kept only for it. */
   private forgetProjection(id: string): void {
+    this.dropPriceNeed(id);
     this.background.forgetProjection(id);
     this.configurations.delete(id);
     this.accounting.forget(id);
