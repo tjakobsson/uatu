@@ -27,6 +27,8 @@ Uatu already shows a branch's changed files, per-file diffs and commit history, 
 - `change-review-load`: an open pull request supplies the `base` compare target and its anchor.
 - `document-diff-view`: the base-resolution order gains the pull request base ahead of the repository default.
 - `git-worktree-workspaces`: a pull request can be opened as a Hub worktree through a new creation mode, including PRs from forks.
+- `workspace-switcher`: pull requests are listed in the switcher, and it is offered outside a Hub when the session serves GitHub data.
+- `hub-dashboard`: outside a Hub the switcher may show for pull requests, without Hub navigation.
 
 ## Impact
 

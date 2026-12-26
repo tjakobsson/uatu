@@ -121,7 +121,9 @@ src/
 │                   diffs not drawn yet) be found before it renders
 ├── shell/          boot, events, live-channel + live (the page's one
 │                   brokered live stream and its lifecycle recovery),
-│                   history, url, connection, pwa, follow,
+│                   history, url, pull-request-path (a pull request
+│                   preview's URL, a leaf outside the import cycle),
+│                   connection, pwa, follow,
 │                   follow-rules, state, storage, freshness (client/server
 │                   build-identity handshake), ui-mode (per-device
 │                   touch/desktop mode on <html>; narrow-layout-offer offers touch

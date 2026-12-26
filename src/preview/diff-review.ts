@@ -224,8 +224,9 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
   const openEdits = new Set<string>();
   const editBoxes = new Map<string, Composer>();
   // Reply and edit boxes the reader just opened (Reply…, Edit), by thread or
-  // comment id: only those take focus when created. One restored from a
-  // draft, or rebuilt as its diff renders on scrolling near, never does.
+  // comment id, and the one that held focus as a rebuild dropped it: only
+  // those take focus when created. One restored from a draft, or rebuilt
+  // unfocused as its diff renders on scrolling near, never does.
   const focusOnCreate = new Set<string>();
   const expandedResolved = new Set<string>();
   // Threads being resolved or unresolved: shown in their new state at once,
@@ -1106,10 +1107,6 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     if (![...composers.values()].some(position => position.path === path)) handle.clearSelection();
   }
 
-  // Builds every file's section (header and a placeholder of about its
-  // diff's height); the diffs render as they near the viewport (lazily,
-  // through the observer), a large one only on Load diff, and the file
-  // view's one file at once.
   // A rebuild drops the boxes, so the one holding focus is marked to take it
   // again when it is created (possibly later, as its file renders). Focus
   // moving anywhere else first cancels that.
@@ -1129,6 +1126,10 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     document.addEventListener("focusin", () => { for (const unmark of marked) unmark(); }, { once: true });
   }
 
+  // Builds every file's section (header and a placeholder of about its
+  // diff's height); the diffs render as they near the viewport (lazily,
+  // through the observer), a large one only on Load diff, and the file
+  // view's one file at once.
   function renderFiles() {
     generation += 1;
     for (const slot of slots.values()) slot.resolve();

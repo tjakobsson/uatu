@@ -373,9 +373,9 @@ async function handleE2EReset(request: Request): Promise<Response> {
     // `true` or a scenario name. `"transport"` instead runs the real service
     // (src/github/gh-service.ts) over the transport-level fake
     // (tests/fixtures/github-fake.ts, fixture acme/widgets) with `origin` at
-    // github.com/acme/widgets; it needs `git: true`. Absent: every GitHub
-    // route answers 404, as before, so suites that don't ask see no pull
-    // request surfaces.
+    // github.com/acme/widgets; it needs `git: true`. Absent: GitHub is
+    // off (availability and summary say so, every other GitHub route answers
+    // 404), so suites that don't ask see no pull request surfaces.
     github?: boolean | string;
     // With `github: "transport"`: the session's UATU_GITHUB mode (default
     // `full`); `read` is a read-only session.

@@ -49,7 +49,7 @@ the sessions like the flag above:
 
 | Variable | Values | Effect |
 |---|---|---|
-| `UATU_GITHUB` | `read` (default), `full`, `off` | `read` reads pull requests only (every write is refused and sending says why); `full` also sends comments and reviews; `off` turns pull requests off (every `/api/github/*` route answers 404). Any other value means `off`. `off` also wins over `UATU_GITHUB_FAKE`. The default is `read` until the manual acceptance against real GitHub passes. |
+| `UATU_GITHUB` | `read` (default), `full`, `off` | `read` reads pull requests only (every write is refused and sending says why); `full` also sends comments and reviews; `off` turns pull requests off (`/api/github/availability` and `/summary` answer `{ enabled: false }`, every other `/api/github/*` route 404). Any other value means `off`. `off` also wins over `UATU_GITHUB_FAKE`. The default is `read` until the manual acceptance against real GitHub passes. |
 | `UATU_GITHUB_FAKE` | `1` | The in-memory fake instead of GitHub. It has no read-only mode, so `--github-fake` keeps its writes. |
 | `UATU_GITHUB_FAKE_SCENARIO` | a scenario name | The fake's starting scenario. |
 
