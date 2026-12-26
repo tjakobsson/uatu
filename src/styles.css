@@ -2476,7 +2476,7 @@ html[data-ui-mode="touch"] .pane-undo button {
 
 html[data-ui-mode="touch"] .connection-state {
   min-height: var(--touch-target);
-  margin: calc((24px - var(--touch-target)) / 2 - 5px) 0;
+  margin-block: calc((24px - var(--touch-target)) / 2 - 5px);
 }
 
 .connection-state:focus-visible {
@@ -2546,11 +2546,11 @@ html[data-ui-mode="touch"] .connection-state {
 
 /* A requested attempt is under way. The label still follows the channel, so
    what is left to say is that the page is acting on the tap: the chip lifts
-   into a pill (negative margins keep the header's box where it was) and the
+   into a pill (its side margins keep the dot and the label in place) and the
    dot beats faster than the live pulse, in the reconnecting colour. */
 .connection-state.is-attempting {
-  margin: -0.15rem -0.5rem;
-  padding: 0.15rem 0.5rem;
+  margin-inline: -0.5rem;
+  padding-inline: 0.5rem;
   border-radius: 999px;
   background: var(--surface-subtle);
   color: var(--text-strong);

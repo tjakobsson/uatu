@@ -31,6 +31,24 @@ async function hitHeight(target: Locator): Promise<number> {
   });
 }
 
+// The status control's dot and label, and the panes below it, at rest and while it tries to connect.
+async function expectStillWhileAttempting(page: Page): Promise<void> {
+  const places = (attempting: boolean) => page.evaluate(on => {
+    document.querySelector("#connection-state")!.classList.toggle("is-attempting", on);
+    return ["#connection-state .indicator-dot", "#connection-state .connection-label", ".pane-stack"].map(selector => {
+      const { left, top } = document.querySelector(selector)!.getBoundingClientRect();
+      return [Math.round(left * 10) / 10, Math.round(top * 10) / 10];
+    });
+  }, attempting);
+  const still = await places(false);
+  expect(await places(true)).toEqual(still);
+}
+
+test("the status control moves nothing while it tries to connect", async ({ page, request }) => {
+  await boot(page, request);
+  await expectStillWhileAttempting(page);
+});
+
 test("a labelled search control opens and focuses the Search pane, which the default panes leave hidden", async ({ page, request }) => {
   await boot(page, request);
   await expect(page.locator('[data-pane-id="search"]')).toBeHidden();
@@ -635,6 +653,12 @@ test.describe("touch", () => {
     const hit = page.locator(".search-hit").first();
     await expect(hit).toBeVisible();
     expect(await hitHeight(hit)).toBeGreaterThanOrEqual(44);
+  });
+
+  test("the status control moves nothing while it tries to connect", async ({ page, request }) => {
+    await boot(page, request);
+    await page.getByRole("tab", { name: "Files" }).tap();
+    await expectStillWhileAttempting(page);
   });
 
   test("tree rows and pane titles are 44px, and an empty Search gives way to Files", async ({ page, request }) => {
