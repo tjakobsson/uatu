@@ -2984,7 +2984,9 @@ export function initChat(api = new ChatApiClient()): void {
     const touch = root.dataset.uiMode === "touch";
     const header = touch && !root.hasAttribute("data-chat-short");
     place(contextUsage, !touch && root.hasAttribute("data-chat-tight"));
-    for (const badge of [unseenButton, waitingButton]) place(badge, header && !root.hasAttribute("data-chat-low"));
+    // Back in reverse: each goes before the one that followed it.
+    const out = header && !root.hasAttribute("data-chat-low");
+    for (const badge of out ? [unseenButton, waitingButton] : [waitingButton, unseenButton]) place(badge, out);
     if (header && composerChips.parentElement !== identityLine) identityLine.append(composerChips);
     else if (!header && composerChips.parentElement !== usageHome.parent) usageHome.parent.insertBefore(composerChips, usageHome.next?.parentNode === usageHome.parent ? usageHome.next : null);
   };

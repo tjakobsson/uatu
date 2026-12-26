@@ -29,6 +29,22 @@ const box = async (page: Page, selector: string) => (await page.locator(selector
 
 test.use({ hasTouch: true, isMobile: true });
 
+test("what waits goes to the workspace line, and on a phone turned on its side back to its place beside the chooser", async ({ page, request }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await boot(page, request, [prompt, reply]);
+  const inside = (selector: string) => page.locator(selector).evaluate(element => [...element.querySelectorAll("button, select")].map(control => control.id).filter(id => id.startsWith("chat-conversation-")));
+  const line = ".chat-header .chat-identity", controls = ".chat-conversation-controls";
+  const badges = ["chat-conversation-unseen-count", "chat-conversation-waiting"];
+  await expect.poll(() => inside(line)).toEqual(badges);
+  const rest = await inside(controls);
+  for (let turn = 0; turn < 2; turn += 1) {
+    await page.setViewportSize({ width: 844, height: 390 });
+    await expect.poll(() => inside(controls)).toEqual([rest[0], ...badges, ...rest.slice(1)]);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(() => inside(line)).toEqual(badges);
+  }
+});
+
 test("folded Duo, landscape: a waiting request opens at its title, and gives its choices the room", async ({ page, request }, testInfo) => {
   await page.setViewportSize(DUO.foldedLandscape.viewport);
   await emulateDuoDevice(page);
