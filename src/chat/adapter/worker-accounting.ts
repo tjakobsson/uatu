@@ -530,7 +530,12 @@ export class WorkerAccounting {
               && prior.childConversationId === item.childConversationId && prior.outputFile === item.outputFile
               && prior.resultId === item.resultId && JSON.stringify(calls(prior)) === JSON.stringify(calls(item))
               && !(prior.activity?.launchRef && item.activity?.launchRef && prior.activity.launchRef !== item.activity.launchRef);
-            if (coverage && this.ctx.provider.watchWorkerAssociations && sameOccurrence && prior.workerSession
+            if (coverage?.changed(item.id) && coverage.workerSources.hasAccountingPage(key) && this.hasWorkerAccounting(key)) {
+              // The live merge kept a row whose activity changed during the
+              // read, with the report it had before. This read's accounting is
+              // newer than that report.
+              items[index] = { ...item, workerSession: this.workerSessionOf(key) };
+            } else if (coverage && this.ctx.provider.watchWorkerAssociations && sameOccurrence && prior.workerSession
               && !coverage.workerSources.hasAccountingPage(key) && !reportWithdrawn(item)) {
               // Eviction plus failed enrichment is not a new unknown report.
               // Preserve only this surviving occurrence's session metadata; any

@@ -2255,6 +2255,23 @@ test("a burst of catalog announcements rereads each open conversation once (#591
   } finally { await adapter.dispose(); await fake.stop(); }
 });
 
+test("opening a conversation puts a worker's cost on its row even as the read changes the row's activity (#591)", async () => {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  try {
+    const session = await provider.createSession("Running worker");
+    await adapter.prompt(session.id, "initial", "Initial work");
+    const worker = fake.launchWorker(session.id, true);
+    fake.workerReport(worker.childId, "paid", "low", 0.05, "fixture");
+    await adapter.history(session.id);
+    const row = projections.open(session.id).items().find(item => item.type === "background_task" && item.childConversationId === worker.childId) as BackgroundTaskItem;
+    expect(row.workerSession).toMatchObject({ model: "paid", effort: "low", costUsd: 0.05 });
+  } finally { await adapter.dispose(); await fake.stop(); }
+});
+
 test("evicted worker accounting keeps the retained cost with its estimate label (#591)", async () => {
   const directory = process.cwd();
   const fake = startOpenCodeV2Fake({ directory });
