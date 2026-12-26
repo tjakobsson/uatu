@@ -28,7 +28,7 @@
           "commitShort": "abcdef",
           "release": false,
           "identifier": "0.5.1",
-          "bundledWebRevision": 5
+          "bundledWebRevision": 7
         },
         "scope": {
           "kind": "folder"
