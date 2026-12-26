@@ -128,6 +128,42 @@ After a refused sign-in the form SHALL keep the submitted user name, leave the p
 
 ## MODIFIED Requirements
 
+### Requirement: The switcher surfaces other workspaces' activity
+The in-session switcher SHALL report other accessible workspaces' live activity, with the badge and menu-state rules below. Viewing finished Chat SHALL clear its state across devices. Activity presentation MUST NOT reveal conversation content or titles, and MUST NOT vary by mode beyond the switcher's existing placement rules.
+
+#### Scenario: Other-workspace activity is presented privately and consistently
+- **WHEN** the brokered activity topic reports other accessible workspaces
+- **THEN** the switcher SHALL show session running state, agent work, awaiting interaction, and finished work since last viewing Chat
+- **AND** a Checkouts row's running state SHALL read `Needs your answer`, `Working` (with a spinner in place of its status dot), `Finished`, or idle by absence of a word
+- **AND** the collapsed chip and the touch switcher button SHALL carry a badge while any other workspace awaits the user, a distinct badge while any other workspace has finished unviewed work, and SHALL distinguish both from mere agent activity; when several apply the chip shows the most urgent in the order awaiting, finished, working
+- **AND** presentation MUST NOT reveal conversation content/titles or vary by mode beyond existing placement rules
+- **WHEN** a finished workspace's Chat is opened
+- **THEN** its entry and badge SHALL clear on every device without reload
+
+#### Scenario: An agent finishes in another workspace
+- **WHEN** an agent in a workspace the user is not viewing transitions from working to idle
+- **THEN** that workspace's Checkouts row changes from working to finished without the switcher being reopened
+- **AND** the collapsed chip shows a finished badge
+
+#### Scenario: Background work reads as working
+- **WHEN** an agent in another workspace has ended its turn but still holds a backgrounded task
+- **THEN** that workspace's entry still reads as working
+
+#### Scenario: Opening the finished workspace clears the state
+- **WHEN** the user opens a finished workspace and its chat surface is in view
+- **THEN** the workspace's entry no longer reads finished and the badge clears on the user's other open pages
+
+#### Scenario: A question elsewhere badges the chip
+- **WHEN** an agent in another running workspace asks the user a question
+- **THEN** the collapsed switcher chip shows an awaiting-interaction badge
+- **AND** that workspace's Checkouts row names it as awaiting the user
+- **AND** the badge clears once the interaction is answered from any device
+
+#### Scenario: Awaiting outranks finished on the chip
+- **WHEN** one other workspace awaits the user and another has finished unviewed work
+- **THEN** the collapsed chip shows the awaiting badge
+- **AND** each Checkouts row still names its own state
+
 ### Requirement: Settings manages Hub credentials and tool readiness
 The authenticated `/settings` page SHALL manage credential identity, readiness, assignments, secret-safe actions, and tool configuration. Workspace start and credential changes SHALL preserve contextual feedback, explicit confirmation, and credential readiness boundaries.
 

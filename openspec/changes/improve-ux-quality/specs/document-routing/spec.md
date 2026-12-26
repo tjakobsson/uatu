@@ -24,7 +24,7 @@ Back and Forward SHALL return a document to the scroll position it had when the 
 - **THEN** it opens at its top
 
 ### Requirement: A new page opens at the place its tab left
-A page that opens the document its browser tab last showed in that workspace SHALL show the view it was left in, whatever the choice for other files, and go to the source line the reader had at the top. A fragment in the address SHALL win. In a file changed meanwhile it SHALL go to the same line of text, or the nearest unique line above it still there, or else the top. Only hashes, line numbers and the view's name SHALL be stored, for the tab's session.
+A page that opens the document its browser tab last showed in that workspace SHALL show the view it was left in, whatever the choice for other files, and go to the source line the reader had at the top. A fragment in the address SHALL win. In a file changed meanwhile it SHALL go to the same line of text, or the nearest unique line above it still there, or else the top. Only hashes, line numbers, the view's name and whether it stood alone SHALL be stored, for the tab's session.
 
 #### Scenario: To another workspace and back
 - **WHEN** the reader scrolls down a document, opens another workspace or the Hub in the same tab, and returns

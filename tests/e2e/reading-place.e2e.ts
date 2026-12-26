@@ -253,11 +253,17 @@ test.describe("desktop", () => {
     await expect(page.locator("#preview-path")).toHaveText("other.md");
     await expect(page.locator("#preview > pre.uatu-source-pre")).toBeVisible();
     await expect(page.locator("#view-source")).toHaveAttribute("aria-checked", "true");
+    // The page reloaded shows it the same way.
+    await page.reload();
+    await expect(page.locator("#preview > pre.uatu-source-pre")).toBeVisible();
+    await expect(page.locator("#view-source")).toHaveAttribute("aria-checked", "true");
     await openTreeFile(page, "third.md");
     await expect(page.locator("#view-both")).toHaveAttribute("aria-checked", "true");
     await expect(page.locator("#preview.is-split")).toBeVisible();
 
     // A view the reader chooses for that file is their choice again.
+    await page.keyboard.press("ControlOrMeta+Shift+f");
+    await page.locator("#search-query").fill("needle");
     await page.locator(".search-hit").first().click();
     await expect(page.locator("#preview-path")).toHaveText("other.md");
     await expect(page.locator("#view-source")).toHaveAttribute("aria-checked", "true");

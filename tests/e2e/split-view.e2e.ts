@@ -250,6 +250,23 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await expect(page.locator(".preview-shell")).toBeHidden();
   });
 
+  test("without a terminal the split control offers Chat, also where Terminal was shown last", async ({ page, request }) => {
+    await boot(page, request, display);
+    await page.locator("#touch-tab-terminal").click();
+    await waitForShell(page);
+    await page.route("**/api/state*", async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), terminal: "disabled" } });
+    });
+    await page.reload();
+    await expect(page.locator("#touch-tab-terminal")).toBeDisabled();
+    await expect(page.locator("#touch-tab-preview")).toHaveAttribute("aria-selected", "true");
+    const control = page.locator("#split-toggle");
+    await expect(control).toHaveAccessibleName("Split: Chat left, Preview right");
+    await control.click();
+    await expect(page.locator("#touch-tab-chat")).toHaveAttribute("aria-selected", "true");
+  });
+
   test("the split control gives the terminal the whole width and back, on the same session, and the choice survives a reload", async ({ page, request }) => {
     await boot(page, request, display);
     await page.locator("#touch-tab-terminal").click();

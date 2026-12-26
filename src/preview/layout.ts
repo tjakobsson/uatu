@@ -57,6 +57,18 @@ export function chosenSplitLayout(): SplitLayout {
 // The layout the reader has chosen, while one document is laid out otherwise.
 let chosenLayout: ViewLayout | null = null;
 
+/** Whether the document on screen has one pane though the reader's layout is Both. */
+export function isSingleOnce(): boolean {
+  return chosenLayout !== null;
+}
+
+/** The document about to load has one pane, whatever the reader's layout. */
+export function openSingleOnce(): void {
+  if (appState.viewLayout === "single") return;
+  chosenLayout = appState.viewLayout;
+  appState.viewLayout = "single";
+}
+
 /** Another document opens or the reader chooses a view: back to their layout, or `keep` the one on screen as it. */
 export function endLayoutOnce(keep: boolean): void {
   if (!chosenLayout) return;

@@ -278,7 +278,9 @@ test.describe("desktop", () => {
     const heading = page.locator("#preview h2", { hasText: "Section 7" });
     const top = async () => Math.round((await heading.boundingBox())!.y);
     await expect.poll(top).toBeLessThan(250);
-    const before = await top();
+    // Where the scroll to it ends, not where it passes.
+    let before = Number.NaN;
+    await expect.poll(async () => { const last = before; before = await top(); return before - last; }, { intervals: [150] }).toBe(0);
 
     for (const view of ["both", "source", "diff"]) {
       await page.locator(`#view-${view}`).click();

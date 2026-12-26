@@ -12,6 +12,7 @@ import { documentRevisionKey } from "../shell/document-state";
 import { presentationSessionStorage } from "../shell/presentation-storage";
 import { appState } from "../shell/state";
 import { findPlace, keepPlace, readKeptPlace } from "./kept-place";
+import { isSingleOnce } from "./layout";
 import { documentSource } from "./mount";
 import { openAt, readerPlace, type LeftView } from "./reading-place";
 import { openInView } from "./view-mode";
@@ -62,16 +63,16 @@ function store(): void {
 
 function storeView(storage: Storage, documentId: string | null): void {
   try {
-    if (documentId) storage.setItem(VIEW_KEY, JSON.stringify({ document: textHash(documentId), view: appState.viewMode }));
+    if (documentId) storage.setItem(VIEW_KEY, JSON.stringify({ document: textHash(documentId), view: appState.viewMode, alone: isSingleOnce() }));
     else storage.removeItem(VIEW_KEY);
   } catch {
     // As above: the document opens in the view the reader chose last.
   }
 }
 
-function stored(key = PLACE_KEY): { document?: unknown; view?: unknown } | null {
+function stored(key = PLACE_KEY): { document?: unknown; view?: unknown; alone?: unknown } | null {
   try {
-    return JSON.parse(presentationSessionStorage()?.getItem(key) ?? "null") as { document?: unknown; view?: unknown } | null;
+    return JSON.parse(presentationSessionStorage()?.getItem(key) ?? "null") as { document?: unknown; view?: unknown; alone?: unknown } | null;
   } catch {
     return null;
   }
@@ -80,7 +81,7 @@ function stored(key = PLACE_KEY): { document?: unknown; view?: unknown } | null 
 /** The page is about to load its first document: open it where and as this tab left it. */
 export function restoreTabPlace(documentId: string): void {
   const left = stored(VIEW_KEY);
-  if (left?.document === textHash(documentId) && isViewMode(left.view)) openInView(documentId, left.view);
+  if (left?.document === textHash(documentId) && isViewMode(left.view)) openInView(documentId, left.view, left.alone === true);
   const value = stored();
   const kept = readKeptPlace(value);
   if (kept && value?.document === textHash(documentId)) openAt(documentId, lines => findPlace(lines, kept));

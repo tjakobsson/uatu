@@ -120,8 +120,8 @@ let lastCompanion: CompanionTab = "chat";
 function splitCompanion(): CompanionTab {
   const tab = activeTab();
   if (tab !== "preview") return tab;
-  const offered = document.querySelector<HTMLElement>(`#touch-tab-${lastCompanion}`);
-  return offered && !offered.hidden ? lastCompanion : "chat";
+  const offered = document.querySelector<HTMLButtonElement>(`#touch-tab-${lastCompanion}`);
+  return offered && !offered.hidden && !offered.disabled ? lastCompanion : "chat";
 }
 
 function toggleSplit(): void {

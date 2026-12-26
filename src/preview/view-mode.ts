@@ -16,7 +16,7 @@ import { hideFileFactsStrip } from "./file-facts-strip";
 import { listedChange } from "./diff-input-key";
 import { prewarmDiffView, type DocumentDiffPayload } from "./diff-view";
 import { fitPanes } from "./both-panes";
-import { applyViewLayout, chosenSplitLayout, endLayoutOnce, mountLayoutToolbar } from "./layout";
+import { applyViewLayout, chosenSplitLayout, endLayoutOnce, mountLayoutToolbar, openSingleOnce } from "./layout";
 import { syncLinkScroll } from "./link-scroll";
 import { applyDocumentPayload, documentViewCache, loadDocument } from "./mount";
 import { refreshOutline } from "./outline";
@@ -273,10 +273,11 @@ const CHANGE_LIST_SETTLES_MS = 60_000;
 
 // The view the tab left its document in (tab-place.ts), until the page's first
 // document opens. Like Source for a search result, it is not the reader's choice.
-let leftIn: { documentId: string; view: ViewMode } | null = null;
+let leftIn: { documentId: string; view: ViewMode; alone: boolean } | null = null;
 
-export function openInView(documentId: string, view: ViewMode): void {
-  leftIn = { documentId, view };
+/** `alone`: in one pane, though the reader's layout is Both. */
+export function openInView(documentId: string, view: ViewMode, alone = false): void {
+  leftIn = { documentId, view, alone };
 }
 
 // Called as another file is about to load. A reload keeps the view on screen.
@@ -288,6 +289,7 @@ export function openViewFor(documentId: string): void {
   // Left in Diff, whether there is still one to read is asked anew.
   if (left?.documentId === documentId && left.view !== "diff") {
     appState.viewMode = left.view;
+    if (left.alone) openSingleOnce();
     return;
   }
   const doc = findDocumentById(documentId);

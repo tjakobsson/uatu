@@ -233,3 +233,61 @@ In an installed app on a device that reports a safe-area inset, where a top corn
 #### Scenario: A phone in landscape
 - **WHEN** the installed app runs with a 59 point inset on both sides and no top inset
 - **THEN** the surfaces start at the top of the screen
+
+### Requirement: The sidebar chrome offers the mode switch — never the tab bar
+On coarse-pointer devices, in windows 900px wide or less, and in touch mode, the UI SHALL offer a single mode toggle in the sidebar header, inside Files in touch mode. The toggle SHALL switch touch/desktop renderings live, remain reachable at every viewport width, and persist the chosen mode per device. The tab bar SHALL contain the four surface tabs, the switcher button and, on a roomy viewport, the split control. It SHALL never contain a UI-mode control.
+
+#### Scenario: Coarse-pointer desktop mode remains a complete and escapable desktop layout
+- **WHEN** a coarse-pointer device uses desktop mode, including after iPad landscape-to-portrait rotation
+- **THEN** the UI SHALL render exactly as a desktop browser: sidebar, Preview-and-Chat split work area, docked terminal, and no tab bar
+- **AND** the toggle SHALL remain available at every viewport width in both modes so the device cannot be stranded without a way back
+
+#### Scenario: Mode changes normalize the previously active surfaces
+- **WHEN** the user switches modes
+- **THEN** the terminal SHALL return to its stored dock and display mode
+- **AND** entering desktop with Chat active SHALL open the chat panel
+- **AND** entering touch SHALL land on Chat only when the user was last working in an open chat panel, otherwise Preview
+- **AND** no touch-only surface promotion SHALL remain
+
+#### Scenario: iPad flips to the desktop rendering and back
+- **WHEN** a user on a coarse-pointer viewport activates the mode toggle in the Files tab, works in the desktop layout, and then activates the toggle again
+- **THEN** each switch re-renders live into the full target layout
+- **AND** the last chosen mode is restored after a reload
+
+#### Scenario: The tab bar carries no mode control
+- **WHEN** the tab bar renders at any viewport width
+- **THEN** its tabs are exactly Files, Preview, Chat, and Terminal
+- **AND** the only other controls it may hold are the switcher button, when the switcher is offered, and the split control, on a roomy viewport
+- **AND** no mode control
+
+#### Scenario: Rotation cannot strand desktop mode
+- **WHEN** a coarse-pointer device in desktop mode narrows below the wide breakpoint (e.g. iPad rotating to portrait) or collapses the sidebar
+- **THEN** a mode toggle remains reachable and switches the device back to touch mode
+
+#### Scenario: A collapsed sidebar still offers the mode toggle
+- **WHEN** a coarse-pointer device is in desktop mode and the sidebar is collapsed
+- **THEN** the collapsed-sidebar rail offers a variant of the mode toggle
+
+#### Scenario: Leaving touch mode on the Chat tab keeps the conversation visible
+- **WHEN** a user on the Chat tab switches to desktop mode
+- **THEN** the chat panel is open beside Preview in the desktop rendering
+
+#### Scenario: A narrow fine-pointer window can switch to touch mode
+- **WHEN** a fine-pointer browser at 390×844 renders the default desktop layout, with the sidebar as its rail
+- **THEN** the rail, and the header of the drawer it opens, show the mode toggle, and activating it renders touch mode
+- **AND** in touch mode the toggle stays in the Files tab's header whatever the width, so the window can return to desktop mode
+- **AND** a fine-pointer window wider than 900px in desktop mode still shows no mode toggle
+
+#### Scenario: A desktop window narrowed over a preview offers touch layout
+- **WHEN** a desktop-layout window showing a document at 1440×900 is resized to 390×844 without switching layout, and no explicit desktop choice is stored
+- **THEN** the preview's top stays at the viewport's top, beside the sidebar's rail, and a small non-blocking bar asks `Narrow window: switch to touch layout?` with Switch and Not now
+- **AND** the page leaves room for the bar, so the preview ends above it rather than behind it
+- **AND** Switch renders touch mode; Not now, or a stored desktop choice, leaves the layout alone for the page
+- **AND** Switch stores no layout choice: touch mode lasts while the window stays at phone width, widening it returns to desktop mode, and a reload renders the device's own mode; only the mode toggle stores a choice
+
+### Requirement: A short touch screen's tab bar is slim
+On a touch screen 500px tall or less (a phone in landscape) the bottom tab bar SHALL be about 40px tall, with each tab's label beside its icon at 600px of width or more and icons alone below that; each tab's tap box SHALL still be at least 44px tall, and its label SHALL stay its accessible name.
+
+#### Scenario: A phone in landscape
+- **WHEN** an 844×390 touch phone shows any surface
+- **THEN** the tab bar is 40px tall with a label beside each icon, a tap up to 4px above it still reaches the tab, and each tab is still named Files, Preview, Chat or Terminal
