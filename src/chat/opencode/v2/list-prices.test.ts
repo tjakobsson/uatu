@@ -300,6 +300,26 @@ describe("ListPrices", () => {
     expect(pending()).toBe(false);
   });
 
+  test("a lookup during the wait after a failure starts the retry for whoever listens now", async () => {
+    let loads = 0;
+    const prices = new ListPrices(async () => {
+      if (++loads === 1) throw new Error("offline");
+      return { table: priceTable(CATALOG) };
+    }, { retryMs: 50 });
+    // The load fails for a provider that is then replaced, as a chat retry does.
+    const stop = prices.onCatalog(() => {});
+    prices.warm();
+    await prices.settled();
+    stop();
+    const usable = new Promise<void>(resolve => { prices.onCatalog(resolve); });
+    // Its successor reads once, before the next attempt is due.
+    expect(prices.price(usage, SOL)).toBe(usage);
+    expect(loads).toBe(1);
+    await usable;
+    expect(loads).toBe(2);
+    expect(hasCost(prices.price(usage, SOL))).toBe(true);
+  });
+
   test("one load runs at a time", async () => {
     let count = 0;
     let release!: () => void;

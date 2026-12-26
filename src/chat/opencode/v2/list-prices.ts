@@ -184,6 +184,7 @@ export class ListPrices {
    */
   warm(): void {
     if (this.now() - this.attemptedAt >= this.wait()) this.start();
+    else if (!this.loading) this.scheduleRetry();
   }
 
   /** How long after one attempt the next may start. */
@@ -210,10 +211,14 @@ export class ListPrices {
       for (const listener of this.listeners) listener();
     }, () => {
       this.failures += 1;
-      if (this.available() || this.listeners.size === 0) return;
-      this.retry = setTimeout(() => this.start(), this.wait());
-      this.retry.unref?.();
+      this.scheduleRetry();
     }).finally(() => { this.loading = undefined; });
+  }
+
+  private scheduleRetry(): void {
+    if (this.retry !== undefined || this.failures === 0 || this.available() || this.listeners.size === 0) return;
+    this.retry = setTimeout(() => this.start(), Math.max(0, this.attemptedAt + this.wait() - this.now()));
+    this.retry.unref?.();
   }
 
   private cancelRetry(): void {
@@ -286,7 +291,7 @@ export function catalogLoader(env: NodeJS.ProcessEnv = process.env, fetchImpl: (
   }
   const disabled = env.OPENCODE_DISABLE_MODELS_FETCH;
   if (disabled === "1" || disabled?.toLowerCase() === "true") return undefined;
-  // Joined as OpenCode joins it (models-dev.ts `fetchApi`), so both ask a mirror for the same URL.
+  // Joined as OpenCode joins it (models-dev.ts `fetchApi`), so a mirror is asked at the same address.
   const url = `${env.OPENCODE_MODELS_URL || DEFAULT_SOURCE}${CATALOG_PATH}`;
   return async etag => {
     const stall = new AbortController();
