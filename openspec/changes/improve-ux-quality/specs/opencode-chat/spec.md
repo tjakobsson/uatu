@@ -1588,7 +1588,7 @@ OpenCode 2.x SHALL declare steering and support fixed steer/queue actions, safe 
 - **AND** Any paused-steer batch Send action SHALL retain a 44px target, and the count-only replacement warning SHALL remain readable while typing or editing a pending entry.
 - **AND** Entry details and the routine model-at-delivery note MAY be hidden in this compact state; the replacement warning SHALL NOT be hidden.
 - **AND** Dock growth SHALL reserve its final bounded layout height before a visual reveal, respect reduced motion, and preserve a remote-update reading anchor and deliberate bottom pinning.
-- **AND** Sending a prompt SHALL preserve the current reading position and follow intent: paused readers remain paused, while readers already following continue to follow latest content.
+- **AND** Sending a prompt that is held as a pending message SHALL preserve the current reading position and follow intent: paused readers remain paused, while readers already following continue to follow latest content.
 
 #### Scenario: The workspace attaches to a conversation or reconnects to the owning agent
 - **WHEN** the workspace attaches to a conversation or reconnects to the owning agent

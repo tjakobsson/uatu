@@ -1229,8 +1229,9 @@ seams, with no new route or wire contract.
 
 Draft outcomes remain operation-specific: a refused ordinary send restores its
 captured text ahead of newer edits; uncertain admission does not restore a
-resendable draft; pending Edit transfers input only after confirmed removal, setting another draft
-aside (`readKept`/`writeKept`, one per conversation) until the next accepted send;
+resendable draft; Edit holds the pending entry at its place in the queue and sets
+another draft aside (`readKept`/`writeKept`, one per conversation) until the edit
+is saved or cancelled;
 successful history restoration replaces that conversation's draft and attachments.
 Uploaded server bytes are not deleted when browser previews are released.
 `pagehide` flushes draft storage but does not dispose Composer or replay work.

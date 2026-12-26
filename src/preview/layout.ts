@@ -60,7 +60,8 @@ export function applyViewLayout(next: ViewLayout): void {
   if (shownLayout(appState.viewLayout, bothShowsColumns()) === next) {
     return;
   }
-  if (next !== "single" && room === "tight") {
+  // From a single view this is Both opening, not a choice of arrangement.
+  if (next !== "single" && appState.viewLayout !== "single" && room === "tight") {
     narrowColumns = next === "split-h";
     writeNarrowColumnsPreference(safeLocalStorage(), narrowColumns);
     // The same render, with its panes the other way round.

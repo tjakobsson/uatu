@@ -77,12 +77,14 @@ export function syncPreviewHeaderWidth(): void {
 /**
  * How far a scroller must still go for a stacked header to be compact, while it
  * is part way there: its rows are cut then. 0 where it is whole, compact, or
- * does not compact at all, and where the document is too short to get there.
+ * does not compact at all, and where the document is too short to get there:
+ * moved back to the top, its last lines could not be read.
  */
 function untilCompact(header: HTMLElement, scroller: HTMLElement): number {
   if (scroller.scrollTop <= 0) return 0;
   const left = header.getBoundingClientRect().top - scrollportRect(scroller).top - parseFloat(getComputedStyle(header).top);
-  return left > 0.5 ? left : 0;
+  if (left <= 0.5 || Math.ceil(scroller.scrollTop + left) > scroller.scrollHeight - scroller.clientHeight) return 0;
+  return left;
 }
 
 /** Bring a header that a scroll left part way to the nearer of its two shapes. */
@@ -93,9 +95,7 @@ export function settlePreviewHeader(behavior: ScrollBehavior = "instant"): void 
   const left = untilCompact(header, scroller);
   if (left === 0) return;
   const { scrollTop } = scroller;
-  const compact = Math.ceil(scrollTop + left);
-  const reachable = compact <= scroller.scrollHeight - scroller.clientHeight;
-  scroller.scrollTo({ top: reachable && left < scrollTop ? compact : 0, behavior });
+  scroller.scrollTo({ top: left < scrollTop ? Math.ceil(scrollTop + left) : 0, behavior });
 }
 
 // A finger on the screen has not finished its scroll, nor has a page that

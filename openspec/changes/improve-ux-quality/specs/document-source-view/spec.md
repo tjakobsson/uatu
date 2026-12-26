@@ -143,6 +143,10 @@ If the stored layout is **side-by-side** but each pane would be narrower than ab
 - **THEN** they are side by side, also after a reload and in other previews that narrow, until the reader chooses Stacked in one
 - **AND** a preview too narrow for the layout chooser stacks them all the same
 
+#### Scenario: Both is not a choice of columns
+- **WHEN** the reader opens Both in a preview without room for two readable panes
+- **THEN** it has the arrangement last chosen for such a preview, stacked if none was, and that choice is unchanged
+
 #### Scenario: Two columns still fit beside the outline
 - **WHEN** side-by-side is shown in a 1300 px wide preview and the reader opens the outline
 - **THEN** the panes stay side by side beside it, each at least 25 times the root text size wide

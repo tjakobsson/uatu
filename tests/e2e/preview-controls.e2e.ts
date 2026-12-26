@@ -242,6 +242,24 @@ test.describe("desktop", () => {
     await expect.poll(beside).toBe(false);
   });
 
+  test("Both in a narrow preview leaves the choice of columns there as it was", async ({ page, request }) => {
+    await open(page, request, "long.md");
+    await page.locator("#sidebar-collapse").click();
+    await page.setViewportSize({ width: 800, height: 900 });
+    const stacked = page.locator('#preview.is-split[data-auto-stack="true"]');
+    const layout = (value: string) => page.locator(`[data-layout-value="${value}"]`);
+    await page.locator("#view-both").click();
+    await expect(stacked).toBeVisible();
+    await expect(layout("split-v")).toHaveAttribute("aria-checked", "true");
+    // Chosen, columns are what Both opens in from then on.
+    await layout("split-h").click();
+    await expect(stacked).toHaveCount(0);
+    await page.locator("#view-rendered").click();
+    await page.locator("#view-both").click();
+    await expect(layout("split-h")).toHaveAttribute("aria-checked", "true");
+    await expect(stacked).toHaveCount(0);
+  });
+
   test("a docked outline makes way for two columns and for a view without headings, and is back with its filter", async ({ page, request }) => {
     await open(page, request, "long.md");
     await page.locator("#sidebar-collapse").click();
@@ -881,6 +899,26 @@ test.describe("touch", () => {
     await page.keyboard.press("F7");
     expect([0, 1]).toContain(await rows());
     await expect(page.locator("#diff-change-count")).toHaveText(/of 2/);
+  });
+
+  test("a document too short to make the header compact can be read to its end", async ({ page, request }) => {
+    await onDisplay(page, PHONE);
+    await open(page, request, "code.ts", { extras: { "code.ts": "const a = 1;\n".repeat(80) } });
+    const range = () => page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight);
+    // Leave the page less to scroll than the header's rows take.
+    await page.evaluate(over => {
+      const style = document.createElement("style");
+      style.textContent = `#preview { max-height: ${document.querySelector("#preview")!.getBoundingClientRect().height - over}px; overflow: hidden; }`;
+      document.head.append(style);
+    }, await range() - 20);
+    const collapse = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--preview-header-collapse")));
+    const end = await range();
+    expect(end).toBeGreaterThan(5);
+    expect(end).toBeLessThan(collapse);
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    // Longer than the rest after which a header part way is settled.
+    await page.waitForTimeout(600);
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(end - 2);
   });
 
   test("a code file's diff in the narrowest preview has its arrows and Wrap in one row", async ({ page, request }) => {

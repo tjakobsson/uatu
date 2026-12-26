@@ -145,6 +145,7 @@ The preview header SHALL remain pinned to the top of the preview pane while the 
 #### Scenario: A scroll ends part way
 - **WHEN** a scroll by a finger, or a jump such as Next change, ends with the path and facts rows partly under the title
 - **THEN** the document moves on to the nearer of the two, with the rows whole or gone, once the finger is up and the scroll has ended
+- **AND** a document too short to scroll the rows away stays where the reader left it, so its last lines can be read
 
 #### Scenario: A very narrow header
 - **WHEN** a code file's Diff is shown in a 320 px wide touch preview, as beside a terminal on an unfolded iPhone Duo
