@@ -19,9 +19,8 @@
 // screenshot capture waits on. The user's preview, scroll, selection and
 // focus are never touched. HTML loads at its token URL in the mode the
 // user's per-file switches choose on this device (no tool argument can
-// loosen them); Markdown and AsciiDoc load through the render wrapper with
-// external images allowed and page scripts off, as the preview shows them;
-// SVG through the wrapper's inert <img>.
+// loosen them). Markdown, AsciiDoc and SVG use a workspace-only wrapper
+// with page scripts off. SVG is shown through the wrapper's inert <img>.
 //
 // The frame bridge binds its commands to one document load (host.ts): when
 // the page's own script takes the frame outside the workspace, the page is
@@ -232,7 +231,7 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
 
   const open = async (conversationId: string, claimId: string, args: OpenArgs, attempt: OpenAttempt): Promise<Outcome> => {
     const prefs = args.kind === "html" ? readHtmlViewPrefs(presentationLocalStorage(), args.id) : null;
-    const mode: HtmlViewMode = prefs ? htmlViewMode(prefs) : args.kind === "svg" ? "wn" : "xn";
+    const mode: HtmlViewMode = prefs ? htmlViewMode(prefs) : "wn";
     const frameUrl = await mintFrameUrl(args.id, mode);
     const replaced = superseded(conversationId, attempt);
     if (replaced) return replaced;

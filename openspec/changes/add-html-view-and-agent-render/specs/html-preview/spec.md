@@ -96,6 +96,10 @@ By default a rendered page SHALL load resources only from its token path. A visi
 - **THEN** the stylesheet does not load
 - **AND** the preview indicates that external resources were blocked and offers the allow control
 
+#### Scenario: Workspace data loads in WebKit and Chromium
+- **WHEN** a rendered page fetches a sibling data file under its token path
+- **THEN** the page can read the response in both browsers
+
 #### Scenario: Allowing external resources reloads the page with them
 - **WHEN** the user turns on "Allow external resources" for that file
 - **THEN** the page reloads and the external stylesheet loads
@@ -128,6 +132,17 @@ When the shown HTML file or a workspace file it loads changes, the rendered page
 #### Scenario: A stale reload is discarded
 - **WHEN** the user selects another document before a reload of the previous HTML file completes
 - **THEN** the old page's reload does not replace the newly selected preview
+
+#### Scenario: An asset reload loses to a followed link
+- **WHEN** the user follows a workspace link while an asset reload awaits a fresh token
+- **THEN** the late token does not replace the linked page
+
+### Requirement: Preview blocks cross-origin frame navigation
+Uatu SHALL block cross-origin navigation of its Preview frame without opening another tab, regardless of the external-resources switch.
+
+#### Scenario: A link or script targets another origin
+- **WHEN** the user follows a cross-origin link or the page tries to navigate its frame to another origin
+- **THEN** the browser does not request the destination or open it in a new tab
 
 ### Requirement: Rendered HTML can open in a new tab
 The preview header SHALL offer "Open in new tab" for a rendered HTML document. It SHALL open the page shown in the frame (the opened file, or a page reached by a link followed inside it) under the same sandbox, with the opened file's current per-file switches.
@@ -165,7 +180,7 @@ When a link followed inside a rendered HTML page shows a workspace page other th
 When a link followed, or a script run, inside a rendered HTML page leaves the workspace, the notice SHALL read "Showing a page outside the workspace · Back", naming no workspace file, and "Open in new tab" SHALL hide. The agent-viewing badge and review mode SHALL NOT treat the page it left as shown. Back SHALL open the opened file again.
 
 #### Scenario: A link out of the workspace names no workspace file
-- **WHEN** the user follows a link inside the page to `site/details.html` and then a link from there to a page outside the workspace
+- **WHEN** the user follows a link inside the page to `site/details.html` and then a link from there to a same-origin page outside the workspace
 - **THEN** the notice reads "Showing a page outside the workspace · Back" and no longer names `site/details.html`
 - **AND** the agent-viewing badge does not show, and review mode lists no comments as the shown file's
 - **AND** Back opens the opened file again

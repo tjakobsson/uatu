@@ -61,16 +61,16 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900, touch: fals
     });
 
     test(`${viewport.name}: Watch closes when the render page leaves the workspace`, async ({ page, request }) => {
-      const externalOrigin = "https://watch-external.example";
+      const outsidePath = "/outside-workspace/landing.html";
       await request.post("/__e2e/reset", { data: { extras: { ...RENDER_FIXTURES, "site/leaves.html": `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Leaves</title></head>
 <body><h1>Leaves</h1><button id="leave" type="button">Leave</button>
-<script>document.getElementById("leave").addEventListener("click", () => { setTimeout(() => { location.href = "${externalOrigin}/landing.html"; }, 300); });</script>
+<script>document.getElementById("leave").addEventListener("click", () => { setTimeout(() => { location.href = "${outsidePath}"; }, 300); });</script>
 </body></html>
 ` } } });
       // The outside page records what it is sent, and once the tab has
       // decided the page left, forges a bridge's ready.
-      await page.route(`${externalOrigin}/**`, route => route.fulfill({ status: 200, contentType: "text/html", body: `<!doctype html><title>Outside</title><h1>Outside</h1><pre id="received"></pre>
+      await page.route(outsidePath, route => route.fulfill({ status: 200, contentType: "text/html", body: `<!doctype html><title>Outside</title><h1>Outside</h1><pre id="received"></pre>
 <script>
 addEventListener("message", event => { document.getElementById("received").textContent += JSON.stringify(event.data) + "\\n"; });
 setTimeout(() => { parent.postMessage({ channel: "uatu-frame-bridge", v: 1, kind: "ready", load: "ab".repeat(16) }, "*"); document.body.dataset.forged = "1"; }, 2500);
@@ -89,7 +89,7 @@ setTimeout(() => { parent.postMessage({ channel: "uatu-frame-bridge", v: 1, kind
       await expect(panel).toBeHidden();
       await expect(page.locator("#render-frames iframe.uatu-render-frame")).not.toHaveClass(/is-watched/);
       // Nothing more is sent into the frame, even after a forged ready.
-      const outside = page.frames().find(frame => frame.url().startsWith(`${externalOrigin}/`))!;
+      const outside = page.frames().find(frame => frame.url().endsWith(outsidePath))!;
       await expect(outside.locator("body")).toHaveAttribute("data-forged", "1", { timeout: 10_000 });
       await page.waitForTimeout(500);
       const received = (await outside.locator("#received").textContent() ?? "").split("\n").filter(Boolean).map(line => JSON.parse(line) as { kind: string });

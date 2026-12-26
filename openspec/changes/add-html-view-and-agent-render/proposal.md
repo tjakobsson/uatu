@@ -16,7 +16,10 @@ the agent, and lets the agent look at and navigate the rendered result itself.
   sandboxed page.
 - **Workspace-only network by default.** A rendered page loads only files from
   its workspace. A visible per-file "Allow external resources" switch lets
-  CDN-hosted fonts, scripts and styles load. Pages can never read Uatu's API.
+  CDN-hosted fonts, scripts and styles load. Neither Preview nor the agent's
+  render frame can navigate to another origin, even with that switch on.
+  Agent-rendered Markdown, AsciiDoc and SVG load workspace resources only.
+  Pages can never read Uatu's API.
 - **Per-file "Disable scripts" switch.** Page scripts run by default; the
   switch blocks them while Uatu's own bridge keeps marking and agent rendering
   working.

@@ -114,7 +114,8 @@ blocked** with a button to allow them.
 Two switches in the preview action bar apply to the shown file on this device
 and are remembered for it in this workspace:
 
-- **Allow external resources** lets the page load from any origin.
+- **Allow external resources** lets the page load resources from any origin.
+  Enable it only for pages you trust.
 - **Disable scripts** stops the page's own scripts. Uatu's small helper script
   still runs, so selecting text and the element picker keep working.
 
@@ -123,6 +124,8 @@ Editing the file, or a workspace file the page loads (such as its stylesheet,
 script or images), reloads the page in place and keeps its scroll position.
 
 You can follow links inside the page to other pages in the same watched root.
+Preview blocks links and scripts that try to navigate the frame to another
+origin, even with external resources allowed. It does not open a tab for them.
 The file list and the header's title still name the file you opened, and the
 header adds **Showing** with the path of the page now shown, then **Back**,
 which opens the file you opened again, at its top, with the same switches. A
@@ -133,7 +136,8 @@ viewing this file" badge go by the page shown, not by the file you opened.
 **Open in new tab** opens the page shown (the file you opened, or the page a
 followed link reached) in a browser tab, sandboxed the same way, with the
 file's current switches. That tab still has an opaque origin and no access to
-Uatu.
+Uatu. A separate tab is not inside Preview, so it can navigate to other
+sites. Only open pages you trust in a separate tab.
 
 Each frame and each new tab gets its own unguessable link token, bound to one
 watched root. A token expires after one hour without use; every request the

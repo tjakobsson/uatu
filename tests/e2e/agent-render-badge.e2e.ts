@@ -212,15 +212,15 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900, touch: fals
 
     test(`${viewport.name}: a preview page that follows a link outside the workspace no longer names the file it linked from`, async ({ page, request }) => {
       test.slow();
-      const externalOrigin = "https://preview-external.example";
+      const outside = "/outside-workspace/landing.html";
       await request.post("/__e2e/reset", { data: { extras: { ...RENDER_FIXTURES, "site/onward.html": `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Onward</title></head>
-<body><h1>Onward</h1><p><a id="out" href="${externalOrigin}/landing.html">Out of the workspace</a></p></body></html>
+<body><h1>Onward</h1><p><a id="out" href="${outside}">Out of the workspace</a></p></body></html>
 `, "site/start.html": `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Start</title></head>
 <body><h1>Start</h1><p><a id="onward" href="onward.html">Onward</a></p></body></html>
 ` } } });
-      await page.route(`${externalOrigin}/**`, route => route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>Outside</title><h1 id=\"outside\">Outside</h1>" }));
+      await page.route(outside, route => route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>Outside</title><h1 id=\"outside\">Outside</h1>" }));
       await openRenderTab(page, request);
       const conversationId = await newConversation(page);
       expect((await renderTool(request, "render_open", { path: "site/onward.html" }, conversationId)).isError).toBeUndefined();

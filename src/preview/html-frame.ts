@@ -31,10 +31,8 @@
 // "Open in new tab" opens the page shown. A page reached by a link starts at
 // its top: only a load this module started restores the kept scroll.
 //
-// Every navigation of the frame, and every mint started for one, takes the
-// next navigation number; a mint navigates only while it is still the latest
-// and the switches still show the modes it minted in, so an older reload can
-// never bring back modes the user turned off.
+// Only the latest pending mint may navigate. An asset reload also belongs
+// to the document that requested it, unlike Back or a switch change.
 
 import { forwardFindKey } from "../find/shortcut";
 import { appUrl } from "../shared/app-url";
@@ -76,10 +74,7 @@ type HtmlFrame = {
   // Whether the load in progress is one this module started (a reload or a
   // switch), whose kept scroll is restored; a followed link's is not.
   ownLoad: boolean;
-  // Bumped by every navigation and every attempt to start one (a mint), so
-  // only the latest attempt may navigate: an older mint, possibly in modes
-  // the switches no longer show, yields.
-  navigations: number;
+  pendingMint: { reason: "asset" | "open" } | null;
 };
 
 function requireElement<T extends Element>(selector: string): T {
@@ -219,12 +214,22 @@ function frameIsCurrent(frame: HtmlFrame): boolean {
 // navigate the frame. Null when the attempt is no longer wanted: a later
 // navigation or attempt started, the switches changed, or the frame ended;
 // otherwise `frameUrl` is null when none could be minted.
-async function mintForFrame(frame: HtmlFrame, documentId: string): Promise<{ frameUrl: string | null } | null> {
-  const attempt = ++frame.navigations;
+async function mintForFrame(frame: HtmlFrame, documentId: string, reason: "asset" | "open"): Promise<{ frameUrl: string | null } | null> {
+  if (reason === "asset" && frame.pendingMint?.reason === "open") return null;
+  const attempt = { reason };
+  frame.pendingMint = attempt;
   const prefs = frame.prefs;
   const frameUrl = await mintFrameUrl(documentId, prefs);
-  if (attempt !== frame.navigations || frame.prefs !== prefs || current !== frame) return null;
+  if (attempt !== frame.pendingMint || frame.prefs !== prefs || current !== frame) return null;
+  frame.pendingMint = null;
   return { frameUrl };
+}
+
+// Do not let a late asset URL bring back a document the reader left. Keep
+// explicit requests (especially switching scripts off) across page changes.
+function forgetPageAssets(frame: HtmlFrame): void {
+  if (frame.pendingMint?.reason === "asset") frame.pendingMint = null;
+  frame.resources.clear();
 }
 
 // The document a followed link reached, found by its path in the opened
@@ -246,7 +251,7 @@ function pageDocumentId(frame: HtmlFrame): string {
 // page is the one in the frame, which a followed link may have changed; the
 // opened file must still be the selection.
 async function reloadInPlace(frame: HtmlFrame): Promise<void> {
-  const minted = await mintForFrame(frame, pageDocumentId(frame));
+  const minted = await mintForFrame(frame, pageDocumentId(frame), "asset");
   if (!minted?.frameUrl || !frameIsCurrent(frame)) return;
   navigate(frame, minted.frameUrl);
 }
@@ -268,7 +273,8 @@ onDocumentsChanged(() => {
 });
 
 function navigate(frame: HtmlFrame, frameUrl: string): void {
-  frame.navigations += 1;
+  frame.pendingMint = null;
+  frame.resources.clear();
   frame.pagePath = null;
   frame.outside = false;
   frame.ownLoad = true;
@@ -291,7 +297,8 @@ const STOPPED_PAGE = `<!doctype html><meta charset="utf-8"><body style="font:14p
   + `<p>The page could not be reloaded with the new settings. Select the file again to retry.</p>`;
 
 function stopPage(frame: HtmlFrame): void {
-  frame.navigations += 1;
+  frame.pendingMint = null;
+  frame.resources.clear();
   frame.pagePath = null;
   frame.outside = false;
   frame.blockedHosts.clear();
@@ -347,10 +354,13 @@ export function presentHtmlFrame(payload: HtmlFramePayload, frameUrl: string): {
     pagePath: null,
     outside: false,
     ownLoad: false,
-    navigations: 0,
+    pendingMint: null,
     bridge: connectFrameBridge(iframe, {
+      onUnload: () => forgetPageAssets(frame),
       onReady: () => {
         if (current !== frame) return;
+        // A restore or a lost unload can bring a new document directly here.
+        forgetPageAssets(frame);
         frame.outside = false;
         frame.ownRevision = ownRevisionOf(frame.documentId);
         // A page a followed link opened starts at its top, with nothing of
@@ -405,7 +415,7 @@ export function presentHtmlFrame(payload: HtmlFramePayload, frameUrl: string): {
         if (current !== frame || frame.iframe.hasAttribute("srcdoc")) return;
         frame.outside = true;
         frame.pagePath = null;
-        frame.resources = new Map();
+        forgetPageAssets(frame);
         frame.blockedHosts.clear();
         syncControls();
         notifyFrameListeners("onPageLoad");
@@ -474,9 +484,9 @@ async function changePrefs(change: Partial<HtmlViewPrefs>): Promise<void> {
 }
 
 // Opens the frame's file again in the modes the switches show, or stops the
-// page when that cannot be opened. Yields to any later navigation.
+// page when that cannot be opened. Yields to a newer explicit request.
 async function reloadOpenedFile(frame: HtmlFrame): Promise<void> {
-  const minted = await mintForFrame(frame, frame.documentId);
+  const minted = await mintForFrame(frame, frame.documentId, "open");
   if (!minted) return;
   if (minted.frameUrl) navigate(frame, minted.frameUrl);
   else stopPage(frame);

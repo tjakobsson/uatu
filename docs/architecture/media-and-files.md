@@ -23,14 +23,19 @@ Rendered HTML (`add-html-view-and-agent-render` D1–D4) is not rendered by
 Uatu: `render-dispatch` answers `{kind: "html", view: "rendered", frameUrl}`
 for an `html` document (`.html`/`.htm`; `.svg` stays binary), and
 `preview/html-frame.ts` points an `iframe sandbox="allow-scripts"` at that URL.
-Source and Diff stay on the code path.
+Source and Diff stay on the code path. Uatu's embedding page (`src/index.html`)
+sets `frame-src 'self'` so neither Preview nor the agent's render frame can
+navigate to another origin, even by script or with external resources allowed.
+This parent policy does not apply to a page opened separately in a new tab.
 
 - **Route.** `/html-view/<token>/<mode>/<root>/<path>` under the session's base
   path (`server/html-view.ts`, mounted in `routes.ts` as `p("/html-view/*")`).
   It accepts GET and HEAD only (405 otherwise) and resolves `<path>` with the
   shared `resolveStaticFileRequest` policy (deny, ignore, realpath
   containment) against the one root at index `<root>`. Relative URLs keep the
-  token and mode segments, so a page's assets inherit both. The bridge script
+  token and mode segments, so a page's assets inherit both. Index lookups and
+  wrapper base URLs use the watched `documentPath`, not the real path used
+  for file bytes, so a symlinked root keeps its name. The bridge script
   and the render wrapper sit under the same token path.
 - **Tokens.** `server/html-view-tokens.ts`: 32 random bytes per view (a frame,
   a new tab, a render page), bound to one root and one mode, in memory only.
@@ -50,8 +55,10 @@ Source and Diff stay on the code path.
   page keeps an opaque origin wherever its URL is opened, plus `nosniff`,
   `no-referrer`, `no-cache` and `Access-Control-Allow-Origin: *` (so the opaque
   origin's CORS-mode requests, such as `fetch` and module scripts, can read
-  its own files). `w` limits `default-src` to the
-  absolute token-path source; `x` allows any origin; `wn` and `xn` add
+  its own files). `w` limits network sources in `default-src` to the token
+  path. Each token source lists both HTTP and HTTPS explicitly because WebKit
+  rejects scheme-less fetch sources in an opaque sandbox. `x` allows any
+  origin; `wn` and `xn` add
   `script-src 'nonce-…'`, so only the bridge tag runs, and limit
   `frame-src`, `child-src` and `object-src` to the token path (with
   `worker-src 'none'`): a nested document inherits the sandbox's
@@ -61,7 +68,8 @@ Source and Diff stay on the code path.
   names the host the browser used: behind the Hub, from the Hub-set
   `x-uatu-hub-public-host` header (`session-contract/headers.ts`), which a
   caller cannot supply. The client chooses the mode from the per-file,
-  per-device switches in `preview/html-view-prefs.ts`.
+  per-device switches in `preview/html-view-prefs.ts` for HTML. Agent
+  wrappers for Markdown, AsciiDoc and SVG always use `wn`.
 - **Bridge injection.** For HTML responses `server/html-view-bridge.ts`
   splices `data-uatu-lines` into start tags (`render/html-lines.ts`) and adds a
   `<script nonce>` tag for `<token-path>__uatu/bridge.js`, the bundled
@@ -112,7 +120,9 @@ Source and Diff stay on the code path.
   clears the unpaired counts of the documents it replaced. A
   change to one of those files, or to a page a link inside the frame led to,
   reloads the page now in the frame in place, like an edit of the page itself
-  (`preview/html-frame.ts`). While a followed link shows another page, the
+  (`preview/html-frame.ts`). Leaving a document cancels any pending asset
+  reload for it, not a pending change to the user's switches. While a followed
+  link shows another page, the
   header names it ("Showing <path> · Back"; Back reopens the opened file at
   its top in the same modes), "Open in new tab" opens it, and
   `currentHtmlFramePage()` gives review mode and the agent-viewing badge the
@@ -128,10 +138,9 @@ Source and Diff stay on the code path.
   bridge's find message (Ctrl/⌘+F inside the page) counts only while the
   frame has the keyboard in a focused window, since the page's own scripts
   can forge it. Only loads the host started restore the kept scroll, so a
-  linked page starts at its top. Every navigation of the frame, and every mint
-  started for one, takes the frame's next navigation number; only the latest
-  may navigate, and only while the switches still show the modes it was
-  minted in, so a slow reload cannot bring back a mode the user turned off.
+  linked page starts at its top. Only the current `pendingMint` may navigate,
+  and only while the switches still show the modes it was minted in, so a
+  slow reload cannot bring back a mode the user turned off.
 - **Hub forwarding.** The frame sends no Hub cookie, so
   `classifySessionPath` (`session-contract/paths.ts`) names the
   `/s/<id>/html-view/` prefix `html-view` for GET/HEAD and the Hub forwards it

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -161,7 +161,8 @@ describe("html view route", () => {
     for (const mode of ["w", "x", "wn", "xn"] as const) {
       const page = mint(path.join(site, "index.html"), mode);
       const token = tokenOf(page);
-      const source = `127.0.0.1:4711${BASE}html-view/${token}/${mode}/`;
+      const hostPath = `127.0.0.1:4711${BASE}html-view/${token}/${mode}/`;
+      const source = `http://${hostPath} https://${hostPath}`;
       const html = await get(page);
       const css = await get(page.replace("index.html", "style.css"));
       for (const response of [html, css]) {
@@ -188,9 +189,10 @@ describe("html view route", () => {
     const { mint, get } = setup();
     const page = mint(path.join(site, "index.html"));
     const response = await get(page, { headers: { [HUB_PUBLIC_HOST_HEADER]: "hub.example:8443" } });
-    expect(response.headers.get("content-security-policy")).toContain(`default-src hub.example:8443${BASE}html-view/${tokenOf(page)}/w/ `);
+    const hostPath = `hub.example:8443${BASE}html-view/${tokenOf(page)}/w/`;
+    expect(response.headers.get("content-security-policy")).toContain(`default-src http://${hostPath} https://${hostPath} `);
     const forged = await get(page, { headers: { [HUB_PUBLIC_HOST_HEADER]: "x; script-src *" } });
-    expect(forged.headers.get("content-security-policy")).toContain("default-src 127.0.0.1:4711/");
+    expect(forged.headers.get("content-security-policy")).toContain("default-src http://127.0.0.1:4711/");
   });
 
   test("a fresh nonce per HTML response, offered to the HTML seam", async () => {
@@ -338,7 +340,7 @@ describe("html view route", () => {
   });
 
   test("csp builder", () => {
-    expect(htmlViewCsp("h/p/", "w")).toBe("sandbox allow-scripts; default-src h/p/ 'unsafe-inline' 'unsafe-eval' data: blob:");
+    expect(htmlViewCsp("h/p/", "w")).toBe("sandbox allow-scripts; default-src http://h/p/ https://h/p/ 'unsafe-inline' 'unsafe-eval' data: blob:");
   });
 
   // A nested document inherits the sandbox's allow-scripts, so in a
@@ -348,9 +350,9 @@ describe("html view route", () => {
     for (const mode of ["wn", "xn"] as const) {
       const directives = htmlViewCsp("h/p/", mode, "N").split("; ");
       expect(directives).toContain("script-src 'nonce-N'");
-      expect(directives).toContain("frame-src h/p/");
-      expect(directives).toContain("child-src h/p/");
-      expect(directives).toContain("object-src h/p/");
+      expect(directives).toContain("frame-src http://h/p/ https://h/p/");
+      expect(directives).toContain("child-src http://h/p/ https://h/p/");
+      expect(directives).toContain("object-src http://h/p/ https://h/p/");
       expect(directives).toContain("worker-src 'none'");
     }
     expect(htmlViewCsp("h/p/", "xn")).toContain("default-src * data: blob:");
@@ -358,12 +360,12 @@ describe("html view route", () => {
   });
 
   describe("render wrapper", () => {
-    function wrapperSetup() {
+    function wrapperSetup(roots = entries) {
       const tokens = createHtmlViewTokenTable();
       const rendered: string[] = [];
       const handler = createHtmlViewHandler({
         tokens,
-        getPolicy: () => ({ entries }),
+        getPolicy: () => ({ entries: roots }),
         basePath: BASE,
         newNonce: () => "NONCE",
         renderWrapper: {
@@ -382,6 +384,15 @@ describe("html view route", () => {
       const get = (query: string, mode: HtmlViewMode = "xn") => handler(new Request(`http://127.0.0.1:4711${BASE}html-view/${tokenFor(mode)}/${mode}/__uatu/render?${query}`));
       return { tokens, token, get, rendered };
     }
+
+    test("a symlinked root keeps the watched path for wrapper lookup and relative assets", async () => {
+      const alias = path.join(other, "watched");
+      await symlink(site, alias, "dir");
+      const { get, rendered } = wrapperSetup([{ kind: "dir", absolutePath: alias }]);
+      const response = await get("path=docs%2Fguide.md", "wn");
+      expect(rendered).toEqual([path.join(alias, "docs", "guide.md")]);
+      expect(await response.text()).toMatch(/<base href="\/s\/test\/html-view\/[^/]+\/wn\/0\/docs\/">/);
+    });
 
     test("Markdown renders in the wrapper with the bridge, a base beside the file and the mode's CSP", async () => {
       const { token, get, rendered } = wrapperSetup();

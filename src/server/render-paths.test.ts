@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -35,6 +35,17 @@ afterAll(async () => {
 });
 
 describe("render paths", () => {
+  test("a symlinked root looks up the watched document id, not its real path", async () => {
+    const alias = path.join(outside, "watched");
+    await symlink(root, alias, "dir");
+    const id = path.join(alias, "guide.md");
+    const linked: RenderPathSession = {
+      getStaticFilePolicy: () => ({ entries: [{ kind: "dir", absolutePath: alias }] }),
+      ensureDocument: async candidate => candidate === id ? { id, relativePath: "guide.md" } as DocumentMeta : undefined,
+    };
+    expect(await resolveRenderPath(linked, "guide.md")).toEqual({ ok: true, id, path: "guide.md", kind: "markdown" });
+  });
+
   test("a workspace file resolves to its document, path and render kind", async () => {
     expect(await resolveRenderPath(session, "site/index.html")).toEqual({ ok: true, id: path.join(root, "site", "index.html"), path: "site/index.html", kind: "html" });
     expect(await resolveRenderPath(session, "./guide.md")).toMatchObject({ ok: true, path: "guide.md", kind: "markdown" });

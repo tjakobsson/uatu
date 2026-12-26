@@ -105,10 +105,13 @@ change named in the proposal.
   URLs resolve within one root.
 - **Resolution.** Delegate to `resolveStaticFileRequest`, so deny, ignore and
   containment rules are shared, not copied. Allow only `GET` and `HEAD`.
+  Use the watched `documentPath` for index lookups and wrapper-relative URLs,
+  even when a symlink makes the resolved disk path different.
 - **Headers:**
   - `Content-Security-Policy: sandbox allow-scripts; default-src <token-path>
     'unsafe-inline' 'unsafe-eval' data: blob:`, which keeps network access to
-    the token path;
+    the token path. Spell out both HTTP and HTTPS sources for that host and
+    path: WebKit rejects scheme-less sources for fetches from an opaque origin;
   - in scripts-disabled mode, `script-src 'nonce-<per-response>'` admits only
     the injected bridge tag; page scripts, inline handlers and `eval` are
     blocked while the bridge keeps marking and rendering working; nested
@@ -162,6 +165,13 @@ forms, popups or top navigation. Combined with the CSP `sandbox` header, the
 page has an opaque origin wherever it is opened. Uatu never adds
 `allow-same-origin` together with `allow-scripts`.
 
+The embedding Uatu page sets `frame-src 'self'` for Preview and agent render
+frames. An external link or script cannot navigate either frame to another
+origin, even when external resources are allowed. No tab opens on its behalf.
+The separate tab the user explicitly opens has no embedding page.
+When the frame changes documents, discard pending asset reloads for the
+previous document without cancelling a change to the user's switches.
+
 ### D4. Source lines and the bridge script
 
 - **HTML.** Parse with `hast-util-from-html` for positions. Splice
@@ -201,7 +211,7 @@ page has an opaque origin wherever it is opened. Uatu never adds
   in either order (a cross-process frame gives no ordering), and a load
   restored from the back/forward cache says `restored` with no `load`. A
   frame `load` event names no document, so counts alone cannot tell a load
-  left by a page without the bridge (an external page, Uatu's own stopped
+  left by a page without the bridge (a missing file, Uatu's own stopped
   page) from the next workspace page's own load. Counting therefore only
   decides when commands wait. A `load` still unpaired after 1 s makes the
   host ask: a `probe`, the one command the bridge answers whatever load id
@@ -565,7 +575,8 @@ per group, and leave the planned `uatu-chat` name unchanged.
   never focused, at the viewport size. It loads the token route: HTML
   directly; Markdown and AsciiDoc through `/__uatu/render?path=…`, which
   wraps the Rendered payload with preview CSS; SVG through a wrapper page
-  holding an `<img>`. A tab that is hidden or closes drops its page and
+  holding an `<img>`. All three wrappers use `wn`: workspace resources only,
+  with page scripts disabled. A tab that is hidden or closes drops its page and
   releases it (`POST /api/render/pages/:conversationId/release`, best
   effort), which clears the viewing indicator; the next call reports the page
   lost. A hidden tab claims nothing. When the held page navigates itself to
@@ -680,21 +691,10 @@ per group, and leave the planned `uatu-chat` name unchanged.
   added or pinned until the user chooses its action, and a pinned comment
   shows in the panel on the user's devices, can be removed, and is never
   sent without the user's Send.
-- [An external document reached by script-driven navigation could forge the
-  bridge's `ready` and receive later render commands] → It needs scripts on
-  (already an accepted risk, below) and a destination that speaks Uatu's
-  bridge protocol.
-- [A page with scripts on can navigate its own frame away from the token
-  route, for example a button whose handler sets `location`] → CSP has no
-  supported navigation directive. Link clicks the agent makes are checked
-  and followed by hand; script-driven navigation is not. The sandbox still
-  blocks top-level navigation, popups and Uatu access, and "Disable scripts"
-  removes the path.
-- [With scripts off, a link the user follows to an external site loads that
-  site in the frame, where its own scripts run] → The frame's sandbox must
-  allow scripts for the bridge, and CSP cannot stop the navigation. The
-  external page has an opaque origin and no token, so it reaches neither
-  Uatu nor the workspace.
+- [A frame can still leave the token route for a same-origin page] → A
+  document without the bridge retires the channel. The parent policy blocks
+  cross-origin frame navigation, not navigation in a standalone tab. Only
+  open trusted pages separately or allow them to load external resources.
 - [Following a link inside a frame keeps the mode the frame was opened in,
   so a file's own switches apply only when it is opened directly] → Holds
   for the user's frame and the agent's render page alike. Switches are per

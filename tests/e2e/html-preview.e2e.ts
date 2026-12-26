@@ -16,10 +16,14 @@ import type { APIRequestContext, Page } from "@playwright/test";
 import { workspacePath } from "./config";
 import { captureScreenshot } from "./evidence";
 import { openChatPanel } from "./chat-helpers";
-import { expect, standardBeforeEach, test } from "./fixtures";
+import { expect, standardBeforeEach, test as base } from "./fixtures";
+import { attachPageDiagnosticsOnFailure, withEngineBrowsers } from "./page-diagnostics";
 import { chooseView, expectView, expectViewOffered } from "./view-helpers";
 import { openTreeFile } from "./tree-helpers";
 import { expectTouchTarget } from "./touch-target-helpers";
+
+const test = withEngineBrowsers(base);
+attachPageDiagnosticsOnFailure(test);
 
 const PAGE = "site/index.html";
 
@@ -216,6 +220,92 @@ async function advanceTokenClock(page: Page, ms: number): Promise<void> {
   expect(response.ok()).toBe(true);
 }
 
+// These cases also exercise WebKit's blocked-frame, navigation and touch
+// behavior without duplicating the entire preview suite.
+function frameNavigationCases(): void {
+  test("with scripts off, an external nested frame does not load even when external resources are allowed", async ({ page }) => {
+    await openFile(page, NESTED_PAGE);
+    await page.locator("#html-external-toggle").click();
+    await expect(frameElement(page)).toHaveAttribute("src", /\/html-view\/[^/]+\/x\//);
+    // The control: with scripts on, the external frame loads and runs.
+    const nested = frame(page).frameLocator("#nested");
+    await expect(nested.locator("#nested-ran")).toHaveText("Nested script ran");
+
+    await recordFrameMessages(page);
+    await page.locator("#html-scripts-toggle").click();
+    await expect(frameElement(page)).toHaveAttribute("src", /\/html-view\/[^/]+\/xn\//);
+    await expect(frame(page).locator("#outer")).toHaveText("Outer page.");
+    // WebKit exposes no document to query inside a blocked frame. Check
+    // the browser's refusal and that no frame holds the remote document.
+    await expect.poll(async () => (await frameMessages(page, "csp-violation")).some(message => {
+      const violation = message.violation as { directive: string; blockedUrl: string };
+      return violation.directive === "frame-src" && violation.blockedUrl.startsWith(otherOrigin);
+    })).toBe(true);
+    await expect.poll(() => page.frames().some(candidate => candidate.url().endsWith("/nested.html") && candidate.url().startsWith(otherOrigin))).toBe(false);
+  });
+
+  test("a pending asset reload cannot take a followed link back to the previous page", async ({ page }) => {
+    await fs.writeFile(workspacePath(PAGE), pageHtml('<a id="next" href="long.html">Next</a>'));
+    await recordFrameMessages(page);
+    await openFile(page, PAGE);
+    await expect.poll(async () => (await frameMessages(page, "resources")).at(-1)?.paths).toContain("site/style.css");
+    const originalSrc = await frameElement(page).getAttribute("src");
+    // Hold the answer until the frame reports the new page. Observe the
+    // completed JSON read so the stale continuation runs before we assert.
+    await page.evaluate(() => {
+      const json = Response.prototype.json;
+      Response.prototype.json = async function () {
+        const value = await json.call(this);
+        if (this.url.endsWith("/api/html-view/tokens")) {
+          requestAnimationFrame(() => { document.body.dataset.mintRead = "yes"; });
+        }
+        return value;
+      };
+    });
+    let release!: () => void;
+    const released = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/html-view/tokens", async route => {
+      const response = await route.fetch();
+      await released;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    try {
+      const mint = page.waitForRequest("**/api/html-view/tokens");
+      await fs.writeFile(workspacePath("site/style.css"), "#styled { color: red; }\n");
+      await mint;
+      await press(page, frame(page).locator("#next"));
+      await expect(page.locator("#html-linked-path")).toHaveText(LONG_PAGE);
+      release();
+      await expect(page.locator("body")).toHaveAttribute("data-mint-read", "yes");
+      expect(await frameElement(page).getAttribute("src") === originalSrc).toBe(true);
+      await expect(frame(page).locator("#top")).toHaveText("Top");
+    } finally {
+      release();
+    }
+  });
+
+  test("a tap inside the page closes the open View menu", async ({ page }) => {
+    await openFile(page, PAGE);
+    await expect(frame(page).locator("#heading")).toHaveText("Script ran");
+    const button = page.locator("#view-menu-button");
+    test.skip(!(await button.isVisible()), "the header shows the segmented control, not the View menu");
+    await press(page, button);
+    const menu = page.locator(".view-menu");
+    await expect(menu).toBeVisible();
+    // A spot in the page well away from the menu, which lies over the
+    // frame's top right.
+    const frameBox = (await frameElement(page).boundingBox())!;
+    const menuBox = (await menu.boundingBox())!;
+    const spot = { x: frameBox.x + 12, y: Math.min(frameBox.y + frameBox.height, page.viewportSize()!.height) - 40 };
+    expect(spot.y > menuBox.y + menuBox.height || spot.x < menuBox.x).toBe(true);
+    if (await isTouch(page)) await page.touchscreen.tap(spot.x, spot.y);
+    else await page.mouse.click(spot.x, spot.y);
+    await expect(menu).toHaveCount(0);
+    await expect(button).toHaveAttribute("aria-expanded", "false");
+    await expectView(page, "rendered");
+  });
+}
+
 for (const size of SIZES) {
   test.describe(`rendered HTML at ${size.name} size`, () => {
     test.use(size.use);
@@ -227,6 +317,16 @@ for (const size of SIZES) {
 
     test.afterEach(async ({ request }) => {
       await request.post("/__e2e/reset");
+    });
+
+    frameNavigationCases();
+    test.describe("WebKit", () => {
+      test.use({ page: async ({ launchBrowser, baseURL }, use) => {
+        const browser = await launchBrowser("webkit");
+        await use(await browser.newPage({ baseURL, ...size.use }));
+        await browser.close();
+      } });
+      frameNavigationCases();
     });
 
     test("runs the page's own stylesheet and script in a sandboxed frame, and Source shows the text", async ({ page }, testInfo) => {
@@ -359,22 +459,6 @@ for (const size of SIZES) {
       await expect(frameElement(page)).toHaveAttribute("src", /\/html-view\/[^/]+\/w\//);
       await expect(notice).toBeVisible();
       await expect(frame(page).locator("#external")).not.toHaveCSS("color", "rgb(0, 0, 255)");
-    });
-
-    test("with scripts off, an external nested frame does not load even when external resources are allowed", async ({ page }) => {
-      await openFile(page, NESTED_PAGE);
-      await page.locator("#html-external-toggle").click();
-      await expect(frameElement(page)).toHaveAttribute("src", /\/html-view\/[^/]+\/x\//);
-      // The control: with scripts on, the external frame loads and runs.
-      const nested = frame(page).frameLocator("#nested");
-      await expect(nested.locator("#nested-ran")).toHaveText("Nested script ran");
-
-      await page.locator("#html-scripts-toggle").click();
-      await expect(frameElement(page)).toHaveAttribute("src", /\/html-view\/[^/]+\/xn\//);
-      await expect(frame(page).locator("#outer")).toHaveText("Outer page.");
-      // Blocked by the CSP: no frame holds the other origin's document.
-      await expect.poll(() => page.frames().some(candidate => candidate.url().endsWith("/nested.html") && candidate.url().startsWith(otherOrigin))).toBe(false);
-      await expect(nested.locator("#nested-ran")).toHaveCount(0);
     });
 
     test("disabling scripts stops the page's script while the element picker still adds a quote, and is remembered", async ({ page }, testInfo) => {
@@ -782,27 +866,6 @@ for (const size of SIZES) {
       await expect(page.locator("#find-query")).toHaveValue("Static");
       await expect(page.locator("#find-status")).toHaveText("1 of 1");
       await expect(showSource).toBeHidden();
-    });
-
-    test("a tap inside the page closes the open View menu", async ({ page }) => {
-      await openFile(page, PAGE);
-      await expect(frame(page).locator("#heading")).toHaveText("Script ran");
-      const button = page.locator("#view-menu-button");
-      test.skip(!(await button.isVisible()), "the header shows the segmented control, not the View menu");
-      await press(page, button);
-      const menu = page.locator(".view-menu");
-      await expect(menu).toBeVisible();
-      // A spot in the page well away from the menu, which lies over the
-      // frame's top right.
-      const frameBox = (await frameElement(page).boundingBox())!;
-      const menuBox = (await menu.boundingBox())!;
-      const spot = { x: frameBox.x + 12, y: Math.min(frameBox.y + frameBox.height, page.viewportSize()!.height) - 40 };
-      expect(spot.y > menuBox.y + menuBox.height || spot.x < menuBox.x).toBe(true);
-      if (await isTouch(page)) await page.touchscreen.tap(spot.x, spot.y);
-      else await page.mouse.click(spot.x, spot.y);
-      await expect(menu).toHaveCount(0);
-      await expect(button).toHaveAttribute("aria-expanded", "false");
-      await expectView(page, "rendered");
     });
 
     test("Ctrl/Cmd+F pressed with focus inside the frame opens Uatu's find bar", async ({ page }) => {

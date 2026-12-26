@@ -46,7 +46,7 @@ export async function resolveRenderPath(session: RenderPathSession, input: strin
     const urlPath = `/${relative.split(path.sep).map(encodeURIComponent).join("/")}`;
     const resolved = await resolveStaticFileRequest(urlPath, [entry], { respectGitignore });
     if (resolved.status !== "found") continue;
-    const document = await session.ensureDocument(resolved.filePath);
+    const document = await session.ensureDocument(resolved.documentPath);
     if (!document) continue;
     return { ok: true, id: document.id, path: document.relativePath, kind };
   }

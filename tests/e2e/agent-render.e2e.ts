@@ -4,12 +4,9 @@
 // (preview, scroll, selection, focus) stays as it was, whichever
 // conversation the tab shows.
 
-import { promises as fs } from "node:fs";
-
 import type { Page } from "@playwright/test";
 
 import { openChatPanel } from "./chat-helpers";
-import { workspacePath } from "./config";
 import { expect, standardBeforeEach, test } from "./fixtures";
 import { openTreeFile } from "./tree-helpers";
 import { brokerWorkspaceCookie, pngSize, refFor, RENDER_CONVERSATION, RENDER_FIXTURES, renderTool, resultImage, resultText } from "./agent-render-helpers";
@@ -21,13 +18,6 @@ const LONG_MD = `# Long document\n\n${Array.from({ length: 80 }, (_, index) => `
 const STYLED_PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Styled fixture</title><link rel="stylesheet" href="styled.css"></head>
 <body><h1>Styled</h1></body></html>
-`;
-// Text in a workspace font, declared in a stylesheet the linked one imports.
-// Eight 80px "i"s reach about 385px in the monospace font, 180px in a serif.
-const FONT_PAGE = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Font fixture</title><link rel="stylesheet" href="type/main.css">
-<style>body { margin: 0; background: #fff; color: #000; } p { margin: 0; font: 80px/1.2 "Fixture Mono", serif; }</style></head>
-<body><p>iiiiiiii</p></body></html>
 `;
 const STYLED_CSS = "html, body { margin: 0; height: 100%; background: rgb(0, 128, 255); }\n";
 
@@ -44,12 +34,13 @@ const BASED_PAGE = `<!doctype html>
 `;
 
 // A page whose scripts try to move the render page out of the workspace:
-// the Leave button navigates the frame to an external document, the Sneaky
+// the Leave button navigates to a same-origin document without a bridge, the Sneaky
 // link's handler rewrites its href and stops the click's propagation (without
 // cancelling it), and the Routed link's handler cancels the click as a script
 // router does.
 const EXTERNAL_ORIGIN = "https://render-external.example";
 const EXTERNAL_URL = `${EXTERNAL_ORIGIN}/landing.html`;
+const OUTSIDE_PATH = "/outside-workspace/landing.html";
 const ESCAPE_PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Escape fixture</title></head>
 <body><h1 id="heading">Escape</h1>
@@ -57,7 +48,7 @@ const ESCAPE_PAGE = `<!doctype html>
 <button id="leave" type="button">Leave</button>
 <p><a id="sneaky" href="other.html">Sneaky</a> · <a id="routed" href="other.html">Routed</a></p>
 <script>
-document.getElementById("leave").addEventListener("click", () => { setTimeout(() => { location.href = ${JSON.stringify(EXTERNAL_URL)}; }, 500); });
+document.getElementById("leave").addEventListener("click", () => { setTimeout(() => { location.href = ${JSON.stringify(OUTSIDE_PATH)}; }, 500); });
 document.getElementById("sneaky").addEventListener("click", event => { event.currentTarget.href = ${JSON.stringify(EXTERNAL_URL)}; event.stopPropagation(); });
 document.getElementById("routed").addEventListener("click", event => { event.preventDefault(); document.getElementById("heading").textContent = "Routed in page"; });
 </script>
@@ -93,9 +84,6 @@ const FIXTURES = {
   "docs/long.md": LONG_MD,
   "site/styled.html": STYLED_PAGE,
   "site/styled.css": STYLED_CSS,
-  "site/font.html": FONT_PAGE,
-  "site/type/main.css": '@import "faces/mono.css";\n',
-  "site/type/faces/mono.css": '@font-face { font-family: "Fixture Mono"; src: url("mono.woff2") format("woff2"); }\n',
   "site/links.html": LINKS_PAGE,
   "site/based.html": BASED_PAGE,
   "site/svg-links.html": SVG_LINKS_PAGE,
@@ -294,13 +282,13 @@ test.describe("agent render operations", () => {
   });
 
   test("render commands never reach a document the render page navigated to outside the workspace", async ({ page, request }) => {
-    await serveExternalPage(page);
+    await page.route(OUTSIDE_PATH, route => route.fulfill({ contentType: "text/html", body: EXTERNAL_PAGE }));
     await renderTool(request, "render_open", { path: "site/escape.html" });
     const snapshot = resultText(await renderTool(request, "render_snapshot"));
     const clicked = await renderTool(request, "render_click", { ref: refFor(snapshot, /button "Leave"/) });
     expect(clicked.isError, resultText(clicked)).toBeUndefined();
-    // The page's script has taken the frame to the external document.
-    const external = () => page.frames().find(frame => frame.url().startsWith(`${EXTERNAL_ORIGIN}/`)) ?? null;
+    // Same origin, but outside the workspace: the bridge must retire.
+    const external = () => page.frames().find(frame => frame.url().endsWith(OUTSIDE_PATH)) ?? null;
     await expect.poll(async () => (await external()?.locator("#received").count()) ?? 0).toBe(1);
 
     const filled = await renderTool(request, "render_fill", { ref: refFor(snapshot, /textbox "Secret"/), text: "agent-typed-secret" });
@@ -423,41 +411,6 @@ test.describe("agent render operations", () => {
     }, resultImage(shot)!);
     expect(pixel).toEqual([0, 128, 255, 255]);
     expect(errors.filter(text => /cssRules|remote css|remote stylesheet|CSS rules/i.test(text))).toEqual([]);
-  });
-
-  test("a workspace font from an imported stylesheet is drawn in the capture", async ({ page, request }) => {
-    await fs.copyFile("src/assets/fonts/HackNerdFontMono-Regular.woff2", workspacePath("site/type/faces/mono.woff2"));
-    await renderTool(request, "render_open", { path: "site/font.html" });
-    const shot = await renderTool(request, "render_screenshot");
-    expect(shot.isError, resultText(shot)).toBeUndefined();
-    const inkEnd = await page.evaluate(async base64 => {
-      const image = new Image();
-      image.src = `data:image/png;base64,${base64}`;
-      await image.decode();
-      const canvas = document.createElement("canvas");
-      canvas.width = image.width;
-      canvas.height = image.height;
-      const context = canvas.getContext("2d")!;
-      context.drawImage(image, 0, 0);
-      const { data } = context.getImageData(0, 0, image.width, 100);
-      let end = 0;
-      for (let index = 0; index < data.length; index += 4) if (data[index]! < 128) end = Math.max(end, (index / 4) % image.width);
-      return end;
-    }, resultImage(shot)!);
-    expect(inkEnd).toBeGreaterThan(300);
-  });
-
-  test("Markdown renders as the preview shows it and SVG as an inert image", async ({ request }) => {
-    const markdown = await renderTool(request, "render_open", { path: "docs/guide.md" });
-    expect(resultText(markdown)).toContain('title "Render guide"');
-    const outline = resultText(await renderTool(request, "render_snapshot"));
-    expect(outline).toMatch(/heading 2 "Second section" \[ref=[a-z0-9]+\] \(lines 5-5\)/);
-    expect(outline).toContain('listitem "two"');
-
-    const svg = await renderTool(request, "render_open", { path: "diagrams/flow.svg" });
-    expect(resultText(svg)).toContain("shown as an image; its scripts do not run");
-    expect(resultText(await renderTool(request, "render_snapshot"))).toContain('img "flow.svg"');
-    expect(pngSize(resultImage(await renderTool(request, "render_screenshot"))!)).toEqual({ width: 1280, height: 800 });
   });
 
   test("the user's per-file switches apply and no argument loosens them", async ({ page, request }) => {

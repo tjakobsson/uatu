@@ -917,7 +917,8 @@ describe("hub end to end", () => {
     // Workspace bytes, not a Uatu page: no Hub markers are injected.
     expect(body).not.toContain("uatu-hub");
     const token = frameUrl.split("/")[4];
-    expect(page.headers.get("content-security-policy")).toBe(`sandbox allow-scripts; default-src ${new URL(origin).host}/s/myproject/html-view/${token}/w/ 'unsafe-inline' 'unsafe-eval' data: blob:`);
+    const hostPath = `${new URL(origin).host}/s/myproject/html-view/${token}/w/`;
+    expect(page.headers.get("content-security-policy")).toBe(`sandbox allow-scripts; default-src http://${hostPath} https://${hostPath} 'unsafe-inline' 'unsafe-eval' data: blob:`);
     expect((await fetch(`${origin}${frameUrl}`, { method: "HEAD" })).status).toBe(200);
 
     // A mutating method never reaches the session.

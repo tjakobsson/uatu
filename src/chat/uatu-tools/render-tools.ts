@@ -140,7 +140,7 @@ export function createRenderToolGroup(deps: RenderToolDeps): UatuToolGroup {
         } else if (resolved.kind === "svg") {
           lines.push("The SVG is shown as an image; its scripts do not run.");
         } else {
-          lines.push("Rendered as Uatu's preview shows it (scripts off, diagrams not drawn).");
+          lines.push("Rendered with workspace resources only (external images blocked, scripts off, diagrams not drawn).");
         }
         return { content: [{ type: "text", text: lines.join("\n") }] };
       }, true);

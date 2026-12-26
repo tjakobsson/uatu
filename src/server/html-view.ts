@@ -83,9 +83,11 @@ export function mintHtmlViewUrl(options: {
   return htmlViewUrl(basePath, tokens.mint(rootIndex, mode), mode, rootIndex, relative);
 }
 
-// The CSP for one response. `source` is the absolute token-path source; the
-// nonce is present only on HTML responses in a scripts-disabled mode.
-export function htmlViewCsp(source: string, mode: HtmlViewMode, nonce?: string): string {
+// WebKit rejects scheme-less fetch sources in an opaque sandbox. The Hub
+// forwards the public host, not the browser's scheme; keep both sources
+// scoped to the same host, token and mode.
+export function htmlViewCsp(hostPath: string, mode: HtmlViewMode, nonce?: string): string {
+  const source = `http://${hostPath} https://${hostPath}`;
   const fetchSources = mode.startsWith("x")
     ? "* data: blob: 'unsafe-inline' 'unsafe-eval'"
     : `${source} 'unsafe-inline' 'unsafe-eval' data: blob:`;
@@ -138,7 +140,7 @@ const HOST_PATTERN = /^[A-Za-z0-9.-]+(?::\d{1,5})?$|^\[[0-9A-Fa-f:.]+\](?::\d{1,
 
 // The host the browser used. Behind the Hub the session sees its loopback
 // Host, so the Hub names the public one in a Hub-only header (callers cannot
-// supply it). Scheme-less, so the source matches the page's own scheme.
+// supply it).
 export function htmlViewPublicHost(request: Request): string {
   const forwarded = request.headers.get(HUB_PUBLIC_HOST_HEADER);
   if (forwarded && HOST_PATTERN.test(forwarded)) return forwarded;
@@ -216,12 +218,14 @@ export function createHtmlViewHandler(deps: HtmlViewDeps): (request: Request) =>
     const tokenPath = `${deps.basePath}${HTML_VIEW_SEGMENT}/${token}/${mode}/`;
     const nonce = newNonce();
     const context: HtmlViewDocumentContext = { nonce, mode, tokenPath };
-    const rootRelative = path.relative(htmlViewRootDirectory(entry), resolved.filePath).split(path.sep).join("/");
+    // The index and the browser both use the watched root's spelling,
+    // even when that root is a symlink to a different directory.
+    const rootRelative = path.relative(htmlViewRootDirectory(entry), resolved.documentPath).split(path.sep).join("/");
     const directory = rootRelative.includes("/") ? `${encodePath(rootRelative.slice(0, rootRelative.lastIndexOf("/")))}/` : "";
     const baseHref = `${tokenPath}${rootIndex}/${directory}`;
     const fileName = rootRelative.slice(rootRelative.lastIndexOf("/") + 1);
     let page: string;
-    if (/\.svg$/i.test(resolved.filePath)) {
+    if (/\.svg$/i.test(resolved.documentPath)) {
       page = renderWrapperPage({
         title: fileName,
         body: `<img src="${escapeHtmlAttribute(encodeURIComponent(fileName))}" alt="${escapeHtmlAttribute(fileName)}">`,
@@ -230,7 +234,7 @@ export function createHtmlViewHandler(deps: HtmlViewDeps): (request: Request) =>
         bridgeTag: wrapper.bridgeTag(context),
       });
     } else {
-      const rendered = await wrapper.render(resolved.filePath).catch(() => null);
+      const rendered = await wrapper.render(resolved.documentPath).catch(() => null);
       if (!rendered) return notFound();
       page = renderWrapperPage({
         title: rendered.title,

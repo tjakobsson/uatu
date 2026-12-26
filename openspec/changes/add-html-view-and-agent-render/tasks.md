@@ -99,6 +99,13 @@
 - [x] 8.2 Exercise the flow in `bun run dev` with Claude Code and OpenCode 2.x: view an HTML fixture, send a review, ask the agent to screenshot and click through the page, and record the evidence with `UATU_E2E_SCREENSHOTS_DIR=openspec/changes/add-html-view-and-agent-render/screenshots` (evidence: `real-agent-*.png` for Claude Code, `real-agent-opencode-*.png` for OpenCode 2.6 on GPT-6.2 Astra; with OpenCode set to call tools through its code-execution tool, the render calls show as Execute rows rather than Render names)
 - [x] 8.3 Run `openspec validate add-html-view-and-agent-render --strict` and verify it passes
 
+## 9. Maintainer review
+
+- [x] 9.1 Block cross-origin Preview and agent frame navigation without opening tabs; restrict agent wrappers to workspace resources and test blocked navigation and remote images.
+- [x] 9.2 Use explicit HTTP and HTTPS token sources; check workspace fetches and agent image and font capture in WebKit and Chromium.
+- [x] 9.3 Use watched paths for render lookup and wrapper bases; test a symlinked root.
+- [x] 9.4 Discard a pending asset reload after in-frame navigation; test by holding its token response while following a link.
+
 ## Workflow follow-up
 
 - Coordinate with the `add-chat-as-unit` session so its `uatu-chat` group uses the shared registry and adds its tools to `UATU_OFFERED_TOOLS` for readable names.

@@ -146,7 +146,7 @@ let wrapApplies = false;
 // capture phase from boot, so it comes before the element picker's own
 // window listener, which keeps presses in the picking area from everything
 // after it.
-function closeViewMenuOnOutsidePress(event: PointerEvent): void {
+function closeViewMenuOnOutsidePress(event: Event): void {
   const target = event.target as Node;
   if (viewMenu && !viewMenu.contains(target) && !viewMenuButton.contains(target)) closeViewMenu();
 }
@@ -234,8 +234,11 @@ function openViewMenu(): void {
     }
   }, { signal: abort.signal });
   window.addEventListener("pagehide", () => closeViewMenu(), { signal: abort.signal });
-  // A press inside the sandboxed HTML preview frame never reaches this
-  // document; it moves the focus into the frame, which blurs this window.
+  // On touch WebKit a tap in the frame can deliver only a click to this
+  // document, with focus on the preview pane rather than the iframe.
+  window.addEventListener("click", closeViewMenuOnOutsidePress, { capture: true, signal: abort.signal });
+  // Other browsers leave the whole gesture inside the frame but blur this
+  // window when focus moves there.
   window.addEventListener("blur", () => {
     window.setTimeout(() => {
       if (viewMenu === menu && document.activeElement instanceof HTMLIFrameElement) closeViewMenu();

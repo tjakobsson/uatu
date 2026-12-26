@@ -90,7 +90,7 @@ describe("the uatu-render group", () => {
   test("render_open on SVG and Markdown says how the file is shown", async () => {
     const { call } = fixture(() => openAnswer(null));
     expect(text(await call("render_open", { path: "flow.svg" }))).toContain("shown as an image; its scripts do not run");
-    expect(text(await call("render_open", { path: "guide.md" }))).toContain("Rendered as Uatu's preview shows it");
+    expect(text(await call("render_open", { path: "guide.md" }))).toContain("external images blocked, scripts off");
   });
 
   test("render_screenshot returns the PNG as image content and labels it a DOM-based capture", async () => {

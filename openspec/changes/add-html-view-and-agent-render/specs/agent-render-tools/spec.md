@@ -30,6 +30,10 @@ The `uatu-render` group SHALL offer `render_open`, `render_screenshot`, `render_
 - **WHEN** an agent calls `render_open` with `diagrams/flow.svg`
 - **THEN** the SVG renders as an image and its scripts do not run
 
+#### Scenario: A watched root reached through a symlink
+- **WHEN** the agent opens a file beneath a symlinked workspace root
+- **THEN** the indexed file is found and its relative assets resolve beside it
+
 #### Scenario: A path outside the workspace policy is refused
 - **WHEN** an agent calls `render_open` with a path that is missing, denied, ignored or outside the workspace
 - **THEN** the tool returns an error and nothing renders
@@ -38,6 +42,17 @@ The `uatu-render` group SHALL offer `render_open`, `render_screenshot`, `render_
 - **WHEN** an agent opens a page whose file has no external-resources allowance, or has scripts disabled, on the rendering device
 - **THEN** the page renders with those settings and the result names them
 - **AND** no tool argument can loosen them
+
+### Requirement: Agent render frames restrict network access
+Uatu SHALL block cross-origin navigation of the agent's render frame. Markdown, AsciiDoc and SVG wrappers SHALL load workspace resources only, with page scripts disabled.
+
+#### Scenario: A page script tries to navigate away
+- **WHEN** the rendered page tries to navigate its frame to a different origin
+- **THEN** the destination receives no request
+
+#### Scenario: A rendered document references an external image
+- **WHEN** an agent opens Markdown or AsciiDoc with an external image
+- **THEN** the image is not requested
 
 ### Requirement: render_screenshot returns an image the agent can see
 `render_screenshot` SHALL return a PNG of the visible viewport, the full page, or one element chosen by a snapshot reference. Images SHALL be bounded in pixel size and bytes and scaled down rather than refused when larger. The result SHALL state that it is a DOM-based capture.
@@ -167,7 +182,7 @@ While the selected conversation has a render page, its composer SHALL show which
 - **THEN** the composer's line and the preview badge name the new file without another render call
 
 #### Scenario: The indicator ends when the page leaves the workspace
-- **WHEN** the render page's own script navigates it outside the workspace after a render call returned
+- **WHEN** the render page's own script navigates it to a same-origin document outside the workspace after a render call returned
 - **THEN** the composer's line and the preview badge disappear without another render call
 - **AND** an open Watch panel closes, and nothing more is sent into the frame
 - **AND** they stay hidden when a later render call fails because the page left, until a new `render_open` succeeds

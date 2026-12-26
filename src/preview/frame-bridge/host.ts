@@ -74,6 +74,8 @@ export function acceptFrameMessage(event: MessageLike, frameWindow: unknown): Fr
 export type FrameBridgeHandlers = {
   // The bridge has loaded in a (re)loaded page: the moment to restore scroll.
   onReady?: () => void;
+  // The bound document has left, before its replacement is ready.
+  onUnload?: () => void;
   // A selection change; null when the selection collapsed.
   onSelection?: (selection: BridgeSelection | null) => void;
   // The page's scroll position after scrolling settled.
@@ -305,6 +307,7 @@ export function connectFrameBridge(
     switch (message.kind) {
       case "unload":
         bound = null;
+        handlers.onUnload?.();
         // A ready still waiting for its load belongs to a document that left
         // before its load fired (aborted, so no load event comes for it): it
         // must not pair with the next document's load.

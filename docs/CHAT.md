@@ -1251,14 +1251,15 @@ says the render page was lost and the agent opens it again.
 **The page follows your settings.** HTML renders in the same sandbox as the
 preview, with your **Allow external resources** and **Disable scripts**
 choices for that file on the rendering device, and the result names them. No
-tool argument can loosen them. Markdown and AsciiDoc render as the preview
-shows them, with external images but no scripts; Mermaid diagrams are not
-drawn. SVG shows as an image, so its scripts do not run.
+tool argument can loosen them. Markdown, AsciiDoc and SVG load workspace
+resources only. External images are blocked, page scripts do not run, and
+Mermaid diagrams are not drawn. SVG shows as an image.
 
 **Clicks stay inside the workspace.** Page handlers run as they would for
 you. A link to another workspace page loads it in the render page; a link to
-any other site is not followed, and the result says so. Forms do not submit
-and popups do not open.
+any other site is not followed, and the result says so. The browser also
+blocks scripts from navigating the render frame to another origin. Forms
+do not submit and popups do not open.
 
 **See what the agent sees.** While a conversation has a render page, its
 composer shows **Agent is viewing** with the file's path, in every tab showing

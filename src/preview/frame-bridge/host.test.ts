@@ -75,6 +75,18 @@ function harness() {
 }
 
 describe("connectFrameBridge", () => {
+  test("only the bound document can announce that it left", () => {
+    const { target, iframe, frameSays } = harness();
+    let unloads = 0;
+    connectFrameBridge(iframe, { onUnload: () => { unloads++; } }, { window: target });
+    frameSays({ kind: "ready" });
+    frameSays({ kind: "unload" }, LOAD_B);
+    expect(unloads).toBe(0);
+    frameSays({ kind: "unload" });
+    frameSays({ kind: "unload" });
+    expect(unloads).toBe(1);
+  });
+
   test("routes accepted messages of the bound load to handlers and ignores forged ones", () => {
     const { target, iframe, deliver, frameSays } = harness();
     const seen: unknown[] = [];
