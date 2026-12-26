@@ -242,6 +242,33 @@ test.describe("desktop", () => {
     await expect(tab.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
   });
 
+  test("a search result shown in Source from Diff leaves Both for the next document", async ({ page, request }) => {
+    const other = `# Other\n\n## Part\n\nThe needle is here.\n\n${"Text.\n\n".repeat(40)}`;
+    await open(page, request, { git: true, extras: { "other.md": other, "third.md": "# Third\n", "fourth.md": "# Fourth\n" }, dirty: { "long.md": CHANGED, "other.md": `${other}\nMore.\n` } });
+    await choose(page, "both");
+    await choose(page, "diff");
+    await page.keyboard.press("ControlOrMeta+Shift+f");
+    await page.locator("#search-query").fill("needle");
+    await page.locator(".search-hit").first().click();
+    await expect(page.locator("#preview-path")).toHaveText("other.md");
+    await expect(page.locator("#preview > pre.uatu-source-pre")).toBeVisible();
+    await expect(page.locator("#view-source")).toHaveAttribute("aria-checked", "true");
+    await openTreeFile(page, "third.md");
+    await expect(page.locator("#view-both")).toHaveAttribute("aria-checked", "true");
+    await expect(page.locator("#preview.is-split")).toBeVisible();
+
+    // A view the reader chooses for that file is their choice again.
+    await page.locator(".search-hit").first().click();
+    await expect(page.locator("#preview-path")).toHaveText("other.md");
+    await expect(page.locator("#view-source")).toHaveAttribute("aria-checked", "true");
+    await choose(page, "rendered");
+    await openTreeFile(page, "fourth.md");
+    await expect(page.locator("#preview-path")).toHaveText("fourth.md");
+    await expect(page.locator("#view-rendered")).toHaveAttribute("aria-checked", "true");
+    await page.reload();
+    await expect(page.locator("#view-rendered")).toHaveAttribute("aria-checked", "true");
+  });
+
   test("the arrow keys change the view without losing the place", async ({ page, request }) => {
     await open(page, request);
     const text = "Paragraph 3 of section 2";

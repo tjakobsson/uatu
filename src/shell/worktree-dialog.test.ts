@@ -1969,6 +1969,23 @@ describe("the branch list opens expanded and commits on touch", () => {
     expect(press("touch")).toBe(false);
     expect(press("mouse")).toBe(true);
   });
+
+  test("a footer press released elsewhere does not keep the list open for good", async () => {
+    const h = harness({ "/": () => inventory([mainCheckout()], refs) });
+    await open(h, { view: "create", mode: "existing" });
+    const search = h.main().querySelector<HTMLInputElement>("[data-branch-search]")!;
+    const listbox = h.main().querySelector<HTMLElement>('[role="listbox"]')!;
+    const press = (target: Element) => target.dispatchEvent(Object.assign(new h.window.Event("pointerdown", { bubbles: true, cancelable: true }), { pointerType: "mouse" }));
+    const leave = () => search.dispatchEvent(new h.window.Event("blur"));
+    // During the press itself the list stays, or the button would move away.
+    press(h.main().querySelector("[data-cancel]")!);
+    leave();
+    expect(listbox.hidden).toBe(false);
+    // No click came. The next press is somewhere else.
+    press(h.main().querySelector("h2") ?? h.main());
+    leave();
+    expect(listbox.hidden).toBe(true);
+  });
 });
 
 // Item D: the confirmation moved from the bottom edge (where a phone's own

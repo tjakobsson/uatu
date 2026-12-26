@@ -45,7 +45,7 @@ export function syncLayoutChooser(_payload: RenderedDocument | null): void {
 // `appState.viewLayout`. An existing toolbar is updated in place rather than
 // rebuilt, so a render landing mid-click can't swallow the click.
 export function mountLayoutToolbar(show: boolean): void {
-  ensureLayoutToolbar(viewOptionsElement, show && appState.viewLayout !== "single", appState.viewLayout, applyViewLayout, bothShowsColumns(), room !== "none");
+  ensureLayoutToolbar(viewOptionsElement, show && appState.viewLayout !== "single", appState.viewLayout, next => applyViewLayout(next), bothShowsColumns(), room !== "none");
 }
 
 /** The arrangement Both opens in: the last one chosen. */
@@ -54,7 +54,19 @@ export function chosenSplitLayout(): SplitLayout {
   return readSplitLayoutPreference(safeLocalStorage());
 }
 
-export function applyViewLayout(next: ViewLayout): void {
+// The layout the reader has chosen, while one document is laid out otherwise.
+let chosenLayout: ViewLayout | null = null;
+
+/** Another document opens or the reader chooses a view: back to their layout, or `keep` the one on screen as it. */
+export function endLayoutOnce(keep: boolean): void {
+  if (!chosenLayout) return;
+  if (keep) writeViewLayoutPreference(safeLocalStorage(), appState.viewLayout);
+  else appState.viewLayout = chosenLayout;
+  chosenLayout = null;
+}
+
+/** Lay the document out as `next`: the reader's choice, or with `once` for this document only. */
+export function applyViewLayout(next: ViewLayout, once = false): void {
   // A side-by-side shown stacked for want of room already is what Stacked
   // asks for: the stored preference stays for a wider preview.
   if (shownLayout(appState.viewLayout, bothShowsColumns()) === next) {
@@ -71,8 +83,9 @@ export function applyViewLayout(next: ViewLayout): void {
       return;
     }
   }
+  chosenLayout = once ? appState.viewLayout : null;
   appState.viewLayout = next;
-  writeViewLayoutPreference(safeLocalStorage(), next);
+  if (!once) writeViewLayoutPreference(safeLocalStorage(), next);
   if (next !== "single") writeSplitLayoutPreference(safeLocalStorage(), next);
   // Reflect the new state on both controls before re-rendering so the chooser
   // visually responds even if the re-render is async.

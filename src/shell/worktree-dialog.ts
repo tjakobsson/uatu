@@ -656,12 +656,16 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
       option.addEventListener("click", () => { input.focus(); choose(option); });
     });
     root.querySelectorAll<HTMLElement>(".wt-actions button").forEach(button => {
-      button.addEventListener("pointerdown", event => { pressingFooter = true; keepFocus(event as PointerEvent); });
+      button.addEventListener("pointerdown", event => keepFocus(event as PointerEvent));
       for (const end of ["click", "pointercancel"]) button.addEventListener(end, () => { pressingFooter = false; });
     });
     // A touch moves the focus just before its click. Folding the list then
     // would lift the footer out from under the finger and lose the tap.
     let pressingFooter = false;
+    // A press released elsewhere has no click: it is over with the next press or key.
+    const view = input.closest("section") ?? root;
+    view.addEventListener("pointerdown", event => { pressingFooter = (event.target as Element).closest(".wt-actions button") !== null; });
+    view.addEventListener("keydown", () => { pressingFooter = false; }, true);
     input.addEventListener("blur", () => { if (!pressingFooter) expand(false); });
     const initial = options.find(option => option.dataset.value === selected.value);
     if (initial) choose(initial);

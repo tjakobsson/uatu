@@ -17,6 +17,7 @@ import { releaseMediaPreview } from "../media/preview";
 import { setReloadNotice } from "./presented-render";
 import { appState } from "../shell/state";
 import { leaveShownDocument } from "./scroll-memory";
+import { whyNoDocument } from "./no-document";
 
 const previewElementMaybe = document.querySelector<HTMLElement>("#preview");
 
@@ -72,19 +73,18 @@ export function renderDocumentNotFound(path: string): void {
 // Nothing is selected: because nothing is there yet, which is no fault, or
 // because the reader has not chosen, or the list is still being read.
 export function renderNoDocumentPreview(): void {
-  const { status } = appState.discovery;
-  const listed = appState.roots.some(root => root.docs.length > 0);
-  if (status === "indexing" || (status === "recovering" && !listed)) {
+  const why = whyNoDocument(appState.discovery.status, appState.roots.some(root => root.docs.length > 0));
+  if (why === "reading") {
     renderEmptyPreview("Loading…", "Reading the file list");
     previewBusy();
     return;
   }
-  if (listed) {
+  if (why === "not-chosen") {
     renderEmptyPreview("No document selected", "Choose a file to open it here.");
     return;
   }
   // The Files pane says why and offers the retry (shell/index-status.ts).
-  if (status === "error") {
+  if (why === "unreadable") {
     renderEmptyPreview("The file list could not be read", "Retry indexing in Files.");
     return;
   }

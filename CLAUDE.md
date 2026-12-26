@@ -181,7 +181,7 @@ src/
 │                   time in a preview too short for two, and the pane a find
 │                   match is in), reading-place (the line at the top, carried
 │                   from view to view), busy (aria-busy while a load is on its
-│                   way), pinned-focus (Tab in the header scrolls nothing), diff view,
+│                   way), no-document (why there is none to show), pinned-focus (Tab in the header scrolls nothing), diff view,
 │                   svg-images (visibility-bound image loading and suspension),
 │                   table-fit (a table a little wider than the reading column
 │                   keeps to it),

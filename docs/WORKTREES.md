@@ -14,7 +14,7 @@ They are not security isolation.
 3. Choose **From a new branch**, **From an existing branch**, or **Add existing
    worktree**.
 4. Create the checkout. It starts stopped, and your current workspace stays open.
-5. Select **Open** in the creation confirmation — it appears at the bottom of
+5. Select **Start and open** in the creation confirmation — it appears at the bottom of
    the window — to start and visit it. The confirmation leaves after a few seconds
    unless you point at it or focus it.
 
@@ -105,7 +105,8 @@ the name (the repository for a main checkout, the branch for a worktree), then
 the branch when the name is not the branch, and one state such as `Needs
 your answer`, `Working` or `Stopped`. A row that reads `Needs your answer` opens Chat on the
 conversation that waits. With more than one repository, the rows sit under
-a small heading per repository, the current one first.
+a small heading per repository: first those with a checkout that needs your
+answer, then those with a running one, and among equals the current one first.
 
 ## Parent policy and checkout context
 

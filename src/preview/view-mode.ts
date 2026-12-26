@@ -16,7 +16,7 @@ import { hideFileFactsStrip } from "./file-facts-strip";
 import { listedChange } from "./diff-input-key";
 import { prewarmDiffView, type DocumentDiffPayload } from "./diff-view";
 import { fitPanes } from "./both-panes";
-import { applyViewLayout, chosenSplitLayout, mountLayoutToolbar } from "./layout";
+import { applyViewLayout, chosenSplitLayout, endLayoutOnce, mountLayoutToolbar } from "./layout";
 import { syncLinkScroll } from "./link-scroll";
 import { applyDocumentPayload, documentViewCache, loadDocument } from "./mount";
 import { refreshOutline } from "./outline";
@@ -215,6 +215,8 @@ export function applyViewMode(next: ViewMode): void {
     return;
   }
   diffCarriedTo = null;
+  // Diff leaves the layout as it is; another view is chosen alone.
+  endLayoutOnce(next !== "diff");
   choice = chooseView(choice, next, selectedDocument()?.kind ?? null);
   persistPersonalWorkspaceState({ previewMode: storedView(choice) });
   showView(next, alone);
@@ -240,14 +242,14 @@ export function showSourceOnce(): void {
   const alone = inBoth();
   if (appState.viewMode === "source" && !alone) return;
   diffCarriedTo = null;
-  showView("source", alone);
+  showView("source", alone, true);
 }
 
-function showView(next: ViewMode, alone: boolean): void {
+function showView(next: ViewMode, alone: boolean, once = false): void {
   if (alone) {
     // Out of the split, to the chosen view alone.
     appState.viewMode = next;
-    applyViewLayout("single");
+    applyViewLayout("single", once);
     return;
   }
   switchView(next);
@@ -280,6 +282,7 @@ export function openInView(documentId: string, view: ViewMode): void {
 // Called as another file is about to load. A reload keeps the view on screen.
 export function openViewFor(documentId: string): void {
   diffCarriedTo = null;
+  endLayoutOnce(false);
   const left = leftIn;
   leftIn = null;
   // Left in Diff, whether there is still one to read is asked anew.
