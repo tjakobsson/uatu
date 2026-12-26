@@ -83,6 +83,14 @@ test("manual navigation cancels a deferred Follow catch-up", async ({ page, requ
   await expect(page.locator("#follow-toggle")).toHaveAttribute("aria-pressed", "false");
 });
 
+test("a failed file list is not shown as one still loading", async ({ page, request }) => {
+  await request.post("/__e2e/reset", { data: { failDiscovery: true, nativeWatch: true } });
+  await page.goto("/");
+  await expect(page.locator("#index-status")).toContainText("Indexing failed");
+  await expect(page.locator("#preview-title")).toHaveText("No document selected");
+  await expect(page.locator("#preview")).not.toHaveAttribute("aria-busy", "true");
+});
+
 test("failed discovery has an actionable recovery without restarting the workspace", async ({ page, request }, info) => {
   await request.post("/__e2e/reset", { data: { failDiscovery: true, nativeWatch: true } });
   await page.goto("/indexing-gate.unknown");

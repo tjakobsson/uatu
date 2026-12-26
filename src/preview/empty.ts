@@ -72,13 +72,20 @@ export function renderDocumentNotFound(path: string): void {
 // Nothing is selected: because nothing is there yet, which is no fault, or
 // because the reader has not chosen, or the list is still being read.
 export function renderNoDocumentPreview(): void {
-  if (appState.discovery.status !== "ready") {
+  const { status } = appState.discovery;
+  const listed = appState.roots.some(root => root.docs.length > 0);
+  if (status === "indexing" || (status === "recovering" && !listed)) {
     renderEmptyPreview("Loading…", "Reading the file list");
     previewBusy();
     return;
   }
-  if (appState.roots.some(root => root.docs.length > 0)) {
+  if (listed) {
     renderEmptyPreview("No document selected", "Choose a file to open it here.");
+    return;
+  }
+  // The Files pane says why and offers the retry (shell/index-status.ts).
+  if (status === "error") {
+    renderEmptyPreview("The file list could not be read", "Retry indexing in Files.");
     return;
   }
   renderEmptyPreview("No files yet", "", "This workspace is ready");

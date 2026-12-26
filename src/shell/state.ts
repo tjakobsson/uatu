@@ -89,7 +89,7 @@ function defaultPaneState(): PaneState {
 }
 
 // Heights earlier versions stored as defaults, not as the user's choice.
-const FORMER_DEFAULT_HEIGHTS: Partial<Record<PaneId, number>> = { search: 260, "git-log": 120, usage: 200 };
+const FORMER_DEFAULT_HEIGHTS: Partial<Record<PaneId, number>> = { "change-overview": 210, search: 260, "git-log": 120, usage: 200 };
 
 // Reads the persisted pane layout, merging stored values over defaults.
 // Stored entries for pane ids that no longer exist (e.g. the retired

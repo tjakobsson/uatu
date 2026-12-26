@@ -246,6 +246,10 @@ With no document shown, the preview SHALL say whether the file list is still bei
 - **WHEN** the page opens and the file list has not arrived
 - **THEN** the preview says that it is loading, and never `No document selected`
 
+#### Scenario: The file list could not be read
+- **WHEN** indexing fails before any file is listed
+- **THEN** the preview says so and points to the retry in Files, and is not marked as loading
+
 #### Scenario: Empty workspace
 - **WHEN** a workspace without files opens
 - **THEN** the preview is titled `No files yet` and offers Open Chat and Open Terminal

@@ -330,6 +330,7 @@ async function applyDocumentPatch(patch: DocumentPatch, generation: number): Pro
   if (repositoryChanged) dropStaleDiffs();
   const attributesChanged = [...contentUpserts, ...patch.removals].some(doc => /(^|\/)\.gitattributes$/.test(doc.id));
   if (attributesChanged) forgetAllDiffs();
+  const discoveryMoved = appState.discovery.status !== payload.discovery.status;
   appState.discovery = payload.discovery;
   appState.repositoryFreshness = payload.repositoryState;
   appState.unscopedFingerprint = payload.unscopedFingerprint ?? null;
@@ -371,7 +372,7 @@ async function applyDocumentPatch(patch: DocumentPatch, generation: number): Pro
     if (presented && next === selected && appState.selectedId === next && current) signalActiveDocumentUpdated();
   } else if (next && !mediaSelection(next) && appState.viewMode === "diff" && (attributesChanged || repositoryChanged && diffInputsMoved(next))) {
     await applyDiffForActiveDocument(next);
-  } else if (!next && !renderPendingDocument() && reload) renderNoDocumentPreview();
+  } else if (!next && !renderPendingDocument() && (reload || discoveryMoved)) renderNoDocumentPreview();
 }
 
 /** The shown file's Git facts follow the repository: read again when it is ready, marked as waiting until then. */
