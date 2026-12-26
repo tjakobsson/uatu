@@ -13305,6 +13305,27 @@ test("history positions fingerprint the worker rows the history fold yields: rem
   await expect(read({ cursor: latest.nextCursor, limit: 1 })).rejects.toBeInstanceOf(HistoryChangedError);
 });
 
+test("an event reported while a catalog is being announced does not wait for the stream (#591)", async () => {
+  const prices = new ListPrices(async () => ({ table: priceTable({}) }));
+  const server = fakeOpenCode({
+    "GET /api/event": ({ signal }) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));
+      signal.addEventListener("abort", () => controller.close(), { once: true });
+    } }), { headers: { "content-type": "text/event-stream" } }),
+  });
+  const provider = server.provider(WORKSPACE, { listPrices: prices });
+  const controller = new AbortController();
+  const events = provider.events(controller.signal)[Symbol.asyncIterator]();
+  try {
+    expect((await events.next()).value.eventType).toBe("server.connected");
+    prices.warm();
+    expect((await events.next()).value.pricesChanged).toBe(true);
+    // The consumer still holds the announcement, and the stream stays quiet.
+    (provider as unknown as { inject(event: import("../../provider").NormalizedProviderEvent): void }).inject({ eventType: "session.command.refused", outcome: "handled", updates: [] });
+    expect((await events.next()).value.eventType).toBe("session.command.refused");
+  } finally { controller.abort(); await events.return?.(); await provider.dispose(); }
+});
+
 test("a catalog that becomes usable is announced once per burst, and each read prices from the catalog it holds (#591)", async () => {
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });

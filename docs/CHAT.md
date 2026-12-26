@@ -111,19 +111,19 @@ money spent: the plan covers the usage. The wire marks such a figure with
   refreshes it at most hourly, revalidating with its ETag. A slow download may
   take as long as it needs; one that delivers nothing for 30 seconds fails. A
   failed fetch is retried after a minute, then at doubling intervals up to the
-  hour. If
+  hour, without waiting for new usage while there is no usable copy. If
   refreshes keep failing, it stops using a copy that no fetch has validated for
-  a day. Tests
-  use a fake catalog and make no request.
+  a day. Tests use a fake catalog and make no request.
 - **Arithmetic.** OpenCode's own, as of the 2.6.7 client Uatu pins: per step,
   with the step's context (input plus cache read and write) choosing a
   long-context tier, reasoning priced as output, and the first listed
   cache-write rate.
 - **What stays unpriced.** Only OpenAI's own models (provider `openai`) are
-  priced: they are the only ones OpenCode zeroes for a subscription, and on
-  their protocols the tokens a step records are the tokens OpenCode bills.
-  Another provider's zero stays unpriced, and so does another provider's price
-  for the same model id. Modes and speeds such as
+  priced: on their protocols the tokens a step records are the tokens OpenCode
+  bills. Another provider's zero stays unpriced, including usage a Google AI
+  plan covers, which OpenCode also zeroes: its recorded tokens can differ from
+  the billed ones. Another provider's price for the same model id is never
+  used. Modes and speeds such as
   `gpt-6.1-sol-fast` stay unpriced: OpenCode 2.3 and 2.4 derive their prices
   differently. A model the catalog does not list keeps OpenCode's zero, which
   reads as **no price reported**, and so does all such usage while the catalog

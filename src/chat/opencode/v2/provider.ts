@@ -2019,6 +2019,8 @@ export class OpenCodeV2Provider implements ChatProvider {
           // Usage is priced where it is read; the adapter rereads what is open.
           this.pricesChanged = false;
           yield { eventType: "uatu.list-prices", outcome: "handled", pricesChanged: true, updates: [] };
+          // Nothing could wake the loop while it was paused there.
+          continue;
         }
         next ??= source.next();
         const woken = new Promise<undefined>(resolve => { this.wake = () => resolve(undefined); });

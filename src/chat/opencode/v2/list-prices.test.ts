@@ -74,7 +74,7 @@ describe("priceTable and stepCost replicate OpenCode's catalog pricing", () => {
     expect(ratesFor(ambiguous, "openai/b", "c")).toBeUndefined();
   });
 
-  test("only OpenAI's own models are priced: the only ones OpenCode zeroes for a subscription, on protocols that keep its arithmetic exact", () => {
+  test("only OpenAI's own models are priced: on protocols that keep its arithmetic exact", () => {
     // OpenCode 2.4 resizes recorded tokens on Anthropic and Google protocols, so another provider's figure could differ.
     expect(ratesFor(table, "reseller", "gpt-6.1-sol")).toBeUndefined();
     expect(table.size).toBe(2);
@@ -256,6 +256,48 @@ describe("ListPrices", () => {
     await tryAt(loadedAt + 60 * 60_000);
     await tryAt(loadedAt + 60 * 60_000 + 60_000);
     expect(attempts.slice(-2)).toEqual([loadedAt + 60 * 60_000, loadedAt + 60 * 60_000 + 60_000]);
+  });
+
+  test("while no catalog is usable, a failed load retries by itself until one loads or nobody listens", async () => {
+    let fail = true, loads = 0;
+    let attempted = () => {};
+    const attempt = () => new Promise<void>(resolve => { attempted = resolve; });
+    const prices = new ListPrices(async () => {
+      loads += 1;
+      attempted();
+      if (fail) throw new Error("offline");
+      return { table: priceTable(CATALOG) };
+    }, { retryMs: 1 });
+    const pending = () => (prices as unknown as { retry?: unknown }).retry !== undefined;
+    // Nobody waits for it: only the next lookup tries again.
+    prices.warm();
+    await prices.settled();
+    expect(pending()).toBe(false);
+
+    const stopped = new ListPrices(async () => { throw new Error("offline"); });
+    const stop = stopped.onCatalog(() => {});
+    stopped.warm();
+    await stopped.settled();
+    expect((stopped as unknown as { retry?: unknown }).retry).toBeDefined();
+    stop();
+    expect((stopped as unknown as { retry?: unknown }).retry).toBeUndefined();
+
+    // One lookup, then none: the retries alone reach the catalog.
+    let announced = () => {};
+    const usable = new Promise<void>(resolve => { announced = resolve; });
+    prices.onCatalog(() => announced());
+    await new Promise(resolve => setTimeout(resolve, 2));
+    const second = attempt();
+    prices.price(usage, SOL);
+    await second;
+    const third = attempt();
+    await third;
+    fail = false;
+    await usable;
+    expect(loads).toBeGreaterThanOrEqual(4);
+    expect(hasCost(prices.price(usage, SOL))).toBe(true);
+    await prices.settled();
+    expect(pending()).toBe(false);
   });
 
   test("one load runs at a time", async () => {

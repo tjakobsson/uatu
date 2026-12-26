@@ -11,12 +11,13 @@
 // nonzero cost is never touched; a model the catalog does not list stays
 // unpriced.
 //
-// Only the `openai` provider is priced. It is the only one OpenCode zeroes for
-// a subscription, and its protocols (Responses, Chat Completions) report no
-// context size, so the tokens a step records are the tokens OpenCode bills and
-// this arithmetic is OpenCode's exactly. From 2.4 the Anthropic and Google
-// protocols resize recorded tokens to the reported context
-// (packages/core/src/session/usage.ts `record`), where it would not be.
+// Only the `openai` provider is priced. Its protocols (Responses, Chat
+// Completions) report no context size, so the tokens a step records are the
+// tokens OpenCode bills and this arithmetic is OpenCode's exactly. From 2.4 the
+// Anthropic and Google protocols resize recorded tokens to the reported context
+// (packages/core/src/session/usage.ts `record`), where it would not be. So the
+// other subscription OpenCode zeroes, a Google AI plan
+// (packages/core/src/plugin/provider/google-ai-plan.ts), stays unpriced.
 //
 // The catalog is fetched lazily, the first time a zero needs pricing, and
 // never waited for: until it arrives, and whenever it cannot be had, usage
@@ -36,7 +37,7 @@ type Rates = { input: number; output: number; cacheRead: number; cacheWrite: num
 /** Each model's base rates and context tiers, keyed by the exact provider and model pair (`ratesFor`). */
 export type PriceTable = ReadonlyMap<string, readonly Rates[]>;
 
-// The provider whose subscription-covered models OpenCode zeroes (see above).
+// The one provider whose zeroed subscription usage can be priced exactly (see above).
 const PRICED_PROVIDER = "openai";
 
 // A tuple, not `<provider>/<model>`: ids may themselves contain a slash.
@@ -159,25 +160,40 @@ export class ListPrices {
   private failures = 0;
   private validatedAt = Number.NEGATIVE_INFINITY;
   private loading: Promise<void> | undefined;
+  // The next attempt after a failure, while someone waits for a catalog.
+  private retry: ReturnType<typeof setTimeout> | undefined;
   private readonly listeners = new Set<() => void>();
   private readonly ttlMs: number;
   private readonly maxAgeMs: number;
+  private readonly retryMs: number;
   private readonly now: () => number;
 
-  constructor(private readonly load: CatalogLoad | undefined, options: { ttlMs?: number; maxAgeMs?: number; now?: () => number } = {}) {
+  constructor(private readonly load: CatalogLoad | undefined, options: { ttlMs?: number; maxAgeMs?: number; retryMs?: number; now?: () => number } = {}) {
     this.ttlMs = options.ttlMs ?? TTL_MS;
     this.maxAgeMs = options.maxAgeMs ?? MAX_AGE_MS;
+    this.retryMs = options.retryMs ?? RETRY_MS;
     this.now = options.now ?? Date.now;
   }
 
   /**
    * Starts a load when there is none yet or it is older than the TTL. After a
    * failure the next attempt waits a minute, doubling toward the TTL; a failure
-   * keeps the catalog in use until it is a day past its last validation.
+   * keeps the catalog in use until it is a day past its last validation. With
+   * no usable catalog, the next attempt starts by itself while anyone listens:
+   * the usage that wanted a price may never be read again.
    */
   warm(): void {
-    const wait = this.failures === 0 ? this.ttlMs : Math.min(this.ttlMs, RETRY_MS * 2 ** (this.failures - 1));
-    if (!this.load || this.loading || this.now() - this.attemptedAt < wait) return;
+    if (this.now() - this.attemptedAt >= this.wait()) this.start();
+  }
+
+  /** How long after one attempt the next may start. */
+  private wait(): number {
+    return this.failures === 0 ? this.ttlMs : Math.min(this.ttlMs, this.retryMs * 2 ** (this.failures - 1));
+  }
+
+  private start(): void {
+    if (!this.load || this.loading) return;
+    this.cancelRetry();
     this.attemptedAt = this.now();
     const started = this.attemptedAt;
     this.loading = this.load(this.etag).then(result => {
@@ -192,7 +208,17 @@ export class ListPrices {
       // one this load revived. A refresh of one in use reaches the next reads.
       if (wasAvailable) return;
       for (const listener of this.listeners) listener();
-    }, () => { this.failures += 1; }).finally(() => { this.loading = undefined; });
+    }, () => {
+      this.failures += 1;
+      if (this.available() || this.listeners.size === 0) return;
+      this.retry = setTimeout(() => this.start(), this.wait());
+      this.retry.unref?.();
+    }).finally(() => { this.loading = undefined; });
+  }
+
+  private cancelRetry(): void {
+    clearTimeout(this.retry);
+    this.retry = undefined;
   }
 
   /** Whether a catalog can ever load: not where OpenCode's settings disable it. */
@@ -208,7 +234,10 @@ export class ListPrices {
   /** Calls `listener` whenever a load makes a catalog usable that was not; returns the unsubscribe. */
   onCatalog(listener: () => void): () => void {
     this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
+    return () => {
+      this.listeners.delete(listener);
+      if (this.listeners.size === 0) this.cancelRetry();
+    };
   }
 
   /** Whether this model's zero is one a list price can replace: only the `openai` provider's (see above). */
