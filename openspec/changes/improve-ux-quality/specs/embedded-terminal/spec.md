@@ -1,5 +1,23 @@
 ## MODIFIED Requirements
 
+### Requirement: Phone-class viewports auto-promote the terminal to fullscreen
+In touch mode the panel SHALL render fullscreen whenever the Terminal tab is active — regardless of the stored display mode, and without overwriting the stored display-mode preference, mirroring the right-dock narrow-viewport fallback. Leaving the fullscreen terminal with `Esc` SHALL switch to the Preview tab; switching tabs SHALL keep every PTY attached. Neither the `normal` docked strip nor the minimized header strip SHALL ever render in touch mode.
+
+#### Scenario: Opening the Terminal tab lands in fullscreen
+- **WHEN** a user in touch mode activates the Terminal tab while the stored display mode is `normal`
+- **THEN** the panel renders fullscreen
+- **AND** the stored display-mode preference is unchanged
+
+#### Scenario: Desktop mode restores the stored display mode
+- **WHEN** the terminal was fullscreen via the Terminal tab in touch mode
+- **AND** the device switches to desktop mode (or the session is opened on a desktop)
+- **THEN** the panel renders in the stored display mode and dock
+
+#### Scenario: Leaving fullscreen switches to Preview
+- **WHEN** the panel is fullscreen in touch mode and the user presses `Esc`
+- **THEN** the Preview tab becomes active
+- **AND** every PTY remains attached
+
 ### Requirement: Panel supports minimize and fullscreen display modes
 
 The desktop panel header SHALL provide minimize, fullscreen, and End controls. Minimize SHALL collapse to a header bar while keeping every PTY attached. Desktop fullscreen SHALL fill main content, retaining sidebar and topbar; touch fullscreen SHALL fill the visual viewport with the bottom tab bar as navigation chrome. Both changes SHALL be reversible without PTY-state loss, and active display mode SHALL persist across reloads.

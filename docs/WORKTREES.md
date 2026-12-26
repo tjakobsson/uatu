@@ -195,9 +195,9 @@ the checkout stays registered so you can refresh and review the deletion
 again.
 
 **Remove from UatuCode** forgets a workspace's registration and associated Hub
-personal state, stopping its Uatu sessions first if it is running as part of
-the same confirmed action. It keeps the checkout, files, branch and creation
-provenance. This is also how to forget an external checkout.
+personal state. A running workspace has to be stopped first; only where its
+folder is missing or replaced does the same confirmed action stop what still
+runs. It keeps the checkout, files, branch and creation provenance. This is also how to forget an external checkout.
 
 Folder rename is refused if it would break a linked checkout, main checkout,
 shared Git directory or an ancestor dependency, including unregistered trees.

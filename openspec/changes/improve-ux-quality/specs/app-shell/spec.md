@@ -1,3 +1,6 @@
+## Purpose
+Keep what every surface of the workspace page shares the same everywhere: the keyboard focus ring, the skip links to each surface, the dividers between panels and the look of a chosen segment.
+
 ## ADDED Requirements
 
 ### Requirement: Keyboard focus has one visible ring

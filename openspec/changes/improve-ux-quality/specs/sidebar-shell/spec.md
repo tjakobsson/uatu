@@ -183,6 +183,176 @@ A sidebar pane with nothing to show SHALL say so in words a newcomer understands
 
 ## MODIFIED Requirements
 
+### Requirement: The Files pane's chrome is one header row and one toolbar row
+The Files pane SHALL spend one header row (title, count, options and pane actions) and one slim toolbar row (All / Recent / Changed and the filename filter) before its tree or Recent list. Recent rows SHALL be one line each. The build identifier SHALL sit under the connection status in the sidebar header in desktop mode, not in a footer row.
+
+#### Scenario: Desktop Files pane
+- **WHEN** the Files pane is shown at the default sidebar width
+- **THEN** the header row holds the title, the count and the pane actions, and one toolbar row under it holds the view control and the filter field
+- **AND** the toolbar wraps to a second row only when the sidebar is too narrow for both
+- **AND** the filter's clear control shows inside the field only while it holds text
+
+#### Scenario: Touch Files pane
+- **WHEN** the Files pane is shown in touch mode
+- **THEN** the filter is a search button at the toolbar's end until it is opened or holds a query; opening it focuses the field, and leaving it empty (or Escape on an empty field) folds it again
+
+#### Scenario: Recent rows
+- **WHEN** Recent lists files at any width
+- **THEN** each row is one line, about 32px tall on desktop and 44px in touch mode: the filename, its containing path muted and truncated, and the write age
+- **AND** the list's windowing uses the same row height
+
+### Requirement: Display build identifier in the browser UI
+The sidebar header in desktop mode, and the workspace switcher's footer in touch mode, SHALL display a build identifier derived from build-time metadata. Compiled releases MUST include embedded semantic version and short git commit sha; local development (for example `bun run dev`) MUST include current branch and short commit sha. Missing development git metadata MUST use `main` paired with `unknown`, not hide the field.
+
+#### Scenario: Development metadata cannot supply an identifier
+- **WHEN** git metadata is unavailable during a development run
+- **THEN** the header MUST still display the build identifier using branch placeholder `main` and commit placeholder `unknown`
+
+#### Scenario: Release build shows version and commit
+- **WHEN** a user opens the browser UI served from a compiled release binary
+- **THEN** the header shows `v<version> · <shortsha>` using the embedded metadata
+
+#### Scenario: Local dev run shows branch and commit
+- **WHEN** a user opens the browser UI while running `uatu` from source with git available
+- **THEN** the header shows `<branch>@<shortsha>`
+
+#### Scenario: Local dev run without git still shows an identifier
+- **WHEN** a user opens the browser UI while running `uatu` from source and git metadata cannot be read
+- **THEN** the header shows `main@unknown`
+
+### Requirement: Sidebar interaction never moves keyboard focus out of the sidebar
+
+Sidebar interaction SHALL leave keyboard focus where the user put it, whether
+that interaction is selecting a document in the tree or operating any pane
+control. The sidebar SHALL NOT move focus into the preview as a side effect of
+selection, so whatever keyboard interaction the tree provides remains available
+to the user who just clicked in it.
+Only the narrow-window drawer, which closes when it opens a document, a search
+result or a commit, gives focus to the Preview it covered.
+
+#### Scenario: Focus stays in the tree after a selection
+
+- **WHEN** the user clicks a file in the tree while the sidebar is a column
+- **THEN** the active element is still within the sidebar, not the preview
+
+#### Scenario: Pane controls do not steal focus
+
+- **WHEN** the user collapses or resizes a sidebar pane
+- **THEN** keyboard focus is not moved into the preview
+
+### Requirement: Organize sidebar content into resizable panes
+The expanded sidebar SHALL be a pane stack including `Change Overview`, `Files`, and `Git Log`, available regardless of session state with visibility toggles via the per-pane visibility menu. The `Files` tree MUST preserve document selection and `follow-mode` interaction. Persistence, scrolling, and separation from whole-sidebar controls SHALL follow the rules below.
+
+#### Scenario: Pane arrangement is changed and restored
+- **WHEN** a user changes pane visibility, collapsed state, or vertical sizing and reloads in the same browser for that origin
+- **THEN** those preferences SHALL persist under one set of storage keys without per-Mode partitioning
+
+#### Scenario: Sidebar and preview layout preserve independent scrolling and controls
+- **WHEN** the browser UI is displayed, whether or not pane preferences changed
+- **THEN** the pane stack SHALL fill available expanded-sidebar height and MUST NOT force whole-sidebar body scrolling, except where the open panes' minimum heights do not fit together
+- **AND** pane and preview-overflow scrollbars SHOULD be thin and visually light while discoverable
+- **AND** existing whole-sidebar collapse/expand controls MUST remain separate from per-pane visibility/collapse controls
+
+#### Scenario: Tree-library internals determine Files behavior
+- **WHEN** `@pierre/trees` handles directory expansion, binary-entry presentation, or future row annotations such as relative-time labels
+- **THEN** the `document-tree` capability governs those behaviors rather than this requirement, which does not assert their survival across the library swap
+
+#### Scenario: Sidebar opens with default panes
+- **WHEN** a user opens the browser UI with no pane preferences stored
+- **THEN** the expanded sidebar shows `Change Overview`, `Files`, and `Git Log` panes
+- **AND** the `Files` pane contains the document tree for watched roots
+
+#### Scenario: Selecting a document from the Files pane
+- **WHEN** a user selects a non-binary document from the `Files` pane tree
+- **THEN** the preview loads that document
+- **AND** Follow mode is disabled (Rule A of the `follow-mode` capability)
+
+#### Scenario: Pane visibility can be changed and restored
+- **WHEN** a user hides a sidebar pane
+- **THEN** that pane is removed from the expanded sidebar stack
+- **AND** a sidebar panels control allows the user to show that pane again
+
+#### Scenario: Pane size can be adjusted
+- **WHEN** a user resizes one sidebar pane relative to another
+- **THEN** the pane stack updates the affected pane heights
+- **AND** the pane stack remains within the current expanded-sidebar height
+- **AND** the updated pane sizes persist across reloads in the same browser for that origin
+
+#### Scenario: Pane content scrolls inside its allocated pane
+- **WHEN** pane content exceeds that pane's allocated height
+- **THEN** that pane body scrolls internally
+- **AND** the whole sidebar body does not gain a scrollbar while the open panes' minimum heights fit
+- **AND** the scrollbar is thinner and lighter than the default heavy pane treatment where platform styling allows it
+
+#### Scenario: Spare height is assigned to the Files pane
+- **WHEN** the expanded pane stack has more vertical space than fixed contextual panes require
+- **THEN** the `Files` pane receives the spare space
+- **AND** the `Git Log` pane does not show excessive empty space beneath its content
+
+#### Scenario: Whole-sidebar collapse remains separate
+- **WHEN** a user collapses the whole sidebar
+- **THEN** the sidebar shrinks to the existing narrow rail
+- **AND** per-pane visibility and sizing preferences are preserved for when the sidebar is expanded again
+
+### Requirement: The sidebar hosts a Usage pane in the pane stack
+The sidebar SHALL include a Usage pane, hidden by default, with the existing pane-stack collapse, hide, resize, and panels-menu restore behavior and persisted visibility/height across reloads. It SHALL display last-known plan usage and offer a read-now control under the freshness and session-lifecycle rules below.
+
+#### Scenario: A client loads an existing plan-usage report
+- **WHEN** the client loads
+- **THEN** Usage SHALL immediately show the workspace's last-known windows, each with name, percentage used, and reset time, plus read time and elapsed age, without waiting for a conversation to open or turn to end
+- **AND** if no report has ever been read, an empty state SHALL offer the read control
+
+#### Scenario: An existing Usage report ages or a newer report arrives
+- **WHEN** the pane's report becomes older than ten minutes or any Claude Code conversation supplies a newer report
+- **THEN** an older-than-ten-minutes report SHALL remain readable and be marked stale
+- **AND** every newer report SHALL update the pane's last-known windows, names, percentage used, reset times, read time, and elapsed age
+
+#### Scenario: Usage is read on demand or a stale pane is opened
+- **WHEN** the user activates the pane's read-now control
+- **THEN** the same rules as the chat readout SHALL apply: a live Claude Code session answers without interruption, an idle conversation is started and retired for the read, the control shows an in-flight read, and failure keeps figures and states why
+
+#### Scenario: Opening stale Usage refreshes without a read-now activation
+- **WHEN** a stale pane is opened while a Claude Code session is live
+- **THEN** it SHALL refresh through that session unasked
+
+#### Scenario: The plan readout offers to reveal Usage independently of reads
+- **WHEN** the chat plan readout is open beside a displayed sidebar
+- **THEN** the readout SHALL offer a control revealing Usage
+
+#### Scenario: Usage pane behaves like its siblings
+- **WHEN** the user collapses, hides, and then restores the Usage pane from the panels menu
+- **THEN** it behaves identically to the Files and Git Log panes and its state persists across a reload
+
+#### Scenario: Pinning from the readout reveals the pane
+- **WHEN** the plan readout is open beside a displayed sidebar and the user activates its keep-in-sidebar control
+- **THEN** the Usage pane becomes visible and expanded without disturbing the other panes' persisted state
+
+#### Scenario: The pane follows the newest report
+- **WHEN** a Claude Code conversation reports fresh plan usage after a turn or a read
+- **THEN** the Usage pane shows those figures without the user reselecting anything
+
+#### Scenario: The pane survives a reload
+- **WHEN** the client reloads or returns to the workspace and no turn has ended since the last report
+- **THEN** the Usage pane shows the last-known windows with the time they were read and how long ago
+
+#### Scenario: A stale report says so
+- **WHEN** the pane's report was read more than ten minutes ago
+- **THEN** its figures remain shown and are marked stale
+
+#### Scenario: The pane reads on demand
+- **WHEN** the user activates the pane's read control
+- **THEN** the control shows the read in flight
+- **AND** the pane shows the refreshed windows with a new read time when it completes
+
+#### Scenario: A failed read keeps the pane's figures
+- **WHEN** the pane's read fails
+- **THEN** the last-known windows remain shown
+- **AND** the pane states that the read failed and why
+
+#### Scenario: No report yet
+- **WHEN** no plan usage has ever been read in this workspace
+- **THEN** the Usage pane states that nothing has been read yet and offers the read control, or, where no agent can be asked, that it waits for one
+
 ### Requirement: Animate the live connection indicator
 The sidebar connection indicator SHALL communicate the current live-channel state with labels, tooltip, and a subtle connected pulse. It MUST reflect authoritative state, distinguish recovery from a stopped Hub session, and respect reduced motion. Placement, lifecycle transitions, and independence from Chat and Mode SHALL follow the rules below.
 

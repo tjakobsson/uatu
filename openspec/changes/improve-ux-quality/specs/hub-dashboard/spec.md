@@ -128,6 +128,114 @@ After a refused sign-in the form SHALL keep the submitted user name, leave the p
 
 ## MODIFIED Requirements
 
+### Requirement: Hub-served sessions expose hub navigation
+Hub-served sessions SHALL expose the workspace switcher (workspace-switcher) for dashboard, Settings and workspace navigation. Opening it SHALL never interrupt the current page or its terminal connections; outside a hub the switcher MUST stay hidden. The hub's brand header SHALL show the logo centered with the wordmark beneath it and no tagline.
+
+#### Scenario: Hub context exposes named navigation
+- **WHEN** the Hub proxy's page marker (`<meta name="uatu-hub">`), a hub-session-shaped base path and an answering hub API at the origin root establish hub serving
+- **THEN** the switcher SHALL name the current checkout and list every other registered workspace under Other workspaces by name with its running or stopped state, with `Hub dashboard` and `Settings` in its footer
+- **AND** duplicate names SHALL be disambiguated by path or stable-id detail
+- **AND** the switcher SHALL NOT offer Sign out; it stays on the Hub's own pages
+
+#### Scenario: Current workspace navigation respects browser intent
+- **WHEN** the switcher is open
+- **THEN** the current running workspace is named in its status card and is not a navigation target, so the page, its document URL and its terminals stay as they are
+- **WHEN** explicit browser gestures open another checkout's row in another tab or window
+- **THEN** normal link behavior SHALL remain
+
+#### Scenario: A stopped current workspace retains recovery navigation
+- **WHEN** the current workspace is stopped
+- **THEN** the status card SHALL offer Start and in-place recovery
+
+#### Scenario: A page has no Hub serving context
+- **WHEN** the page is outside a hub, including a source-run child at the default path or bare `--base-path`
+- **THEN** the switcher MUST NOT be offered: neither the chip nor the touch button shows
+
+#### Scenario: Switching workspaces from inside a session
+- **WHEN** a user inside a hub-served session opens the switcher
+- **THEN** they see the dashboard and Settings links and the other workspaces with running or stopped state
+- **AND** activating another running workspace navigates to its stable session URL, while a stopped workspace is started first
+
+#### Scenario: Selecting the current running workspace
+- **WHEN** the user opens the switcher on the current running workspace
+- **THEN** that workspace is the status card, not a row to activate, so the switcher closes on Escape or a tap outside with the current page and document URL unchanged
+- **AND** open terminals retain their panes, connections, and shell processes without showing a takeover action
+
+#### Scenario: Opening the current workspace in another tab
+- **WHEN** the user explicitly opens a workspace's link in a new tab or window using browser link gestures (another checkout's row in the switcher, or the dashboard's row for this one)
+- **THEN** the browser opens the workspace there normally
+- **AND** the original page and its terminal connections remain intact
+
+#### Scenario: Starting the current stopped workspace
+- **WHEN** the current workspace is stopped and the user activates Start in the switcher's status card
+- **THEN** the Hub starts that workspace and the current page recovers in place without navigating
+
+#### Scenario: Duplicate names are distinguishable
+- **WHEN** two registered workspaces share one display name
+- **THEN** the switcher provides path or stable-id detail that distinguishes them without requiring names to be unique
+
+#### Scenario: No hub affordance outside a hub
+- **WHEN** the SPA runs under a source-run session child or under a base path with no hub answering at the origin root
+- **THEN** no Hub navigation is shown
+
+### Requirement: Clone page handles interactive clone progress
+The authenticated `/clone` page SHALL stream clone output and phase, support masked interactive responses and cancellation, and distinguish terminal outcomes. Credentials and optional session startup SHALL remain explicit.
+
+#### Scenario: Clone prompts can be answered without storing secrets
+- **WHEN** a clone is in progress
+- **THEN** live terminal output and current phase SHALL be shown with an always-available masked input that writes one response without displaying or retaining it
+- **AND** recognized credential, trust, or verification prompts MAY focus or label that input, but unrecognized prompts MUST remain answerable
+
+#### Scenario: Stored clone credentials unlock through their masked secret path
+- **WHEN** a selected stored credential is unlocked for cloning, including before the clone starts
+- **THEN** unlocking SHALL use the credential operation's masked secret path
+
+#### Scenario: Every clone PTY response remains a one-operation input
+- **WHEN** a response is entered into the clone PTY
+- **THEN** it SHALL remain a one-operation input and MUST NOT silently create or update a stored credential
+
+#### Scenario: Clone terminal outcomes settle controls and navigation
+- **WHEN** a clone is active or reaches a terminal outcome
+- **THEN** cancellation SHALL be available while active, and cancellation, timeout, clone failure, registration failure, optional session-start failure, and completion SHALL be reported distinctly
+- **AND** successful clone/registration SHALL leave the workspace stopped unless Start after clone was selected; only successful requested start SHALL navigate into its session
+- **AND** at any terminal outcome prompt and cancellation controls SHALL no longer appear active, failure output SHALL remain visible, and the form SHALL allow retry
+
+#### Scenario: Selected credential requires unlock
+- **WHEN** a selected stored credential is locked when the user submits a clone
+- **THEN** the clone page requests an unlock through the credential flow before starting Git
+- **AND** the passphrase is not written to clone output or retained as clone input
+
+#### Scenario: SSH passphrase is answered on the clone page
+- **WHEN** an SSH clone with no selected stored credential prompts for a private-key passphrase
+- **THEN** the prompt appears in clone output and the user can submit the passphrase through the masked response input
+- **AND** the submitted passphrase is neither displayed nor added to the Hub credential catalog
+
+#### Scenario: HTTPS credentials are answered on the clone page
+- **WHEN** an HTTPS remote with no selected stored credential requests a username, password, or token
+- **THEN** the prompt appears in the clone output and the user can submit each requested value through the response input
+- **AND** the submitted values are not stored automatically
+
+#### Scenario: Unrecognized prompt remains answerable
+- **WHEN** Git or SSH emits an interactive prompt the clone page does not recognize
+- **THEN** the user can still read it in the streamed output and submit a response
+
+#### Scenario: User cancels a clone
+- **WHEN** the user activates cancel while a clone is running or waiting for input
+- **THEN** the clone terminates, the clone page reports it as cancelled, and no workspace is registered
+
+#### Scenario: Clone fails and can be retried
+- **WHEN** the clone reaches a failure or timeout
+- **THEN** its output and terminal status remain visible
+- **AND** prompt input and cancellation are hidden while the clone form is available for retry
+
+#### Scenario: Clone succeeds without requested start
+- **WHEN** the user completes an interactive clone with Start after clone off
+- **THEN** the clone page reports that the workspace was added and can be started from its folder row, with Start and open, or the dashboard
+
+#### Scenario: Clone succeeds after interaction
+- **WHEN** the clone, registration, assignment, and requested session start all succeed
+- **THEN** the clone page reports completion and navigates to the workspace's stable session URL
+
 ### Requirement: The switcher surfaces other workspaces' activity
 The in-session switcher SHALL report other accessible workspaces' live activity, with the badge and menu-state rules below. Viewing finished Chat SHALL clear its state across devices. Activity presentation MUST NOT reveal conversation content or titles, and MUST NOT vary by mode beyond the switcher's existing placement rules.
 

@@ -41,7 +41,7 @@ test("a message sent while reading back is shown, and content that arrives on it
 
   const reading = await timeline.evaluate(element => element.scrollTop);
   await control(request, { action: "item", conversationId, item: { id: "part:late", type: "assistant_message", createdAt: at(30), markdown: "Arrived on its own. ".repeat(40) } });
-  await expect(page.locator("#chat-latest")).toBeVisible();
+  await expect(page.locator("#chat-latest")).toHaveAttribute("data-unseen", "");
   expect(Math.abs(await timeline.evaluate(element => element.scrollTop) - reading)).toBeLessThanOrEqual(2);
 
   await page.locator("#chat-input").fill("Where did this go?");
@@ -285,8 +285,13 @@ for (const hybrid of [false, true]) test(`a narrow Chat keeps model and mode rea
   };
   await readable(["#chat-configuration-summary", "#chat-configuration-mode-summary"]);
   // The mode follows the model's name directly; what is left over stands before the arrow.
-  const gap = await page.locator("#chat-configuration-details").evaluate(element => element.getBoundingClientRect().left - document.querySelector("#chat-configuration-summary")!.getBoundingClientRect().right);
-  expect(gap).toBeLessThan(12);
+  const mode = await page.locator("#chat-configuration-mode-summary").evaluate(element => {
+    const box = element.getBoundingClientRect(), line = element.closest(".chat-configuration-line")!.getBoundingClientRect();
+    return { gap: box.left - document.querySelector("#chat-configuration-summary")!.getBoundingClientRect().right, whole: box.width > 0 && box.top >= line.top - 1 && box.bottom <= line.bottom + 1 && box.right <= line.right + 1 };
+  });
+  expect(mode.whole).toBe(true);
+  expect(mode.gap).toBeGreaterThanOrEqual(0);
+  expect(mode.gap).toBeLessThan(12);
   const trigger = (await page.locator("#chat-configuration-trigger").boundingBox())!;
   const send = (await page.locator("#chat-send").boundingBox())!;
   // One row, which keeps the composer low.

@@ -1,5 +1,139 @@
 ## MODIFIED Requirements
 
+### Requirement: Touch surfaces stay inside the usable area
+In touch mode, every control and every line of content the user must read or operate SHALL stay inside the usable area: the layout viewport minus the device's safe-area insets on all four edges. This applies to the four surfaces and to everything that opens over them: sheets, dialogs, popovers, menus, viewers, notices and the find bar. Backgrounds MAY extend under system UI. The requirement SHALL hold for any combination of insets, including a single wide inset on one side.
+
+#### Scenario: The configuration sheet clears a side status column
+- **WHEN** the installed app runs on a 466 by 678 viewport with an 84 px right inset and a 34 px bottom inset, and the user opens the chat configuration sheet
+- **THEN** the sheet's title, Close button, search field, model rows and footer controls all sit left of the inset
+- **AND** every one of them can be tapped
+
+#### Scenario: The configuration sheet clears the status column on the unfolded display
+- **WHEN** the installed app runs on a 951 by 669 viewport with an 84 px right inset and the user opens the chat configuration sheet
+- **THEN** the Close button and the search field sit left of the inset
+
+#### Scenario: Overlays clear a side inset
+- **WHEN** the same viewport shows the image viewer, the aside dialog, the action confirmation, the diagram viewer, the worktree dialog, the files options popover, the outline panel, the workspace switcher, or the stale-client notice
+- **THEN** the overlay's controls and text sit inside the usable area
+
+#### Scenario: The find bar under the status cluster
+- **WHEN** Preview's find bar is open on a display with a status cluster, at the usual text size or twice it, with the document at its top or scrolled
+- **THEN** the bar hangs below the cluster's lower edge with the surface's width, and none of its controls is beside or under the cluster
+
+#### Scenario: The shell output window beside a rail
+- **WHEN** the shell output window opens in touch mode with the tabs as a rail in a left or a right inset
+- **THEN** the window ends at the rail and its output starts at the window's own edge, with no padding for the inset the rail is in
+
+#### Scenario: The configuration sheet over a keyboard beside the status cluster
+- **WHEN** the unfolded display in portrait shows the chat configuration sheet with the keyboard up for its search field, and the visible area is too short for the sheet's rows
+- **THEN** the sheet starts at the bottom of the top inset and its Close button is not under the status cluster
+
+#### Scenario: The terminal's session sheet beside a rail
+- **WHEN** the folded display shows the terminal's session sheet with the tabs as a rail in the right inset
+- **THEN** the sheet ends at the rail and each row's Kill button can be tapped
+
+#### Scenario: The end of the terminal transcript beside a rail
+- **WHEN** the terminal's transcript is scrolled to its end on a display whose tabs are in a side rail
+- **THEN** its last line is above the Done footer
+
+#### Scenario: The viewer's controls on a page that rests below scale 1
+- **WHEN** the image viewer opens on a 621 by 904 viewport that rests at 0.75 with an 84 point right inset
+- **THEN** its toolbar and its caption are centred in the usable area
+- **AND** they keep the margins from its top and bottom that they have on a page at scale 1
+
+#### Scenario: A dialog on the Hub's pages
+- **WHEN** the Add workspace page shows its Create workspace dialog on a 621 by 904 viewport with a 112 px right inset
+- **THEN** the dialog and its buttons sit left of the inset, centred in the usable area
+
+#### Scenario: A dialog opened from a pane in a split
+- **WHEN** Chat is in a split and the aside dialog or the action confirmation opens
+- **THEN** it clears the screen's insets as it does with Chat alone: below the top inset in a stacked split, and centred left of the status column side by side
+
+#### Scenario: Each surface clears a side inset
+- **WHEN** the same viewport shows Files, Preview, Chat, or Terminal
+- **THEN** no header, row action, composer control, or terminal column sits under the inset
+
+#### Scenario: A device with no insets gains no gaps
+- **WHEN** touch mode runs where every safe-area inset is zero
+- **THEN** surfaces and overlays reach the viewport edges as they do today
+
+#### Scenario: Insets on a page that rests below scale 1
+- **WHEN** the device reports an 84 point right inset and a 34 point bottom inset and the page rests at scale 0.75
+- **THEN** the usable area ends 112 CSS px from the right edge and 45 CSS px from the bottom edge
+- **AND** desktop mode pads by the same amounts
+
+#### Scenario: Preview clears the status area
+- **WHEN** Preview is the active tab on a viewport with a top inset and a right inset
+- **THEN** the preview header and its buttons sit below the top inset and left of the right inset
+- **AND** the document's text does not show through the status area while it scrolls
+
+#### Scenario: The switcher clears a status column in portrait
+- **WHEN** the switcher opens on a viewport taller than 500 px with a right inset
+- **THEN** its close button, status card, search field and rows sit left of the inset
+
+#### Scenario: The switcher over a keyboard under a tall top inset
+- **WHEN** the switcher's search has the keyboard up and the sheet, which starts under the top inset, is left with less than 280 px
+- **THEN** its status card and footer fold away, however tall the visible area above the keyboard is
+- **AND** a row of the list shows whole above the keyboard
+
+#### Scenario: A long build identifier in the switcher's footer
+- **WHEN** the switcher's footer names a build whose branch name has no place to break and is wider than the sheet
+- **THEN** the identifier wraps inside the footer and its commit is on screen
+
+#### Scenario: Preview alone with Source and Rendered both open
+- **WHEN** Preview is the only surface showing in touch mode and its own layout shows Source and Rendered together, side by side or stacked
+- **THEN** the two panes fill the room between Preview's header and the tab bar, each scrolls its own text, and the page behind does not scroll
+- **AND** the layout chooser in the header is not covered and a tap reaches it
+
+### Requirement: Typing gives the transcript the room
+While a keyboard in Chat would leave the transcript under 240 CSS px, the conversation header SHALL hide and the transcript SHALL reach the top of the visible area, fading under the top inset. The header SHALL stay while its rename form or the status line under it shows. The composer, Send and attachments SHALL stay visible. When the keyboard dismisses, the header SHALL return and the transcript SHALL keep its place relative to its last message. The draft and the conversation SHALL NOT change.
+
+#### Scenario: Unfolded iPhone Duo in landscape
+- **WHEN** the chat composer has focus on a 951 by 669 viewport with a 73 px top inset and 389 px visible above the keyboard
+- **THEN** the conversation header is hidden
+- **AND** the transcript is at least 240 px tall
+
+#### Scenario: Room to spare
+- **WHEN** the keyboard is open and the transcript has 240 px or more with the header showing
+- **THEN** the header stays
+
+#### Scenario: Renaming the conversation
+- **WHEN** the rename form is open with the keyboard up and the transcript is left with less than 240 px
+- **THEN** the conversation header stays, with the form under it and clear of the top inset
+- **AND** once the form is closed, typing in the composer hides the header as before
+
+#### Scenario: An empty conversation
+- **WHEN** the composer of a conversation with no messages has focus on a 390 by 844 installed app with a 47 point top inset and 380 px visible above the keyboard
+- **THEN** the conversation header stays, clear of the top inset
+- **AND** the line asking for a first message stays under it
+- **AND** the composer and its send control are above the keyboard
+
+#### Scenario: A short conversation and the day's label
+- **WHEN** the header has yielded over a conversation of one question and its reply on a phone with a 47 point top inset
+- **THEN** the day's label and the question start below the top inset, as they did below the header
+- **AND** in a long conversation read at its latest message, its text runs under the top inset and the pinned day's label stays below it
+
+#### Scenario: Finding in Chat
+- **WHEN** Find is opened in Chat in touch mode
+- **THEN** the find bar hangs under the conversation header, clear of the top inset, the status cluster and a side rail's inset
+- **AND** with the keyboard up and the transcript left with less than 240 px, the header stays, and one that had yielded comes back
+- **AND** once Find is closed, typing in the composer hides the header as before
+
+#### Scenario: The keyboard dismisses
+- **WHEN** the user dismisses the keyboard after typing a draft
+- **THEN** the conversation header returns
+- **AND** the draft is still in the composer
+
+#### Scenario: An ordinary phone
+- **WHEN** the same condition is met on a phone with no fold
+- **THEN** the same rule applies
+
+#### Scenario: The prompt rail over a short transcript
+- **WHEN** a conversation with twelve prompts is typed in on a 669 by 951 point display with an 82 point top inset and the keyboard leaves 390 px
+- **THEN** the prompt rail starts below the top inset and ends above the composer, clear of the status cluster
+- **AND** it scrolls by whole dots, each at its full height, still under the one before and taking a tap, with the dot of the prompt being read in view
+- **AND** with the keyboard closed the rail is centred on the surface as before
+
 ### Requirement: The active tab persists per device
 The active tab SHALL default to `Preview` on first use and SHALL persist per device, restoring on reload and when the workspace's root is opened. Opening a document's address SHALL show `Preview`. Restoring the Terminal tab at boot SHALL follow the terminal's existing restore semantics (no PTY auto-spawn beyond what the persisted terminal state already implies, and no focus steal).
 

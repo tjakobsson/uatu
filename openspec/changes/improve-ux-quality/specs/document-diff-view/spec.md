@@ -1,5 +1,30 @@
 ## MODIFIED Requirements
 
+### Requirement: Diff view honors the Wrap choice
+
+Pierre-path Diff SHALL honor the Wrap choice for its file's kind of text through the library's line-overflow mode, preserve correct line numbers, and rerender Wrap changes in place from cached payload without network or full reload.
+
+#### Scenario: Wrap configures Pierre without imposing behavior on fallbacks
+- **WHEN** that Wrap choice is applied to a Pierre diff
+- **THEN** long lines SHALL wrap when on and scroll horizontally when off, with the library's per-line numbers correct in both modes
+- **WHEN** Wrap is toggled
+- **THEN** active Diff MUST rerender from cached payload without network round-trip or full document reload
+- **AND** state-card and lightweight large-diff fallback paths, which do not use the library line renderer, MAY show no visible Wrap effect
+
+#### Scenario: Wrap on wraps diff lines
+- **WHEN** the diff renders via the Pierre path and Wrap is on for that kind of text
+- **THEN** long diff lines wrap within the available width
+- **AND** the library's line numbers remain correct
+
+#### Scenario: Wrap off scrolls diff lines horizontally
+- **WHEN** the diff renders via the Pierre path and Wrap is off for that kind of text
+- **THEN** long diff lines scroll horizontally rather than wrapping
+
+#### Scenario: Toggling Wrap re-renders the diff in place
+- **WHEN** a diff is rendered via the Pierre path and the user toggles Wrap
+- **THEN** the active diff re-renders with the new wrap mode using the cached payload
+- **AND** no new fetch is made against the document-diff endpoint
+
 ### Requirement: Diff view degrades gracefully in non-git, unchanged, and binary cases
 
 When the reader chooses Diff for a file that is `unsupported-no-git`, `unchanged`, or `binary`, Diff SHALL replace diff content with one explanatory muted preview-body card, without loading or invoking `@pierre/diffs`, and SHALL keep Diff selected. Without Git history or changes, the card SHALL offer **Show document**.
@@ -165,3 +190,8 @@ While a diff with changed rows is shown, the view options SHALL offer Previous c
 **Reason**: The settings of a view sat in three places: in the toolbar, above the panes and inside the diff.
 
 **Migration**: `Diff offers Unified and Side by side` replaces it, among the header's view options.
+
+## RENAMED Requirements
+
+- FROM: `### Requirement: Diff view honors the global Wrap preference`
+- TO: `### Requirement: Diff view honors the Wrap choice`

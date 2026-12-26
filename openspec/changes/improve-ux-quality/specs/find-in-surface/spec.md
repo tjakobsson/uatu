@@ -55,3 +55,24 @@ The find bar SHALL show the name of the surface it searches for as long as it is
 - **WHEN** the user opens find in Chat and types a query
 - **THEN** the bar keeps showing "Chat" beside the field
 - **AND** in a desktop panel it hangs below Chat's header and leaves the chooser reachable
+
+## MODIFIED Requirements
+
+### Requirement: The preview scroll container can hold keyboard focus
+
+The preview scroll container SHALL be focusable so that it can receive keyboard
+focus and respond to `Space`, `Shift+Space`, `PageUp`, `PageDown`, `Home`, and
+`End`. Focus SHALL NOT be moved into the preview automatically as a side effect
+of document selection, live reload, or follow-mode activity; it SHALL be
+acquired only by user action, by dismissing the find bar, or when the
+narrow-window sidebar drawer closes on what the user opened from it.
+
+#### Scenario: Keyboard scrolling after focusing the document
+
+- **WHEN** the user clicks the preview and presses `Space`
+- **THEN** the document scrolls down by a page
+
+#### Scenario: Focus is not stolen on document change
+
+- **WHEN** the user is typing in the terminal and the preview loads a different document
+- **THEN** keyboard focus remains in the terminal

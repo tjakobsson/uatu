@@ -4470,7 +4470,7 @@ describe("chat reversible-history composer", () => {
       Reflect.set(globalThis, "ResizeObserver", previousObserver);
     }
   });
-  for (const status of ["running", "idle"] as const) test(`immediate steering steers busy text with no Steer entry and keeps the no-steering Send now rule (${status})`, async () => {
+  for (const [status, editId] of [["running"], ["idle"], ["idle", "elsewhere"]] as const) test(`immediate steering steers busy text with no Steer entry and keeps the no-steering Send now rule (${status}${editId ? ", edited elsewhere" : ""})`, async () => {
     const { document, window } = parseHTML(html);
     installDomGlobals(document, window);
     document.documentElement.setAttribute("data-ui-mode", "desktop");
@@ -4481,11 +4481,11 @@ describe("chat reversible-history composer", () => {
     const api = {
       status: async () => [{ agent: { id: "test", name: "Test", login: TEST_LOGIN }, availability: { state: "ready", version: "test", agent: { id: "test", name: "Test", capabilities: ["immediate-steering", "send-now"] } } }],
       conversations: async () => [current], commands: async () => [], models: async () => [], modes: async () => [],
-      snapshot: async () => ({ ...snapshot("one"), conversation: current, queued: [{ id: "held", text: "Held message", queuedAt: 1, delivery: "queue" }] }),
+      snapshot: async () => ({ ...snapshot("one"), conversation: current, queued: [{ id: "held", text: "Held message", queuedAt: 1, delivery: "queue", ...(editId ? { editId } : {}) }] }),
       prompt: async (...args: unknown[]) => { deliveries.push(args[7]); return { messageId: "steered", pending: false, delivery: "steer", configuration: {} }; },
       stream: () => ({ close() {} }), inventoryStream: () => ({ close() {} }), attachmentUrl: () => "",
     } as unknown as ChatApiClient;
-    const { initChat } = await import(`./ui.ts?immediate-steering=${status}-${Date.now()}`);
+    const { initChat } = await import(`./ui.ts?immediate-steering=${status}-${editId}-${Date.now()}`);
     initChat(api);
     try {
       const select = document.querySelector<HTMLSelectElement>("#chat-conversation-select")!;
@@ -4496,13 +4496,13 @@ describe("chat reversible-history composer", () => {
       const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
       type(input, "Steer into the turn");
       const send = document.querySelector<HTMLButtonElement>("#chat-send")!;
-      expect(send.getAttribute("aria-label")).toBe(status === "running" ? "Send as steer; hold 2.5 seconds to queue" : "Queue message and resume the queue");
+      expect(send.getAttribute("aria-label")).toBe(status === "running" ? "Send as steer; hold 2.5 seconds to queue" : editId ? "Queue message" : "Queue message and resume the queue");
       expect(document.querySelector(".chat-send-group")!.hasAttribute("data-steering")).toBe(true);
       // The hold-to-queue gesture is offered as for a steering agent.
       expect(document.querySelector("#chat-send-help")!.textContent).toContain("Hold Send or Space: after 0.5 seconds, a 2-second queue countdown starts.");
       // The dock never offers a switch to steer; Send now only while idle.
       expect(document.querySelector('[data-queue-steer="held"]')).toBeNull();
-      expect(!!document.querySelector('[data-queue-send-now="held"]')).toBe(status === "idle");
+      expect(!!document.querySelector('[data-queue-send-now="held"]')).toBe(status === "idle" && !editId);
       if (status === "running") {
         document.querySelector<HTMLFormElement>("#chat-composer")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
         await waitUntil(() => !!document.querySelector('[data-chat-item-id="message:steered"]'));

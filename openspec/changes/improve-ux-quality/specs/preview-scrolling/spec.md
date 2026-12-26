@@ -77,6 +77,47 @@ One shared resolver SHALL select the actual preview scroll container at each use
 
 ## MODIFIED Requirements
 
+### Requirement: Every reveal-and-scroll path SHALL target the effective scroll container
+
+Every preview reveal-and-scroll path SHALL act observably on the effective scroll container and measure reveal geometry against its visible scrollport. Resolving a non-scrolling element SHALL be treated as a defect.
+
+#### Scenario: Find, project-search reveal, outline, anchor, fragment, document-switch, or hash-only-back navigation scrolls the preview
+- **WHEN** find, project-search reveal, outline, anchor, fragment, document-switch, or hash-only-back navigation scrolls the preview
+- **THEN** Every path that scrolls the preview to a position SHALL act on the effective scroll container, and SHALL have an observable effect in every layout and UI mode.
+- **AND** The paths so bound are: find-bar match navigation, the externally supplied highlight-and-reveal that project search uses, outline entry jumps, in-page anchor clicks, the fragment scroll after a cross-document navigation, and the scroll-to-top on a document switch or on a hash-only back navigation.
+- **AND** Reveal geometry SHALL be computed against the container's visible scrollport rather than its full content box, so that the "already in view" test and the reveal offset stay correct when the container is the viewport scroller.
+- **AND** A scroll request that resolves to a non-scrolling element is a defect, not a no-op.
+
+#### Scenario: A search result scrolls to its match in touch mode
+
+- **WHEN** the user activates a Search pane result in touch mode and the matched text is present in the current view
+- **THEN** the view scrolls to the match and the match is highlighted, exactly as it is in desktop mode
+
+#### Scenario: Find navigation scrolls in touch mode
+
+- **WHEN** the find bar is open in touch mode with matches below the fold and the user advances to the next match
+- **THEN** the view scrolls to bring that match into view and marks it current
+
+#### Scenario: A match already in view is not re-scrolled
+
+- **WHEN** the revealed match is already fully visible within the scrollport and, for a project-search result, not in its lowest fifth
+- **THEN** the scroll position does not change
+
+#### Scenario: Opening a document lands at the top in touch mode
+
+- **WHEN** the user picks a different document in touch mode while scrolled part-way down the previous one
+- **THEN** the new document is shown from its top rather than at the previous scroll offset
+
+#### Scenario: Hash-only back returns to the top in touch mode
+
+- **WHEN** the user has followed an in-page anchor in touch mode and presses the browser back button to a fragment-less URL
+- **THEN** the view scrolls to the top of the same document without reloading it
+
+#### Scenario: Desktop scroll behavior is unchanged
+
+- **WHEN** any of these paths runs in the desktop layout, at any width
+- **THEN** it scrolls the preview shell, not the page
+
 ### Requirement: Viewport observation SHALL express the effective container in the observing API's own terms
 
 Preview visibility observation SHALL obtain its container from the shared resolver and translate it to the observing API's root semantics. Viewport scrolling MUST use the implicit viewport root; root-bound observation SHALL restart only unfinished work after container changes.

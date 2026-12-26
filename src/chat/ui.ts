@@ -4633,8 +4633,8 @@ export function initChat(api = new ChatApiClient()): void {
     // replacement for an undone message goes ahead of it.
     const heldBefore = live || projection?.reversibleHistory?.staged ? 0 : projection?.queued.length ?? 0;
     const agentName = displayAgentName() ?? "The agent";
-    // Where an outcome is unconfirmed, nothing queued resumes by itself.
-    const resumes = heldBefore > 0 && !projection!.queued.some(entry => entry.unconfirmed);
+    // Where an outcome is unconfirmed or a message is being edited, the queue stops there.
+    const resumes = heldBefore > 0 && !projection!.queued.some(entry => entry.unconfirmed || entry.editId);
     const queueOnly = live && !steersWhileBusy(declares);
     const keyboardChoice = deliveryChoiceOffered() && sendSupportsHold() && plain;
     // One decision for the button's word, its accessible name and the hint.

@@ -1,5 +1,105 @@
 ## MODIFIED Requirements
 
+### Requirement: Manual deletion is guarded and distinct from forgetting
+Deletion SHALL be limited to verified Uatu-created linked trees and require explicit confirmation and authoritative safety rechecks. Local data SHALL require exact disclosed acknowledgement without bypassing other blockers. Branches SHALL remain; Forget SHALL only unregister stopped workspaces and remove Hub personal state.
+
+#### Scenario: Delete confirmation authorizes only known Uatu activity and verified checkout removal
+- **WHEN** deletion of a linked tree is requested
+- **THEN** deletion SHALL be limited to verified Uatu-created trees, with explicit confirmation identifying parent display name / branch and label Delete worktree if stopped or Stop and delete if running
+- **AND** clean-checkout destructive action SHALL authorize stated Uatu stop/removal without another checkbox, while internal path/identity checks MUST remain authoritative without metadata-heavy dialogs
+- **AND** the Hub SHALL fence starts, await in-flight starts, stop Uatu sessions/agents/terminals, respect locks, revalidate identity, and inspect tracked/untracked/ignored data before removal
+- **AND** the UI MUST NOT imply it can stop unknown external applications
+
+#### Scenario: Non-data safety blockers cannot be acknowledged away
+- **WHEN** deletion finds locks, nested dependencies, Git operations in progress, external activity/ownership, or uncertain state
+- **THEN** short actionable reasons SHALL replace normal consequences and block removal, and data acknowledgement SHALL NOT override them
+- **AND** nested dependencies SHALL include nested linked worktrees, initialized submodules, and nested Git repositories including bare repositories anywhere inside the checkout except deeper inside an ignored directory
+
+#### Scenario: Local-data disclosure requires exact permanent-deletion acknowledgement
+- **WHEN** staged/unstaged tracked changes, untracked files, or ignored files are present without other blockers
+- **THEN** confirmation SHALL retain normal consequences and warn listed files will be permanently deleted with the worktree and cannot be recovered
+- **AND** each present category SHALL show entry count and a short sorted checkout-relative, never absolute, path sample plus remaining count when truncated; whole folders SHALL be marked and explained as deleted with all contents
+- **AND** a required checkbox SHALL confirm permanent deletion of those files; the Delete worktree and Stop and delete labels SHALL remain
+- **AND** unchecked submission SHALL delete nothing and say confirmation is required and nothing changed
+
+#### Scenario: Cancelling any deletion leaves the worktree unchanged
+- **WHEN** deletion is cancelled, with or without local data
+- **THEN** the worktree SHALL remain unchanged
+
+#### Scenario: Rechecks bind removal force to the reviewed data set
+- **WHEN** deletion rechecks local data before removal
+- **THEN** acknowledgement SHALL cover exactly the reported local-data status entries, and unacknowledged/different data SHALL block with a short actionable local-data explanation retaining checkout and registration
+- **AND** local data SHALL NOT be removed without explicit acknowledgement; when no local data remains deletion SHALL proceed with or without acknowledgement
+- **AND** removal SHALL be non-force unless the acknowledged, still-matching local data includes tracked changes or untracked files; only then SHALL the Hub pass Git a single force, and never the double force that overrides a Git lock
+
+#### Scenario: Removal completion and Forget retain branches and recoverable state
+- **WHEN** stop/removal fails
+- **THEN** registration and files SHALL remain
+- **WHEN** removal succeeds
+- **THEN** verified removal SHALL precede unregister/metadata cleanup with recoverable cleanup failure, close the popup, remove the row, and safely navigate an active removed context
+- **AND** branches SHALL always remain, leaving committed work and repository stashes unaffected; branch-deletion UI/operations are out of scope
+- **WHEN** Forget is used
+- **THEN** it SHALL only unregister a stopped workspace and remove Hub personal state, retaining checkout, branch, and provenance
+
+#### Scenario: Known running Uatu workspace can be stopped and deleted
+- **WHEN** the user explicitly selects Stop and delete for a known running Uatu workspace
+- **THEN** the operation attempts to stop its Uatu activity and performs every safety recheck before removal, without another hidden confirmation requirement
+- **AND** unrelated external activity remains a blocker rather than an activity Uatu claims it can stop
+
+#### Scenario: Clean owned tree is deleted
+- **WHEN** the user confirms deletion and all activity, identity, lock and data checks pass and the checkout has no local data
+- **THEN** no acknowledgement checkbox is shown, non-force Git removal deletes the linked checkout, Hub removes its registration and associated state, and the branch remains
+
+#### Scenario: Local data is disclosed before deletion
+- **WHEN** a verified Uatu-created checkout has tracked changes, untracked files or ignored entries, and nothing else blocks
+- **THEN** the confirmation keeps its normal consequences and warns that the listed files will be permanently deleted with the worktree and cannot be recovered
+- **AND** for each category present, it states the count and lists a short sample of checkout-relative paths, noting how many more exist when the sample is truncated
+- **AND** a folder entry is marked as a folder that will be deleted with everything inside it
+- **AND** it shows a required checkbox confirming permanent deletion of those files, the destructive button reads Delete worktree, or Stop and delete when the workspace is running, and Cancel is offered
+
+#### Scenario: Unchecked checkbox cannot delete
+- **WHEN** the user submits a confirmation that disclosed local data without ticking the checkbox
+- **THEN** nothing is sent to delete the worktree, and the dialog stays open and states that confirmation is required and nothing changed
+
+#### Scenario: Acknowledged local data is deleted with the worktree
+- **WHEN** the user ticks the checkbox and confirms, and every recheck finds the same local-data entries the confirmation reported, and no other blocker
+- **THEN** Git removes the checkout together with that data, including modified, staged and untracked files and ignored entries, and Hub removes its registration and associated state
+- **AND** removal uses a single force only when the data includes tracked changes or untracked files, and non-force removal otherwise
+- **AND** the branch and its commits remain
+
+#### Scenario: Local data changes after review
+- **WHEN** the set of local-data entries differs at any recheck from the set the user acknowledged, for example because a file was modified, staged, created or deleted, a new top-level ignored entry appeared, or the ignore rules changed
+- **THEN** deletion is refused with a short local-data explanation that the worktree changed while deletion was prepared and must be reviewed again
+- **AND** the confirmation shows the refusal together with the local data as it is now, with the checkbox unticked, or the blocker it now finds in place of the normal consequences
+- **AND** both checkout and registration are retained and nothing is removed
+
+#### Scenario: Local data or lock blocks deletion
+- **WHEN** a deletion request that does not acknowledge local data reaches a checkout that contains local data, or the checkout has a Git lock
+- **THEN** deletion reports the blocker, naming the local-data category or the lock, and retains both checkout and registration
+- **AND** Git removal does not run
+
+#### Scenario: Cancel keeps the worktree unchanged
+- **WHEN** the user cancels a confirmation that warned about local data
+- **THEN** nothing is stopped or removed, and the checkout, its local data, its registration and its branch remain as they were
+
+#### Scenario: Local data acknowledgement is not a force option
+- **WHEN** the checkout has a Git lock, a nested linked worktree, an initialized submodule or nested Git repository (bare or not), a Git operation in progress, external activity or uncertain identity, whether or not it also has acknowledged local data with a matching fingerprint
+- **THEN** deletion reports that blocker, offers no acknowledgement in its place, and retains both checkout and registration
+- **AND** Git never receives more than one force, so a Git lock is never overridden
+
+#### Scenario: Stop fails or new activity races
+- **WHEN** stopping required Uatu activity fails or a concurrent start arrives during deletion
+- **THEN** failed stop prevents removal and concurrent start cannot use a partially removed checkout
+
+#### Scenario: External checkout is forgotten
+- **WHEN** a stopped external workspace is removed from Hub
+- **THEN** its registration and associated Hub state are removed while Git metadata, branch and files remain untouched
+- **AND** worktree deletion is not offered as an external ownership action
+
+#### Scenario: Branch deletion is not offered
+- **WHEN** a user reviews or completes checkout deletion
+- **THEN** no branch-deletion choice exists and the branch and its recorded creation history remain
+
 ### Requirement: External discovery does not imply ownership or navigation
 The Hub SHALL reconcile authoritative Git inventory through the existing picker without automatic navigation or ownership inference. External registration SHALL preserve path/provenance and require explicit action; missing or replaced checkouts SHALL remain unavailable rather than silently recreated or forgotten.
 

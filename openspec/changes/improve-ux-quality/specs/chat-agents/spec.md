@@ -1,5 +1,21 @@
 ## MODIFIED Requirements
 
+### Requirement: Startup and availability messages name their agent
+A message that reports an agent's startup failure, restart, or incompatible version SHALL name the agent it belongs to. One agent's failure MUST NOT be reported under another agent's name. Copy that describes one agent's state or choices SHALL use that agent's declared name.
+
+#### Scenario: A failed Claude Code start is not reported as OpenCode
+- **WHEN** a Claude Code conversation cannot be served because its provider failed to start
+- **THEN** the unavailable message names Claude Code
+- **AND** it does not name OpenCode
+
+#### Scenario: OpenCode's messages are unchanged
+- **WHEN** OpenCode is restarting or its installed version is not compatible with chat
+- **THEN** the messages read "OpenCode is restarting; chat will retry." and "The installed OpenCode version is not compatible with chat." as before
+
+#### Scenario: The default-model label names the conversation's agent
+- **WHEN** a conversation's agent declares models and no model is chosen or declared as default
+- **THEN** the configuration summary reads "Auto", and the picker's entry reads "Let" followed by that agent's name and "choose"
+
 ### Requirement: The conversation chooser groups conversations by the day of their last activity
 The chooser SHALL group all agents' conversations alike by the reader's local day of agent-reported last activity, newest days and entries first; conversations waiting for the user's answer SHALL stand in a group of their own ahead of the days. It SHALL use consistent day/time labels, handle future and undated activity, and relabel at local day rollover without changing selection.
 
