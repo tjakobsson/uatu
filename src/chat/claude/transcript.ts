@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { promises as fs, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { measureChatWork } from "../performance";
+import { countChatWork } from "../performance";
 import { nextCronFire } from "./cron";
 
 /**
@@ -102,36 +102,71 @@ export type TranscriptEntry = {
   error?: string;
 };
 
-export type TranscriptReadResult = {
-  entries: TranscriptEntry[];
-  // Lines that carried nothing for the timeline, counted by their declared
-  // type ("" for unparseable JSON). Honest bookkeeping, never payloads.
-  skipped: Record<string, number>;
-};
+/** A parsed, non-blank transcript line (see `parseTranscriptLine`). */
+export type TranscriptLine = { entry: TranscriptEntry } | { skipped: string };
 
-export async function readSessionTranscript(file: string): Promise<TranscriptReadResult> {
-  const finish = measureChatWork("claude-read");
+/** Bytes read per chunk by the scan and the transcript index. */
+export const TRANSCRIPT_CHUNK_BYTES = 8 * 1024 * 1024;
+export const NEWLINE = 0x0a;
+
+/**
+ * One pass over a transcript file in bounded chunks, handing each non-blank
+ * line to `visit` in order; `visit` returns false to stop early. It reads up
+ * to the size the file had when the scan began and never holds the file as
+ * one string, so a transcript beyond a JavaScript string's limit still
+ * scans. A last line without its newline is visited, as a whole-file split
+ * would. For a one-off question about a file the transcript index does not
+ * hold; the index is the reader for a conversation's own transcript.
+ * Resolves with the bytes read.
+ */
+export async function scanTranscript(
+  file: string,
+  visit: (line: TranscriptLine) => boolean | void,
+  chunkBytes = TRANSCRIPT_CHUNK_BYTES,
+): Promise<{ bytesRead: number }> {
+  // Not the index's chunk loop: a scan visits an unterminated last line, while the index carries it over and tracks offsets; only the chunk size is shared.
+  const handle = await fs.open(file, "r");
+  let bytesRead = 0;
   try {
-  const text = await fs.readFile(file, "utf8");
-  const entries: TranscriptEntry[] = [];
-  const skipped: Record<string, number> = {};
-  for (const line of text.split("\n")) {
-    const parsed = parseTranscriptLine(line);
-    if (parsed === null) continue;
-    if ("entry" in parsed) entries.push(parsed.entry);
-    else skipped[parsed.skipped] = (skipped[parsed.skipped] ?? 0) + 1;
+    const size = (await handle.stat()).size;
+    // The unfinished line as the parts of it seen so far: joined once, when
+    // its newline arrives, so a very long line is copied once, not per chunk.
+    let parts: Buffer[] = [];
+    const chunk = Buffer.allocUnsafe(Math.max(1, Math.min(chunkBytes, size)));
+    while (bytesRead < size) {
+      const { bytesRead: read } = await handle.read(chunk, 0, Math.min(chunk.length, size - bytesRead), bytesRead);
+      if (read === 0) break;
+      bytesRead += read;
+      const fresh = chunk.subarray(0, read);
+      let start = 0;
+      for (let newline = fresh.indexOf(NEWLINE); newline >= 0; newline = fresh.indexOf(NEWLINE, start)) {
+        const text = parts.length
+          ? Buffer.concat([...parts, fresh.subarray(start, newline)]).toString("utf8")
+          : fresh.toString("utf8", start, newline);
+        parts = [];
+        start = newline + 1;
+        const line = parseTranscriptLine(text);
+        if (line && visit(line) === false) return { bytesRead };
+      }
+      // Copied: the chunk buffer is reused by the next read.
+      if (start < fresh.length) parts.push(Buffer.from(fresh.subarray(start)));
+    }
+    const last = parts.length ? parseTranscriptLine(Buffer.concat(parts).toString("utf8")) : null;
+    if (last && visit(last) === false) return { bytesRead };
+    return { bytesRead };
+  } finally {
+    countChatWork("claude-scan-bytes", bytesRead);
+    await handle.close().catch(() => undefined);
   }
-  return { entries, skipped };
-  } finally { finish(); }
 }
 
 /**
  * One transcript line: its entry, the declared type of a line that carries
  * nothing for the timeline ("" when it is not JSON), or null for a blank
- * line. The single admission rule for whole-file reads and the transcript
- * index alike.
+ * line. The single admission rule for `scanTranscript`, the transcript
+ * index and the tests' whole-file helper.
  */
-export function parseTranscriptLine(line: string): { entry: TranscriptEntry } | { skipped: string } | null {
+export function parseTranscriptLine(line: string): TranscriptLine | null {
   if (!line.trim()) return null;
   let value: unknown;
   try {
@@ -245,6 +280,11 @@ export function readsAsWakeupPrompt(entry: { turnOrigin?: string; isMeta?: boole
 
 /** A user turn a revert can return to, with its mainline entry position. */
 export type ReversibleClaudeTurn = { uuid: string; text: string; entryIndex: number };
+
+/** Whether a scanned line opens a reversible turn on the mainline. */
+export function isReversibleTurn(line: TranscriptLine): boolean {
+  return "entry" in line && !line.entry.isSidechain && reversibleTurnText(line.entry) !== null;
+}
 
 /**
  * The prompt text of a mainline entry that opens a reversible turn, or null.

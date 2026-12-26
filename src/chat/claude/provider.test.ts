@@ -19,6 +19,7 @@ import { ClaudeProvider, presentationHookCommand, SDK_CLOSE_BUDGET_MS, SHUTDOWN_
 import type { QuestionRequest } from "../types";
 import { BackgroundTaskUnavailableError, ReleaseUnavailableError, ScheduledWakeupUnavailableError } from "../provider";
 import { claudeProjectDir } from "./transcript";
+import { recordWholeFileReads } from "../../../tests/whole-file-reads";
 import { contextReadout } from "../context-readout";
 import { CHAT_PRESENTATION_GUIDANCE } from "../presentation-guidance";
 
@@ -385,6 +386,34 @@ async function waitFor(predicate: () => boolean): Promise<void> {
     await Bun.sleep(2);
   }
   throw new Error("condition never became true");
+}
+
+type FsHook<R> = (target: string, original: () => Promise<R>) => Promise<R> | R;
+
+/**
+ * Runs `during` with console.warn collected into the array it is given, and
+ * optionally with `fs.promises.access`/`open` intercepted per target path
+ * (a hook calls `original()` to defer). Everything is restored afterwards.
+ */
+async function captureWarnings(
+  hooks: { access?: FsHook<void>; open?: FsHook<Awaited<ReturnType<typeof fsPromises.open>>> },
+  during: (warnings: string[]) => Promise<void>,
+): Promise<string[]> {
+  const access = fsPromises.access;
+  const open = fsPromises.open;
+  const warn = console.warn;
+  const warnings: string[] = [];
+  if (hooks.access) fsPromises.access = (async (...args: Parameters<typeof access>) => hooks.access!(String(args[0]), () => access(...args))) as typeof access;
+  if (hooks.open) fsPromises.open = (async (...args: Parameters<typeof open>) => hooks.open!(String(args[0]), () => open(...args))) as typeof open;
+  console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(" ")); };
+  try {
+    await during(warnings);
+  } finally {
+    fsPromises.access = access;
+    fsPromises.open = open;
+    console.warn = warn;
+  }
+  return warnings;
 }
 
 describe("normalization against the recorded SDK traffic", () => {
@@ -4873,6 +4902,83 @@ describe("ClaudeProvider sessions", () => {
     await second.dispose();
   });
 
+  describe("an interrupted revert commit is recovered on restart from the fork's transcript", () => {
+    const storedId = "77777777-8888-4999-8aaa-bbbbbbbbbbbb";
+    const forkId = "88888888-9999-4aaa-8bbb-cccccccccccc";
+    // A restart found the commit marker: the replacement prompt may or may
+    // not have reached the fork before the process went away.
+    function interruptedCommit(forkLines: string[] | "unreadable") {
+      const { configDir, workspace } = fixture();
+      const projectDir = claudeProjectDir(workspace, configDir);
+      const turn = (uuid: string, text: string, extra: Record<string, unknown> = {}) => JSON.stringify({
+        type: "user", uuid, parentUuid: null, isSidechain: false, timestamp: "2026-08-30T10:00:00.000Z", cwd: workspace,
+        message: { role: "user", content: text }, ...extra,
+      });
+      writeFileSync(path.join(projectDir, `${storedId}.jsonl`), [turn("u1", "keep this"), turn("u2", "revert this")].join("\n"));
+      const forkFile = path.join(projectDir, `${forkId}.jsonl`);
+      if (forkLines === "unreadable") mkdirSync(forkFile);
+      else writeFileSync(forkFile, forkLines.map(line => line.startsWith("{") ? line : turn(line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1))).join("\n") + "\n");
+      writeFileSync(path.join(workspace, ".uatu-test-state.json"), JSON.stringify({
+        staged: { [storedId]: { boundaryIndex: 1, tipSnapshot: {}, commit: { fork: forkId } } },
+        activeNative: { [storedId]: forkId },
+      }));
+      const provider = new ClaudeProvider({
+        workspacePath: workspace, stateFile: path.join(workspace, ".uatu-test-state.json"), executable: "/bin/claude", catalogProbe: false, configDir,
+        queryFactory: input => new FakeQuery(input),
+      });
+      return { provider, forkFile };
+    }
+
+    test("a fork that never took the replacement prompt is un-committed: the boundary and Redo stay real", async () => {
+      const { provider } = interruptedCommit(["u1=keep this"]);
+      const { result: state, wholeReads } = await recordWholeFileReads(() => provider.getReversibleHistoryState!(storedId));
+      expect(state).toMatchObject({ staged: true, canRedo: true });
+      expect(wholeReads).toEqual([]);
+      // Routing went back to the original transcript, cut at the boundary.
+      expect((await provider.listMessages(storedId, { limit: 10 })).items).toMatchObject([{ type: "user_message", text: "keep this" }]);
+      await provider.dispose();
+    });
+
+    test("a sidechain turn in the fork is not the accepted replacement", async () => {
+      const sidechain = JSON.stringify({
+        type: "user", uuid: "side", parentUuid: null, isSidechain: true, timestamp: "2026-08-30T10:01:00.000Z",
+        message: { role: "user", content: "a subagent's prompt" },
+      });
+      const { provider } = interruptedCommit(["u1=keep this", sidechain]);
+      expect(await provider.getReversibleHistoryState!(storedId)).toMatchObject({ staged: true, canRedo: true });
+      await provider.dispose();
+    });
+
+    test("a fork that took the replacement prompt finalizes the commit, reading only as far as the answer", async () => {
+      // Larger than one scan chunk (8 MiB): the answer is in the first one.
+      const filler = Array.from({ length: 40 }, (_, index) => `a${index}=${"later work ".repeat(25_000)}`);
+      const { provider, forkFile } = interruptedCommit(["u1=keep this", "r1=a different direction", ...filler]);
+      const previous = globalThis.__uatuChatPerformance;
+      const work = globalThis.__uatuChatPerformance = { counts: {}, durations: {} } as NonNullable<typeof globalThis.__uatuChatPerformance>;
+      try {
+        const { result: state, wholeReads } = await recordWholeFileReads(() => provider.getReversibleHistoryState!(storedId));
+        expect(state).toMatchObject({ staged: false, canRedo: false });
+        expect(wholeReads).toEqual([]);
+        expect(work.counts["claude-scan-bytes"]).toBeGreaterThan(0);
+        expect(work.counts["claude-scan-bytes"]).toBeLessThan(statSync(forkFile).size);
+      } finally {
+        globalThis.__uatuChatPerformance = previous;
+      }
+      expect((await provider.listMessages(storedId, { limit: 2 })).items.length).toBe(2);
+      await provider.dispose();
+    });
+
+    test("a fork transcript that cannot be read is reported, and the commit is undone as when nothing was accepted", async () => {
+      const { provider } = interruptedCommit("unreadable");
+      const warnings = await captureWarnings({}, async () => {
+        expect(await provider.getReversibleHistoryState!(storedId)).toMatchObject({ staged: true, canRedo: true });
+      });
+      expect(warnings).toEqual([expect.stringContaining("Claude transcript")]);
+      expect(warnings[0]).toContain("EISDIR");
+      await provider.dispose();
+    });
+  });
+
   test("a created-but-unprompted conversation survives a restart", async () => {
     const { configDir, workspace } = fixture();
     const stateFile = path.join(workspace, ".uatu-test-state.json");
@@ -7827,6 +7933,98 @@ describe("scheduled wakeups hold, fire, release, and lose (claude-scheduled-wake
       await waitFor(() => events.some(event => event.eventType === "wakeups.reconciled"));
       expect(rows(events).at(-1)).toEqual(expect.objectContaining({ id: paused!.id, status: "lost", message: expect.stringContaining("did not restore") }));
       stop();
+      await provider.dispose();
+    });
+
+    test("resuming reads the rebuilt crons from the conversation's transcript index, never the whole file again", async () => {
+      const { provider, queries } = transcriptProvider("missed", () => 0);
+      const { events, stop } = collect(provider);
+      const [paused] = await provider.listPausedWakeups("resumable");
+      const previous = globalThis.__uatuChatPerformance;
+      const work = globalThis.__uatuChatPerformance = { counts: {}, durations: {} } as NonNullable<typeof globalThis.__uatuChatPerformance>;
+      const { wholeReads } = await recordWholeFileReads(async () => {
+        try {
+          await provider.prompt("resumable", { id: "r1", text: "hello", delivery: "queue" });
+          const query = queries[0]!;
+          await promptHook(query, { prompt: "hello", prompt_id: "typed-1" });
+          await stopHook(query, { session_crons: [] });
+          query.push(result("resumable", "res1"));
+          await waitFor(() => events.some(event => event.eventType === "wakeups.reconciled"));
+        } finally {
+          globalThis.__uatuChatPerformance = previous;
+        }
+      });
+      // Same answer as before: the one-shot the CLI did not restore is lost.
+      expect(rows(events).at(-1)).toEqual(expect.objectContaining({ id: paused!.id, status: "lost" }));
+      expect(wholeReads).toEqual([]);
+      // The listing already read the transcript; the resume read nothing new.
+      expect(work.counts["claude-transcript-bytes"] ?? 0).toBe(0);
+      expect(work.counts["claude-scan-bytes"] ?? 0).toBe(0);
+      stop();
+      await provider.dispose();
+    });
+
+    test("a resumed session whose transcript cannot be read says so instead of losing its crons silently", async () => {
+      const { provider, queries, workspace, configDir } = transcriptProvider("missed", () => 0);
+      const file = path.join(claudeProjectDir(workspace, configDir), "resumable.jsonl");
+      let resuming = false;
+      const warnings = await captureWarnings({
+        access: (target, access) => { if (target === file) resuming = true; return access(); },
+        open: (target, open) => { if (resuming && target === file) throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" }); return open(); },
+      }, async warned => {
+        await provider.prompt("resumable", { id: "r1", text: "hello", delivery: "queue" });
+        await waitFor(() => warned.length > 0);
+      });
+      expect(queries[0]!.input.options.resume).toBe("resumable");
+      expect(warnings).toEqual([expect.stringContaining("Claude transcript")]);
+      expect(warnings[0]).toContain("EIO");
+      // The code only: an error's message can carry content.
+      expect(warnings[0]).not.toContain("i/o error");
+      await provider.dispose();
+    });
+
+    test("a paused-wakeup listing whose transcript cannot be read says so and lists nothing", async () => {
+      const { provider, workspace, configDir } = transcriptProvider("delete", () => 0);
+      const file = path.join(claudeProjectDir(workspace, configDir), "resumable.jsonl");
+      const warnings = await captureWarnings({
+        open: (target, open) => { if (target === file) throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" }); return open(); },
+      }, async () => {
+        expect(await provider.listPausedWakeups("resumable")).toEqual([]);
+      });
+      expect(warnings).toEqual([expect.stringContaining("Claude transcript")]);
+      expect(warnings[0]).toContain("EIO");
+      expect(warnings[0]).not.toContain("i/o error");
+      await provider.dispose();
+    });
+
+    test("a paused-wakeup listing that keeps failing logs once", async () => {
+      const { provider, workspace, configDir } = transcriptProvider("delete", () => 0);
+      const file = path.join(claudeProjectDir(workspace, configDir), "resumable.jsonl");
+      const warnings = await captureWarnings({
+        open: (target, open) => { if (target === file) throw Object.assign(new Error("EACCES: denied"), { code: "EACCES" }); return open(); },
+      }, async () => {
+        expect(await provider.listPausedWakeups("resumable")).toEqual([]);
+        expect(await provider.listPausedWakeups("resumable")).toEqual([]);
+      });
+      expect(warnings).toHaveLength(1);
+      await provider.dispose();
+    });
+
+    test("a transcript whose access is denied is reported, and the spawn does not switch to resume", async () => {
+      const { provider, queries, workspace, configDir } = transcriptProvider("missed", () => 0);
+      const file = path.join(claudeProjectDir(workspace, configDir), "resumable.jsonl");
+      const denied = () => Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+      // The conversation is known before the spawn (listed from the same file);
+      // from the spawn's own existence check on, the file is not permitted.
+      const warnings = await captureWarnings({
+        access: (target, access) => { if (target === file) throw denied(); return access(); },
+      }, async warned => {
+        await provider.prompt("resumable", { id: "r1", text: "hello", delivery: "queue" });
+        await waitFor(() => warned.length > 0);
+      });
+      expect(queries[0]!.input.options.resume).toBeUndefined();
+      expect(queries[0]!.input.options.sessionId).toBe("resumable");
+      expect(warnings[0]).toContain("EACCES");
       await provider.dispose();
     });
   });

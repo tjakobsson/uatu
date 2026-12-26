@@ -8,7 +8,7 @@ import { MultiAgentChatService, parseQualifiedConversationId, qualifyConversatio
 import { ConversationProjection } from "./adapter/conversation-projection";
 import { createAcpMemory, normalizeAcpUpdate } from "./antigravity/normalization";
 import { createClaudeEventMemory, normalizeClaudeMessage, normalizeTranscriptEntries } from "./claude/normalization";
-import { readSessionTranscript } from "./claude/transcript";
+import { readSessionTranscript } from "../../tests/claude-transcript";
 import { createProviderEventMemory, normalizeProviderEvent as normalizeOpenCodeV1, normalizeProviderMessage } from "./opencode/v1/normalization";
 import { createOpenCodeV2Memory, createOpenCodeV2Normalizer, normalizeStoredMessage as normalizeOpenCodeV2History, prepareStoredMessage, storedExecutionLiveness } from "./opencode/v2/normalization";
 import { OPENCODE_COMPLETION_ALIAS } from "./opencode/normalization-types";
