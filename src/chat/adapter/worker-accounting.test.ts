@@ -1335,6 +1335,29 @@ describe("subagent attribution", () => {
     await pump;
   });
 
+  test("a subagent's attribution read is a background read", async () => {
+    const provider = new FakeProvider();
+    provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
+    provider.readMessages = async (sessionId) => sessionId !== "child"
+      ? { items: [{ id: "prt_task", type: "assistant", time: { created: 1 }, content: [{ id: "prt_task", type: "tool", tool: "task", callID: "c1", state: {
+        status: "completed", input: { description: "Review renderer" }, metadata: { sessionId: "child" },
+      } }] }] as never[] }
+      : { items: [{ id: "msg_child", type: "assistant", time: { created: 2 }, tokens: { input: 500 } }] as never[] };
+    const childReads: Array<{ intent?: string }> = [];
+    const read = provider.listMessages.bind(provider);
+    provider.listMessages = async (id, options) => {
+      if (id === "child") childReads.push(options as { intent?: string });
+      return read(id, options);
+    };
+    const coordinator = harness(provider);
+
+    expect((await coordinator.history("parent")).items.find(item => item.type === "tool")).toEqual(expect.objectContaining({ usage: { input: 500 } }));
+    // Tallying a child for the parent in front is not reading the child in front.
+    expect(childReads.length).toBeGreaterThan(0);
+    expect(childReads.every(options => options.intent === "background")).toBe(true);
+    await coordinator.dispose();
+  });
+
   test("a subagent longer than a page is tallied across all its pages", async () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];

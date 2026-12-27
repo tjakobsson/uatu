@@ -419,6 +419,14 @@ export type ProviderAttachment = {
   absolutePath: string;
 };
 
+/**
+ * Whom a history read is for: `front` is the conversation (or subagent) the
+ * user has in front; `background` is any other read (title repair, worker
+ * reconstruction, cost attribution, retries). Only a front read marks a
+ * transcript as the one a provider keeps cached.
+ */
+export type TranscriptReadIntent = "front" | "background";
+
 export interface ChatProvider {
   /**
    * Who this provider is and what it offers, for the surface to name and to
@@ -447,8 +455,9 @@ export interface ChatProvider {
    * position, see history-position.ts), newest page without one. A cursor
    * survives appends; HistoryChangedError means the history before it was
    * rewritten. `timeline: true` also asks for the complete visible timeline.
+   * `intent` says whom the read is for (default `background`; only a `front` read moves what stays cached).
    */
-  listMessages(sessionId: string, options: { cursor?: string; limit: number; signal?: AbortSignal; timeline?: boolean }): Promise<ProviderHistoryPage>;
+  listMessages(sessionId: string, options: { cursor?: string; limit: number; signal?: AbortSignal; timeline?: boolean; intent?: TranscriptReadIntent }): Promise<ProviderHistoryPage>;
   // Revalidates the exact native marker (including non-user/unknown targets)
   // before covered recovery commits a page's revertVisibility evidence. A
   // changed expected marker also invalidates any provider transcript reuse:

@@ -23,6 +23,7 @@ function buildFontTestRoutes(
   manifestScope?: "base-path" | "origin",
   notificationFeed?: NotificationFeed,
   workerEvidence?: (id: string) => Promise<import("../chat/worker-dismissal-evidence").WorkerEvidenceSnapshot>,
+  history?: (id: string, options: unknown) => Promise<unknown>,
 ) {
   const repoRoot = path.resolve(import.meta.dir, "..", "..");
   return buildRoutes({
@@ -43,7 +44,7 @@ function buildFontTestRoutes(
       },
     },
     getSession,
-    chatService: { notificationFeed, workerEvidence } as never,
+    chatService: { notificationFeed, workerEvidence, history } as never,
     getWorkspaceCredential: () => "test-credential",
     debug: false,
     getMetricsSnapshot: () => ({}),
@@ -64,6 +65,21 @@ describe("buildRoutes — bundled font asset routes", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ version: 1, conversationId: "opencode:parent", complete: true, entries: [] });
     expect(calls).toEqual(["opencode:parent"]);
+  });
+  test("opening and paging a conversation read its history as the front", async () => {
+    const calls: unknown[] = [];
+    const routes = buildFontTestRoutes("/s/test/", stubSession, "origin", undefined, undefined, async (id, options) => {
+      calls.push([id, options]); return {};
+    });
+    const handler = (routes["/s/test/api/chat/conversations/:conversationId"] as { GET: (request: Request) => Promise<Response> }).GET;
+    for (const query of ["", "&cursor=older&limit=50"]) {
+      const request = Object.assign(new Request(`http://localhost/s/test/api/chat/conversations/claude%3Aone?t=test-credential${query}`), { params: { conversationId: "claude:one" } });
+      expect((await handler(request)).status).toBe(200);
+    }
+    expect(calls).toEqual([
+      ["claude:one", { intent: "front" }],
+      ["claude:one", { cursor: "older", limit: 50, intent: "front" }],
+    ]);
   });
   test("the internal notification stream authenticates, prefixes, and opens before an event", async () => {
     const feed = new NotificationFeed();

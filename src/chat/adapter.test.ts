@@ -4142,6 +4142,25 @@ describe("live notification confinement", () => {
 });
 
 describe("OpenCode conversation inventory and history", () => {
+  test("a history read is a background read unless the viewer's route says it is the front", async () => {
+    const provider = new FakeProvider();
+    provider.sessions = [fixtureSession("session")];
+    const intents: Array<string | undefined> = [];
+    const read = provider.listMessages.bind(provider);
+    provider.listMessages = async (id, options) => {
+      intents.push((options as { intent?: string }).intent);
+      return read(id, options);
+    };
+    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd() });
+    await adapter.history("session");
+    expect(intents.length).toBeGreaterThan(0);
+    expect(intents.every(intent => intent === "background")).toBe(true);
+    intents.length = 0;
+    await adapter.history("session", { intent: "front" });
+    expect(intents.length).toBeGreaterThan(0);
+    expect(intents.every(intent => intent === "front")).toBe(true);
+  });
+
   test("repairs a persisted default title from its first user message", async () => {
     const provider = new FakeProvider();
     provider.sessions = [{ ...fixtureSession("session"), title: "New session - 2026-08-15T12:00:00Z" }];
@@ -4154,11 +4173,20 @@ describe("OpenCode conversation inventory and history", () => {
       provider.sessions[0] = renamed;
       return renamed;
     };
+    const reads: Array<{ intent?: string }> = [];
+    const read = provider.listMessages.bind(provider);
+    provider.listMessages = async (id, options) => {
+      reads.push(options as { intent?: string });
+      return read(id, options);
+    };
     const adapter = new ChatAdapter({ provider, workspacePath: process.cwd() });
     const inventory = adapter.subscribeInventory();
     await expectInventorySignal(inventory);
 
     expect((await adapter.listConversations())[0]?.title).toBe("Investigate authenticated model discovery");
+    // Listing is not reading the conversation in front.
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every(options => options.intent === "background")).toBe(true);
     await expectInventorySignal(inventory);
     inventory.cancel();
   });
@@ -5574,6 +5602,12 @@ describe("prompt, abort, permission, and question mutations", () => {
       provider.sessions[0] = renamed;
       return renamed;
     };
+    const probes: Array<{ intent?: string }> = [];
+    const read = provider.listMessages.bind(provider);
+    provider.listMessages = async (id, options) => {
+      if (options.limit === 1 && !(options as { timeline?: boolean }).timeline) probes.push(options as { intent?: string });
+      return read(id, options);
+    };
     const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", id: () => "message" });
     const inventory = adapter.subscribeInventory();
     await expectInventorySignal(inventory);
@@ -5583,6 +5617,9 @@ describe("prompt, abort, permission, and question mutations", () => {
     expect(provider.modelSwitches).toEqual([]);
     expect(accepted.conversation?.title).toBe("Implement model selection cleanly across the workspace");
     expect(provider.sessions[0]!.title).toBe("Implement model selection cleanly across the workspace");
+    // The first-prompt probe can run for a queued delivery nobody is viewing.
+    expect(probes.length).toBeGreaterThan(0);
+    expect(probes.every(options => options.intent === "background")).toBe(true);
     await expectInventorySignal(inventory);
 
     await expect(adapter.prompt("session", "other", "retry", { providerId: "anthropic", modelId: "missing" }))
