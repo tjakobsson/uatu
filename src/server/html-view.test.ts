@@ -316,7 +316,13 @@ describe("html view route", () => {
         const label = `${minted} token asked as ${asked}`;
         expect((await get(`${BASE}html-view/${token}/${asked}/0/index.html`)).status, label).toBe(expected);
         expect((await get(`${BASE}html-view/${token}/${asked}/__uatu/bridge.js`)).status, label).toBe(expected);
-        expect((await get(`${BASE}html-view/${token}/${asked}/__uatu/render?path=docs%2Fguide.md`)).status, label).toBe(expected);
+        const wrapper = await get(`${BASE}html-view/${token}/${asked}/__uatu/render?path=docs%2Fguide.md`);
+        expect(wrapper.status, label).toBe(expected);
+        if (asked === minted) {
+          const policy = wrapper.headers.get("content-security-policy")!;
+          expect(policy).toContain(`default-src http://127.0.0.1${BASE}html-view/${token}/${asked}/ `);
+          expect(policy).toContain("script-src 'nonce-");
+        }
       }
     }
   });
@@ -394,12 +400,12 @@ describe("html view route", () => {
       expect(await response.text()).toMatch(/<base href="\/s\/test\/html-view\/[^/]+\/wn\/0\/docs\/">/);
     });
 
-    test("Markdown renders in the wrapper with the bridge, a base beside the file and the mode's CSP", async () => {
+    test("a linked wrapper keeps the token path but always enforces the workspace-only scripts-off policy", async () => {
       const { token, get, rendered } = wrapperSetup();
       const response = await get("path=docs%2Fguide.md");
       expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toContain("text/html");
-      expect(response.headers.get("content-security-policy")).toBe(htmlViewCsp(`127.0.0.1:4711${BASE}html-view/${token}/xn/`, "xn", "NONCE"));
+      expect(response.headers.get("content-security-policy")).toBe(htmlViewCsp(`127.0.0.1:4711${BASE}html-view/${token}/xn/`, "wn", "NONCE"));
       const body = await response.text();
       expect(rendered).toEqual([path.join(site, "docs", "guide.md")]);
       expect(body).toContain(`<script nonce="NONCE" src="${BASE}html-view/${token}/xn/__uatu/bridge.js"></script>`);

@@ -232,12 +232,15 @@ describe("connectFrameBridge", () => {
     let left = 0;
     const bridge = connectFrameBridge(iframe, { onLeave: () => { left += 1; } }, { window: target });
     frameLoaded();
+    expect(bridge.isBound()).toBe(false);
     frameSays({ kind: "ready" });
+    expect(bridge.isBound()).toBe(true);
     bridge.setPicker(true);
     expect(sent.at(-1)?.load).toBe(LOAD_A);
     // The page leaves; its unload message is lost (the browser may drop a
     // message from a document being unloaded).
     frameLoaded();
+    expect(bridge.isBound()).toBe(false);
     bridge.setPicker(false);
     await wait(LEAVE_DECIDED_MS);
     expect(left).toBe(1);
@@ -339,9 +342,11 @@ describe("connectFrameBridge", () => {
     frameState.document = LOAD_B;
     frameSays({ kind: "ready" }, LOAD_B);
     frameLoaded();
+    expect(bridge.isBound()).toBe(false);
     bridge.setPicker(true);
     await wait(LEAVE_DECIDED_MS);
     expect(left).toBe(0);
+    expect(bridge.isBound()).toBe(true);
     expect(sent.at(-1)).toEqual({ command: { kind: "picker", on: true }, load: LOAD_B, targetOrigin: "*" });
   });
 

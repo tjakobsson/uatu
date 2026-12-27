@@ -1,6 +1,6 @@
 // Token-path resources and frame navigation in both browser engines.
 import { promises as fs } from "node:fs";
-import { brokerWorkspaceCookie, pngSize, RENDER_FIXTURES, renderTool, resultImage, resultText } from "./agent-render-helpers";
+import { brokerWorkspaceCookie, pngSize, refFor, RENDER_FIXTURES, renderTool, resultImage, resultText } from "./agent-render-helpers";
 import { workspacePath } from "./config";
 import { expect, standardBeforeEach, test as base } from "./fixtures";
 import { attachPageDiagnosticsOnFailure, withEngineBrowsers } from "./page-diagnostics";
@@ -23,7 +23,7 @@ const FIXTURES = {
   "site/data.html": `<!doctype html><title>Data</title><p>Loading</p>
     <script>fetch("data.txt").then(r => r.text()).then(text => document.querySelector("p").textContent = text,
       () => document.querySelector("p").textContent = "Fetch failed");</script>`,
-  "site/link.html": '<!doctype html><title>Link</title><a href="https://outside.invalid/page">Leave</a>',
+  "site/link.html": '<!doctype html><title>Link</title><a href="https://outside.invalid/page">Leave</a><a href="../docs/image.md">Guide</a>',
   "docs/image.md": "# Image\n\n![Remote](https://outside.invalid/image.png)\n",
   "docs/image.adoc": "= Image\n\nimage::https://outside.invalid/image.png[Remote]\n",
   "site/font.html": FONT_PAGE,
@@ -94,6 +94,24 @@ for (const engine of ["chromium", "webkit"] as const) {
         await expect(image).toHaveJSProperty("complete", true);
         expect(requests).toEqual([]);
       }
+    });
+
+    test("a linked Markdown wrapper does not inherit the HTML page's external allowance", async ({ page, request }) => {
+      await openTreeFile(page, "site/link.html");
+      await page.locator("#html-external-toggle").click();
+      const opened = await renderTool(request, "render_open", { path: "site/link.html" });
+      expect(resultText(opened)).toContain("external resources allowed");
+      const requests: string[] = [];
+      await page.route("https://outside.invalid/**", route => {
+        requests.push(route.request().url());
+        return route.abort();
+      });
+      const snapshot = resultText(await renderTool(request, "render_snapshot"));
+      const clicked = await renderTool(request, "render_click", { ref: refFor(snapshot, /link "Guide"/) });
+      expect(resultText(clicked)).toContain("Navigating to docs/image.md");
+      const image = page.frameLocator("#render-frames iframe").locator('img[src="https://outside.invalid/image.png"]');
+      await expect(image).toHaveJSProperty("complete", true);
+      expect(requests).toEqual([]);
     });
 
     test("a workspace font from an imported stylesheet is drawn in the capture", async ({ page, request }) => {

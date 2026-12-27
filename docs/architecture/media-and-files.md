@@ -69,7 +69,8 @@ This parent policy does not apply to a page opened separately in a new tab.
   `x-uatu-hub-public-host` header (`session-contract/headers.ts`), which a
   caller cannot supply. The client chooses the mode from the per-file,
   per-device switches in `preview/html-view-prefs.ts` for HTML. Agent
-  wrappers for Markdown, AsciiDoc and SVG always use `wn`.
+  wrappers for Markdown, AsciiDoc and SVG always enforce `wn` on the server,
+  even when a link keeps an HTML page's token and mode in the wrapper URL.
 - **Bridge injection.** For HTML responses `server/html-view-bridge.ts`
   splices `data-uatu-lines` into start tags (`render/html-lines.ts`) and adds a
   `<script nonce>` tag for `<token-path>__uatu/bridge.js`, the bundled
@@ -121,8 +122,10 @@ This parent policy does not apply to a page opened separately in a new tab.
   change to one of those files, or to a page a link inside the frame led to,
   reloads the page now in the frame in place, like an edit of the page itself
   (`preview/html-frame.ts`). Leaving a document cancels any pending asset
-  reload for it, not a pending change to the user's switches. While a followed
-  link shows another page, the
+  reload for it, not a pending change to the user's switches. An asset reload
+  cannot navigate while an unmatched frame load leaves the bridge unbound,
+  even if the old document's `unload` was lost. While a followed link shows
+  another page, the
   header names it ("Showing <path> · Back"; Back reopens the opened file at
   its top in the same modes), "Open in new tab" opens it, and
   `currentHtmlFramePage()` gives review mode and the agent-viewing badge the

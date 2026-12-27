@@ -252,7 +252,9 @@ function pageDocumentId(frame: HtmlFrame): string {
 // opened file must still be the selection.
 async function reloadInPlace(frame: HtmlFrame): Promise<void> {
   const minted = await mintForFrame(frame, pageDocumentId(frame), "asset");
-  if (!minted?.frameUrl || !frameIsCurrent(frame)) return;
+  // A frame load can precede ready or leave when the old page's unload was
+  // lost. Its asset URL must not navigate while the bridge is between pages.
+  if (!minted?.frameUrl || !frameIsCurrent(frame) || !frame.bridge.isBound()) return;
   navigate(frame, minted.frameUrl);
 }
 

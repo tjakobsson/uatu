@@ -244,45 +244,61 @@ function frameNavigationCases(): void {
     await expect.poll(() => page.frames().some(candidate => candidate.url().endsWith("/nested.html") && candidate.url().startsWith(otherOrigin))).toBe(false);
   });
 
-  test("a pending asset reload cannot take a followed link back to the previous page", async ({ page }) => {
-    await fs.writeFile(workspacePath(PAGE), pageHtml('<a id="next" href="long.html">Next</a>'));
-    await recordFrameMessages(page);
-    await openFile(page, PAGE);
-    await expect.poll(async () => (await frameMessages(page, "resources")).at(-1)?.paths).toContain("site/style.css");
-    const originalSrc = await frameElement(page).getAttribute("src");
-    // Hold the answer until the frame reports the new page. Observe the
-    // completed JSON read so the stale continuation runs before we assert.
-    await page.evaluate(() => {
-      const json = Response.prototype.json;
-      Response.prototype.json = async function () {
-        const value = await json.call(this);
-        if (this.url.endsWith("/api/html-view/tokens")) {
-          requestAnimationFrame(() => { document.body.dataset.mintRead = "yes"; });
-        }
-        return value;
-      };
+  for (const destination of ["long.html", "style.css"]) {
+    test(`a pending asset reload cannot undo navigation to ${destination}`, async ({ page }) => {
+      const noBridge = destination === "style.css";
+      if (noBridge) {
+        // Simulate the browser dropping the departing page's last message.
+        await page.evaluate(() => {
+          window.addEventListener("message", event => {
+            if (event.data?.channel === "uatu-frame-bridge" && event.data.kind === "unload") event.stopImmediatePropagation();
+          }, true);
+        });
+      }
+      await fs.writeFile(workspacePath(PAGE), pageHtml(`<a id="next" href="${destination}">Next</a>`));
+      await recordFrameMessages(page);
+      await openFile(page, PAGE);
+      await expect.poll(async () => (await frameMessages(page, "resources")).at(-1)?.paths).toContain("site/style.css");
+      const originalSrc = await frameElement(page).getAttribute("src");
+      // Hold the answer until the frame reports the new page. Observe the
+      // completed JSON read so the stale continuation runs before we assert.
+      await page.evaluate(() => {
+        const json = Response.prototype.json;
+        Response.prototype.json = async function () {
+          const value = await json.call(this);
+          if (this.url.endsWith("/api/html-view/tokens")) {
+            requestAnimationFrame(() => { document.body.dataset.mintRead = "yes"; });
+          }
+          return value;
+        };
+      });
+      let release!: () => void;
+      const released = new Promise<void>(resolve => { release = resolve; });
+      await page.route("**/api/html-view/tokens", async route => {
+        const response = await route.fetch();
+        await released;
+        await route.fulfill({ response });
+      }, { times: 1 });
+      try {
+        const mint = page.waitForRequest("**/api/html-view/tokens");
+        await fs.writeFile(workspacePath("site/style.css"), "#styled { color: red; }\n");
+        await mint;
+        await frameElement(page).evaluate(iframe => {
+          iframe.addEventListener("load", () => iframe.setAttribute("data-next-load", "yes"), { once: true });
+        });
+        await press(page, frame(page).locator("#next"));
+        await expect(frameElement(page)).toHaveAttribute("data-next-load", "yes");
+        if (!noBridge) await expect(page.locator("#html-linked-path")).toHaveText(LONG_PAGE);
+        release();
+        await expect(page.locator("body")).toHaveAttribute("data-mint-read", "yes");
+        expect(await frameElement(page).getAttribute("src") === originalSrc).toBe(true);
+        if (noBridge) await expect(page.locator("#html-linked-notice")).toContainText("outside the workspace");
+        else await expect(frame(page).locator("#top")).toHaveText("Top");
+      } finally {
+        release();
+      }
     });
-    let release!: () => void;
-    const released = new Promise<void>(resolve => { release = resolve; });
-    await page.route("**/api/html-view/tokens", async route => {
-      const response = await route.fetch();
-      await released;
-      await route.fulfill({ response });
-    }, { times: 1 });
-    try {
-      const mint = page.waitForRequest("**/api/html-view/tokens");
-      await fs.writeFile(workspacePath("site/style.css"), "#styled { color: red; }\n");
-      await mint;
-      await press(page, frame(page).locator("#next"));
-      await expect(page.locator("#html-linked-path")).toHaveText(LONG_PAGE);
-      release();
-      await expect(page.locator("body")).toHaveAttribute("data-mint-read", "yes");
-      expect(await frameElement(page).getAttribute("src") === originalSrc).toBe(true);
-      await expect(frame(page).locator("#top")).toHaveText("Top");
-    } finally {
-      release();
-    }
-  });
+  }
 
   test("a tap inside the page closes the open View menu", async ({ page }) => {
     await openFile(page, PAGE);

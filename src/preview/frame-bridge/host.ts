@@ -97,6 +97,8 @@ export type FrameBridgeHandlers = {
 };
 
 export type FrameBridgeConnection = {
+  // False between documents, including while probing an unpaired frame load.
+  isBound(): boolean;
   // Asks the frame for its current selection; null on no selection or no
   // answer within the timeout.
   requestSelection(timeoutMs?: number): Promise<BridgeSelection | null>;
@@ -340,6 +342,7 @@ export function connectFrameBridge(
   iframe.addEventListener("load", onFrameLoad);
 
   return {
+    isBound: () => bound !== null,
     requestSelection(timeoutMs = SELECTION_REQUEST_TIMEOUT_MS) {
       const requestId = nextRequestId++;
       return new Promise(resolve => {
@@ -377,6 +380,7 @@ export function connectFrameBridge(
       unpairedReadies = 0;
     },
     dispose() {
+      bound = null;
       target.removeEventListener("message", listener);
       iframe.removeEventListener("load", onFrameLoad);
       clearTimeout(leaveTimer);

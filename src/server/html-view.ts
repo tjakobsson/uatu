@@ -217,7 +217,9 @@ export function createHtmlViewHandler(deps: HtmlViewDeps): (request: Request) =>
     if (resolved.status !== "found") return notFound();
     const tokenPath = `${deps.basePath}${HTML_VIEW_SEGMENT}/${token}/${mode}/`;
     const nonce = newNonce();
-    const context: HtmlViewDocumentContext = { nonce, mode, tokenPath };
+    // A link from HTML keeps that page's token and mode in asset URLs.
+    // The wrapper itself never inherits its external or script permissions.
+    const context: HtmlViewDocumentContext = { nonce, mode: "wn", tokenPath };
     // The index and the browser both use the watched root's spelling,
     // even when that root is a symlink to a different directory.
     const rootRelative = path.relative(htmlViewRootDirectory(entry), resolved.documentPath).split(path.sep).join("/");
@@ -249,7 +251,7 @@ export function createHtmlViewHandler(deps: HtmlViewDeps): (request: Request) =>
       ...COMMON_HEADERS,
       "content-type": "text/html; charset=utf-8",
       "content-length": String(body.byteLength),
-      "content-security-policy": htmlViewCsp(`${htmlViewPublicHost(request)}${tokenPath}`, mode, nonce),
+      "content-security-policy": htmlViewCsp(`${htmlViewPublicHost(request)}${tokenPath}`, context.mode, nonce),
     } });
   };
 
