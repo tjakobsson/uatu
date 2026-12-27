@@ -61,8 +61,9 @@ const PRICE_RETRY_MAX_MS = 60_000;
 const PRICE_SUBAGENT_RETRIES = 8;
 
 /** What an open conversation's price reads have left: the next retry's delay,
- * the retries for an unread subagent, and the retry waiting, if any. */
-type PriceNeed = { retryMs: number; subagentRetries: number; timer?: ReturnType<typeof setTimeout> };
+ * the retries for an unread subagent, and the retry waiting, if any. No read
+ * meets it while `flushing`: usage from before the need is still to apply. */
+type PriceNeed = { retryMs: number; subagentRetries: number; flushing: boolean; timer?: ReturnType<typeof setTimeout> };
 
 // Just the slice of MetricsRegistry the adapter needs, so chat does not depend
 // on the debug module's shape.
@@ -404,7 +405,7 @@ export class ChatAdapter {
     if (this.provider.waitForEventStream && !this.pumpPromise) void this.startEventPump().catch(() => undefined);
     const read = this.historyReader.history(id, options);
     const need = options.cursor || options.limit !== undefined ? undefined : this.priceNeeds.get(id);
-    if (need) this.settlePriceNeed(id, need, read);
+    if (need && !need.flushing) this.settlePriceNeed(id, need, read);
     return read;
   }
 
@@ -998,11 +999,10 @@ export class ChatAdapter {
         const finishTask = this.taskScheduler ? await this.eventTask(this.taskScheduler, normalized.eventType) : undefined;
         try {
           // 0. A list-price catalog became usable. It is announced once, so it
-          //    counts even as the stream stops. Usage read before it lands
-          //    first, so it cannot undo the refresh's prices.
+          //    counts even as the stream stops. Each conversation is read
+          //    again once its usage from before the catalog has applied.
           if (normalized.pricesChanged) {
             coalescer.flushAll();
-            await coalescer.settled();
             this.refreshForPrices();
           }
           if (signal.aborted) break;
@@ -1085,11 +1085,10 @@ export class ChatAdapter {
           //     spend and its own launchers are attributed to the rows above it.
           await this.accounting.observe(conversationId, normalized, coalescer);
           // 19. A step whose cost could not be priced is priced from history.
-          //     Its own cost-less update lands first, so the reread's price is
-          //     the newer word.
+          //     Its own cost-less update applies first, so the reread's price
+          //     is the newer word.
           if (normalized.priceUnknown) {
             coalescer.flushAll();
-            await coalescer.settled();
             this.rereadUnpriced(conversationId);
           }
         } finally { finishTask?.(); }
@@ -1181,7 +1180,8 @@ export class ChatAdapter {
    */
   private refreshForPrices(): void {
     this.accounting.retireForPrices();
-    for (const id of Array.from(this.projections.entries(), ([id]) => id)) this.needPrices(id);
+    // A flush still to apply may be what opens its conversation.
+    for (const id of new Set([...Array.from(this.projections.entries(), ([id]) => id), ...this.eventCoalescer?.applying().keys() ?? []])) this.needPrices(id);
   }
 
   /**
@@ -1194,7 +1194,7 @@ export class ChatAdapter {
     void this.runTask(`prices.unknown:${id}`, async () => {
       const targets = await this.accounting.retireUnpriced(id).catch(() => undefined);
       if (!targets) return this.refreshForPrices();
-      for (const target of targets) if (this.projections.get(target)) this.needPrices(target);
+      for (const target of targets) this.needPrices(target);
     });
   }
 
@@ -1203,12 +1203,25 @@ export class ChatAdapter {
   // read satisfies it (`settlePriceNeed`), the conversation closes, or the
   // adapter is disposed. Any display read counts, whoever asked for it, so a
   // need that outlives its stream is met by the reread of the next one.
+  // Its reread waits for the conversation's flushes issued so far: usage from
+  // before the need, applied later, would undo the prices. Only that
+  // conversation waits, never the pump: under a staged revert a flush lasts as
+  // long as a history read (`defersFlush`).
   // A read in flight reads again and is shared, so one runs at a time.
   private needPrices(id: string): void {
-    this.historyReader.markDirty(id);
     this.dropPriceNeed(id);
-    this.priceNeeds.set(id, { retryMs: PRICE_RETRY_MS, subagentRetries: PRICE_SUBAGENT_RETRIES });
-    if (this.canReadPrices()) this.rereadHistory("prices.history", id);
+    const flushes = this.eventCoalescer?.applying().get(id);
+    const need: PriceNeed = { retryMs: PRICE_RETRY_MS, subagentRetries: PRICE_SUBAGENT_RETRIES, flushing: flushes !== undefined };
+    this.priceNeeds.set(id, need);
+    const read = () => {
+      if (this.priceNeeds.get(id) !== need) return;
+      need.flushing = false;
+      if (!this.projections.get(id)) return this.dropPriceNeed(id);
+      this.historyReader.markDirty(id);
+      if (this.canReadPrices()) this.rereadHistory("prices.history", id);
+    };
+    if (flushes) void flushes.then(read);
+    else read();
   }
 
   private dropPriceNeed(id: string): void {

@@ -2223,6 +2223,138 @@ test("a zero step still in the coalescing window when the catalog arrives never 
   } finally { await adapter.dispose(); await fake.stop(); }
 });
 
+/** Two open conversations on one native stream: `staged`, under a staged revert, whose live flushes wait for a history
+ * read, and `other`. A stored read returns the rows stored when it began. `block` holds the next read of `staged` until
+ * `release`, and `priced` puts the list price on what is stored, as a usable catalog does. */
+async function stagedPrices() {
+  const provider = new FakeProvider();
+  provider.agent = { ...provider.agent, capabilities: [...provider.agent.capabilities, "reversible-history"] };
+  provider.sessions = [fixtureSession("staged"), fixtureSession("other")];
+  let state: ReversibleHistoryState = { staged: true, canUndo: false, canRedo: true, revertedMessages: [] };
+  const nothing = async () => ({ outcome: "nothing-to-undo" as const, state });
+  Object.assign(provider, {
+    getReversibleHistoryState: async (id: string) => id === "staged" ? state : { ...state, staged: false }, undo: nothing, redo: nothing, revert: nothing, restore: nothing,
+    waitForEventStream: async () => undefined, getHistoryRevertBoundary: async () => "boundary",
+  });
+  const carrier = (costUsd: number | undefined): AssistantMessageItem => ({ id: "usage:step", type: "assistant_message", createdAt: 2, markdown: "",
+    usage: { input: 1_000, ...(costUsd === undefined ? {} : { costUsd }), ...(costUsd ? { costEstimated: true as const } : {}) } });
+  let stored = [carrier(0)];
+  const read = { held: 0, gate: undefined as Promise<void> | undefined, release: () => {}, failures: 0 };
+  provider.listMessages = async id => {
+    if (id !== "staged") return { items: [], accounting: [] };
+    if (read.failures > 0) { read.failures--; throw new Error("transient OpenCode error"); }
+    const items = stored, gate = read.gate;
+    if (gate) { read.gate = undefined; read.held++; await gate; }
+    return { items, accounting: [], timeline: items, revertVisibility: { boundaryId: "boundary", state, excludedItemIds: [] } };
+  };
+  const prices = priceRefreshes();
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, taskScheduler: prices.scheduler, workspacePath: process.cwd(), coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  void adapter.startEventPump();
+  await adapter.history("staged");
+  await adapter.history("other");
+  expect(["staged", "other"].map(id => projections.open(id).reconciledHistoryVisibility?.state.staged)).toEqual([true, false]);
+  return { ...prices, provider, adapter, projections, read, carrier,
+    block() { read.gate = new Promise<void>(resolve => { read.release = resolve; }); },
+    priced() { stored = [carrier(0.0036)]; },
+    unstage() { state = { ...state, staged: false, canUndo: true, canRedo: false }; },
+    usage: () => (projections.open("staged").get("usage:step") as AssistantMessageItem | undefined)?.usage,
+    row(id: string, ...items: ConversationItem[]) { provider.emit({ conversationId: id, eventType: "fixture.update", outcome: "handled", updates: items.map(item => ({ kind: "upsert", item })) }); },
+    catalog() { provider.emit({ eventType: "uatu.list-prices", outcome: "handled", pricesChanged: true, updates: [] }); },
+    unpricedStep() {
+      provider.emit({ conversationId: "staged", eventType: "session.step.ended", outcome: "handled", priceUnknown: true, assistantUsage: { messageId: "step", usage: { input: 1_000 } },
+        updates: [{ kind: "upsert", item: carrier(undefined) }] });
+    },
+    rereads: () => prices.refreshes.filter(name => name === "prices.history:staged").length,
+    async stop() { read.release(); await adapter.dispose(); } };
+}
+const noticeRow = (id: string): ConversationItem => ({ id, type: "notice", level: "info", message: "Row", createdAt: 3 });
+
+for (const [cause, arrive] of [
+  ["a catalog arrives, twice", f => { f.catalog(); f.catalog(); }],
+  ["an unpriced step ends", f => { f.unpricedStep(); }],
+] as [string, (f: Awaited<ReturnType<typeof stagedPrices>>) => void][]) {
+  test(`when ${cause} while one conversation's flush waits for a held history read, other events still apply, and it is priced once that read ends (#591)`, async () => {
+    const f = await stagedPrices();
+    try {
+      f.block();
+      f.row("staged", noticeRow("notice:held"));
+      await waitUntil(() => f.read.held === 1);
+      f.priced();
+      arrive(f);
+      f.row("other", noticeRow("notice:other"));
+      f.provider.emitStatus("staged", "completed");
+      await waitUntil(() => f.projections.open("other").has("notice:other") && f.projections.open("staged").status === "completed");
+      expect(f.usage()?.costUsd).toBe(0);
+      expect(f.rereads()).toBe(0);
+      f.read.release();
+      await waitUntil(() => f.usage()?.costEstimated === true);
+      await f.settled();
+      expect(f.rereads()).toBe(1);
+      expect(f.pending).toHaveLength(0);
+    } finally { await f.stop(); }
+  });
+}
+
+test("a zero step queued behind a held history read when the catalog arrives never undoes the price, though another read meets the held one meanwhile (#591)", async () => {
+  const f = await stagedPrices();
+  try {
+    f.block();
+    f.row("staged", noticeRow("notice:held"));
+    await waitUntil(() => f.read.held === 1);
+    f.row("staged", f.carrier(0), noticeRow("notice:queued"));
+    f.priced();
+    f.catalog();
+    f.row("other", noticeRow("notice:other"));
+    await waitUntil(() => f.projections.open("other").has("notice:other"));
+    // The revert is cleared, so the queued step will apply live, and a client joins the held read.
+    f.unstage();
+    await f.adapter.history("staged", { limit: 1 });
+    expect(f.usage()?.costEstimated).toBe(true);
+    const joined = f.adapter.history("staged");
+    f.read.release();
+    await joined;
+    await waitUntil(() => f.projections.open("staged").has("notice:queued") && f.rereads() === 1);
+    await f.settled();
+    expect(f.usage()).toMatchObject({ costUsd: 0.0036, costEstimated: true });
+  } finally { await f.stop(); }
+});
+
+test("a catalog that waits for a held history read when the stream stops is not forgotten (#591)", async () => {
+  const f = await stagedPrices();
+  try {
+    f.block();
+    f.row("staged", noticeRow("notice:held"));
+    await waitUntil(() => f.read.held === 1);
+    f.priced();
+    f.catalog();
+    await waitUntil(() => f.provider.eventQueue.waiting);
+    await f.adapter.stopEventPump();
+    expect(f.rereads()).toBe(0);
+    // The next stream's own reread fails; the catalog is not announced again.
+    f.read.failures = 1;
+    f.provider.eventQueue = new EventQueue();
+    void f.adapter.startEventPump();
+    f.provider.eventQueue.push({ type: "server.connected", data: {} } as never);
+    await waitUntil(() => f.pending.length === 1);
+    f.retry();
+    await waitUntil(() => f.usage()?.costEstimated === true);
+    expect(f.pending).toHaveLength(0);
+  } finally { await f.stop(); }
+});
+
+test("a catalog that waits for a held history read asks for nothing once the adapter is disposed (#591)", async () => {
+  const f = await stagedPrices();
+  f.block();
+  f.row("staged", noticeRow("notice:held"));
+  await waitUntil(() => f.read.held === 1);
+  f.catalog();
+  await waitUntil(() => f.provider.eventQueue.waiting);
+  await f.stop();
+  expect(f.rereads()).toBe(0);
+  expect(f.pending).toHaveLength(0);
+});
+
 test("a burst of catalog announcements rereads each open conversation at most once per arrival, one read at a time (#591)", async () => {
   const directory = process.cwd();
   const fake = startOpenCodeV2Fake({ directory });
@@ -2236,7 +2368,7 @@ test("a burst of catalog announcements rereads each open conversation at most on
     peak = Math.max(peak, ++active);
     try { return await list(id, options); } finally { active--; }
   };
-  let announce = false;
+  let announce = false, announced = false;
   const events = provider.events.bind(provider);
   provider.events = async function* (signal) {
     for await (const event of events(signal)) {
@@ -2245,6 +2377,7 @@ test("a burst of catalog announcements rereads each open conversation at most on
         announce = false;
         yield { eventType: "uatu.list-prices", outcome: "handled", pricesChanged: true, updates: [] };
         yield { eventType: "uatu.list-prices", outcome: "handled", pricesChanged: true, updates: [] };
+        announced = true;
       }
     }
   };
@@ -2257,8 +2390,10 @@ test("a burst of catalog announcements rereads each open conversation at most on
       reads = 0;
       announce = true;
       fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
-      await waitUntil(() => refreshes.length === 2, 5_000);
+      // Arrivals that find the step's own flush still to apply share the reread that follows it.
+      await waitUntil(() => announced && refreshes.length > 0, 5_000);
       await settled();
+      expect(refreshes.length).toBeLessThanOrEqual(2);
       expect(reads).toBeLessThanOrEqual(2);
       expect(peak).toBe(1);
     } finally { await adapter.stopEventPump(); await pump; }
