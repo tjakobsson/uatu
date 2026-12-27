@@ -1,5 +1,5 @@
 import { boundedSet } from "../shared/bounded-map";
-import { Composer, steersWhileBusy, type HistoryResync, type PendingQueueAction } from "./composer";
+import { Composer, steerReachesAgent, steersWhileBusy, type HistoryResync, type PendingQueueAction } from "./composer";
 import { escapeHtml } from "../shared/html";
 import { screenViewport } from "../shared/visual-viewport";
 import { createLoadingSignal } from "../preview/loading-signal";
@@ -14,7 +14,7 @@ import { AGENT_LOGIN_REQUIRED_CODE, ChatApiClient, ChatConnectionInterruptedErro
 import { TimelineAnchorController, type AnchorGeometry, type TimelineAnchor, type TimelinePosition } from "./anchor";
 import { ATTACHMENT_VIEW_SELECTOR, readAttachmentView, setAttachmentView } from "./attachment-view";
 import { CoordinatedScrollOwner, type RevealOptions } from "./coordinated-scroll";
-import { reducedMotion, scrollFollowMotion } from "./scroll-motion";
+import { scrollFollowMotion } from "./scroll-motion";
 import { timelineGeometry } from "./scroll-geometry";
 import { parseMarkdownAnchorKey } from "./markdown-anchor-key";
 import { ChatViewportController } from "./viewport";
@@ -25,12 +25,16 @@ import { expandChatPanel, isChatPanelOpen } from "./surface";
 import { CHAT_SURFACE_ACTIVE_EVENT, chatSurfaceInView } from "./surface-visibility";
 import { newRequestId } from "./ids";
 import { activeInteractionRequests } from "./interaction-order";
+import { createOutstandingRequestsPill } from "./outstanding-requests-pill";
 import { insertCommand, localHistoryOperation, matchingCommands, parsePromptSlashCommand, sideQuestionOperation, slashCommandQuery, type LocalHistoryOperation } from "./slash-commands";
 import { LatestRefresh } from "./latest-refresh";
+import { readLoadedConversationRange } from "./loaded-range";
 import { navigateWorkspaceFileReference, resolveWorkspaceFileReference } from "./file-references";
 import { READER_CLOSED, QueueDockRenderer, RevertedMessagesDockRenderer, TimelineRenderer, decorateAttachmentImages, decorateFileLinks, formatElapsed, latestTodoEntries, questionStepLabel, statusLabel, subagentEntries, workingLabel } from "./timeline-renderer";
+import { createPromptRail } from "./prompt-rail";
 import { backgroundTasksByTool, runningBackgroundTasks } from "./background-tasks";
-import { pausedStatusLabel, pausedWakeups, pendingWakeups, scheduledStatusLabel, wakeupFireTime } from "./scheduled-wakeups";
+import { pendingWakeups } from "./scheduled-wakeups";
+import { createScheduledWakeupsPane } from "./scheduled-wakeups-pane";
 import { CompactDisclosure, compactWorkers, workerSummary, type CompactWorker } from "./compact-work";
 import { WorkerDismissalClient, WorkerViewDismissals, visibleWorkers, workerDismissible, workerExecutionIds, workerFinishedDismissible } from "./worker-dismissal-client";
 import { CheckingPresentation } from "./worker-dismissal-client-checking";
@@ -41,37 +45,35 @@ import { renderChatMarkdown } from "./markdown";
 import { chatMediaKind, openChatMedia } from "./media-viewer";
 import { decorateChatVisuals } from "./visual-ui";
 import { SHELL_WORKER_STOP_WARNING, SilentRunFollower, TaskInspectionPanel, formatTaskElapsed, taskForChild, taskById, taskInspection, type OpenTaskInspection } from "./task-inspection";
-import { composerRoutineState, formatUsd, latestPlanReport, latestRateLimit, planChip, rateLimitBadgeLabel, usagePill, usagePillLabel, planHasRows, planName, planReadoutRows, sessionTotalsTitle, standingClearedSentence, standingSentence, usageAsOf, usageStale, type RateLimitStanding } from "./composer-status";
-import { buildPlanRowNodes, currentUsageReport, initUsagePaneControls, noteUsageReport, onUsageChange, onUsageRead, readStatusText, readUsageNow, refreshUsageIfStale, revealUsagePane, usageReadState, usageReadable } from "./usage-pane";
+import { composerRoutineState, latestPlanReport } from "./composer-status";
+import { noteUsageReport, onUsageRead, usageReadable } from "./usage-pane";
+import { createPlanUsageReadout } from "./plan-usage-readout";
 import { isLiveConversationStatus } from "./types";
 import type { BackgroundTaskItem } from "./types";
-import { contextReadout } from "./context-readout";
 import { HoldToQueue, HOLD_ARM_MS, HOLD_COUNTDOWN_MS, HOLD_TOTAL_MS } from "./hold-to-queue";
+import { createCapabilityControl } from "./capability-control";
+import { createContextMeter } from "./context-meter";
 import { QueueDiscovery } from "./queue-discovery";
-import { buildReceiptRows, buildReceiptTotal, parseReceiptView, receiptHeading, subagentTranscriptTitle, type ReceiptView } from "./receipt-view";
-import { formatTokens, totalTokens } from "./usage";
-import { resolveSessionTotals, type ConversationTotals } from "./conversation-totals";
+import { parseReceiptView, subagentTranscriptTitle, type ReceiptView } from "./receipt-view";
 import {
   applyChatEvent,
-  catchUpLoadedRange,
   ChatEventLog,
   prependSnapshot,
-  snapshotOfProjection,
-  type LoadedRange,
   projectionFromSnapshot,
   refreshFromSnapshot,
   type ChatProjection,
 } from "./projection";
-import type { AgentChatStatus, ChatAgent, ChatCapability, ChatMode, ChatAvailability, ChatCommand, ChatLoginState, ChatModel, ConversationConfiguration, ConversationItem, ConversationSnapshot, ConversationSummary, ContextReportItem, MessageDelivery, ModelSelection, PermissionOutcome, QuestionOutcome, SessionTotals } from "./types";
+import type { AgentChatStatus, ChatAgent, ChatCapability, ChatMode, ChatAvailability, ChatCommand, ChatLoginState, ChatModel, ConversationConfiguration, ConversationItem, ConversationSnapshot, ConversationSummary, MessageDelivery, ModelSelection, PermissionOutcome, QuestionOutcome, SessionTotals } from "./types";
 import { formatDiagnostics } from "./diagnostics";
 import { collectQuestionAnswers, showQuestionPanel, syncQuestionControl, syncQuestionForm } from "./question-form";
 import { agentControlledModelLabel, configurationOptionLabel, createChatConfigurationPicker, type ChatConfigurationPickerController } from "./configuration-picker";
-import { loginActionElement, loginActionFor, type LoginAction } from "./login-action";
+import { loginActionFor, type LoginAction } from "./login-action";
+import { createLoginGuidance, loginStateOf } from "./login-guidance";
 import { copyChatText } from "./copy-actions";
 import { codeBlockCopyText } from "../shared/code-copy";
 import { announceConversationInventory, renderConversationInventoryAwareness, renderSelectedConversationDeleted } from "./inventory-presentation";
 import { ConversationInventoryTracker, SerializedInventoryReconciler, conversationActivitySuffix, conversationDayGroup, dedupeConversationInventory, isConversationChooserActivationKey, patchConversationOptions, retainedPresentationConversationIds } from "./inventory-reconciler";
-import { dateTime, nextLocalMidnight } from "./dates";
+import { nextLocalMidnight } from "./dates";
 import { watchPinnedDayLabels } from "./pinned-day";
 import { setSessionUrl } from "../shell/hub-return";
 
@@ -80,9 +82,6 @@ const TOO_LATE = "Too late — already delivered";
 const SAVE_DEBOUNCE_MS = 400;
 const MAX_EXPANDED_ENTRIES = 400;
 const REFRESH_RETRY_INITIAL_MS = 100;
-// How long a loaded-range refresh waits for the live stream to deliver the
-// events up to its newest read before it gives the read up for a retry.
-const RANGE_CATCH_UP_WAIT_MS = 1_000;
 const REFRESH_RETRY_MAX_MS = 5_000;
 type Presentation = {
   selectedId?: string;
@@ -182,27 +181,6 @@ export function initChat(api = new ChatApiClient()): void {
   const configurationVariantSection = document.querySelector<HTMLElement>("#chat-configuration-variant-section");
   const configurationVariant = document.querySelector<HTMLSelectElement>("#chat-configuration-variant");
   const composerStatus = document.querySelector<HTMLElement>("#chat-composer-status");
-  const loginNotice = document.querySelector<HTMLElement>("#chat-login-notice");
-  const rateLimitLive = document.querySelector<HTMLElement>("#chat-rate-limit-live");
-  const planUsage = document.querySelector<HTMLDetailsElement>("#chat-plan-usage");
-  const planUsageSummary = document.querySelector<HTMLElement>("#chat-plan-usage-summary");
-  const planReadout = document.querySelector<HTMLElement>("#chat-plan-readout");
-  const planReadoutHead = document.querySelector<HTMLElement>("#chat-plan-readout-head");
-  const planReadoutName = document.querySelector<HTMLElement>("#chat-plan-readout-name");
-  const planReadoutAge = document.querySelector<HTMLElement>("#chat-plan-readout-age");
-  const planRead = document.querySelector<HTMLButtonElement>("#chat-plan-read");
-  const planReadoutStatus = document.querySelector<HTMLElement>("#chat-plan-readout-status");
-  const planReadoutRowsElement = document.querySelector<HTMLElement>("#chat-plan-readout-rows");
-  const planReadoutStanding = document.querySelector<HTMLElement>("#chat-plan-readout-standing");
-  const planPin = document.querySelector<HTMLButtonElement>("#chat-plan-pin");
-  const planSession = document.querySelector<HTMLElement>("#chat-plan-readout-session");
-  const planSessionTitle = document.querySelector<HTMLElement>("#chat-plan-session-title");
-  const planSessionCost = document.querySelector<HTMLElement>("#chat-plan-session-cost");
-  const planSessionModels = document.querySelector<HTMLElement>("#chat-plan-session-models");
-  const planSessionViews = document.querySelector<HTMLElement>("#chat-plan-session-views");
-  const planSessionHeading = document.querySelector<HTMLElement>("#chat-plan-session-heading");
-  const planSessionTotal = document.querySelector<HTMLElement>("#chat-plan-session-total");
-  const composerChips = document.querySelector<HTMLElement>("#chat-composer-chips");
   // The reason the latest status event carried (a retry's attempt and HTTP
   // status), shown with the named state — per conversation, so a switch
   // to another retrying conversation never borrows this one's reason.
@@ -229,11 +207,6 @@ export function initChat(api = new ChatApiClient()): void {
   const attachmentsStrip = document.querySelector<HTMLElement>("#chat-attachments");
   const attachmentCount = document.querySelector<HTMLButtonElement>("#chat-attachment-count");
   const copyStatus = document.querySelector<HTMLElement>("#chat-copy-status");
-  const contextUsage = document.querySelector<HTMLDetailsElement>("#chat-context-usage");
-  const contextUsageFill = document.querySelector<HTMLElement>("#chat-context-usage-meter .chat-context-meter-fill");
-  const contextUsageLabel = document.querySelector<HTMLElement>("#chat-context-usage-label");
-  const contextUsageBreakdown = document.querySelector<HTMLElement>("#chat-context-usage-breakdown");
-  const contextExplanation = document.querySelector<HTMLElement>("#chat-context-explanation");
   const chatTitle = document.querySelector<HTMLElement>("#chat-title");
   const chatContext = document.querySelector<HTMLElement>("#chat-context");
   const inputLabel = document.querySelector<HTMLElement>("#chat-input-label");
@@ -578,10 +551,7 @@ export function initChat(api = new ChatApiClient()): void {
     const status = agentStatusFor(contextAgentId);
     return status ? loginActionFor(status.agent) : undefined;
   };
-  const contextLoginState = (): ChatLoginState | undefined => {
-    const availability = agentStatusFor(contextAgentId)?.availability;
-    return availability?.state === "ready" ? availability.login : undefined;
-  };
+  const contextLoginState = (): ChatLoginState | undefined => loginStateOf(agentStatusFor(contextAgentId));
   // Each agent's `accountsRevision` as last seen. It moves when a login
   // changes through the Hub's Agent accounts: the agent's catalogs are then
   // re-read, and an empty model list is believed (the last provider logged
@@ -600,71 +570,11 @@ export function initChat(api = new ChatApiClient()): void {
     }
     renderLoginNotice();
   };
-  // Status re-reads that land together collapse into one, plus one more if
-  // another was asked for while it ran.
-  let statusReread: Promise<void> | null = null;
-  let statusRereadQueued = false;
-  const rereadStatuses = () => {
-    if (statusReread) {
-      statusRereadQueued = true;
-      return;
-    }
-    statusReread = (async () => {
-      try {
-        setAgentStatuses(await api.status());
-      } catch {
-        // The next tick asks again. A login poll whose read failed has nothing
-        // else to wake it, so it is scheduled again from the last known state.
-        scheduleLoginPoll(contextLoginState());
-      }
-    })().finally(() => {
-      statusReread = null;
-      if (statusRereadQueued) {
-        statusRereadQueued = false;
-        rereadStatuses();
-      }
-    });
-  };
-  // While the selected agent has no usable login, or has not said yet,
-  // status is re-read now and then: a login made outside UatuCode (a
-  // terminal) sends no tick, and a first login read lands after the agent
-  // is ready. Nothing is polled once the login is known to work.
-  const LOGIN_POLL_MS = 5_000;
-  let loginPoll: ReturnType<typeof setTimeout> | null = null;
-  const scheduleLoginPoll = (state: ChatLoginState | undefined) => {
-    if (state !== "missing" && state !== "unknown") {
-      if (loginPoll !== null) { clearTimeout(loginPoll); loginPoll = null; }
-      return;
-    }
-    if (loginPoll !== null) return;
-    loginPoll = setTimeout(() => {
-      loginPoll = null;
-      if (document.visibilityState === "hidden") {
-        scheduleLoginPoll(contextLoginState());
-        return;
-      }
-      rereadStatuses();
-    }, LOGIN_POLL_MS);
-  };
-  // The selected agent cannot run a turn: said where a message is typed,
-  // with the way to log in. Present for a new conversation and an existing
-  // one alike, since both are typed into here.
-  const renderLoginNotice = () => {
-    const state = contextLoginState();
-    scheduleLoginPoll(state);
-    if (!loginNotice) return;
-    const status = agentStatusFor(contextAgentId);
-    const missing = state === "missing" && status !== undefined;
-    loginNotice.hidden = !missing;
-    if (!missing) {
-      loginNotice.replaceChildren();
-      return;
-    }
-    const text = document.createElement("span");
-    text.className = "chat-login-notice-text";
-    text.textContent = `${status.agent.name} is not logged in.`;
-    loginNotice.replaceChildren(text, " ", loginActionElement(document, loginActionFor(status.agent)));
-  };
+  const { render: renderLoginNotice, reread: rereadStatuses } = createLoginGuidance({
+    readStatuses: () => api.status(),
+    install: setAgentStatuses,
+    selectedStatus: () => agentStatusFor(contextAgentId),
+  });
   // A conversation names its agent on its summary; a child conversation the
   // inventory never lists still carries the owner as its id prefix.
   const conversationAgentId = (conversationId: string | null | undefined): string | undefined => {
@@ -692,35 +602,20 @@ export function initChat(api = new ChatApiClient()): void {
    * count and the subagent track stay gated in lockstep with them rather than
    * half-gated here.
    */
-  // An absent capability presents no control — absent from the DOM, as the
-  // capability rule and its tests mean it — but capabilities change with the
-  // selected conversation's agent now, so removal must be reversible: a
-  // stable anchor remembers the spot and the control returns through it.
-  const capabilityControl = (element: HTMLElement | null, unhide = true) => {
-    if (!element || !element.parentNode) return (_present: boolean) => {};
-    const anchor = element.ownerDocument.createComment("capability-slot");
-    element.parentNode.insertBefore(anchor, element);
-    return (present: boolean) => {
-      if (present) {
-        if (!element.isConnected) anchor.parentNode?.insertBefore(element, anchor.nextSibling);
-        // Markup may ship the control hidden until an agent declares it;
-        // a control whose own renderer governs hidden opts out.
-        if (unhide) element.hidden = false;
-      } else if (element.isConnected) element.remove();
-    };
-  };
-  const presentRename = capabilityControl(renameButton);
-  const presentAttach = capabilityControl(attachButton);
-  const presentContext = capabilityControl(contextUsage, false);
+  const presentRename = createCapabilityControl(renameButton);
+  const presentAttach = createCapabilityControl(attachButton);
+  const { sync: syncContextIndicator, applyCapability: applyContextCapability } = createContextMeter({
+    projection: () => projection,
+    declares,
+    models: () => models,
+    selectedModel: () => displayedConfiguration().model,
+    readsTotal: () => agent?.capabilities.includes("context-total") ?? false,
+  });
 
   const applyCapabilities = () => {
     if (!agent) return;
     configurationTrigger.hidden = !declares("models") && !declares("modes") && !declares("variants");
-    // An agent that does not report usage leaves no readout behind — the
-    // meter comes out of the DOM and returns with a declaring agent; its
-    // own renderer governs hidden/open while present.
-    if (contextUsage && !declares("context")) contextUsage.open = false;
-    presentContext(declares("context"));
+    applyContextCapability();
     presentRename(declares("conversation-rename"));
     // The model-level attachment gate is different — see syncAttachControl:
     // a model choice flips often, so there the control stays visible and
@@ -1394,135 +1289,13 @@ export function initChat(api = new ChatApiClient()): void {
     }
   });
 
-  const scheduledWakeups = document.querySelector<HTMLDetailsElement>("#chat-scheduled-wakeups");
-  const scheduledWakeupsLabel = document.querySelector<HTMLElement>("#chat-scheduled-wakeups-label");
-  const scheduledWakeupsItems = document.querySelector<HTMLElement>("#chat-scheduled-wakeups-items");
-  const releaseButton = document.querySelector<HTMLButtonElement>("#chat-wakeups-release");
-  const releaseNote = document.querySelector<HTMLElement>("#chat-wakeups-release-note");
-
-  /**
-   * The wakeups the agent scheduled for itself, pinned above the composer
-   * while its session is held for them: each with its prompt, whether it
-   * recurs, and when it next fires, and one release that ends the session
-   * and every wakeup in it (spec). There is no per-wakeup cancel — the agent
-   * holds that control, not the user. Rebuilt only on change.
-   */
-  let paintedScheduledWakeups: string | null = null;
-  // A release in flight, by conversation: the control stays inert until the
-  // agent reports the wakeups ended, so it cannot be sent twice.
-  const releasing = new Set<string>();
-  // Cancels in flight, by wakeup id: a rebuild mid-request must not hand
-  // back an enabled button that would send the cancel twice.
-  const cancellingWakeups = new Set<string>();
-  const syncScheduledWakeups = () => {
-    if (!scheduledWakeups || !scheduledWakeupsLabel || !scheduledWakeupsItems || !releaseButton || !releaseNote) return;
-    const declared = Boolean(projection && declares("scheduled-wakeups"));
-    const pending = declared ? pendingWakeups(projection!.items) : [];
-    // Paused crons (D11): the session is gone, the agent rebuilds them when
-    // the conversation runs again. Listed so a prompt never revives one by
-    // surprise, each with its own Cancel.
-    const paused = declared ? pausedWakeups(projection!.items) : [];
-    const entries = [...pending, ...paused];
-    const status = projection?.status;
-    const inFlight = projection ? releasing.has(projection.conversationId) : false;
-    const signature = [status ?? "", inFlight ? "releasing" : "", ...entries.map(entry => [entry.wakeupId, entry.status, entry.prompt, entry.recurring, entry.nextFireAt ?? "", entry.schedule, cancellingWakeups.has(entry.wakeupId) ? "cancelling" : ""].join("\u0001"))].join("\u0002");
-    if (signature === paintedScheduledWakeups) return;
-    paintedScheduledWakeups = signature;
-    if (entries.length === 0) {
-      scheduledWakeups.hidden = true;
-      scheduledWakeupsItems.replaceChildren();
-      return;
-    }
-    scheduledWakeupsLabel.textContent = pending.length > 0 ? scheduledStatusLabel(pending) : pausedStatusLabel(paused);
-    scheduledWakeupsItems.replaceChildren(...entries.map(entry => {
-      const row = document.createElement("li");
-      row.dataset.scheduledWakeup = entry.wakeupId;
-      row.className = `is-${entry.status}`;
-      const text = document.createElement("span");
-      text.className = "chat-wakeup-prompt";
-      text.textContent = entry.prompt || "(no prompt)";
-      text.title = entry.prompt;
-      row.append(text);
-      if (entry.recurring) {
-        const recurs = document.createElement("span");
-        recurs.className = "chat-wakeup-recurring";
-        recurs.textContent = "Repeats";
-        recurs.title = `Recurring: ${entry.schedule}`;
-        row.append(recurs);
-      }
-      const when = document.createElement("span");
-      when.className = "chat-wakeup-when";
-      if (entry.status === "paused") {
-        when.textContent = "Paused";
-        when.title = entry.message ?? "Fires again when this conversation runs.";
-      } else {
-        // An expression the workspace cannot read is still stated, as written.
-        when.textContent = wakeupFireTime(entry.nextFireAt) ?? entry.schedule;
-        if (entry.nextFireAt !== undefined) when.title = dateTime(entry.nextFireAt);
-      }
-      row.append(when);
-      const cancel = document.createElement("button");
-      cancel.type = "button";
-      cancel.className = "chat-task-stop";
-      cancel.dataset.cancelWakeup = entry.wakeupId;
-      cancel.textContent = cancellingWakeups.has(entry.wakeupId) ? "Cancelling…" : "Cancel";
-      cancel.disabled = cancellingWakeups.has(entry.wakeupId) || inFlight;
-      cancel.setAttribute("aria-label", `Cancel wakeup: ${entry.prompt}`);
-      row.append(cancel);
-      return row;
-    }));
-    // Release ends the session, so it is offered only where nothing else
-    // would end with it: a running turn, or background work, says so and
-    // waits (the agent would refuse the release anyway). With only paused
-    // crons there is no session to release; each has its own Cancel.
-    const release = releaseButton.parentElement as HTMLElement | null;
-    if (release) release.hidden = pending.length === 0;
-    const releasable = status === "scheduled" && !inFlight;
-    releaseButton.disabled = !releasable;
-    releaseButton.textContent = inFlight ? "Releasing…" : "Release session";
-    releaseNote.textContent = status === "background"
-      ? "Release is possible once the background work ends."
-      : status !== "scheduled" && !inFlight
-        ? "Release is possible once this turn ends."
-        : "Releasing cancels every wakeup and ends the agent's session.";
-    scheduledWakeups.hidden = false;
-  };
-  scheduledWakeupsItems?.addEventListener("click", event => {
-    const button = (event.target as Element | null)?.closest<HTMLButtonElement>("[data-cancel-wakeup]");
-    if (!button || button.disabled || !projection) return;
-    const source = projection;
-    const wakeupId = button.dataset.cancelWakeup ?? "";
-    if (cancellingWakeups.has(wakeupId)) return;
-    // The agent reports the cancel as the row settling, which is what moves
-    // it out of this list; until then the control stays inert.
-    cancellingWakeups.add(wakeupId);
-    paintedScheduledWakeups = null;
-    syncScheduledWakeups();
-    void api.cancelWakeup(source.conversationId, wakeupId, newRequestId()).catch(error => {
-      announceFailureFor(source)(messageOf(error), true);
-    }).finally(() => {
-      cancellingWakeups.delete(wakeupId);
-      paintedScheduledWakeups = null;
-      syncScheduledWakeups();
-    });
-  });
-  releaseButton?.addEventListener("click", () => {
-    if (!projection || releaseButton.disabled) return;
-    const source = projection;
-    if (releasing.has(source.conversationId)) return;
-    releasing.add(source.conversationId);
-    paintedScheduledWakeups = null;
-    syncScheduledWakeups();
-    void api.release(source.conversationId, newRequestId()).catch(error => {
-      announceFailureFor(source)(messageOf(error), true);
-    }).finally(() => {
-      releasing.delete(source.conversationId);
-      paintedScheduledWakeups = null;
-      syncScheduledWakeups();
-    });
+  const { sync: syncScheduledWakeups } = createScheduledWakeupsPane({
+    api,
+    projection: () => projection,
+    declares,
+    reportFailure: (source, error) => announceFailureFor(source)(messageOf(error), true),
   });
 
-  const requestsJump = document.querySelector<HTMLButtonElement>("#chat-requests-jump");
   // One policy for what a drill-down is titled, read from the structured
   // entries rather than scraped from whichever markup happens to carry the
   // text — the track row and the timeline row must produce the same title.
@@ -1532,119 +1305,6 @@ export function initChat(api = new ChatApiClient()): void {
     // one task; the transcript is the whole agent.
     return source ? subagentTranscriptTitle(subagentEntries(source.items), source.items, conversationId) : "Subagent";
   };
-  /**
-   * Outstanding requests, pinned so they cannot scroll away. Ten permissions in
-   * one turn left a user unable to tell which still needed them; per-card
-   * styling alone does not answer that in a long transcript, because you still
-   * have to scroll and count. This says how many and takes you to one.
-   */
-  let paintedRequests = "";
-  let outstandingCount = 0;
-  // The pill leads to a request; while that request is already on screen it
-  // has nothing to offer, and it is floating over the very card the user is
-  // answering. Intersection is the right question to ask, and an observer
-  // answers it off the scroll path — reading geometry per frame here would
-  // both force a layout and flicker as the card crosses the edge.
-  let requestObserver: IntersectionObserver | null = null;
-  let observedRequestCard: Element | null = null;
-  let requestTargetVisible = false;
-  let awaitingRequestReport = false;
-  const syncRequestsJumpVisibility = () => {
-    if (!requestsJump) return;
-    // A parent card keeps intersecting the parent timeline while the
-    // drill-down is pushed over it, but the reader cannot reach it there —
-    // and the pill is layered above the pushed screen precisely so a request
-    // the parent is waiting on stays visible from inside a subagent. So the
-    // target does not count as on screen while the layer is up. A card
-    // observed in the drill-down's own timeline is the layer's own business
-    // and is unaffected.
-    const buried = Boolean(drilldown && !drilldown.hidden) && Boolean(observedRequestCard && items.contains(observedRequestCard));
-    if (outstandingCount === 0) requestsJump.hidden = true;
-    else if (buried) requestsJump.hidden = false;
-    else if (!awaitingRequestReport) requestsJump.hidden = requestTargetVisible;
-  };
-  /**
-   * One observer, on the card the pill currently points at. It is torn down
-   * and rebuilt whenever that element changes — a new target, a re-rendered
-   * card, another conversation, or no outstanding request at all — so nothing
-   * is left observing a node the timeline has dropped.
-   * The current observer shares the document lifetime of initChat. Do not
-   * disconnect it on pagehide: iOS can retain the page (see the save handler).
-   * If this surface gains a dispose path, release this observer there too.
-   */
-  const observeRequestTarget = (id: string | undefined) => {
-    const card = id ? items.querySelector(`[data-chat-item-id="${CSS.escape(id)}"]`) : null;
-    if (card === observedRequestCard) return;
-    observedRequestCard = card;
-    requestObserver?.disconnect();
-    requestObserver = null;
-    requestTargetVisible = false;
-    awaitingRequestReport = false;
-    if (!card || typeof IntersectionObserver !== "function") return;
-    // A new observer reports after the next paint. Guessing "off screen" until
-    // then flashed the pill in for a frame whenever the card was on screen —
-    // on load and on every rebuild of the card (#599). The pill keeps what it
-    // shows until the observer has said where the card is, and a report taken
-    // while the timeline is still being placed (a load restoring the reader's
-    // position, or a reveal) does not count: the card is about to move.
-    // Following streamed output is not placement and does not hold reports.
-    awaitingRequestReport = true;
-    requestObserver = new IntersectionObserver(entries => {
-      const entry = entries.at(-1);
-      if (!entry) return;
-      // Behind another tab or a collapsed panel the card reads as off screen.
-      // Keep the pill, and ask again once Chat is back: a card still off
-      // screen then gives the observer no change to report by itself.
-      if (!chatSurfaceActive()) { awaitingRequestReport = true; return; }
-      // Half the card, or half of what the timeline can show — a sliver of a
-      // card crossing the edge leaves its answer field and its Answer/Reject
-      // controls off screen, and the pill is the only way back to them. The
-      // dense threshold list is what has the rule re-evaluated as the card
-      // scrolls rather than only as it enters and leaves.
-      requestTargetVisible = entry.isIntersecting
-        && (entry.intersectionRatio >= 0.5
-          || (entry.rootBounds ? entry.intersectionRect.height >= entry.rootBounds.height / 2 : false));
-      if (awaitingRequestReport && parentScroll.placing && items.contains(card)) return;
-      awaitingRequestReport = false;
-      syncRequestsJumpVisibility();
-    }, { root: timeline, threshold: Array.from({ length: 21 }, (_, index) => index / 20) });
-    requestObserver.observe(card);
-  };
-  // Once the timeline is placed, ask again: observing anew always reports, so
-  // a card whose intersection the placement did not change still gets one.
-  settleRequestReport = () => {
-    if (!awaitingRequestReport || !requestObserver || !observedRequestCard || parentScroll.placing) return;
-    requestObserver.unobserve(observedRequestCard);
-    requestObserver.observe(observedRequestCard);
-  };
-  const syncOutstandingRequests = () => {
-    if (!requestsJump) return;
-    const outstanding = projection
-      ? projection.items.filter(item => (item.type === "permission" || item.type === "question") && item.status === "pending")
-      : [];
-    const target = projection ? activeInteractionRequests(projection.items, projection.conversationId)[0] : undefined;
-    // Skipped when nothing changed: rewriting the pill's text every frame
-    // replaces the text node a finger may be resting on.
-    const signature = `${outstanding.length}\u0001${target?.id ?? ""}`;
-    if (signature !== paintedRequests) {
-      paintedRequests = signature;
-      if (outstanding.length === 0) {
-        requestsJump.textContent = "";
-        delete requestsJump.dataset.requestTarget;
-      } else {
-        const noun = outstanding.length === 1 ? "request needs" : "requests need";
-        requestsJump.textContent = `${outstanding.length} ${noun} your answer`;
-        // Jump only to an answerable head, never a request waiting behind it.
-        requestsJump.dataset.requestTarget = target!.id;
-      }
-    }
-    // The count is the text's business; whether the pill shows is the
-    // observer's, so these run on every sync even when the text did not move.
-    outstandingCount = outstanding.length;
-    observeRequestTarget(target?.id);
-    syncRequestsJumpVisibility();
-  };
-
   // A jump parked while the drill-down closes. Closing can be asynchronous —
   // it defers to a history pop when the drill-down's entry is current — and
   // the close re-asserts the parent's anchor, which would snap a jump
@@ -1682,18 +1342,26 @@ export function initChat(api = new ChatApiClient()): void {
         && items.contains(focusTarget) && document.activeElement === focusTarget ? card : null;
     }, { align: "center" });
   };
-  requestsJump?.addEventListener("click", () => {
-    const id = requestsJump.dataset.requestTarget;
-    if (!id) return;
-    // The count is the parent's, so the jump is too: an open drill-down closes
-    // first rather than scrolling a timeline the child is covering.
-    if (child) {
-      pendingRequestJump = id;
-      closeChildConversation();
-      return;
-    }
-    jumpToRequestCard(id);
+  const requestsPill = createOutstandingRequestsPill({
+    projection: () => projection,
+    timeline,
+    items,
+    covered: () => Boolean(drilldown && !drilldown.hidden),
+    placing: () => parentScroll.placing,
+    inFront: chatSurfaceActive,
+    jumpTo: id => {
+      // The count is the parent's, so the jump is too: an open drill-down closes
+      // first rather than scrolling a timeline the child is covering.
+      if (child) {
+        pendingRequestJump = id;
+        closeChildConversation();
+        return;
+      }
+      jumpToRequestCard(id);
+    },
   });
+  const { sync: syncOutstandingRequests, syncVisibility: syncRequestsJumpVisibility } = requestsPill;
+  settleRequestReport = requestsPill.settle;
 
   const syncSubagentTitle = () => {
     // The open transcript's title states the same cost as the row: a running
@@ -1709,281 +1377,12 @@ export function initChat(api = new ChatApiClient()): void {
     }
   };
 
-  // What the meter last painted, by identity — items are immutable, so the
-  // same source item means the same figures. This sync runs on every rendered
-  // frame of a streaming turn, and text deltas must not pay for meter and
-  // breakdown rebuilds that would come out identical.
-  let paintedSource: ConversationItem | undefined;
-  let paintedUsageModel: string | undefined;
-  let paintedWindowKey: string | undefined;
-  let paintedModels: readonly ChatModel[] | undefined;
-  const syncContextIndicator = () => {
-    if (!contextUsage?.isConnected || !contextUsageFill || !contextUsageLabel || !contextUsageBreakdown) return;
-    // The newest report or carrier, scanned from the tail — it is almost
-    // always right at the end of a long timeline (see context-readout.ts).
-    const meter = agent?.capabilities.includes("context-total") ? "total" : "prompt";
-    const limitLabel = meter === "total" ? "Model capacity" : "Limit";
-    const readout = contextReadout(projection?.items ?? [], models, displayedConfiguration().model, meter);
-    const inlineContext = document.querySelector<HTMLElement>("#chat-inline-context");
-    if (inlineContext) {
-      const qualifier = readout?.window?.source === "estimate" ? "~" : "";
-      const unknownLimit = `${limitLabel.toLowerCase()} unknown`;
-      inlineContext.textContent = !readout || !declares("context") ? "Context not reported"
-        : readout.limit === undefined ? `${formatTokens(readout.used)} context · ${unknownLimit}`
-        : `${qualifier}${Math.round((readout.fraction ?? 0) * 100)}% · ${formatTokens(readout.used)}/${formatTokens(readout.limit)} context`;
-      inlineContext.title = !readout || !declares("context") ? "Context occupancy has not been reported"
-        : `${readout.used.toLocaleString()} tokens in context; ${readout.limit === undefined ? unknownLimit : `${readout.limit.toLocaleString()} ${readout.window?.source ?? "reported"} limit`}${readout.window?.freshness === "cached" ? " (cached)" : ""}`;
-    }
-    const reportingModel = readout?.model ? modelValue(readout.model) : "";
-    const windowKey = JSON.stringify([meter, readout?.limit, readout?.window]);
-    if (readout?.source === paintedSource && reportingModel === paintedUsageModel && windowKey === paintedWindowKey && paintedModels === models) return;
-    paintedModels = models;
-    paintedSource = readout?.source;
-    paintedUsageModel = reportingModel;
-    paintedWindowKey = windowKey;
-    if (!readout || !declares("context")) {
-      contextUsage.hidden = true;
-      contextUsage.open = false;
-      return;
-    }
-    const { used, limit, fraction } = readout;
-    const fillPercent = Math.min(100, Math.round((fraction ?? 0) * 100));
-    contextUsageFill.style.setProperty("--context-fill", `${fillPercent}%`);
-    // Keep the unfilled wedge centred on the right, so partial usage reads as
-    // a right-facing Pac-Man rather than a clock with an arbitrary start edge.
-    const startAngle = Math.round((90 + (100 - fillPercent) * 1.8) * 10) / 10;
-    contextUsageFill.style.setProperty("--context-start", `${startAngle}deg`);
-    // The figure states the fill in words as well as in width, so the tier
-    // colouring below is emphasis on something already legible rather than
-    // the only signal.
-    const estimated = readout.window?.source === "estimate";
-    contextUsageLabel.textContent = fraction === undefined ? formatTokens(used) : `${estimated ? "~" : ""}${Math.round(fraction * 100)}%`;
-    contextUsage.dataset.fill = fraction === undefined ? "unknown" : fraction >= 0.9 ? "full" : fraction >= 0.75 ? "high" : "normal";
-    contextUsage.dataset.source = readout.source.type === "context_report" ? "report" : "usage";
-    contextUsage.dataset.windowSource = readout.window?.source ?? (limit === undefined ? "unknown" : "legacy");
-    contextUsage.dataset.windowFreshness = readout.window?.freshness ?? "current";
-    contextUsage.title = fraction === undefined
-      ? `${used.toLocaleString()} tokens used · ${limitLabel} unavailable`
-      : `${used.toLocaleString()} of ${limit!.toLocaleString()} tokens in the context window${estimated ? " · Estimated limit" : readout.window?.freshness === "cached" ? " · Cached limit" : ""}`;
-    contextUsageBreakdown.replaceChildren(...readout.rows.flatMap(([label, value]) => {
-      const term = document.createElement("dt");
-      term.textContent = label;
-      const detail = document.createElement("dd");
-      detail.textContent = value.toLocaleString();
-      return [term, detail];
-    }));
-    if (limit === undefined) {
-      const term = document.createElement("dt");
-      term.textContent = limitLabel;
-      const detail = document.createElement("dd");
-      detail.textContent = meter === "total" ? "Unavailable" : "Limit unavailable";
-      contextUsageBreakdown.append(term, detail);
-    }
-    if (contextExplanation) {
-      contextExplanation.textContent = readout.explanation ?? "";
-      contextExplanation.hidden = !readout.explanation;
-    }
-    contextUsage.hidden = false;
-  };
-
-  const promptRail = document.querySelector<HTMLElement>("#chat-prompt-rail");
-
-  /**
-   * Where the transcript starts and ends, from the surface's top: the rail
-   * lies over the transcript and the stylesheet keeps it between the two, so
-   * a long rail on a short surface does not reach the header, the status
-   * area or the composer.
-   */
-  const railArea = surface.querySelector<HTMLElement>(".chat-transcript-area");
-  const syncPromptRailRoom = () => {
-    if (!promptRail || !railArea) return;
-    const area = railArea.getBoundingClientRect();
-    // Not laid out, as on another tab: what was measured last still stands.
-    if (area.height <= 0) return;
-    const top = surface.getBoundingClientRect().top;
-    promptRail.style.setProperty("--chat-rail-ceiling", `${Math.round(area.top - top)}px`);
-    promptRail.style.setProperty("--chat-rail-floor", `${Math.round(area.bottom - top)}px`);
-  };
-  if (railArea && typeof ResizeObserver === "function") new ResizeObserver(syncPromptRailRoom).observe(railArea);
-
-  /**
-   * One dot per user prompt, newest at the bottom — tap to jump back to that
-   * exchange. Hidden below two prompts, where the rail carries no information,
-   * and capped to the most recent dozen so it cannot outgrow the viewport.
-   */
-  let paintedRail = "";
-  const syncPromptRail = () => {
-    if (!promptRail) return;
-    const prompts = projection
-      ? projection.items.filter((item): item is Extract<ConversationItem, { type: "user_message" }> => item.type === "user_message")
-      : [];
-    // Rebuilt only when the dots would differ; the active marking still runs
-    // every call, since it follows the scroll position rather than the set.
-    const signature = prompts.length < 2 ? "" : prompts.slice(-12).map(prompt => prompt.id).join("\u0002");
-    if (signature === paintedRail) {
-      if (signature !== "") syncPromptRailActive();
-      return;
-    }
-    paintedRail = signature;
-    if (prompts.length < 2) {
-      promptRail.hidden = true;
-      promptRail.replaceChildren();
-      surface.toggleAttribute("data-chat-rail", false);
-      return;
-    }
-    promptRail.replaceChildren(...prompts.slice(-12).map(prompt => {
-      const dot = document.createElement("button");
-      dot.type = "button";
-      dot.className = "chat-prompt-dot";
-      dot.dataset.promptTarget = prompt.id;
-      const snippet = prompt.text.replace(/\s+/g, " ").trim().slice(0, 60);
-      dot.title = snippet;
-      dot.setAttribute("aria-label", `Jump to: ${snippet}`);
-      return dot;
-    }));
-    promptRail.hidden = false;
-    // The stylesheet keeps the rail on the transcript, and needs its height for that.
-    promptRail.style.setProperty("--chat-rail-dots", String(promptRail.childElementCount));
-    syncPromptRailRoom();
-    // The rail overlays the timeline's right edge, where user bubbles land —
-    // reserve the strip so dots never sit on top of text.
-    surface.toggleAttribute("data-chat-rail", true);
-    syncPromptRailActive();
-  };
-
-  /** Marks the dot of the prompt currently governing the viewport. */
-  const syncPromptRailActive = () => {
-    if (!promptRail || promptRail.hidden) return;
-    const dots = [...promptRail.querySelectorAll<HTMLElement>("[data-prompt-target]")];
-    let activeId: string | null = null;
-    if (timeline.scrollHeight - timeline.clientHeight - timeline.scrollTop <= 48) {
-      // At the end of the timeline the newest exchange governs even when it
-      // is too short to scroll to the top — without this, jumping to the
-      // last prompt leaves the previous dot lit.
-      activeId = dots.at(-1)?.dataset.promptTarget ?? null;
-    } else {
-      const bounds = timeline.getBoundingClientRect();
-      for (const dot of dots) {
-        const node = items.querySelector(`[data-chat-item-id="${CSS.escape(dot.dataset.promptTarget!)}"]`);
-        if (node && node.getBoundingClientRect().top - bounds.top <= 60) activeId = dot.dataset.promptTarget!;
-      }
-    }
-    for (const dot of dots) dot.classList.toggle("is-active", dot.dataset.promptTarget === activeId);
-  };
-
-  // The rail scrubs like an iOS scroll index: press anywhere on it to see
-  // which prompt a dot is, slide to preview others (the timeline follows
-  // live), release to land. A floating label carries the prompt text, since
-  // a title tooltip is unreachable on touch.
-  const railLabel = document.createElement("div");
-  railLabel.id = "chat-prompt-rail-label";
-  railLabel.className = "chat-prompt-rail-label";
-  railLabel.hidden = true;
-  surface.append(railLabel);
-
-  const railDotAt = (clientY: number): HTMLElement | null => {
-    let best: HTMLElement | null = null;
-    let bestDistance = Infinity;
-    const rail = promptRail?.getBoundingClientRect();
-    for (const dot of promptRail?.querySelectorAll<HTMLElement>("[data-prompt-target]") ?? []) {
-      const rect = dot.getBoundingClientRect();
-      const centre = (rect.top + rect.bottom) / 2;
-      // A rail far too long for the transcript cuts its oldest dots off at the top.
-      if (rail && (centre < rail.top || centre > rail.bottom)) continue;
-      const distance = Math.abs(centre - clientY);
-      if (distance < bestDistance) {
-        bestDistance = distance;
-        best = dot;
-      }
-    }
-    return best;
-  };
-
-  const jumpToPrompt = (id: string, smooth: boolean): HTMLElement | null => {
-    const node = items.querySelector<HTMLElement>(`[data-chat-item-id="${CSS.escape(id)}"]`);
-    if (!node) return null;
-    parentScroll.pause();
-    const bounds = timeline.getBoundingClientRect();
-    // Land below the scroller's reserved top band — the pinned day separator
-    // when there is one — rather than under it.
-    const reserved = items.querySelector(".chat-day-separator") ? Number.parseFloat(getComputedStyle(timeline).scrollPaddingTop) || 8 : 8;
-    timeline.scrollTo({
-      top: timeline.scrollTop + node.getBoundingClientRect().top - bounds.top - reserved,
-      behavior: smooth && !reducedMotion() ? "smooth" : "auto",
-    });
-    return node;
-  };
-
-  // Short prompts often land with barely any scroll, so a jump can read as a
-  // dead tap. Flash the prompt itself — restarted via reflow so landing on
-  // the same prompt twice flashes twice.
-  const flashPrompt = (id: string) => {
-    const node = items.querySelector<HTMLElement>(`[data-chat-item-id="${CSS.escape(id)}"]`);
-    if (!node) return;
-    items.querySelector(".is-jump-target")?.classList.remove("is-jump-target");
-    void node.offsetWidth;
-    node.classList.add("is-jump-target");
-  };
-
-  const scrubTo = (dot: HTMLElement) => {
-    promptRail?.querySelector(".is-scrubbing")?.classList.remove("is-scrubbing");
-    dot.classList.add("is-scrubbing");
-    const rect = dot.getBoundingClientRect();
-    railLabel.textContent = dot.title;
-    railLabel.style.top = `${(rect.top + rect.bottom) / 2 - surface.getBoundingClientRect().top}px`;
-    railLabel.hidden = false;
-    jumpToPrompt(dot.dataset.promptTarget!, false);
-  };
-
-  let scrubFrame: number | null = null;
-  let scrubY = 0;
-  let scrubbedDot: HTMLElement | null = null;
-  let scrubEndedAt = 0;
-  promptRail?.addEventListener("pointerdown", event => {
-    if (event.pointerType === "mouse" && event.button !== 0) return;
-    event.preventDefault();
-    promptRail.setPointerCapture(event.pointerId);
-    const dot = railDotAt(event.clientY);
-    if (dot) {
-      scrubbedDot = dot;
-      scrubTo(dot);
-    }
-  });
-  promptRail?.addEventListener("pointermove", event => {
-    if (!promptRail.hasPointerCapture(event.pointerId)) return;
-    scrubY = event.clientY;
-    scrubFrame ??= requestAnimationFrame(() => {
-      scrubFrame = null;
-      const dot = railDotAt(scrubY);
-      if (dot && dot !== scrubbedDot) {
-        scrubbedDot = dot;
-        scrubTo(dot);
-      }
-    });
-  });
-  const endScrub = (event: PointerEvent) => {
-    if (!promptRail?.hasPointerCapture(event.pointerId)) return;
-    promptRail.releasePointerCapture(event.pointerId);
-    railLabel.hidden = true;
-    promptRail.querySelector(".is-scrubbing")?.classList.remove("is-scrubbing");
-    scrubEndedAt = performance.now();
-    const dot = scrubbedDot;
-    scrubbedDot = null;
-    if (dot?.dataset.promptTarget) flashPrompt(dot.dataset.promptTarget);
-  };
-  promptRail?.addEventListener("pointerup", endScrub);
-  promptRail?.addEventListener("pointercancel", endScrub);
-  // Keyboard activation still lands on the click path; a click that trails a
-  // finished scrub is the same gesture arriving twice and is dropped.
-  promptRail?.addEventListener("click", event => {
-    if (performance.now() - scrubEndedAt < 500) return;
-    const dot = (event.target as Element).closest<HTMLElement>("[data-prompt-target]");
-    if (!dot?.dataset.promptTarget) return;
-    jumpToPrompt(dot.dataset.promptTarget, true);
-    flashPrompt(dot.dataset.promptTarget);
-  });
-  items.addEventListener("animationend", event => {
-    if (event.animationName === "chat-jump-flash") (event.target as HTMLElement).classList.remove("is-jump-target");
+  const { sync: syncPromptRail, syncActive: syncPromptRailActive, jumpTo: jumpToPrompt } = createPromptRail({
+    projection: () => projection,
+    surface,
+    timeline,
+    items,
+    pauseFollowing: () => parentScroll.pause(),
   });
 
   const syncHistoryControls = () => {
@@ -2481,314 +1880,16 @@ export function initChat(api = new ChatApiClient()): void {
     void stageAttachmentFiles(images);
   });
 
-  /**
-   * The plan summary and its readout. The summary is the newest plan the
-   * timeline holds, in Claude Code's own words; opening it shows every
-   * window the login reported, the plan's name, and what this conversation
-   * has cost. Painted only when the report behind it changes — this runs on
-   * every rendered frame of a streaming turn, like the context meter — and
-   * the rows alone are re-painted once a minute while open so the relative
-   * resets keep pace with the clock.
-   */
-  let paintedPlanReport: ContextReportItem | undefined;
-  let paintedTotalsKey: string | undefined;
-  // The standing the chip and readout were last painted for, so a rate
-  // limit that begins or ends without a new plan report still repaints.
-  let paintedStanding: RateLimitStanding | undefined;
-  // The standing last spoken, per conversation. Per conversation because a
-  // selection change blanks the projection before the incoming snapshot
-  // lands: read as one conversation's history, that blank says "the standing
-  // ended" and the reader is told a limit cleared that is still in force.
-  // A conversation's own entry only moves when its own standing does.
-  //
-  // The level, not the words. The login restates a warning on every request
-  // with its utilization ticking up, and the message carries that figure —
-  // keyed on the spoken text, the warning would be read aloud again on each
-  // one, moving the noise this change takes out of the timeline into the
-  // reader's ear instead. The transitions worth speaking are the ones the
-  // spec names: beginning, changing level, and retirement.
-  const announcedStandings = new Map<string, RateLimitStanding["level"] | undefined>();
-  // Which conversation the live region is currently describing, so a change
-  // of selection can stop it describing the one the reader has left.
-  let liveStandingConversation: string | undefined;
-  const ANNOUNCED_STANDING_LIMIT = 256;
-  let planTick: ReturnType<typeof setInterval> | undefined;
-  const paintPlanRows = () => {
-    if (planReadoutRowsElement && paintedPlanReport?.plan) planReadoutRowsElement.replaceChildren(...buildPlanRowNodes(document, planReadoutRows(paintedPlanReport.plan)));
-    // The standing's reset reads relative to now, like the rows: ticked with them.
-    if (planReadoutStanding && paintedStanding) planReadoutStanding.textContent = standingSentence(paintedStanding);
-    paintPlanAge();
-    paintPlanReadControls();
-  };
-  // The pin makes sense only where the sidebar sits beside the chat: on the
-  // desktop layout with the sidebar expanded, and while the pane is not
-  // already showing. Touch mode reaches the pane through the panels menu on
-  // the Files tab, where the sidebar actually renders.
-  const syncPlanPin = () => {
-    if (!planPin) return;
-    const pane = appState.panes.usage;
-    const desktop = document.documentElement.dataset.uiMode === "desktop";
-    const sidebarShown = !document.querySelector(".app-shell")?.classList.contains("is-sidebar-collapsed");
-    planPin.hidden = !desktop || !sidebarShown || (pane.visible && !pane.collapsed);
-  };
-  // A session tally is keyed by the wire id ("claude-opus-5[1m]"); the
-  // catalog knows it by selection or resolved id, with or without the
-  // window marker, and a live catalog may carry only the family ("opus[1m]")
-  // where the wire id carries family and version. An exact id wins, the
-  // family stands in — skipping the default row, which names no model of
-  // its own — and anything the catalog cannot name is shown as reported.
-  const sessionModelName = (id: string): string => {
-    const strip = (value: string) => value.replace(/\[[^\]]*\]$/, "");
-    const bare = strip(id);
-    const ids = (model: ChatModel) => [model.selection.modelId, model.resolvesTo?.modelId].filter((candidate): candidate is string => candidate !== undefined);
-    const exact = models.find(model => ids(model).some(candidate => candidate === id || strip(candidate) === bare));
-    const family = exact ?? models.find(model => !model.default && ids(model).some(candidate => bare.includes(strip(candidate))));
-    return family?.name ?? id;
-  };
-  // The conversation block is a receipt: lines that sum to a total, itemized
-  // by agent, by kind of agent, or by model — one at a time, the reader's
-  // choice, remembered. Totals the agent tallies itself (Claude Code) come per
-  // model only: no control, no total line, the block as it has always read.
-  let paintedSession: { session: ConversationTotals; items: readonly ConversationItem[] } | undefined;
-  const receiptView = (session: ConversationTotals): ReceiptView => session.receipt ? presentation.receiptView ?? "agents" : "models";
-  const paintPlanSession = (session: ConversationTotals | undefined, items: readonly ConversationItem[]) => {
-    if (!planSession || !planSessionCost || !planSessionModels) return;
-    paintedSession = session ? { session, items } : undefined;
-    planSession.hidden = !session;
-    if (!session) return;
-    // "This conversation", or "since HH:MM" when the tally began after the
-    // conversation's first message (a workspace restarted mid-conversation).
-    const title = sessionTotalsTitle(session, items);
-    if (planSessionTitle) planSessionTitle.textContent = title;
-    planSession.setAttribute("aria-label", title);
-    const parts = [formatUsd(session.costUsd)];
-    if (session.apiDurationMs > 0) parts.push(`${formatApiTime(session.apiDurationMs)} of API time`);
-    if (session.linesAdded > 0 || session.linesRemoved > 0) parts.push(`+${session.linesAdded} −${session.linesRemoved} lines`);
-    planSessionCost.textContent = parts.join(" · ");
-    const view = receiptView(session);
-    if (planSessionViews) {
-      planSessionViews.hidden = !session.receipt;
-      for (const button of planSessionViews.querySelectorAll<HTMLElement>("[data-receipt-view]")) {
-        const active = button.dataset.receiptView === view;
-        button.classList.toggle("is-active", active);
-        button.setAttribute("aria-checked", String(active));
-        button.tabIndex = active ? 0 : -1;
-      }
-    }
-    if (planSessionHeading) planSessionHeading.textContent = receiptHeading(view);
-    planSessionModels.replaceChildren(...buildReceiptRows(document, session, view, sessionModelName));
-    if (planSessionTotal) {
-      planSessionTotal.hidden = !session.receipt;
-      planSessionTotal.replaceChildren(...(session.receipt ? [buildReceiptTotal(document, session.receipt.total)] : []));
-    }
-  };
-  const chooseReceiptView = (view: ReceiptView, focus: boolean) => {
-    presentation.receiptView = view;
-    save();
-    if (paintedSession) paintPlanSession(paintedSession.session, paintedSession.items);
-    if (focus) planSessionViews?.querySelector<HTMLElement>(`[data-receipt-view="${view}"]`)?.focus();
-  };
-  planSessionViews?.addEventListener("click", event => {
-    const view = parseReceiptView((event.target as Element).closest<HTMLElement>("[data-receipt-view]")?.dataset.receiptView);
-    if (view) chooseReceiptView(view, false);
+  const { sync: syncPlanUsage } = createPlanUsageReadout({
+    projection: () => projection,
+    declares,
+    models: () => models,
+    receiptView: () => presentation.receiptView,
+    chooseReceiptView: view => {
+      presentation.receiptView = view;
+      save();
+    },
   });
-  // A radiogroup moves its selection with the arrow keys, not Tab.
-  planSessionViews?.addEventListener("keydown", event => {
-    const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
-    if (step === 0 || !paintedSession) return;
-    event.preventDefault();
-    const views: readonly ReceiptView[] = ["agents", "types", "models"];
-    chooseReceiptView(views[(views.indexOf(receiptView(paintedSession.session)) + step + views.length) % views.length]!, true);
-  });
-  // A login without plan limits (API key, Bedrock, Vertex) reports an empty
-  // plan beside real session totals. The chip then carries the conversation's
-  // cost — the figure that login budgets by — and the readout is only the
-  // "This conversation" block: no plan name, no meters, no pin, since there
-  // is no plan to name or keep in the sidebar. The pane still hears the
-  // empty plan and says the login reports none. "Empty" is the readout's
-  // own test — no row to draw — not the chip's base summary: a plan of only
-  // a model-scoped bucket, or of reset-only base windows, has rows to show.
-  // The workspace's last-known report, shaped as the report a conversation
-  // would carry, so a conversation without one of its own reads the same
-  // path. Cached per held report: the repaint check keys on identity.
-  let knownAsReport: { source: ReturnType<typeof currentUsageReport>; item: ContextReportItem } | undefined;
-  const lastKnownPlanReport = (): ContextReportItem | undefined => {
-    const known = currentUsageReport();
-    if (!known) return undefined;
-    if (knownAsReport?.source !== known) knownAsReport = { source: known, item: { id: "context:last-known", type: "context_report", createdAt: known.reportedAt, total: 0, plan: known.plan } };
-    return knownAsReport.item;
-  };
-  // Touch shows usage at the right end of the workspace line; desktop keeps
-  // it in the composer. A short band (landscape, or a keyboard band under
-  // the short line) hides that line, so there it shows on the composer's
-  // action row instead (and a standing in the composer summary).
-  const usageHome = composerChips ? { parent: composerChips.parentElement, next: composerChips.nextSibling } : null;
-  const identityLine = document.querySelector<HTMLElement>(".chat-header .chat-identity");
-  const placeUsageIndicator = () => {
-    if (!composerChips || !usageHome?.parent || !identityLine) return;
-    const root = document.documentElement;
-    const header = root.dataset.uiMode === "touch" && !root.hasAttribute("data-chat-short");
-    if (header && composerChips.parentElement !== identityLine) identityLine.append(composerChips);
-    else if (!header && composerChips.parentElement !== usageHome.parent) usageHome.parent.insertBefore(composerChips, usageHome.next?.parentNode === usageHome.parent ? usageHome.next : null);
-  };
-  new MutationObserver(placeUsageIndicator).observe(document.documentElement, { attributes: true, attributeFilter: ["data-ui-mode", "data-chat-short"] });
-  placeUsageIndicator();
-  // The accessible name follows the layout the reader sees.
-  const applyPlanUsageLabel = () => {
-    if (!planUsageSummary) return;
-    const label = document.documentElement.dataset.uiMode === "touch" ? planUsageSummary.dataset.labelTouch : planUsageSummary.dataset.labelDesktop;
-    if (label && planUsageSummary.getAttribute("aria-label") !== label) planUsageSummary.setAttribute("aria-label", label);
-  };
-  const syncPlanUsage = (standing: RateLimitStanding | undefined) => {
-    if (!planUsage || !planUsageSummary) return;
-    const own = projection && declares("context") ? latestPlanReport(projection.items) : undefined;
-    // The newer of the conversation's own report and the workspace's
-    // last-known one: a reopened conversation, or one with only a standing,
-    // still shows the windows (spec), and a read that went through another
-    // session still answers the conversation that asked. The totals stay
-    // the conversation's own.
-    const known = declares("usage") ? lastKnownPlanReport() : undefined;
-    const report = own && (!known || own.createdAt >= known.createdAt) ? own : known ?? own;
-    const plan = report?.plan;
-    // The conversation's totals: the report's own where the agent tallies
-    // them (Claude Code), else folded from the priced usage carriers
-    // (OpenCode). Either way the chip and the block below read one figure.
-    const totals = projection && declares("context") ? resolveSessionTotals(projection.items) : undefined;
-    // One chip for the plan and the standing together. It can be shown for
-    // a standing alone, so a login with no plan is not left with nowhere to
-    // say it is rate limited.
-    const summary = report || totals ? { ...(plan ? { plan } : {}), ...(totals ? { session: totals } : {}) } : undefined;
-    const chip = planChip(summary, standing);
-    planUsage.hidden = !chip;
-    if (!chip) {
-      planUsage.open = false;
-      paintedPlanReport = undefined;
-      paintedTotalsKey = undefined;
-      paintedStanding = undefined;
-      // An empty plan still tells the pane something: this login has none.
-      if (report?.plan) noteUsageReport({ plan: report.plan, reportedAt: report.createdAt });
-      return;
-    }
-    const hasWindows = Boolean(plan && planHasRows(plan));
-    planUsageSummary.textContent = chip.text;
-    planUsage.dataset.level = chip.level;
-    planUsage.dataset.summary = chip.kind;
-    // Touch shows the chip as a one-line indicator in the Chat header (short
-    // window name and figure). Each layout's name starts with what it shows:
-    // desktop the chip's words, touch the indicator's ("Plan usage: Fable
-    // 83%"); either adds a standing with its reset where its words omit it.
-    const standingName = standing && chip.kind !== "rate-limit" ? ` · ${rateLimitBadgeLabel(standing)}` : "";
-    const desktopLabel = chip.kind === "rate-limit" ? chip.text : `${chip.kind === "plan" ? "Plan usage" : "Conversation cost"}: ${chip.text}${standingName}`;
-    const pill = usagePill(summary, standing, chip.level);
-    planUsageSummary.dataset.labelDesktop = desktopLabel;
-    planUsageSummary.dataset.labelTouch = pill ? usagePillLabel(pill, summary, standing) : desktopLabel;
-    applyPlanUsageLabel();
-    planUsageSummary.dataset.pillName = pill?.name ?? "";
-    planUsageSummary.dataset.pillValue = pill?.value ?? "";
-    planUsage.dataset.band = pill?.band ?? "normal";
-    placeUsageIndicator();
-    // The standing is repainted on its own, not only when the report moves:
-    // a rate limit can begin and end without the login reporting a window.
-    // The reset is part of the key, not just the message and level: a
-    // rolling window restates one standing with a later reset, and the chip
-    // above already shows it — an early return here would leave the opened
-    // readout contradicting the chip that opened it.
-    const sameStanding = standing?.message === paintedStanding?.message
-      && standing?.level === paintedStanding?.level
-      && standing?.resetsAt === paintedStanding?.resetsAt;
-    // Folded totals are a fresh object per fold, so they are keyed by what
-    // they say: a restated carrier that moved the cost repaints, one that
-    // did not is a no-op.
-    const totalsKey = totals ? JSON.stringify([totals.costUsd, totals.models, totals.receipt?.lines]) : undefined;
-    if (report === paintedPlanReport && totalsKey === paintedTotalsKey && sameStanding) return;
-    paintedPlanReport = report;
-    paintedTotalsKey = totalsKey;
-    paintedStanding = standing;
-    if (planReadoutStanding) {
-      planReadoutStanding.hidden = !standing;
-      planReadoutStanding.textContent = standing ? standingSentence(standing) : "";
-    }
-    const name = plan ? planName(plan) : undefined;
-    if (planReadoutHead) planReadoutHead.hidden = !hasWindows;
-    if (planReadoutRowsElement) planReadoutRowsElement.hidden = !hasWindows;
-    planReadout?.setAttribute("aria-label", hasWindows ? "Plan usage" : standing ? "Rate limit" : "This conversation's usage");
-    if (planReadoutName) planReadoutName.textContent = name ?? "Plan usage";
-    planSummaryBaseTitle = hasWindows
-      ? `${name ?? "Plan usage"} · open for every window and its reset`
-      : standing
-        ? "Open for what the login reported and when it resets"
-        : "This login reports no plan limits · open for this conversation's cost and per-model usage";
-    planUsageSummary.title = planSummaryBaseTitle;
-    paintPlanRows();
-    paintPlanSession(totals, projection?.items ?? []);
-    if (own?.plan) noteUsageReport({ plan: own.plan, reportedAt: own.createdAt });
-  };
-  // The read time and its age beside the plan name, and the stale mark on
-  // the readout and the chip; repainted with the rows so the age moves.
-  const paintPlanAge = () => {
-    const readAt = paintedPlanReport?.createdAt;
-    const hasPlan = Boolean(paintedPlanReport?.plan && planHasRows(paintedPlanReport.plan));
-    if (planReadoutAge) planReadoutAge.textContent = hasPlan && readAt !== undefined ? usageAsOf(readAt) : "";
-    const stale = hasPlan && readAt !== undefined && usageStale(readAt);
-    if (planUsage) {
-      if (stale) planUsage.dataset.stale = "true"; else delete planUsage.dataset.stale;
-      if (planUsageSummary) planUsageSummary.title = stale && readAt !== undefined ? `${planSummaryBaseTitle} · read ${usageAsOf(readAt).replace(/^as of /, "")}` : planSummaryBaseTitle;
-    }
-  };
-  let planSummaryBaseTitle = "";
-  // "Read now" and the read's state line: shown only for an agent that
-  // reports plan usage, disabled and relabelled while a read is out.
-  const paintPlanReadControls = () => {
-    const state = usageReadState();
-    if (planRead) {
-      planRead.hidden = !declares("usage") || !usageReadable();
-      planRead.disabled = state.reading;
-      planRead.textContent = state.reading ? "Reading…" : "Read now";
-    }
-    if (planReadoutStatus) {
-      const text = declares("usage") ? readStatusText(state) : undefined;
-      planReadoutStatus.hidden = !text;
-      planReadoutStatus.textContent = text ?? "";
-    }
-  };
-  onUsageChange(() => {
-    paintPlanReadControls();
-    // A fresh report from the read (or from any conversation) is a new
-    // last-known plan: a conversation reading through it repaints.
-    syncPlanUsage(paintedStanding);
-  });
-  planRead?.addEventListener("click", () => { void readUsageNow("start"); });
-  initUsagePaneControls();
-  planUsage?.addEventListener("toggle", () => {
-    if (planUsage.open) {
-      syncPlanPin();
-      paintPlanRows();
-      // A stale report refreshes through a session that is already up;
-      // nothing is started for an unasked read (spec).
-      if (declares("usage")) refreshUsageIfStale();
-      if (planTick === undefined) planTick = setInterval(paintPlanRows, 60_000);
-    } else if (planTick !== undefined) {
-      clearInterval(planTick);
-      planTick = undefined;
-    }
-  });
-  planPin?.addEventListener("click", () => {
-    if (revealUsagePane()) syncPlanPin();
-  });
-  // The pin's conditions move under an open readout: the sidebar collapses
-  // or expands, the layout flips to touch and back, the pane is hidden or
-  // shown from its own chrome or the panels menu. Each is a DOM stamp its
-  // owner writes (sidebar/shell, shell/ui-mode, sidebar/panes), so the pin
-  // watches the stamps rather than subscribing to three owners.
-  const planPinObserver = new MutationObserver(() => {
-    applyPlanUsageLabel();
-    if (planUsage?.open) syncPlanPin();
-  });
-  planPinObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-ui-mode"] });
-  const appShell = document.querySelector(".app-shell");
-  if (appShell) planPinObserver.observe(appShell, { attributes: true, attributeFilter: ["class"] });
-  const usagePaneSection = document.querySelector('.sidebar-pane[data-pane-id="usage"]');
-  if (usagePaneSection) planPinObserver.observe(usagePaneSection, { attributes: true, attributeFilter: ["hidden", "class"] });
 
   const syncRoutineStatus = (announceEvent = false) => {
     const conversationStatus = projection?.status;
@@ -2802,40 +1903,7 @@ export function initChat(api = new ChatApiClient()): void {
       scheduledDeclared: declares("scheduled-wakeups"),
       scheduledWakeups: pendingWakeups(projection?.items ?? []),
     });
-    // The rate-limit standing and plan utilization ride beside the status as
-    // one chip, from the standing / report the timeline holds (D11, spec).
-    const limit = projection ? latestRateLimit(projection.items) : undefined;
-    syncPlanUsage(limit);
-    // Spoken only on a transition of THIS conversation's standing:
-    // beginning, hardening, or being retired. With no conversation in hand
-    // there is no standing to have changed, so nothing is said.
-    if (rateLimitLive) {
-      // The region describes one conversation. When the selection moves it
-      // is emptied, so it cannot go on stating the standing of the
-      // conversation the reader has left — an unlimited conversation would
-      // otherwise carry the previous one's warning in the accessibility
-      // tree. Emptying is not the same as clearing: it announces nothing
-      // and claims nothing about the incoming conversation, which is why it
-      // is not routed through the transition below.
-      if (liveStandingConversation !== projection?.conversationId) {
-        liveStandingConversation = projection?.conversationId;
-        rateLimitLive.textContent = "";
-      }
-    }
-    if (rateLimitLive && projection) {
-      const previous = announcedStandings.get(projection.conversationId);
-      if (limit?.level !== previous) {
-        // What is spoken is still the full standing with its reset — the
-        // figure is worth hearing when the level moves, just not on every
-        // request. A standing that ended is worth saying too: the reader
-        // was told it began, and the chip is about to go quiet.
-        rateLimitLive.textContent = limit
-          ? standingSentence(limit)
-          : previous ? standingClearedSentence(previous) : "";
-        boundedSet(announcedStandings, projection.conversationId, limit?.level, ANNOUNCED_STANDING_LIMIT);
-      }
-    }
-    if (composerChips) composerChips.hidden = planUsage?.hidden ?? true;
+    syncPlanUsage();
     composerStatus.dataset.state = stateName;
     composerStatus.setAttribute("aria-label", label);
     composerStatus.title = stateName === "working" ? workingText() : label;
@@ -3193,158 +2261,6 @@ export function initChat(api = new ChatApiClient()): void {
       recovered: () => { if (token === selectionGeneration) interruptions.clear("conversation"); },
     });
 
-  // Shared by the selected conversation and the open child. Each surface
-  // supplies its own selection/read/mutation ownership; neither owns the
-  // other's projection, draft, anchor or stream installation.
-  // "superseded": the read stayed owned, but live events advanced the held
-  // projection past its snapshot. That is not a failed read; the caller may
-  // read again from the newer projection.
-  async function readLoadedConversationRange(current: ChatProjection, signal: AbortSignal,
-    latest: () => ChatProjection | null, ownsOwner: () => boolean): Promise<{ snapshot: LoadedRange; isCurrent(): boolean } | "superseded" | null> {
-    const id = current.conversationId;
-    // Match TimelineRenderer's empty-markdown carrier rule. These rows keep
-    // their accounting in the snapshot, but cannot locate the reader's range.
-    const hasTranscriptContent = (item: ConversationItem) => !(item.type === "assistant_message" && item.markdown === "");
-    // Follow the oldest loaded transcript boundary, not item count: snapshots
-    // also carry workers/permissions and providers can cap each history page.
-    // A removed boundary is covered once paging passes its timestamp. If the
-    // reader reached the beginning, recover through the beginning again.
-    const boundary = current.items.filter(item => hasTranscriptContent(item) && !["background_task", "scheduled_wakeup", "permission", "question", "context_window", "context_report"].includes(item.type))
-      .reduce<ConversationItem | undefined>((oldest, item) => !oldest || item.createdAt < oldest.createdAt ? item : oldest, undefined);
-    // Inventory may replace only the summary wrapper while this read is
-    // pending. Live events may advance content too; the final snapshot
-    // must cover their cursor. Local changes without that evidence still
-    // invalidate the read. Neither change grants new selection ownership.
-    const ownsRead = () => {
-      const held = latest();
-      return !signal.aborted && ownsOwner() && held?.conversationId === id && held.generation === current.generation
-        && (held.sequence > current.sequence || held.cursor === current.cursor && held.status === current.status && held.items === current.items
-          && held.queued === current.queued && held.configuration === current.configuration && held.acceptedDrafts === current.acceptedDrafts);
-    };
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const head = await api.snapshot(id, undefined, signal);
-      if (!ownsRead()) return null;
-      if (head.conversation.id !== id || head.generation === current.generation && projectionFromSnapshot(head).sequence < current.sequence) return null;
-      // One traversal. Each read answers at its own stream position; the range
-      // takes the head's (the earliest) as its cursor and remembers, per row,
-      // the position of the read its copy came from (design D8). A read
-      // without a change fence also names where it finished (`readThrough`):
-      // its rows may already hold a text delta published in between.
-      const headSequence = projectionFromSnapshot(head).sequence;
-      const rowReads = new Map(head.items.map(item => [item.id, headSequence]));
-      const readThroughs = new Map<string, number>();
-      const noteReadThrough = (items: readonly ConversationItem[], position: number, through = position) => {
-        for (const item of items) {
-          if (through > position) readThroughs.set(item.id, through);
-          else readThroughs.delete(item.id);
-        }
-      };
-      noteReadThrough(head.items, headSequence, head.readThrough);
-      let newestRead = Math.max(headSequence, head.readThrough ?? 0);
-      let replayFloor = head.replayFloor ?? 0;
-      let range: ConversationSnapshot = head;
-      const cursors = new Set<string>();
-      let pageReads = 0;
-      // Only the provider-page frontier proves contiguous coverage. Even a
-      // visible answer can be backfilled by a concurrent native update. Older
-      // producers without a frontier conservatively page to the beginning,
-      // within the same read budget, rather than trusting arbitrary items.
-      const covered = () => current.olderCursor !== undefined && (!boundary || range.historyStart !== undefined
-        && (range.historyStart.id === boundary.id || range.historyStart.createdAt < boundary.createdAt));
-      while (range.olderCursor && !covered()) {
-        if (pageReads >= 1_000 || cursors.has(range.olderCursor)) return null;
-        const cursor = range.olderCursor;
-        cursors.add(cursor);
-        pageReads++;
-        const page = await api.snapshot(id, cursor, signal).catch(error => {
-          // This is specifically a history-cursor GET. Older-page cursors
-          // survive appends; a 409 means the history before it was rewritten.
-          // Restart the owned range read, not the child layer or a mutation.
-          if (error instanceof ChatTransportError && error.status === 409) return null;
-          throw error;
-        });
-        if (!page) return null;
-        if (!ownsRead() || page.conversation.id !== id || page.generation !== head.generation) return null;
-        const pageSequence = page.cursor === head.cursor ? headSequence : projectionFromSnapshot(page).sequence;
-        // A page behind the head, or one without a readable position, cannot be placed.
-        if (pageSequence < headSequence || page.cursor !== head.cursor && pageSequence === 0) return null;
-        newestRead = Math.max(newestRead, pageSequence, page.readThrough ?? 0);
-        replayFloor = Math.max(replayFloor, page.replayFloor ?? 0);
-        for (const item of page.items) rowReads.set(item.id, pageSequence);
-        noteReadThrough(page.items, pageSequence, page.readThrough);
-        range = { ...head, items: prependSnapshot(projectionFromSnapshot(range), page).items, olderCursor: page.olderCursor,
-          historyStart: page.historyStart ?? range.historyStart };
-      }
-      // Bring the range to where the page's live view already is, and past its
-      // newest read, from the events the page's stream delivered: the view never
-      // goes back to an older state. Lacking those events while the view is no
-      // further than the head and the server still retains the head's cursor,
-      // install at the head's position so the subscription replays the rest
-      // without applying an event twice. Not when a read finished past its own
-      // position: the subscription would replay deltas its rows may already
-      // hold, so wait for those events, and if they include such a delta, read
-      // once more. Whatever cursor the range settles at must still reach the
-      // server's replay floor: older-page reads (e.g. a cold adapter warming
-      // over 256 KiB), or a legacy provider publishing during the head read
-      // itself, can evict it from the replay ring. Do not subscribe from an
-      // expired cursor: retry once now that the adapter is warm. (A caught-up
-      // range below the floor already holds the events it waits for, so it
-      // reaches that retry without waiting.)
-      const settle = (): LoadedRange | null => {
-        const held = latest();
-        const viewed = held?.generation === head.generation ? held.sequence : -1;
-        const target = Math.max(newestRead, viewed);
-        if (target === headSequence) return headSequence >= replayFloor ? range : null;
-        const events = streamEvents.since(id, head.generation, headSequence);
-        const caught = events && catchUpLoadedRange(range, rowReads, events, readThroughs);
-        if (caught && caught.sequence >= target) return caught.sequence >= replayFloor ? snapshotOfProjection(caught, range) : null;
-        if (viewed <= headSequence && headSequence >= replayFloor && readThroughs.size === 0) return { ...range, rowReads };
-        return null;
-      };
-      let snapshot = settle();
-      if (!snapshot) {
-        const held = latest();
-        const viewed = held?.generation === head.generation ? held.sequence : -1;
-        if (viewed <= headSequence && headSequence < replayFloor) {
-          if (attempt === 0) continue;
-          return null;
-        }
-        const target = Math.max(newestRead, viewed);
-        const reached = await streamEvents.waitFor(id, head.generation, target, RANGE_CATCH_UP_WAIT_MS, signal);
-        if (!ownsRead()) return null;
-        // A read that finished past its own position waits for events no
-        // stream may deliver (a rewrite's resync closed it): read once more.
-        if (!reached) {
-          if (attempt === 0 && readThroughs.size > 0) continue;
-          return null;
-        }
-        snapshot = settle();
-        if (!snapshot) {
-          if (attempt === 0) continue;
-          return null;
-        }
-      }
-      // Returning across await adds a microtask boundary. The installing
-      // surface must recheck this proof immediately before its synchronous
-      // swap; live events received meanwhile are replayed into the result.
-      const read = {
-        snapshot,
-        isCurrent: () => {
-          if (!ownsRead() || read.snapshot.conversation.id !== id) return false;
-          const held = latest()!;
-          if (read.snapshot.generation !== held.generation || projectionFromSnapshot(read.snapshot).sequence >= held.sequence) return true;
-          const next = settle();
-          if (!next || projectionFromSnapshot(next).sequence < held.sequence) return false;
-          read.snapshot = next;
-          return true;
-        },
-      };
-      if (read.isCurrent()) return read;
-      return ownsRead() && read.snapshot.conversation.id === id ? "superseded" : null;
-    }
-    return null;
-  }
-
   // `stillWanted`: whether the caller still wants this read's result
   // (recovery stops wanting it once a resync arrives during the read).
   async function refreshSelectedConversation(id: string, pendingEntry?: { id: string; action: PendingQueueAction }, attempts = 3,
@@ -3357,8 +2273,8 @@ export function initChat(api = new ChatApiClient()): void {
     const resyncs = recoveryResyncs;
     try {
       const result = await runConversationRead<boolean | "superseded">("Updating conversation...", () => { void refreshSelectedConversation(id, pendingEntry); }, async signal => {
-        const read = await readLoadedConversationRange(current, signal, () => projection, () => token === selectionGeneration
-          && projectionEpoch === epoch && activeConversationId() === id && composer.historyBusy(id) === historyBusy && stillWanted());
+        const read = await readLoadedConversationRange({ api, events: streamEvents, current, signal, latest: () => projection, ownsOwner: () => token === selectionGeneration
+          && projectionEpoch === epoch && activeConversationId() === id && composer.historyBusy(id) === historyBusy && stillWanted() });
         if (read === "superseded") return read;
         if (!read?.isCurrent()) return false;
         const snapshot = composer.checkedSnapshot(id, read.snapshot, pendingEntry);
@@ -3714,7 +2630,7 @@ export function initChat(api = new ChatApiClient()): void {
   configurationTrigger.addEventListener("mousedown", event => keepTouchComposerFocus(event));
   // Touch's usage pill can be tapped while editing with a hardware keyboard
   // (the software keyboard hides it): a glance at usage must not end the edit.
-  planUsageSummary?.addEventListener("mousedown", event => keepTouchComposerFocus(event));
+  document.querySelector<HTMLElement>("#chat-plan-usage-summary")?.addEventListener("mousedown", event => keepTouchComposerFocus(event));
   renderConfiguration();
   // With one agent there is no choice to offer; with more, creation asks.
   // The menu shows every offered agent with its availability, so an
@@ -4036,10 +2952,7 @@ export function initChat(api = new ChatApiClient()): void {
   // Fixed keyboard delivery; Alt+Enter queues this submission only.
   let requestedDelivery: MessageDelivery | undefined;
   function deliveryChoiceOffered(): boolean {
-    // A steering agent's inbox also wakes a resting session with a backlog;
-    // an immediate steer only ever joins a running turn.
-    return Boolean(projection) && (declares("steering") && (isLiveConversationStatus(projection?.status) || (projection?.queued.length ?? 0) > 0)
-      || declares("immediate-steering") && isLiveConversationStatus(projection?.status));
+    return Boolean(projection) && steerReachesAgent(declares, { status: projection?.status, pending: projection?.queued.length ?? 0 });
   }
   function sendSupportsHold(): boolean {
     const draft = input?.value ?? "";
@@ -4845,7 +3758,7 @@ export function initChat(api = new ChatApiClient()): void {
         // A passive child recovery must not read through the parent's own
         // in-flight history mutation. Its settled epoch owns the next attempt.
         if (!historyBusy && held) {
-          const read = await readLoadedConversationRange(held, signal, () => next.projection, ownsOwner);
+          const read = await readLoadedConversationRange({ api, events: streamEvents, current: held, signal, latest: () => next.projection, ownsOwner });
           // A superseded child read waits out the loop's backoff and re-reads
           // from the newer `next.projection`, like any other unusable read.
           snapshot = read && read !== "superseded" && read.isCurrent() ? read.snapshot : null;
@@ -6237,19 +5150,6 @@ function parseStoredTimestamps(value: unknown): Record<string, number> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, number] =>
     typeof entry[1] === "number" && Number.isFinite(entry[1]) && entry[1] >= 0));
-}
-
-function modelValue(model: ModelSelection): string {
-  return JSON.stringify([model.providerId, model.modelId]);
-}
-
-/** "42s", "3m 12s", "1h 04m": API time as the reader waited for it. */
-function formatApiTime(ms: number): string {
-  const seconds = Math.round(ms / 1000);
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ${String(seconds % 60).padStart(2, "0")}s`;
-  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
 }
 
 function sameModel(left: ModelSelection, right: ModelSelection): boolean {

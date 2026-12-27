@@ -251,7 +251,7 @@ for (const generation of generations()) {
         const withUsage = items.filter(item => item.type === "assistant_message" && item.usage);
         // Usage rides either the part that says something or the message's
         // own `usage:<id>` carrier — an empty-markdown item the renderer never
-        // draws (see the Chat surface table in ARCHITECTURE.md). Anything else
+        // draws (see the Chat surface table in docs/architecture/chat-surface.md). Anything else
         // with usage and no words would be a bubble of its own.
         for (const item of withUsage) {
           if (item.type !== "assistant_message") continue;

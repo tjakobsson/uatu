@@ -5,7 +5,6 @@ import { LOCAL_CREDENTIAL_ASSIGNMENT_WARNING, parseCloneRemote } from "./credent
 import { createDashboardGroups, dashboardGroupsStyle } from "./dashboard-groups";
 import { HUB_STATE_EVENT } from "./hub-return";
 import { clonePage, dashboardPage, loginPage, settingsPage, stoppedSessionPage } from "./pages";
-import { retryWorktreeRefresh, workspaceIsCheckout, worktreeRowActions } from "../shell/worktree-dialog";
 
 const htmlFor = {
   dashboard: () => dashboardPage("alice"),
@@ -41,7 +40,7 @@ function documentFor(page: keyof typeof htmlFor) {
 
 test("dashboard child startup checks and unlocks parent policy but starts the child", async () => {
   const script = clientScript(htmlFor.dashboard());
-  const source = script.slice(script.indexOf("async function prepareWorkspaceResume"), script.indexOf("// Rename workspace changes"));
+  const source = script.slice(script.indexOf("async function prepareWorkspaceResume"), script.indexOf("function authCapableCredentials()"));
   const parent = { id: "parent", credentialAssignments: { authentication: ["key"], signing: [] } };
   const child = { id: "child", parentId: "parent", credentialAssignments: { authentication: [], signing: [] } };
   const checked: string[] = [], started: string[] = [], opened: string[] = [];
@@ -60,68 +59,29 @@ test("dashboard child startup checks and unlocks parent policy but starts the ch
   expect(opened).toHaveLength(1);
 });
 
-// Runs the dashboard's real refresh() — with the row-summary helpers it
-// calls — against a fetched workspace list, faking the page's DOM-building
-// and networking seams. Rows render as `.row` nodes carrying their title,
-// detail, and labelled action buttons; `overrides` replaces any binding a
-// test needs to observe (api calls, dialog opens, ...).
-function dashboardRefreshHarness(entries: unknown[], overrides: Record<string, unknown> = {}) {
-  const script = clientScript(htmlFor.dashboard());
-  // A moved or renamed marker would silently slice an empty string and make
-  // every assertion below vacuous, so each one must still be found.
-  const mark = (needle: string) => {
-    const index = script.indexOf(needle);
-    if (index < 0) throw new Error(`dashboard client script no longer contains: ${needle}`);
-    return index;
-  };
-  const summaries = script.slice(mark("function shellSummary(shells)"), mark("function el(tag, className, text)"));
-  const helpers = script.slice(mark("function workspaceLabel(w)"), mark("async function startRegisteredWorkspace"));
-  const refreshSource = script.slice(mark("async function refresh(force)"), mark("// The device-session list"));
-  const readSource = script.slice(mark("async function readHubState()"), mark("async function loadSettingsState()"));
-  const { document, window } = parseHTML('<html><body><div id="hub-version"></div><div id="sessions"></div><div id="workspaces"></div></body></html>');
-  const row = (spec: any) => {
-    const node = document.createElement("div"); node.className = "row";
-    node.innerHTML = '<div class="row-main"><div class="row-title"></div><div class="row-detail"></div></div><div class="row-actions"></div>';
-    node.querySelector(".row-title")!.textContent = spec.title;
-    node.querySelector(".row-detail")!.textContent = spec.detail;
-    for (const action of spec.buttons) { const button = document.createElement("button"); button.textContent = action.label; button.setAttribute("aria-label", action.ariaLabel || ""); button.onclick = () => action.onClick(button); node.querySelector(".row-actions")!.append(button); }
-    return node;
-  };
-  const announced: unknown[] = [];
-  const events = new EventTarget();
-  events.addEventListener(HUB_STATE_EVENT, event => announced.push((event as CustomEvent).detail));
-  const bindings: Record<string, unknown> = {
-    document, HTMLElement: window.HTMLElement, window: events,
-    fetch: async () => ({ ok: true, json: async () => ({ worktreeApi: "/api/hub/worktrees", workspaces: entries }) }),
-    row, renderInto: (container: Element, rows: Element[]) => container.replaceChildren(...rows),
-    actionErrorFor: () => ({}), setLocalError: () => {}, api: async () => {}, el: (tag: string) => document.createElement(tag),
-    worktreeProvenanceLabel: () => "", workspaceIsCheckout, worktreeRowActions, retryWorktreeRefresh, worktreeForkIcon: "", renderDashboardGroups: () => {}, openWorktreeDialog: () => {},
-    sessionUrl: (id: string) => "/s/" + id + "/",
-    ...overrides,
-  };
-  const refresh = new Function(...Object.keys(bindings), `let uiBusy=0, dashboardWorkspaces=[]; ${summaries} ${helpers} ${readSource} ${refreshSource}; return refresh;`)(...Object.values(bindings)) as (force?: boolean) => Promise<void>;
-  return { document, refresh, announced };
-}
+// The dashboard itself (rows, refresh, worktree live subscription) is
+// dashboard-page.ts, tested by direct import in dashboard-page.test.ts.
+// What remains here is the page script it is embedded in.
 
-test("every dashboard read of the Hub's state is announced, so the pinned Back control follows it", async () => {
-  const entries = [{ id: "atlas", displayName: "atlas", path: "/src/atlas", running: false }];
-  const { refresh, announced } = dashboardRefreshHarness(entries);
-  await refresh(true);
-  expect(announced).toEqual([{ requestedAt: expect.any(Number), state: { worktreeApi: "/api/hub/worktrees", workspaces: entries } }]);
+test("every read of the Hub's state on the authenticated pages is announced, so the pinned Back control follows it", async () => {
+  const script = clientScript(htmlFor.dashboard());
+  const start = script.indexOf("async function readHubState()");
+  const end = script.indexOf("async function loadSettingsState()", start);
+  expect(start).toBeGreaterThan(-1);
+  expect(end).toBeGreaterThan(start);
+  const state = { worktreeApi: "/api/hub/worktrees", workspaces: [{ id: "atlas", running: false }] };
+  const announced: unknown[] = [];
+  const window = new EventTarget();
+  window.addEventListener(HUB_STATE_EVENT, event => announced.push((event as CustomEvent).detail));
+  const readHubState = new Function("window", "fetch", `${script.slice(start, end)}; return readHubState;`)(
+    window, async () => ({ ok: true, json: async () => state }),
+  ) as () => Promise<unknown>;
+  expect(await readHubState()).toEqual(state);
+  expect(announced).toEqual([{ requestedAt: expect.any(Number), state }]);
 });
 
-test("the dashboard's version line says when the build was made, and nothing for a run from source", async () => {
-  const state = { version: "main@6fa9c10", worktreeApi: "/api/hub/worktrees", workspaces: [] };
-  const { document, refresh } = dashboardRefreshHarness([], { fetch: async () => ({ ok: true, json: async () => state }) });
-  const line = document.getElementById("hub-version")!;
-  line.setAttribute("data-built", "2026-12-16T04:52:00Z");
-  await refresh(true);
-  expect(line.textContent).toMatch(/^main@6fa9c10 · built .*2026.* \d{2}:\d{2}$/);
-  // A run from source has no build time: the page is served with none.
+test("the dashboard's version line is served with no build time for a run from source", () => {
   expect(htmlFor.dashboard()).toContain('id="hub-version" class="hub-version" data-built=""');
-  line.setAttribute("data-built", "");
-  await refresh(true);
-  expect(line.textContent).toBe("main@6fa9c10");
 });
 
 // Renders the settings page's real credentialCard() and workspace
@@ -132,8 +92,8 @@ test("the dashboard's version line says when the build was made, and nothing for
 // never invoked.
 function settingsCredentialHarness(workspaces: unknown[], catalog: unknown[] = []) {
   const script = clientScript(htmlFor.settings());
-  // As in dashboardRefreshHarness: a moved marker must fail loudly instead of
-  // slicing an empty string and making every assertion vacuous.
+  // A moved marker must fail loudly instead of slicing an empty string and
+  // making every assertion vacuous.
   const mark = (needle: string) => {
     const index = script.indexOf(needle);
     if (index < 0) throw new Error(`settings client script no longer contains: ${needle}`);
@@ -143,7 +103,7 @@ function settingsCredentialHarness(workspaces: unknown[], catalog: unknown[] = [
   const helpers = script.slice(mark("const capabilityLabels = {"), mark("function credentialCard(credential)"));
   const cardSource = script.slice(mark("function credentialCard(credential)"), mark("function workspaceAssignmentEntries(workspaceId)"));
   const assignmentSource = script.slice(mark("function workspaceAssignmentEntries(workspaceId)"), mark("async function credentialAction("));
-  const ownerSource = script.slice(mark("function workspaceLabel(w)"), mark("// Row summary of a workspace's effective credential policy"));
+  const ownerSource = script.slice(mark("function workspaceLabel(w)"), mark("function workspaceById(id)"));
   const { document } = parseHTML('<html><body><div id="workspace-credential-assignments"></div></body></html>');
   const bindings: Record<string, unknown> = {
     document,
@@ -165,278 +125,11 @@ function settingsCredentialHarness(workspaces: unknown[], catalog: unknown[] = [
   return { ...page, document };
 }
 
-test("dashboard preserves ordinary-folder removal and routes repository removal safely", async () => {
-  const calls: string[] = [];
-  const { document, refresh } = dashboardRefreshHarness(
-    [{ id: "docs" }, { id: "main", createWorktree: true }, { id: "child", parentId: "main" }],
-    { api: async (url: string) => calls.push(url), openWorktreeDialog: (options: any) => calls.push(options.view + ":" + options.id) },
-  );
-  await refresh();
-  for (const id of ["docs", "main", "child"]) await (document.querySelector(`[data-workspace="${id}"] [aria-label^="Remove "]`) as any).onclick();
-  expect(calls).toEqual(["/api/hub/workspaces/docs/forget", "forget:main", "forget:child"]);
-});
-
-// Issue #504 (demo 04a/06a): a top-level row whose folder was deleted
-// outside Uatu answers `availability: "missing"` too. It gets the same
-// missing-checkout state a worktree row gets — warning, no Start, Remove from
-// Uatu through the guarded dialog — whether or not worktrees are left under
-// it, and the dialog is told what the row knows: its name, that its folder
-// is gone, and how many worktrees must go first.
-describe("#504 a top-level row whose folder is missing", () => {
-  const harness = (entries: unknown[]) => {
-    const opened: any[] = [];
-    const calls: string[] = [];
-    const page = dashboardRefreshHarness(entries, {
-      api: async (url: string) => calls.push(url),
-      openWorktreeDialog: (options: any) => opened.push(options),
-      el: (tag: string, className?: string, text?: string) => {
-        const node = page.document.createElement(tag);
-        if (className) node.className = className;
-        if (text) node.textContent = text;
-        return node;
-      },
-    });
-    return { ...page, opened, calls };
-  };
-  const actionsOf = (document: Document, id: string) =>
-    [...document.querySelectorAll(`[data-workspace="${id}"] .row-actions button`)].map(node => node.getAttribute("aria-label") || node.textContent);
-
-  test("with worktrees under it, it reads as a missing checkout and its removal names its dependents", async () => {
-    const { document, refresh, opened, calls } = harness([
-      { id: "atlas", displayName: "Atlas", repositoryId: "r", availability: "missing" },
-      { id: "atlas-a", parentId: "atlas", repositoryId: "r", branch: "feature/a", availability: "missing" },
-    ]);
-    await refresh();
-    const main = document.querySelector('[data-workspace="atlas"]')!;
-    expect(main.querySelector('[role="alert"]')!.textContent)
-      .toBe("Missing checkout. Restore the original checkout externally, then retry, or remove it from Uatu. Nothing will be recreated.");
-    expect(actionsOf(document, "atlas")).toEqual(["Rename workspace Atlas", "Remove Atlas from Uatu", "Retry refresh"]);
-    await (main.querySelector('[aria-label="Remove Atlas from Uatu"]') as any).onclick();
-    expect(calls).toEqual([]);
-    expect(opened).toEqual([expect.objectContaining({ view: "forget", id: "atlas", label: "Atlas", availability: "missing", dependents: 1, checkout: true })]);
-  });
-
-  test("with nothing under it, it is still removed from Uatu through the confirmation, never unregistered on one click", async () => {
-    const { document, refresh, opened, calls } = harness([{ id: "docs", displayName: "Docs", availability: "missing" }]);
-    await refresh();
-    const row = document.querySelector('[data-workspace="docs"]')!;
-    expect(row.querySelector('[role="alert"]')!.textContent)
-      .toBe("Missing folder. Restore the original folder externally, then retry, or remove it from Uatu. Nothing will be recreated.");
-    expect(actionsOf(document, "docs")).toEqual(["Rename workspace Docs", "Remove Docs from Uatu", "Retry refresh"]);
-    await (row.querySelector('[aria-label="Remove Docs from Uatu"]') as any).onclick();
-    expect(calls).toEqual([]);
-    expect(opened).toEqual([expect.objectContaining({ view: "forget", id: "docs", label: "Docs", availability: "missing", dependents: 0, checkout: false })]);
-  });
-
-  // PR #515 review: a workspace still running when its folder was deleted
-  // (the child keeps an unlinked cwd) is a running row. Running rows had no
-  // Remove button to relabel, so the warning promised a removal the row did
-  // not offer. The forget route stops the workspace itself (stop: true).
-  test("still running, it offers Remove from Uatu beside Stop, through the same confirmation", async () => {
-    const { document, refresh, opened, calls } = harness([{ id: "docs", displayName: "Docs", running: true, availability: "missing" }]);
-    await refresh();
-    const row = document.querySelector('#sessions [data-workspace="docs"]')!;
-    expect(row.querySelector('[role="alert"]')!.textContent)
-      .toBe("Missing folder. Restore the original folder externally, then retry, or remove it from Uatu. Nothing will be recreated.");
-    expect(actionsOf(document, "docs")).toEqual(["Rename workspace Docs", "Stop", "Remove Docs from Uatu", "Retry refresh"]);
-    const remove = row.querySelector('[aria-label="Remove Docs from Uatu"]') as any;
-    expect(remove.textContent).toBe("Remove from Uatu");
-    expect(remove.className).toBe("danger");
-    await remove.onclick();
-    expect(calls).toEqual([]);
-    expect(opened).toEqual([expect.objectContaining({ view: "forget", id: "docs", label: "Docs", availability: "missing", dependents: 0, checkout: false })]);
-  });
-
-  test("a running repository family keeps its worktrees-first count and calls itself a checkout", async () => {
-    const { document, refresh, opened } = harness([
-      { id: "atlas", displayName: "Atlas", repositoryId: "r", running: true, availability: "missing" },
-      { id: "atlas-a", parentId: "atlas", repositoryId: "r", branch: "feature/a", running: true, availability: "missing" },
-    ]);
-    await refresh();
-    expect(actionsOf(document, "atlas")).toEqual(["Rename workspace Atlas", "Stop", "Remove Atlas from Uatu", "Retry refresh"]);
-    expect(actionsOf(document, "atlas-a")).toEqual(["Stop", "Remove feature/a from Uatu", "Retry refresh"]);
-    await (document.querySelector('[aria-label="Remove Atlas from Uatu"]') as any).onclick();
-    await (document.querySelector('[aria-label="Remove feature/a from Uatu"]') as any).onclick();
-    expect(opened).toEqual([
-      expect.objectContaining({ view: "forget", id: "atlas", availability: "missing", dependents: 1, checkout: true }),
-      expect.objectContaining({ view: "forget", id: "atlas-a", availability: "missing", checkout: true }),
-    ]);
-    expect(opened[1].dependents).toBeUndefined();
-  });
-
-  test("a running row whose folder is present offers no removal", async () => {
-    const { document, refresh } = harness([{ id: "docs", displayName: "Docs", running: true }]);
-    await refresh();
-    expect(actionsOf(document, "docs")).toEqual(["Open Docs", "Rename workspace Docs", "Stop"]);
-  });
-
-  test("a present ordinary folder keeps its one-step Remove from Hub", async () => {
-    const { document, refresh, opened, calls } = harness([{ id: "docs", displayName: "Docs" }]);
-    await refresh();
-    expect(actionsOf(document, "docs")).toEqual(["Start Docs", "Rename workspace Docs", "Remove Docs from Hub"]);
-    await (document.querySelector('[aria-label="Remove Docs from Hub"]') as any).onclick();
-    expect(calls).toEqual(["/api/hub/workspaces/docs/forget"]);
-    expect(opened).toEqual([]);
-  });
-});
-
-test("dashboard rows disclose a linked worktree's inherited parent credentials", async () => {
-  const none = { authentication: [], signing: [] };
-  const { document, refresh } = dashboardRefreshHarness([
-    { id: "repo", displayName: "Repo", running: true, shells: [], credentialAssignments: { authentication: ["key-a"], signing: ["gpg-b"] } },
-    { id: "repo-child", parentId: "repo", branch: "feature/x", credentialAssignments: none },
-    { id: "repo-child-live", parentId: "repo", branch: "feature/live", running: true, shells: [], credentialAssignments: none },
-    { id: "bare", displayName: "Bare", credentialAssignments: none },
-    { id: "bare-child", parentId: "bare", branch: "feature/y", credentialAssignments: none },
-    { id: "plain", credentialAssignments: none },
-  ]);
-  await refresh();
-  const details = Object.fromEntries([...document.querySelectorAll(".row")].map(node => [node.querySelector(".row-title")!.textContent, node.querySelector(".row-detail")!.textContent]));
-  expect(details).toEqual({
-    "Repo": "🔑 Auth: key-a · ✎ Signing: gpg-b · no shells",
-    "feature/x": "🔑 Auth: key-a · ✎ Signing: gpg-b · inherited from Repo",
-    "feature/live": "🔑 Auth: key-a · ✎ Signing: gpg-b · inherited from Repo · no shells",
-    "Bare": "⊘ No credentials assigned",
-    "feature/y": "⊘ No credentials assigned · inherited from Bare",
-    "plain": "⊘ No credentials assigned",
-  });
-});
-
-test("dashboard marks a running session whose credentials changed after it started as Restart required", async () => {
-  const none = { authentication: [], signing: [] };
-  const { document, refresh } = dashboardRefreshHarness([
-    { id: "repo", displayName: "Repo", running: true, shells: [], credentialRestartRequired: true, credentialAssignments: { authentication: ["key-b"], signing: [] } },
-    { id: "repo-child", parentId: "repo", branch: "feature/live", running: true, shells: [], credentialRestartRequired: true, credentialAssignments: none },
-    { id: "steady", displayName: "Steady", running: true, shells: [], credentialRestartRequired: false, credentialAssignments: none },
-  ]);
-  await refresh();
-  const details = Object.fromEntries([...document.querySelectorAll(".row")].map(node => [node.querySelector(".row-title")!.textContent, node.querySelector(".row-detail")!.textContent]));
-  expect(details).toEqual({
-    "Repo": "🔑 Auth: key-b · Restart required · no shells",
-    "feature/live": "🔑 Auth: key-b · inherited from Repo · Restart required · no shells",
-    "Steady": "⊘ No credentials assigned · no shells",
-  });
-});
-
-test("dashboard worktree live subscription recovers on visibility-only return before and during a dialog", () => {
-  const script = clientScript(htmlFor.dashboard());
-  const start = script.indexOf("function initDashboardWorktreeLive()");
-  expect(start).toBeGreaterThan(-1);
-  const source = script.slice(start, script.indexOf("async function refresh(force)", start));
-  const window = new EventTarget();
-  const document = Object.assign(new EventTarget(), { visibilityState: "visible" });
-  const streams: FakeStream[] = [];
-  class FakeStream extends EventTarget {
-    closed = false;
-    constructor(readonly url: string) { super(); streams.push(this); }
-    close() { this.closed = true; }
-    send(ws: string) { this.dispatchEvent(Object.assign(new Event("live"), { data: JSON.stringify({ ws, topic: "worktrees", event: { kind: "data" } }) })); }
-  }
-  let invalidations = 0;
-  window.addEventListener("uatu:worktrees-invalidated", () => invalidations++);
-  new Function("window", "document", "EventSource", `${source}; initDashboardWorktreeLive();`)(window, document, FakeStream);
-  const open = (source: string) => {
-    const controller = new AbortController();
-    window.dispatchEvent(Object.assign(new Event("uatu:worktree-dialog-opened"), { detail: { source, signal: controller.signal } }));
-    return controller;
-  };
-  // Standalone iOS can return from an unpersisted pagehide with only a
-  // visibilitychange. It must not permanently disable dialogs opened later.
-  document.visibilityState = "hidden"; document.dispatchEvent(new Event("visibilitychange"));
-  window.dispatchEvent(Object.assign(new Event("pagehide"), { persisted: false }));
-  document.visibilityState = "visible"; document.dispatchEvent(new Event("visibilitychange"));
-  const first = open("main");
-  expect(streams).toHaveLength(1);
-  expect(new URL(streams[0]!.url, "http://hub").searchParams.get("subs")).toBe('[{"topic":"worktrees"}]');
-  streams[0]!.send("other"); streams[0]!.send("main");
-  expect(invalidations).toBe(1);
-  window.dispatchEvent(new Event("pageshow"));
-  expect(streams).toHaveLength(1);
-  document.visibilityState = "hidden"; document.dispatchEvent(new Event("visibilitychange"));
-  expect(streams[0]!.closed).toBe(true);
-  window.dispatchEvent(Object.assign(new Event("pagehide"), { persisted: false }));
-  document.visibilityState = "visible"; document.dispatchEvent(new Event("visibilitychange"));
-  expect(streams).toHaveLength(2);
-  window.dispatchEvent(new Event("pageshow"));
-  expect(streams).toHaveLength(2);
-  const second = open("second");
-  first.abort(); streams[1]!.send("main"); streams[2]!.send("second");
-  expect(invalidations).toBe(2);
-  expect(streams.filter(stream => !stream.closed)).toHaveLength(1);
-  second.abort(); window.dispatchEvent(new Event("online"));
-  expect(streams.filter(stream => !stream.closed)).toHaveLength(0);
-  const reopened = open("main");
-  streams[3]!.send("main");
-  expect(invalidations).toBe(3);
-  expect(streams.filter(stream => !stream.closed)).toHaveLength(1);
-  reopened.abort();
-});
-
 function clientScript(html: string): string {
   const start = html.indexOf("<script>");
   const end = html.lastIndexOf("</script>");
   return start >= 0 && end > start ? html.slice(start + "<script>".length, end) : "";
 }
-
-test("dashboard retries failed live streams with capped backoff and cancels recovery on lifecycle teardown", () => {
-  const script = clientScript(htmlFor.dashboard());
-  const start = script.indexOf("function initDashboardWorktreeLive()");
-  const source = script.slice(start, script.indexOf("async function refresh(force)", start));
-  const window = new EventTarget();
-  const document = Object.assign(new EventTarget(), { visibilityState: "visible" });
-  const timers = new Map<number, { callback: () => void; delay: number }>();
-  let nextTimer = 0;
-  const streams: FakeStream[] = [];
-  class FakeStream extends EventTarget {
-    readyState = 0;
-    constructor(_url: string) { super(); streams.push(this); }
-    close() { this.readyState = 2; }
-    fail() { this.readyState = 2; this.dispatchEvent(new Event("error")); }
-  }
-  new Function("window", "document", "EventSource", "setTimeout", "clearTimeout", `${source}; initDashboardWorktreeLive();`)(
-    window, document, FakeStream,
-    (callback: () => void, delay: number) => { const id = ++nextTimer; timers.set(id, { callback, delay }); return id; },
-    (id: number) => timers.delete(id),
-  );
-  const controller = new AbortController();
-  window.dispatchEvent(Object.assign(new Event("uatu:worktree-dialog-opened"), { detail: { source: "main", signal: controller.signal } }));
-  const tick = (delay: number) => {
-    expect(timers.size).toBe(1);
-    const [id, timer] = [...timers][0]!;
-    expect(timer.delay).toBe(delay);
-    timers.delete(id); timer.callback();
-    expect(streams.filter(stream => stream.readyState !== 2)).toHaveLength(1);
-  };
-  for (const delay of [1000, 2000, 4000, 8000, 15000, 15000]) {
-    streams.at(-1)!.fail(); streams.at(-1)!.dispatchEvent(new Event("error"));
-    window.dispatchEvent(new Event("online")); window.dispatchEvent(new Event("pageshow"));
-    tick(delay);
-  }
-  streams.at(-1)!.dispatchEvent(new Event("open"));
-  streams.at(-1)!.fail(); tick(1000);
-  streams.at(-1)!.fail();
-  document.visibilityState = "hidden"; document.dispatchEvent(new Event("visibilitychange"));
-  expect(timers.size).toBe(0);
-  expect(streams.every(stream => stream.readyState === 2)).toBe(true);
-  document.visibilityState = "visible"; document.dispatchEvent(new Event("visibilitychange"));
-  streams.at(-1)!.fail(); window.dispatchEvent(new Event("pagehide"));
-  expect(timers.size).toBe(0);
-  const count = streams.length;
-  window.dispatchEvent(new Event("online"));
-  expect(streams).toHaveLength(count);
-  document.dispatchEvent(new Event("visibilitychange"));
-  expect(streams).toHaveLength(count + 1);
-  window.dispatchEvent(new Event("pageshow"));
-  expect(streams).toHaveLength(count + 1);
-  // A terminal CLOSED source without another error must not block wake-up.
-  streams.at(-1)!.readyState = 2;
-  window.dispatchEvent(new Event("online"));
-  expect(streams).toHaveLength(count + 2);
-  streams.at(-1)!.fail(); controller.abort();
-  expect(timers.size).toBe(0);
-  window.dispatchEvent(new Event("pageshow"));
-  expect(streams.every(stream => stream.readyState === 2)).toBe(true);
-});
 
 function folderMutationFunction(html: string) {
   const script = clientScript(html);
@@ -562,12 +255,10 @@ describe("authenticated Hub pages", () => {
     }
   });
 
-  test("shows neutral credential summaries and confirms only an unassigned resume", () => {
+  // The row summaries themselves are the dashboard's (dashboard-page.test.ts);
+  // the start flow they lead into is shared with Add workspace's browser.
+  test("confirms only an unassigned resume and unlocks through the masked dialog", () => {
     const html = htmlFor.dashboard();
-    const refreshBody = html.slice(html.indexOf("async function refresh(force)"), html.indexOf("async function loadDevices()"));
-    expect(html).toContain('return parts.join(" · ") || "⊘ No credentials assigned"');
-    expect(html).toContain('parts.push("🔑 Auth: " + authentication.join(", "))');
-    expect(html).toContain('parts.push("✎ Signing: " + signing.join(", "))');
     expect(html).toContain("if (!hasCredentialAssignments(workspacePolicyOwner(w).credentialAssignments) && !confirm(");
     expect(html).toContain("Git authentication and commit signing may be unavailable, but the workspace can still start. Continue?");
     const startFlow = html.indexOf("async function startRegisteredWorkspace");
@@ -576,67 +267,38 @@ describe("authenticated Hub pages", () => {
     expect(confirmCheck).toBeGreaterThan(-1);
     expect(confirmCheck).toBeLessThan(html.indexOf("uiBusy += 1", startFlow));
     expect(html).toContain("prepareWorkspaceResume(w, target)");
-    expect(html).toContain('label: "Start"');
-    expect(html).toContain('label: "Rename workspace"');
-    expect(html).toContain('label: "Remove from Hub"');
     expect(html).not.toContain('label: "Resume"');
     expect(html).not.toContain('label: "Forget"');
-    // Rows title by mutable display name with the path as secondary detail.
-    expect(html).toContain("title: workspaceLabel(w)");
-    expect(html).toContain('"/display-name", { displayName: next }');
     expect(html).toContain("Unlock credentials for ");
     expect(html).toContain("Unlock and resume");
     expect(html).toContain('field.credential.id) + "/unlock"');
-    expect(refreshBody).not.toContain("renderCredentialCatalog()");
   });
 });
 
+// The dashboard's own rows are tested in dashboard-page.test.ts; these check
+// what the page script around it carries.
 describe("worktree dashboard integration (Section 11 UX review)", () => {
-  test("W3 the missing/replaced-checkout warning goes into .row-main, keeping the title/path column width", () => {
-    const html = htmlFor.dashboard();
-    // .row is a row-direction flexbox; .row-main is itself a column
-    // flexbox with min-width:0. Appending the warning to .row directly (the
-    // bug) makes it a flex item that squeezes .row-main to min-content,
-    // breaking the title down to one character per line. Appending it
-    // inside .row-main keeps the row's existing columns their size.
-    expect(html).toContain('node.querySelector(".row-main").append(warning);');
-    expect(html).not.toContain("node.append(warning);");
-  });
-
-  test("W9 the parent fork button opens the shared three-item menu (New branch, Existing branch, Register worktree…)", () => {
-    const html = htmlFor.dashboard();
-    // The dashboard's own fork button calls the exact same openWorktreeFork
-    // the switcher calls — inlined once as worktreeDialogScript, not
-    // reimplemented — so the menu shape (including W1's third item) is
-    // identical on both surfaces by construction.
-    expect(html).toContain('fork.onclick = () => openWorktreeFork(target, fork); actions.append(fork);');
+  test("the shared worktree menu carries Register worktree…", () => {
     // The trailing ellipsis survives bundling as either the literal
     // character or its \u escape, so match just the stable label prefix.
+    const html = htmlFor.dashboard();
     expect(html).toMatch(/label: "Register worktree/);
     expect(html).not.toMatch(/label: "Repository worktrees/);
   });
 
-  // Item A (2026-09-19 live-test decision): a dashboard child row labels a
-  // tree Uatu did not create "External worktree" — the same rule the register
-  // list applies, from the one inlined helper rather than a
-  // second spelling of it here.
-  test("child rows take their muted provenance label from the shared ownership rule", () => {
+  // Item A (2026-09-19 live-test decision): the provenance label comes from
+  // the one inlined helper rather than a second spelling of it here.
+  test("the provenance rule is the inlined module's, with no local spelling", () => {
     const html = htmlFor.dashboard();
-    expect(html).toContain('el("span", "worktree-provenance", worktreeProvenanceLabel(w))');
     expect(html).not.toContain('w.sourceRef ? "from " + w.sourceRef : "origin unknown"');
-    // The helper it calls is part of the inlined module's public surface.
     expect(html).toContain("function worktreeProvenanceLabel(");
     expect(html).toContain("worktreeProvenanceLabel,");
   });
 
-  // Decision F8 (2026-09-19, second round): the Active-groups heading and the
-  // main checkout's own row already say which rows belong to which
-  // repository, so a child shares the main row's left edge — exactly as the
-  // switcher's Checkouts do. No inset, no tree line.
-  test("child rows are not indented under the repository heading", () => {
+  // Decision F8 (2026-09-19, second round): no row is inset under its
+  // repository heading.
+  test("nothing on the page insets a workspace row", () => {
     const html = htmlFor.dashboard();
-    // The parent link itself is what grouping reads; only the inset is gone.
-    expect(html).toContain("node.dataset.parent = w.parentId;");
     expect(html).not.toContain("marginInlineStart");
     expect(html).not.toContain("paddingInlineStart");
     expect(html).not.toContain("padding-inline-start");
@@ -678,10 +340,10 @@ describe("worktree dashboard integration (Section 11 UX review)", () => {
 
   // Decision F11 (2026-09-19): one sideways fork glyph, defined once on the
   // dialog module's public surface so the SPA's switcher and the dashboard's
-  // inlined script cannot drift apart.
-  test("both dashboard fork controls draw the one shared fork icon", () => {
+  // inlined script cannot drift apart. The dashboard's own fork control is
+  // handed it (dashboard-page.test.ts); row() draws it for icon buttons.
+  test("the page defines the one shared fork icon once", () => {
     const html = htmlFor.dashboard();
-    expect(html).toContain("fork.innerHTML = worktreeForkIcon;");
     expect(html).toContain("action.innerHTML = worktreeForkIcon;");
     // Exactly one definition of the glyph, inside the inlined module.
     expect(html.split('viewBox="0 0 32 20"').length - 1).toBe(1);
@@ -690,38 +352,13 @@ describe("worktree dashboard integration (Section 11 UX review)", () => {
     expect(html).not.toContain("M6 7.5v9M18 7.5v1a4 4 0 0 1-4 4H6");
   });
 
-  test("the worktree dialog module is inlined once and the dashboard groups renderer is wired to it", () => {
+  test("the worktree dialog module and the dashboard are inlined once, and the dashboard starts on its page", () => {
     const html = htmlFor.dashboard();
     expect(html).toContain("function openWorktreeDialog(");
     expect(html).toContain("function openWorktreeFork(");
     expect(html).toContain("const renderDashboardGroups = (");
-    expect(html).toContain("renderDashboardGroups(dashboardWorkspaces, nodes);");
-  });
-
-  // Bug 2: a running workspace (main checkout or worktree child) must offer
-  // Open, not just Stop; a stopped one keeps Start. hub-dashboard/spec.md:
-  // "A stopped registered directory SHALL offer Start rather than Open; a
-  // running workspace SHALL offer Open."
-  test("Bug 2 a running row gets an explicit Open action alongside the openSession() the folder browser already uses", () => {
-    const html = htmlFor.dashboard();
-    expect(html).toContain('if (w.running) {');
-    expect(html).toContain('open.setAttribute("aria-label", "Open " + workspaceLabel(w));');
-    expect(html).toContain("open.onclick = () => openSession(w.id);");
-    expect(html).toContain("actions.prepend(open);");
-    // The availability branch (missing/replaced checkout) removes both
-    // Start and this same Open action — an unreachable checkout offers
-    // neither.
-    expect(html).toContain('const openAction = actions.querySelector(\'[aria-label^="Open "]\'); if (openAction) openAction.remove();');
-  });
-
-  // Drive-by fix alongside Bug 2: `a.row-title` never matched row()'s
-  // actual markup (an unclassed <a> nested inside a *div* with that class),
-  // so a missing/replaced checkout's title link was never actually
-  // defused.
-  test("the missing/replaced-checkout branch defuses the real title link selector, not the always-empty a.row-title", () => {
-    const html = htmlFor.dashboard();
-    expect(html).toContain('node.querySelector(".row-title a")');
-    expect(html).not.toContain('node.querySelector("a.row-title")');
+    expect(html.split("const createDashboard = ").length - 1).toBe(1);
+    expect(html).toContain('if (pageMode === "dashboard") {\n  createDashboard({');
   });
 });
 
