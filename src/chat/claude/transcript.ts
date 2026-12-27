@@ -52,6 +52,12 @@ function hashSuffix(input: string): string {
   return Math.abs(hash).toString(36);
 }
 
+export const TASK_NOTIFICATION_ORIGIN = "task-notification";
+/** The `commandMode` Claude Code gives a queued task notification. */
+const QUEUED_NOTIFICATION_MODE = "task-notification";
+/** The statuses a settled task's notification carries. */
+const TERMINAL_TASK_STATUSES: ReadonlySet<string> = new Set(["completed", "failed", "killed", "stopped"]);
+
 export type TranscriptEntry = {
   // `system` is admitted for the compaction boundary,
   // which the timeline marks (spec: the timeline marks where compaction
@@ -93,6 +99,11 @@ export type TranscriptEntry = {
   // behalf — a skill's preamble, a local-command caveat, an image caption.
   // Not the person's words, so never a prompt or a bubble.
   isMeta?: boolean;
+  // Set when the entry was read from a `queued_command` attachment rather
+  // than stored as a user record. Such a notification never counted as a turn,
+  // so undo keeps leaving it out; a stored user-form notice always did, and
+  // saved rewind boundaries are turn indexes that depend on that.
+  fromQueuedCommand?: true;
   // What started the turn this record opens, as newer CLIs store it:
   // "sdk" for a prompt an SDK host sent, "scheduled" for a fired wakeup
   // (spike, claude-scheduled-wakeups D8). Absent from older records.
@@ -146,7 +157,7 @@ export function parseTranscriptLine(line: string): { entry: TranscriptEntry } | 
 
 function validateEntry(value: unknown): TranscriptEntry | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
+  const { record, fromQueuedCommand } = queuedNotificationAsUser(value as Record<string, unknown>);
   const compaction = record.type === "system" && record.subtype === "compact_boundary";
   const localCommand = record.type === "system" && record.subtype === "local_command" && typeof record.content === "string";
   const turnComplete = record.type === "system" && record.subtype === "turn_duration";
@@ -184,9 +195,54 @@ function validateEntry(value: unknown): TranscriptEntry | null {
       : {}),
     ...(origin ? { origin } : {}),
     ...(record.isMeta === true ? { isMeta: true } : {}),
+    ...(fromQueuedCommand ? { fromQueuedCommand: true as const } : {}),
     ...(typeof record.turnOrigin === "string" && record.turnOrigin ? { turnOrigin: record.turnOrigin } : {}),
     ...(typeof record.error === "string" && record.error ? { error: record.error } : {}),
   };
+}
+
+/**
+ * A task notification the CLI delivers while a turn runs is stored as an
+ * `attachment` of type `queued_command`, not as the user record a settled
+ * idle session gets. It is the same notification, so it is admitted as that
+ * user record; every other attachment stays out of the timeline.
+ */
+function queuedNotificationAsUser(record: Record<string, unknown>): { record: Record<string, unknown>; fromQueuedCommand: boolean } {
+  const unchanged = { record, fromQueuedCommand: false };
+  if (record.type !== "attachment") return unchanged;
+  const attachment = record.attachment;
+  if (!attachment || typeof attachment !== "object" || Array.isArray(attachment)) return unchanged;
+  const { type, prompt: rawPrompt, commandMode, origin } = attachment as { type?: unknown; prompt?: unknown; commandMode?: unknown; origin?: unknown };
+  if (type !== "queued_command") return unchanged;
+  const prompt = queuedPromptText(rawPrompt);
+  const notification = prompt === null ? null : parseTaskNotification(prompt);
+  if (prompt === null || notification === null) return unchanged;
+  // Only a settled task is a completion. A queued notice without a terminal
+  // status is a Monitor event, not a completion; converting it would mark a
+  // live task completed, so the gate must stay.
+  if (!notification.status || !TERMINAL_TASK_STATUSES.has(notification.status)) return unchanged;
+  // A person's queued typed prompt stays theirs, whatever it pastes: the
+  // attachment's own mode or an explicit origin says so. Only where the
+  // store states neither does the envelope's shape decide.
+  if (commandMode !== undefined && commandMode !== QUEUED_NOTIFICATION_MODE) return unchanged;
+  // The store puts authorship on the attachment; an outer origin counts too.
+  for (const authored of [originKind(origin), originKind(record.origin)]) {
+    if (authored !== undefined && authored !== TASK_NOTIFICATION_ORIGIN) return unchanged;
+  }
+  return {
+    record: { ...record, type: "user", origin: { kind: TASK_NOTIFICATION_ORIGIN }, message: { role: "user", content: prompt } },
+    fromQueuedCommand: true,
+  };
+}
+
+/** A queued command's prompt: a string, or an array of content blocks whose text joins. */
+function queuedPromptText(prompt: unknown): string | null {
+  if (typeof prompt === "string") return prompt;
+  if (!Array.isArray(prompt)) return null;
+  return prompt
+    .filter((block): block is { type: "text"; text: string } => !!block && (block as { type?: unknown }).type === "text" && typeof (block as { text?: unknown }).text === "string")
+    .map(block => block.text)
+    .join("\n");
 }
 
 function originKind(value: unknown): string | undefined {
@@ -209,8 +265,6 @@ export function readsAsTaskNotification(origin: string | undefined, text: string
   if (origin === TASK_NOTIFICATION_ORIGIN) return true;
   return origin === undefined && parseTaskNotification(text) !== null;
 }
-
-export const TASK_NOTIFICATION_ORIGIN = "task-notification";
 
 /** The `turnOrigin` newer CLIs store on a fired wakeup's prompt. */
 export const WAKEUP_TURN_ORIGIN = "scheduled";
@@ -249,10 +303,11 @@ export type ReversibleClaudeTurn = { uuid: string; text: string; entryIndex: num
 /**
  * The prompt text of a mainline entry that opens a reversible turn, or null.
  * Interrupt markers are recorded as user entries but are not prompts: no
- * checkpoint is keyed to them and no draft is worth restoring.
+ * checkpoint is keyed to them and no draft is worth restoring. A notification
+ * read from a queued command never counted as a turn, and still does not.
  */
-export function reversibleTurnText(entry: { kind: string; message: Record<string, unknown> }): string | null {
-  if (entry.kind !== "user") return null;
+export function reversibleTurnText(entry: Pick<TranscriptEntry, "kind" | "message" | "fromQueuedCommand">): string | null {
+  if (entry.kind !== "user" || entry.fromQueuedCommand) return null;
   const content = entry.message.content;
   const text = typeof content === "string"
     ? content
@@ -667,7 +722,8 @@ export function foldCommandMarkup(text: string): string {
  * What Claude Code tells the model when a background task settles. The
  * SDK stream carries this as a `task_notification` system message, but the
  * transcript stores only the prompt it became: a user record whose text is
- * a `<task-notification>` envelope of `<task-id>`, `<tool-use-id>`,
+ * a `<task-notification>` envelope (or, when it arrived mid-turn, the same
+ * envelope as a `queued_command` attachment's prompt) of `<task-id>`, `<tool-use-id>`,
  * `<status>`, `<summary>` (and, for a monitor, an `<event>` body plus free
  * text). Nothing else about the task survives in the store, so a reopened
  * conversation reads the task's outcome from here.
