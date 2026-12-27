@@ -16,6 +16,7 @@ import {
 import { MARKDOWN_CODE_ATTRIBUTE } from "../shared/code-copy";
 import { srcsetCandidates } from "../shared/srcset";
 import { markExternalAnchors } from "./external-links";
+import { firstHeadingText } from "./heading-text";
 
 declare module "micromark-util-types" {
   interface TokenTypeMap { markdownCodeOrigin: "markdownCodeOrigin"; markdownBlockOrigin: "markdownBlockOrigin" }
@@ -80,6 +81,7 @@ const FRONTMATTER_PATTERN = /^(---|\+{3})\r?\n([\s\S]*?)\r?\n\1(?:\r?\n|$)/;
 
 export type RenderedMarkdown = {
   html: string;
+  heading: string | undefined;
   metadata: DocumentMetadata | undefined;
 };
 
@@ -100,7 +102,7 @@ export function renderMarkdownToHtml(source: string): RenderedMarkdown {
   sanitizeSrcsets(safe);
   if (safe.type === "root") applyMarkdownCodeAttribute(safe);
   markExternalAnchors(safe);
-  return { html: highlightCodeBlocks(toHtml(safe)), metadata };
+  return { html: highlightCodeBlocks(toHtml(safe)), heading: firstHeadingText(safe), metadata };
 }
 
 // Every `<source>` `srcset` candidate held to what an image `src` may name,

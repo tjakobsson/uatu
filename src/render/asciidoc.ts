@@ -11,6 +11,7 @@ import {
   normalizeMetadata,
 } from "../document/metadata";
 import { markExternalAnchors } from "./external-links";
+import { firstHeadingText } from "./heading-text";
 import { escapeHtml, highlightCodeBlocks, sanitizeSrcsets, SYNTAX_HIGHLIGHT_BYTES_LIMIT } from "./markdown";
 
 // `[mermaid]` is the canonical Asciidoctor Diagram block style for declaring a
@@ -272,6 +273,7 @@ function moveTraceRoles(node: { children?: unknown[] }): void {
 
 export type RenderedAsciidoc = {
   html: string;
+  heading: string | undefined;
   metadata: DocumentMetadata | undefined;
 };
 
@@ -281,6 +283,7 @@ export async function renderAsciidocToHtml(source: string): Promise<RenderedAsci
   if (source.length >= SYNTAX_HIGHLIGHT_BYTES_LIMIT) {
     return {
       html: `<pre><code class="hljs">${escapeHtml(source)}</code></pre>`,
+      heading: undefined,
       metadata: undefined,
     };
   }
@@ -314,6 +317,7 @@ export async function renderAsciidocToHtml(source: string): Promise<RenderedAsci
   markExternalAnchors(safe);
   return {
     html: highlightCodeBlocks(rewriteInPageAnchors(toHtml(safe))),
+    heading: firstHeadingText(safe),
     metadata: extractAsciidocMetadata(doc),
   };
 }

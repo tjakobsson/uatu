@@ -8,7 +8,7 @@ import { collectFileFacts } from "../document/file-facts";
 import { type DocumentMetadata, sanitizeMetadata } from "../document/metadata";
 import { languageForName } from "../document/languages";
 import { renderAsciidocToHtml } from "../render/asciidoc";
-import { decodeHtmlEntities, renderCodeAsHtml, renderMarkdownToHtml } from "../render/markdown";
+import { renderCodeAsHtml, renderMarkdownToHtml } from "../render/markdown";
 import { findDocument, type FileFacts, type RootGroup, type ViewMode } from "../shared/types";
 
 export type RenderedDocument = {
@@ -144,18 +144,14 @@ export async function renderDocument(
     html = renderCodeAsHtml(source, language ?? undefined);
     metadata = undefined;
     title = document.name;
-  } else if (document.kind === "markdown") {
-    const rendered = renderMarkdownToHtml(source);
+  } else if (document.kind === "markdown" || document.kind === "asciidoc") {
+    const rendered = document.kind === "markdown"
+      ? renderMarkdownToHtml(source)
+      : await renderAsciidocToHtml(source);
     html = rendered.html;
     metadata = sanitizeMetadata(rendered.metadata);
     language = null;
-    title = extractTitle(html, document.name);
-  } else if (document.kind === "asciidoc") {
-    const rendered = await renderAsciidocToHtml(source);
-    html = rendered.html;
-    metadata = sanitizeMetadata(rendered.metadata);
-    language = null;
-    title = extractTitle(html, document.name);
+    title = rendered.heading || document.name.replace(/\.(md|markdown|adoc|asciidoc)$/i, "");
   } else {
     // `effectiveView === "rendered"` was forced to "source" above for any
     // non-markdown/non-asciidoc kind, so this branch is unreachable. Kept as
@@ -179,25 +175,4 @@ export async function renderDocument(
     ...(metadata ? { metadata } : {}),
     ...(fileFacts ? { fileFacts } : {}),
   };
-}
-
-// Pull the title from the FIRST `<h1>` in the rendered HTML rather than from
-// the raw Markdown source. Two reasons:
-//   1) The previous source-side regex was unaware of fenced code blocks, so a
-//      `# Lockfiles` comment inside a fenced ` ```gitignore ` block would win
-//      over the actual document heading.
-//   2) Working off rendered HTML lets us pick up GitHub-style centered hero
-//      headings (`<h1 align="center">…</h1>`), which Markdown source regex
-//      can't see.
-// The HTML is already sanitized — `<h1>` survives, `<script>`/etc. don't.
-function extractTitle(html: string, fallbackName: string): string {
-  const match = html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i);
-  if (match?.[1]) {
-    const text = decodeHtmlEntities(match[1].replace(/<[^>]+>/g, "")).trim();
-    if (text) {
-      return text;
-    }
-  }
-
-  return fallbackName.replace(/\.(md|markdown|adoc|asciidoc)$/i, "");
 }

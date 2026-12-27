@@ -115,6 +115,40 @@ describe("renderDocument", () => {
     expect(rendered.title).toBe("uatu");
   });
 
+  test("title extraction reads the first heading's text, not its attributes or markup", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "uatu-title-text-"));
+    tempDirectories.push(directory);
+    const file = path.join(directory, "README.md");
+    await writeFile(file, `<div>
+<h1 align="center"> A <a href="intro" title="1 > 0">link</a> &amp; <code>&lt;T&gt;</code> </h1>
+</div>
+
+# Later heading
+`);
+    const roots = await scanRoots([{ kind: "dir", absolutePath: directory }]);
+    expect((await renderDocument(roots, file)).title).toBe("A link & <T>");
+  });
+
+  test("title extraction decodes entities once and falls back for an empty first heading", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "uatu-title-entities-"));
+    tempDirectories.push(directory);
+    const file = path.join(directory, "Guide.md");
+    await writeFile(file, "# Writing `&amp;` in **HTML**\n");
+    const roots = await scanRoots([{ kind: "dir", absolutePath: directory }]);
+    expect((await renderDocument(roots, file)).title).toBe("Writing &amp; in HTML");
+    await writeFile(file, "<h1>   </h1>\n\n# Later heading\n");
+    expect((await renderDocument(roots, file)).title).toBe("Guide");
+  });
+
+  test("an AsciiDoc title uses the rendered heading's plain text", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "uatu-title-adoc-"));
+    tempDirectories.push(directory);
+    const file = path.join(directory, "Guide.adoc");
+    await writeFile(file, "= A *bold* title & text\n\nBody\n");
+    const roots = await scanRoots([{ kind: "dir", absolutePath: directory }]);
+    expect((await renderDocument(roots, file)).title).toBe("A bold title & text");
+  });
+
   test("title extraction prefers a Markdown `# Heading` over later content", async () => {
     const tempDirectory = await mkdtemp(path.join(os.tmpdir(), "uatu-title-md-"));
     tempDirectories.push(tempDirectory);
