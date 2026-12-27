@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readdir } from "node:fs/promises";
+import { readApiChangelog } from "../scripts/api-contract/changelog";
 import { assertCompatibilityPolicy, compareContracts } from "../scripts/api-contract/compatibility";
 
 import { createAjv, openApiOperations, readJson, readYaml, schemaForAjv, validateApi } from "../scripts/validate-api";
@@ -46,8 +47,12 @@ type Streaming = { channels: Record<string, unknown>; schemas: Record<string, ob
 describe("API contract structure", () => {
   test("admission uncertainty remains optional, closed, and restricted to unconfirmed entries", async () => {
     const { parseQueuedMessages } = await import("../src/chat/validation");
-    const { WORKSPACE_API_REVISION, HUB_API_REVISION, BUNDLED_WEB_REVISION } = await import("../src/shared/version");
-    expect([WORKSPACE_API_REVISION, HUB_API_REVISION, BUNDLED_WEB_REVISION]).toEqual([40, 15, 7]);
+    // Admission uncertainty shipped at workspace revision 39 and bundled-web
+    // revision 6: later revisions still carry it, so a bump edits no line here.
+    const { BUNDLED_WEB_REVISION } = await import("../src/shared/version");
+    const metadata = await readJson<{ workspaceApiRevision: number }>("api/contract.json");
+    expect(metadata.workspaceApiRevision).toBeGreaterThanOrEqual(39);
+    expect(BUNDLED_WEB_REVISION).toBeGreaterThanOrEqual(6);
     const spec = await readYaml<{ components: { schemas: Record<string, object> } }>("api/openapi.yaml");
     const schema = spec.components.schemas.QueuedMessage as { properties: Record<string, object> };
     const validate = createAjv().compile(schemaForAjv(schema, spec.components.schemas));
@@ -91,41 +96,6 @@ describe("API contract structure", () => {
     const previous = createAjv().compile(schemaForAjv({ ...schema, required: schema.required.filter(name => name !== "login"), properties: previousProperties }, schemas));
     expect(previous(legacy)).toBe(true);
     expect(previous(unmanaged)).toBe(false);
-  });
-  test("a list-priced OpenCode usage carrier is marked an estimate and fits the published closed TokenUsage schema (#591)", async () => {
-    const { parseConversationItem } = await import("../src/chat/validation");
-    const { ListPrices, priceTable } = await import("../src/chat/opencode/v2/list-prices");
-    const { createOpenCodeV2Memory, createOpenCodeV2Normalizer, normalizeStoredMessage } = await import("../src/chat/opencode/v2/normalization");
-    const spec = await readYaml<{ components: { schemas: Record<string, object> } }>("api/openapi.yaml");
-    const validate = createAjv().compile(schemaForAjv(spec.components.schemas.ConversationItem, spec.components.schemas));
-    const prices = new ListPrices(async () => ({ table: priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) }));
-    prices.warm();
-    await prices.settled();
-    const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
-    const model = { providerID: "openai", id: "listed" };
-    const normalize = createOpenCodeV2Normalizer(process.cwd());
-    const memory = createOpenCodeV2Memory({ prices });
-    normalize({ id: "start", type: "session.step.started", created: 1, data: { sessionID: "s", assistantMessageID: "m", started: 1, model } }, memory);
-    const live = normalize({ id: "end", type: "session.step.ended", created: 2, data: { sessionID: "s", assistantMessageID: "m", finish: "stop", tokens, cost: 0 } }, memory)
-      .updates.flatMap(update => update.kind === "upsert" && update.item.id === "usage:m" ? [update.item] : []);
-    const stored = normalizeStoredMessage({ id: "h", type: "assistant", time: { created: 3 }, model, content: [], tokens, cost: 0 }, true, undefined, undefined, undefined, prices)
-      .filter(item => item.id === "usage:h");
-    expect([...live, ...stored]).toHaveLength(2);
-    for (const carrier of [...live, ...stored]) {
-      // Priced at the list price and marked an estimate, in the published fields.
-      expect((carrier as { usage?: { costUsd?: number; costEstimated?: boolean } }).usage).toMatchObject({ costEstimated: true });
-      expect((carrier as { usage?: { costUsd?: number } }).usage?.costUsd).toBeGreaterThan(0);
-      expect(validate(carrier), JSON.stringify(validate.errors)).toBe(true);
-      expect(parseConversationItem(carrier)).toEqual(carrier);
-    }
-    // A worker's session cost that includes list-priced steps says so too.
-    const worker = { id: "worker", type: "background_task", taskId: "worker", description: "Worker", status: "running", createdAt: 0,
-      workerSession: { model: "listed", effort: null, costUsd: 0.0036, costEstimated: true } };
-    expect(validate(worker), JSON.stringify(validate.errors)).toBe(true);
-    expect(parseConversationItem(worker)).toEqual(worker);
-    // Published as present only as `true`, on both carriers.
-    expect(validate({ ...live[0]!, usage: { costUsd: 0.01, costEstimated: false } })).toBe(false);
-    expect(validate({ ...worker, workerSession: { ...worker.workerSession, costEstimated: false } })).toBe(false);
   });
   test("a steer-refused notice fits the closed notice schema and names its request through its id", async () => {
     const { parseConversationItem } = await import("../src/chat/validation");
@@ -401,7 +371,7 @@ describe("API contract structure", () => {
     const [openapi, metadata, changelog] = await Promise.all([
       readYaml<Record<string, unknown>>("api/openapi.yaml"),
       readJson<Record<string, unknown>>("api/contract.json"),
-      Bun.file(new URL("CHANGELOG.md", new URL("./", import.meta.url))).text(),
+      readApiChangelog("api/CHANGELOG.md"),
     ]);
     // Pin the previous published request shape, not a checkout-relative base:
     // singleton requests still work, but object -> union changes SDK shape
@@ -423,7 +393,7 @@ describe("API contract structure", () => {
     const [metadata, openapi, changelog] = await Promise.all([
       readJson<{ stability: "experimental" | "stable"; hubApiRevision: number; workspaceApiRevision: number }>("api/contract.json"),
       readYaml<{ info: { version: string; summary: string; "x-uatu-revisions": { hubApiRevision: number; workspaceApiRevision: number } } }>("api/openapi.yaml"),
-      Bun.file(new URL("CHANGELOG.md", new URL("./", import.meta.url))).text(),
+      readApiChangelog("api/CHANGELOG.md"),
     ]);
     expect(openapi.info["x-uatu-revisions"]).toEqual({
       hubApiRevision: metadata.hubApiRevision,

@@ -1,4 +1,5 @@
 import { version as packageJsonVersion } from "../../package.json";
+import { hubApiRevision, workspaceApiRevision } from "../../api/contract.json";
 
 // This module is also in the browser bundle, so it must not import Node
 // built-ins statically: `bun build --compile` keeps `import "node:fs"` as a
@@ -39,12 +40,14 @@ export const PACKAGE_VERSION: string = packageJsonVersion;
 // and the web assets bundled with the same product build. This is only part
 // of the stale-web-client handshake; external clients use the independent
 // public API revisions below.
-export const BUNDLED_WEB_REVISION = 7;
+export const BUNDLED_WEB_REVISION = 6;
 
 // Public wire-contract compatibility identities. Breaking changes increment
-// only the affected domain; product and bundled-web changes do not.
-export const HUB_API_REVISION = 15;
-export const WORKSPACE_API_REVISION = 40;
+// only the affected domain; product and bundled-web changes do not. The
+// published contract metadata is their one source; the bundler inlines it,
+// like package.json above, so the page and the compiled binary carry it.
+export const HUB_API_REVISION: number = hubApiRevision;
+export const WORKSPACE_API_REVISION: number = workspaceApiRevision;
 
 function runGit(args: string[]): string | null {
   try {

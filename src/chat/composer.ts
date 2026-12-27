@@ -6,7 +6,7 @@ import { newRequestId } from "./ids";
 import { addAcceptedDraft, confirmAcceptedDraft, dropQueuedMessage, markDraftUnconfirmed, noteQueuedMessage, projectionFromSnapshot, removeAcceptedDraft, type ChatProjection } from "./projection";
 import { localHistoryOperation, parsePromptSlashCommand, sideQuestionOperation } from "./slash-commands";
 import { CHAT_ATTACHMENT_MAX_BYTES, CHAT_ATTACHMENT_MIME_TYPES, CHAT_ATTACHMENTS_PER_MESSAGE, isLiveConversationStatus, steerRefusedRequestId } from "./types";
-import type { AutomaticBackgroundFeedback, ChatCapability, ChatCommand, ChatEvent, ConversationConfiguration, ConversationSnapshot, MessageAttachment, MessageDelivery, QueuedMessage, ReversibleHistoryResult } from "./types";
+import type { AutomaticBackgroundFeedback, ChatCapability, ChatCommand, ChatEvent, ConversationConfiguration, ConversationSnapshot, ConversationStatus, MessageAttachment, MessageDelivery, QueuedMessage, ReversibleHistoryResult } from "./types";
 
 export type PendingAttachment = MessageAttachment & { id: string; previewUrl: string };
 export type PendingAction = "remove" | "edit" | "queue" | "steer" | "send-now" | "discard";
@@ -20,6 +20,14 @@ const TOO_LATE = "Too late — already delivered";
  * `steering` has pending Steer entries in the dock. */
 export function steersWhileBusy(declares: (capability: ChatCapability) => boolean): boolean {
   return declares("steering") || declares("immediate-steering");
+}
+/** Whether a steer sent now reaches the agent rather than waiting in Uatu. An
+ * inbox (`steering`) also wakes a resting session with a backlog; an
+ * immediate steer only ever joins a running turn. */
+export function steerReachesAgent(declares: (capability: ChatCapability) => boolean,
+  at: { status: ConversationStatus | undefined; pending: number }): boolean {
+  const live = isLiveConversationStatus(at.status);
+  return declares("steering") && (live || at.pending > 0) || declares("immediate-steering") && live;
 }
 /** Where a resync swallowed by a history operation sits against the newest
  * position the page received for its conversation: at or behind it (a
@@ -395,13 +403,14 @@ export class Composer {
     // Retrying the same logical request can return a cached acceptance. It
     // does not renew the original attempt's permission to insert a message.
     const authority = retried ? retry!.authority : { conversationId: id, epoch, generation: current.generation };
-    const steers = steersWhileBusy(capability => this.conversation.declares(capability));
+    const declares = (capability: ChatCapability) => this.conversation.declares(capability);
+    const steers = steersWhileBusy(declares);
     const delivery = steers ? refs.length ? "queue" : options.delivery ?? "steer" : undefined;
-    // An immediate steer is only ever one while the turn runs; idle, the
-    // workspace dispatches or holds it like any other submission.
-    const nativeSteer = steers && !parsePromptSlashCommand(text, this.conversation.commands()) && (this.conversation.declares("steering")
-      ? current.reversibleHistory?.staged === true || delivery === "steer" && (isLiveConversationStatus(current.status) || current.queued.length > 0)
-      : delivery === "steer" && isLiveConversationStatus(current.status));
+    // A steer that would not reach the agent now is dispatched or held by the
+    // workspace like any other submission.
+    const nativeSteer = steers && !parsePromptSlashCommand(text, this.conversation.commands())
+      && (declares("steering") && current.reversibleHistory?.staged === true
+        || delivery === "steer" && steerReachesAgent(declares, { status: current.status, pending: current.queued.length }));
     this.update(id, p => addAcceptedDraft(p, { requestId, messageId: `pending:${requestId}`, text, ...(refs.length ? { attachments: refs } : {}) }));
     this.putAttachments(id, []); this.putUnavailable(id, []); this.presentation.note("Sending..."); this.changed("submit", id);
     const agentId = this.conversation.agentId();

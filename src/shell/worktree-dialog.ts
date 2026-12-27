@@ -209,7 +209,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
   }
 
   /** The one muted provenance line a non-main checkout carries, wherever it
-   *  is shown: the dashboard's rows (pages.ts) and this dialog's register
+   *  is shown: the dashboard's rows (dashboard-page.ts) and this dialog's register
    *  list. The switcher's Checkouts rows (switcher-checkouts.ts) show none. Ownership outranks recorded
    *  history, because "from main" on a tree Uatu did not create would claim
    *  provenance Uatu does not have; `origin unknown` is therefore reserved
@@ -229,7 +229,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
    *  deleted outside Uatu included, whose `.git` and HEAD went with it
    *  (#504) — is a folder, never claimed to be a checkout. The one rule for
    *  that wording and for the guarded Remove from Uatu on the dashboard's
-   *  rows (pages.ts), and for the switcher's repository groups
+   *  rows (dashboard-page.ts), and for the switcher's repository groups
    *  (checkout-model.ts) and row actions (switcher-checkouts.ts). */
   function workspaceIsCheckout(
     workspace: { id: string; parentId?: string; createWorktree?: boolean; repositoryId?: string; branch?: string; detached?: boolean },
@@ -241,7 +241,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
   }
 
   /** What a registered workspace's row may do to its checkout, from Hub state
-   *  alone. The one rule for the dashboard's rows (pages.ts) and the
+   *  alone. The one rule for the dashboard's rows (dashboard-page.ts) and the
    *  switcher's row menus (switcher-checkouts.ts); the Hub re-checks every operation.
    *  `delete` is offered only for a present, Uatu-created linked worktree
    *  (running or not: its dialog stops it first). `forget` is the guarded

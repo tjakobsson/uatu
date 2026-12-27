@@ -26,8 +26,14 @@ describe("ci.yml change classifier", () => {
     }
   });
 
+  test("classifies the folder READMEs and architecture documents as non-code", () => {
+    for (const file of ["src/shell/README.md", "src/chat/claude/README.md", "docs/architecture/hub.md"]) {
+      expect(`${file}: ${classify(file)}`).toBe(`${file}: non-code`);
+    }
+  });
+
   test("keeps product files and lookalike directories as code", () => {
-    for (const file of ["src/app.ts", "package.json", ".agentsrc/config", "agents/skills/SKILL.md"]) {
+    for (const file of ["src/app.ts", "src/shell/notes.md", "package.json", ".agentsrc/config", "agents/skills/SKILL.md"]) {
       expect(`${file}: ${classify(file)}`).toBe(`${file}: code`);
     }
   });
