@@ -2288,8 +2288,9 @@ for (const [cause, arrive] of [
       expect(f.usage()?.costUsd).toBe(0);
       expect(f.rereads()).toBe(0);
       f.read.release();
-      await waitUntil(() => f.usage()?.costEstimated === true);
+      await waitUntil(() => f.rereads() > 0);
       await f.settled();
+      expect(f.usage()?.costEstimated).toBe(true);
       expect(f.rereads()).toBe(1);
       expect(f.pending).toHaveLength(0);
     } finally { await f.stop(); }
