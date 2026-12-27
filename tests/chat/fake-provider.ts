@@ -12,6 +12,7 @@ import type {
   ProviderPermissionReply,
   ProviderSession,
   StoredMessageAccounting,
+  TranscriptReadIntent,
 } from "../../src/chat/provider";
 import type { ChatAgent, ChatCommand, ChatModel, ConversationConfiguration, ConversationStatus, MessageDelivery, ModelSelection } from "../../src/chat/types";
 
@@ -128,7 +129,7 @@ export class FakeProvider implements ChatProvider {
   readMessages = async (_sessionId: string, options: { cursor?: string; limit: number }): Promise<RawPage> => {
     return this.pages.get(options.cursor ?? "first") ?? { items: [] };
   };
-  async listMessages(sessionId: string, options: { cursor?: string; limit: number }): Promise<ProviderHistoryPage> {
+  async listMessages(sessionId: string, options: { cursor?: string; limit: number; intent?: TranscriptReadIntent }): Promise<ProviderHistoryPage> {
     return normalizeRawPage(await this.readMessages(sessionId, options));
   }
   async *events(signal: AbortSignal): AsyncIterable<NormalizedProviderEvent> {
