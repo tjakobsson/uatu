@@ -9,7 +9,7 @@
 //   bun run scripts/build.ts --target=bun-darwin-arm64 --outfile=dist/uatu-darwin-arm64
 //
 // `--version` overrides the embedded version string (default: package.json) —
-// the edge workflow stamps `<base>-edge.<timestamp>.<shortsha>` so nightly
+// the edge workflow stamps `<base>-edge.<timestamp>.<shortsha>` so edge
 // binaries self-identify and the uatu-edge formula's self-test passes.
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
