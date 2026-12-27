@@ -3,7 +3,8 @@ import { TimelinePositions } from "../history-position";
 import { countChatWork, measureChatWork } from "../performance";
 import type { ConversationItem } from "../types";
 import { TranscriptNormalizer, type TranscriptAccounting } from "./normalization";
-import { parseTranscriptLine, reversibleTurnText, TranscriptCronFold, type ReversibleClaudeTurn, type TranscriptCron } from "./transcript";
+import { reversibleTurnText, TranscriptCronFold, type ReversibleClaudeTurn, type TranscriptCron, type TranscriptEntry } from "./transcript";
+import { EDGE_BYTES, transcriptScanner } from "./transcript-scan";
 
 /**
  * The transcript index: Uatu's incrementally maintained reading of one Claude
@@ -71,11 +72,6 @@ export type TranscriptView = {
   entries: { count: number; firstAt?: number; lastAt?: number };
   crons(now: number): { alive: TranscriptCron[]; created: Set<string> };
 };
-
-const CHUNK_BYTES = 8 * 1024 * 1024;
-const TAIL_BYTES = 64;
-const HEAD_BYTES = 64;
-const NEWLINE = 0x0a;
 
 type Reading = {
   file: string;
@@ -197,47 +193,22 @@ export class TranscriptIndex {
     }
   }
 
+  /** Parses the bytes after what the reading holds (in the scan worker, in
+   * 8 MiB chunks, posted in batches of up to 1 MiB of lines) and normalizes
+   * each batch's entries as they arrive. */
   private async consume(handle: fs.FileHandle, reading: Reading, size: number): Promise<void> {
-    let position = reading.offset + reading.pending.length;
-    let carry: Buffer | null = reading.pending.length ? reading.pending : null;
-    let read = 0;
-    while (position < size) {
-      const length = Math.min(CHUNK_BYTES, size - position);
-      const chunk = Buffer.allocUnsafe(length);
-      const { bytesRead } = await handle.read(chunk, 0, length, position);
-      if (bytesRead === 0) break;
-      read += bytesRead;
-      const fresh = chunk.subarray(0, bytesRead);
-      const buffer: Buffer = carry ? Buffer.concat([carry, fresh]) : fresh;
-      const bufferStart = position - (carry?.length ?? 0);
-      position += bytesRead;
-      let lineStart = 0;
-      for (let newline = buffer.indexOf(NEWLINE, lineStart); newline >= 0; newline = buffer.indexOf(NEWLINE, lineStart)) {
-        this.line(reading, buffer.toString("utf8", lineStart, newline));
-        lineStart = newline + 1;
-        reading.offset = bufferStart + lineStart;
-      }
-      if (lineStart > 0) recordEdges(reading, buffer.subarray(0, lineStart));
-      carry = lineStart < buffer.length ? Buffer.from(buffer.subarray(lineStart)) : null;
-    }
-    // A last line without its newline is either still being written or the
-    // writer's final line. Only a whole JSON object counts as the latter: a
-    // record cut short never parses as one.
-    if (carry && wholeObject(carry.toString("utf8"))) {
-      this.line(reading, carry.toString("utf8"));
-      reading.offset += carry.length;
-      recordEdges(reading, carry);
-      carry = null;
-    }
-    reading.pending = carry ?? Buffer.alloc(0);
-    this.work.bytesRead += read;
-    countChatWork("claude-transcript-bytes", read);
+    const range = { position: reading.offset + reading.pending.length, size, carry: reading.pending };
+    const end = await transcriptScanner.scan(handle.fd, range, batch => {
+      for (const entry of batch.entries) this.applyEntry(reading, entry);
+      reading.offset = batch.offset;
+      recordEdges(reading, asBuffer(batch.edges));
+    });
+    reading.pending = asBuffer(end.pending);
+    this.work.bytesRead += end.bytesRead;
+    countChatWork("claude-transcript-bytes", end.bytesRead);
   }
 
-  private line(reading: Reading, text: string): void {
-    const parsed = parseTranscriptLine(text);
-    if (!parsed || !("entry" in parsed)) return;
-    const entry = parsed.entry;
+  private applyEntry(reading: Reading, entry: TranscriptEntry): void {
     if (!reading.sidechains && entry.isSidechain) return;
     const entryIndex = reading.mainline++;
     reading.firstAt ??= entry.timestamp;
@@ -371,16 +342,21 @@ function attachNormalizer(reading: Reading, resolveModel: ((id: string) => strin
   });
 }
 
+/** A view of the bytes the scanner returned as a Buffer, without copying. */
+function asBuffer(bytes: Uint8Array): Buffer {
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length);
+}
+
 function recordEdges(reading: Reading, consumed: Buffer): void {
-  if (reading.head.length < HEAD_BYTES) {
-    const take = Math.min(HEAD_BYTES - reading.head.length, consumed.length);
+  if (reading.head.length < EDGE_BYTES) {
+    const take = Math.min(EDGE_BYTES - reading.head.length, consumed.length);
     reading.head = Buffer.concat([reading.head, consumed.subarray(0, take)]);
   }
-  if (consumed.length >= TAIL_BYTES) {
-    reading.tail = Buffer.from(consumed.subarray(consumed.length - TAIL_BYTES));
+  if (consumed.length >= EDGE_BYTES) {
+    reading.tail = Buffer.from(consumed.subarray(consumed.length - EDGE_BYTES));
   } else {
     const combined = Buffer.concat([reading.tail, consumed]);
-    reading.tail = combined.subarray(Math.max(0, combined.length - TAIL_BYTES));
+    reading.tail = combined.subarray(Math.max(0, combined.length - EDGE_BYTES));
   }
 }
 
@@ -395,21 +371,15 @@ async function extends_(handle: fs.FileHandle, reading: Reading): Promise<{ ok: 
     total += bytesRead;
     return bytesRead === expected.length && current.equals(expected);
   };
-  const pendingHead = reading.pending.subarray(0, HEAD_BYTES);
-  const pendingTail = reading.pending.length > HEAD_BYTES
-    ? reading.pending.subarray(reading.pending.length - TAIL_BYTES)
+  const pendingHead = reading.pending.subarray(0, EDGE_BYTES);
+  const pendingTail = reading.pending.length > EDGE_BYTES
+    ? reading.pending.subarray(reading.pending.length - EDGE_BYTES)
     : Buffer.alloc(0);
   const ok = await same(reading.head, 0)
     && await same(reading.tail, reading.offset - reading.tail.length)
     && await same(pendingHead, reading.offset)
     && await same(pendingTail, reading.offset + reading.pending.length - pendingTail.length);
   return { ok, bytesRead: total };
-}
-
-function wholeObject(text: string): boolean {
-  const trimmed = text.trim();
-  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return false;
-  try { JSON.parse(trimmed); return true; } catch { return false; }
 }
 
 function view(reading: Reading): TranscriptView {
