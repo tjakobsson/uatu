@@ -96,6 +96,11 @@ Uatu SHALL block cross-origin navigation of the agent's render frame. Markdown, 
 - **WHEN** an agent fills a text field and presses Enter
 - **THEN** the field holds the text and the key event reaches the page
 
+#### Scenario: Fragment links stay on the render page
+- **WHEN** a browser click or `render_click` follows a fragment-only link in a Markdown or AsciiDoc wrapper
+- **THEN** it jumps to the matching anchor if present, including a sanitizer-prefixed id
+- **AND** the page remains available for the next snapshot even if no target exists
+
 #### Scenario: Navigation away is contained
 - **WHEN** a click follows a link to a workspace page
 - **THEN** the render page shows that page
@@ -112,6 +117,10 @@ Render work SHALL run in a visible Uatu tab of the conversation's workspace belo
 #### Scenario: Rendering works while another conversation is shown
 - **WHEN** the user's only visible tab shows conversation B and conversation A's agent calls `render_open`
 - **THEN** that tab performs the request
+
+#### Scenario: An older open is claimed late
+- **WHEN** a newer `render_open` for the conversation has already been claimed
+- **THEN** a late claim for an older unclaimed open is refused without replacing the newer holder
 
 #### Scenario: Two tabs, one performer
 - **WHEN** two of the user's visible tabs of the workspace receive the same render request

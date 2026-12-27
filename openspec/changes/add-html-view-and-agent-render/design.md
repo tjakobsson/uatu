@@ -109,8 +109,8 @@ change named in the proposal.
   even when a symlink makes the resolved disk path different.
 - **Headers:**
   - `Content-Security-Policy: sandbox allow-scripts; default-src <token-path>
-    'unsafe-inline' 'unsafe-eval' data: blob:`, which keeps network access to
-    the token path. Spell out both HTTP and HTTPS sources for that host and
+    'unsafe-inline' 'unsafe-eval' data: blob:`, which limits network requests
+    governed by CSP to the token path. Spell out both HTTP and HTTPS sources for that host and
     path: WebKit rejects scheme-less sources for fetches from an opaque origin;
   - in scripts-disabled mode, `script-src 'nonce-<per-response>'` admits only
     the injected bridge tag; page scripts, inline handlers and `eval` are
@@ -490,7 +490,9 @@ previous document without cancelling a change to the user's switches.
     with an Open button. "Send to chat" sends and clears only the shown
     file's comments, so a sent review is always one file's, checked against
     what the user is looking at. The sections are a pure rule
-    (`reviewSections` in `preview/review-model.ts`); the store is unchanged.
+    (`reviewSections` in `preview/review-model.ts`). Sending captures the
+    note as typed and accounts for pending saves from this tab before
+    clearing the sent version. Later local or remote edits stay pending.
   - Hub routes `/api/hub/review-comments?workspace=…&path=…` (GET, PUT with
     revision), same-origin and CSRF protected like other personal routes.
     `path` is the folder the page was served for; a slug now naming another
@@ -569,14 +571,17 @@ per group, and leave the planned `uatu-chat` name unchanged.
   has no stored selection shows nothing until it does.
 - **Claim.** A tab claims with `POST /api/render/:requestId/claim`. The
   first claim wins, and later claims get 409. The Hub forwards claims and
-  results only from the recorded user.
+  results only from the recorded user. Once an open is claimed, older
+  unclaimed opens for that conversation cannot replace its holder.
 - **Performing tab.** The winner keeps the conversation's render page in a
   hidden, fixed-size iframe outside the layout flow: `inert`, `aria-hidden`,
   never focused, at the viewport size. It loads the token route: HTML
   directly; Markdown and AsciiDoc through `/__uatu/render?path=…`, which
   wraps the Rendered payload with preview CSS; SVG through a wrapper page
   holding an `<img>`. All three wrappers use `wn`: workspace resources only,
-  with page scripts disabled. A tab that is hidden or closes drops its page and
+  with page scripts disabled. Fragment-only links stay on the wrapper for
+  browser and agent clicks; relative assets use the document folder.
+  A tab that is hidden or closes drops its page and
   releases it (`POST /api/render/pages/:conversationId/release`, best
   effort), which clears the viewing indicator; the next call reports the page
   lost. A hidden tab claims nothing. When the held page navigates itself to
@@ -662,6 +667,11 @@ per group, and leave the planned `uatu-chat` name unchanged.
 
 ## Risks / Trade-offs
 
+- **HTML scripts can send workspace data over WebRTC.** In Chromium and
+  WebKit, CSP does not restrict WebRTC connections made by page scripts.
+  Blocking external resources is not network isolation, in Preview or in
+  an agent's render frame. **Disable scripts** prevents the page from using
+  this channel. Markdown, AsciiDoc and SVG wrappers already disable page scripts.
 - [DOM-to-image fidelity is approximate: some CSS such as backdrop filters,
   canvas, video frames and cross-origin fonts may differ] → The result labels
   the capture as DOM-based. The snapshot tool gives a structural view that

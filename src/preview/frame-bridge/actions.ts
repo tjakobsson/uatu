@@ -10,7 +10,7 @@
 // and reported. Every action reports what changed: a navigation, the DOM
 // mutations it caused, and the scroll position.
 
-import { isRenderWrapperPath, renderPagePath, renderWrapperUrl } from "../../shared/render-wrapper-url";
+import { isRenderWrapperPath, isRenderWrapperUrl, renderPagePath, renderWrapperUrl } from "../../shared/render-wrapper-url";
 import { closestLink, linkHref, nameOf, roleOf } from "./snapshot";
 
 export type Navigation =
@@ -24,6 +24,34 @@ export type ActionOutcome = { summary: string; navigation?: Navigation };
 const SETTLE_MS = 150;
 
 const TOKEN_PREFIX = /^(.*\/html-view\/[^/]+\/(?:w|x|wn|xn)\/)/;
+
+// A wrapper's <base> is the file's folder, not the page itself. Only
+// fragment links use the actual page URL. Leave the authored href in the
+// DOM so the token never appears in the agent's snapshot.
+function wrapperFragment(win: Window, href: string): string | null {
+  if (!href.startsWith("#") || !isRenderWrapperUrl(win.location)) return null;
+  const url = new URL(href, win.location.href);
+  try {
+    const id = decodeURIComponent(href.slice(1));
+    if (!id.startsWith("user-content-") && win.document.getElementById(`user-content-${id}`)) {
+      url.hash = `user-content-${href.slice(1)}`;
+    }
+  } catch { /* An undecodable fragment still stays on this page. */ }
+  return url.href;
+}
+
+export function installWrapperFragmentClicks(win: Window): void {
+  if (!isRenderWrapperUrl(win.location)) return;
+  win.document.addEventListener("click", event => {
+    if (event.defaultPrevented || !(event.target instanceof Element)) return;
+    const link = closestLink(event.target);
+    if (!link) return;
+    const url = wrapperFragment(win, linkHref(link) ?? "");
+    if (!url) return;
+    event.preventDefault();
+    win.location.assign(url);
+  });
+}
 
 // The view's token path (`…/html-view/<token>/<mode>/`) in `href`, or null.
 export function tokenPathOf(href: string): string | null {
@@ -134,6 +162,14 @@ export async function clickElement(context: ActionContext, element: Element): Pr
     const guard = (event: Event) => {
       if (decided || !anchor || !anchor.contains(event.target as Node)) return;
       const href = linkHref(anchor) ?? "";
+      const fragment = wrapperFragment(win, href);
+      if (fragment) {
+        // The native handler sees defaultPrevented. Only the agent's
+        // follow step below performs the jump, without waiting for a load.
+        event.preventDefault();
+        decided = { kind: "hash", url: fragment };
+        return;
+      }
       let resolved = href;
       try { resolved = new URL(href, win.document.baseURI).href; } catch { /* classified as written */ }
       decided = classifyLink(resolved, win.location.href);

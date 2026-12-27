@@ -55,7 +55,7 @@ describe("ReviewStore", () => {
     // Another device adds "b" meanwhile.
     hub.list = { revision: 2, comments: [item("a"), item("b")] };
     const result = await store.apply(list => [...list, item("c")]);
-    expect(result).toEqual({ ok: true, applied: true });
+    expect(result).toEqual({ ok: true, applied: true, comments: hub.list.comments });
     expect(store.comments.map(comment => comment.id)).toEqual(["a", "b", "c"]);
     expect(hub.puts).toHaveLength(2);
   });
@@ -87,6 +87,34 @@ describe("ReviewStore", () => {
 });
 
 describe("ReviewStore reads", () => {
+  test("a write acknowledges its own version even when a newer refresh arrives first", async () => {
+    const initial = { revision: 1, comments: [item("a")] };
+    const saved = { revision: 2, comments: [item("a", "sent")] };
+    const latest = { revision: 3, comments: [item("a", "later")] };
+    let writingStarted!: () => void;
+    const started = new Promise<void>(resolve => { writingStarted = resolve; });
+    let current = initial;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const store = new ReviewStore({
+      url: "/x", changed: () => {},
+      fetcher: async (_, init) => {
+        if (init?.method !== "PUT") return Response.json(current);
+        writingStarted();
+        await held;
+        return Response.json(saved);
+      },
+    });
+    await store.refresh();
+    const writing = store.apply(() => saved.comments);
+    await started;
+    current = latest;
+    await store.refresh();
+    release();
+    expect(await writing).toEqual({ ok: true, applied: true, comments: saved.comments });
+    expect(store.comments).toEqual(latest.comments);
+  });
+
   test("an older read answering last never replaces a newer list", async () => {
     const answers: Array<(list: ReviewCommentList) => void> = [];
     const fetcher = () => new Promise<Response>(resolve => answers.push(list => resolve(Response.json(list))));

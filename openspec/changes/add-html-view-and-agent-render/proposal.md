@@ -14,8 +14,9 @@ the agent, and lets the agent look at and navigate the rendered result itself.
   beside Source and Diff. The page runs in a sandbox with its own empty origin,
   so its scripts cannot act as you in Uatu. "Open in new tab" opens the same
   sandboxed page.
-- **Workspace-only network by default.** A rendered page loads only files from
-  its workspace. A visible per-file "Allow external resources" switch lets
+- **Workspace resources by default.** The default policy restricts resource
+  requests covered by CSP to workspace files. It does not block WebRTC;
+  disable scripts for untrusted HTML. A per-file "Allow external resources" switch lets
   CDN-hosted fonts, scripts and styles load. Neither Preview nor the agent's
   render frame can navigate to another origin, even with that switch on.
   Agent-rendered Markdown, AsciiDoc and SVG load workspace resources only.

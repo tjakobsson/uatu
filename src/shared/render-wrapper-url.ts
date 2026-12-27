@@ -7,6 +7,10 @@
 
 export const HTML_VIEW_RENDER_PATH = "__uatu/render";
 
+export function isRenderWrapperUrl(url: URL | Location): boolean {
+  return /\/html-view\/[^/]+\/(?:w|x|wn|xn)\/__uatu\/render$/.test(url.pathname);
+}
+
 // Whether the render wrapper shows a file (by its name). The extensions
 // match document/classify.ts's Markdown and AsciiDoc rules, plus SVG.
 export function isRenderWrapperPath(filePath: string): boolean {
@@ -60,8 +64,7 @@ export function renderPagePath(href: string): string | null {
   } catch {
     return null;
   }
-  const wrapper = /\/html-view\/[^/]+\/(?:w|x|wn|xn)\/__uatu\/render$/.test(url.pathname);
-  if (wrapper) return url.searchParams.get("path") || null;
+  if (isRenderWrapperUrl(url)) return url.searchParams.get("path") || null;
   const match = PAGE_URL.exec(url.pathname);
   if (!match) return null;
   try {

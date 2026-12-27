@@ -14,7 +14,9 @@ type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
 export type ReviewEdit = (comments: readonly ReviewComment[]) => ReviewComment[] | null;
 
 export type ReviewWriteResult =
-  | { ok: true; applied: boolean }
+  | { ok: true; applied: false }
+  // The Hub's acknowledgment of this write, even if a newer refresh won.
+  | { ok: true; applied: true; comments: readonly ReviewComment[] }
   | { ok: false; code: string };
 
 function parseList(value: unknown): ReviewCommentList | null {
@@ -115,7 +117,7 @@ export class ReviewStore {
           if (!list) return { ok: false, code: "unavailable" };
           this.epoch += 1;
           this.adopt(list);
-          return { ok: true, applied: true };
+          return { ok: true, applied: true, comments: list.comments };
         }
         if (status !== 409) return { ok: false, code: typeof body.code === "string" ? body.code : "unavailable" };
         // Another device wrote first: take its list and apply the edit again.

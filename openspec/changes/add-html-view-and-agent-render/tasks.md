@@ -106,6 +106,14 @@
 - [x] 9.3 Use watched paths for render lookup and wrapper bases; test a symlinked root.
 - [x] 9.4 Discard a pending asset reload after in-frame navigation; test by holding its token response while following a link.
 
+## 10. Follow-up review
+
+- [x] 10.1 Send a just-edited note once, clear the version saved by this tab and retain later edits. Test a held save at desktop and touch sizes.
+- [x] 10.2 Keep browser and agent fragment clicks within Markdown and AsciiDoc wrappers. Test both browsers, including a missing target and prefixed ids.
+- [x] 10.3 Refuse an older open's late claim before it can replace the newer holder. Verify the next snapshot still works.
+- [x] 10.4 Check the tablet review sheet after the picker's bar has settled.
+- [x] 10.5 Document the WebRTC limit and Disable scripts mitigation for Preview and agent render pages.
+
 ## Workflow follow-up
 
 - Coordinate with the `add-chat-as-unit` session so its `uatu-chat` group uses the shared registry and adds its tools to `UATU_OFFERED_TOOLS` for readable names.

@@ -26,6 +26,8 @@ const FIXTURES = {
   "site/link.html": '<!doctype html><title>Link</title><a href="https://outside.invalid/page">Leave</a><a href="../docs/image.md">Guide</a>',
   "docs/image.md": "# Image\n\n![Remote](https://outside.invalid/image.png)\n",
   "docs/image.adoc": "= Image\n\nimage::https://outside.invalid/image.png[Remote]\n",
+  "docs/jump.md": '# Guide\n\n[Details](#details)\n\n[Missing](#missing)\n\n<h2 id="details">Details</h2>\n',
+  "docs/jump.adoc": "= Guide\n:toc:\n\n[[details]]\n== Details\n\nText.\n",
   "site/font.html": FONT_PAGE,
   "site/type/main.css": '@import "faces/mono.css";\n',
   "site/type/faces/mono.css": '@font-face { font-family: "Fixture Mono"; src: url("mono.woff2") format("woff2"); }\n',
@@ -113,6 +115,32 @@ for (const engine of ["chromium", "webkit"] as const) {
       await expect(image).toHaveJSProperty("complete", true);
       expect(requests).toEqual([]);
     });
+
+    for (const path of ["docs/jump.md", "docs/jump.adoc"]) {
+      test(`fragment clicks keep ${path} open for the agent and browser`, async ({ page, request }) => {
+        await renderTool(request, "render_open", { path });
+        const snapshot = resultText(await renderTool(request, "render_snapshot"));
+        expect(snapshot).not.toContain("/html-view/");
+        const wrapper = page.frames().find(frame => frame.url().includes("/__uatu/render?"))!;
+        const initial = wrapper.url();
+        const clicked = await renderTool(request, "render_click", { ref: refFor(snapshot, /link "Details"/) });
+        expect(clicked.isError, resultText(clicked)).toBeUndefined();
+        expect(await wrapper.evaluate(() => location.hash)).toBe("#user-content-details");
+        if (path.endsWith(".md")) {
+          const missing = await renderTool(request, "render_click", { ref: refFor(snapshot, /link "Missing"/) });
+          expect(missing.isError, resultText(missing)).toBeUndefined();
+        }
+        expect(resultText(await renderTool(request, "render_snapshot"))).toContain('heading 1 "Guide"');
+
+        // A real click in a standalone wrapper uses the browser's link
+        // behavior, not render_click's navigation guard.
+        await page.goto(initial);
+        await page.getByRole("link", { name: "Details" }).click();
+        await expect.poll(() => new URL(page.url()).hash).toBe("#user-content-details");
+        expect(page.url().split("#")[0] === initial).toBe(true);
+        await expect(page.locator("h2:target")).toHaveText("Details");
+      });
+    }
 
     test("a workspace font from an imported stylesheet is drawn in the capture", async ({ page, request }) => {
       await fs.copyFile("src/assets/fonts/HackNerdFontMono-Regular.woff2", workspacePath("site/type/faces/mono.woff2"));

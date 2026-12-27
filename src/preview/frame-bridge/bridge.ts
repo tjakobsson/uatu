@@ -17,6 +17,7 @@
 // their listeners.
 
 import { pageResourcePath, renderPagePath } from "../../shared/render-wrapper-url";
+import { installWrapperFragmentClicks } from "./actions";
 import { BRIDGE_LIMITS, envelope, envelopeLoad, newLoadId, parseHostCommand, type BridgeElement, type FrameMessage, type HostCommand } from "./protocol";
 import { startPicker, type Picker } from "./picker";
 import { createRenderOps } from "./render-ops";
@@ -28,6 +29,7 @@ const SCROLL_DEBOUNCE_MS = 150;
 const RESOURCES_DEBOUNCE_MS = 100;
 
 (() => {
+  installWrapperFragmentClicks(window);
   const host = window.parent;
   // Opened in its own tab: nobody to talk to.
   if (!host || host === window) return;

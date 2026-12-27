@@ -530,6 +530,44 @@ for (const size of SIZES) {
       }
     });
 
+    test("sending immediately after typing clears the note even when its save is still pending", async ({ browser, hub }) => {
+      const workspace = hub.workspaces[0]!;
+      await childChatControl(workspace, { action: "seed", title: "Review", items: [] });
+      const context = await signedInContext(browser, hub, size);
+      let release!: () => void;
+      const released = new Promise<void>(resolve => { release = resolve; });
+      try {
+        const page = await openReviewDoc(context, workspace);
+        await turnOnReview(page);
+        await pinParagraph(page, "First paragraph here.", "Original");
+        await expect.poll(async () => (await stored(page, workspace)).map(comment => comment.note)).toEqual(["Original"]);
+        let held = false;
+        await page.route("**/api/hub/review-comments**", async route => {
+          if (route.request().method() === "PUT" && !held) {
+            held = true;
+            await released;
+          }
+          await route.continue();
+        });
+        const field = items(page).locator("textarea");
+        await field.fill("Just typed");
+        const send = panel(page).getByRole("button", { name: "Send to chat" });
+        await press(page, send);
+        await expect.poll(() => held).toBe(true);
+        release();
+        await expect.poll(() => stagedQuotes(page)).toEqual([
+          "In `review/notes.md` line 3 (`p`):\n> First paragraph here.\n\nJust typed",
+        ]);
+        await expect(items(page)).toHaveCount(0);
+        await expect(send).toBeDisabled();
+        await expect(panel(page).getByRole("alert")).toBeHidden();
+        expect(await stored(page, workspace)).toEqual([]);
+      } finally {
+        release();
+        await context.close();
+      }
+    });
+
     test("a comment edited on another device while sending is kept, not deleted", async ({ browser, hub }) => {
       const workspace = hub.workspaces[0]!;
       await childChatControl(workspace, { action: "agents", count: 2 });
@@ -612,6 +650,7 @@ for (const size of SIZES) {
 
     test("a note edited on two devices at once is not overwritten: the conflict is shown and the typed text kept", async ({ browser, hub }) => {
       const workspace = hub.workspaces[0]!;
+      await childChatControl(workspace, { action: "seed", title: "Review", items: [] });
       const context = await signedInContext(browser, hub, size);
       try {
         const page = await openReviewDoc(context, workspace);
@@ -632,8 +671,15 @@ for (const size of SIZES) {
         await expect(panel(page).getByRole("alert")).toContainText("changed on another device");
         await expect(panel(page).getByRole("alert")).toContainText("Theirs");
         await expect(field).toHaveValue("Mine more");
-        // Neither edit is lost: the other device's note stays stored.
-        await page.waitForTimeout(1_000);
+        // Sending our text must not hide the conflict or remove their note.
+        await press(page, panel(page).getByRole("button", { name: "Send to chat" }));
+        await expect(page.locator("#preview-quote-confirmation")).toBeVisible();
+        await expect.poll(() => stagedQuotes(page)).toEqual([
+          "In `review/notes.md` line 3 (`p`):\n> First paragraph here.\n\nMine more",
+        ]);
+        await expect(panel(page).getByRole("alert")).toContainText("Theirs");
+        await expect(panel(page).getByRole("alert")).toContainText("type in it again");
+        await expect(field).toHaveValue("Mine more");
         expect((await stored(page, workspace)).map(comment => comment.note)).toEqual(["Theirs"]);
         // Editing again after seeing the conflict saves this device's text.
         await press(page, field);
@@ -897,12 +943,17 @@ for (const { name, display, shot } of STACKED_DISPLAYS) test(`in a stacked touch
       expect(box.y + box.height, `${name} ends inside Preview's pane`).toBeLessThanOrEqual(shell.y + shell.height + 0.5);
       return box;
     };
+    // The ResizeObserver repositions the sheet after the bar wraps.
+    await expect.poll(() => page.evaluate(() => {
+      const bar = document.querySelector("#preview-pick-confirm")!.getBoundingClientRect();
+      const sheet = document.querySelector("#preview-review-panel")!.getBoundingClientRect();
+      return bar.bottom - sheet.top;
+    })).toBeLessThanOrEqual(0.5);
     const sheet = await inPane(panel(page), "the sheet");
     expect(sheet.y + sheet.height).toBeCloseTo(shell.y + shell.height, 0);
     await inPane(panel(page).locator(".preview-review-panel__header"), "the sheet's header");
     await inPane(panel(page).getByRole("button", { name: "Close review" }), "Close");
     const barBox = await inPane(bar, "the picker's bar");
-    expect(barBox.y + barBox.height).toBeLessThanOrEqual(sheet.y + 0.5);
     // Preview's header stays uncovered, with the picker's toggle in it.
     const headerNow = (await page.locator(".preview-header").boundingBox())!;
     expect(barBox.y, "the bar starts below Preview's header").toBeGreaterThanOrEqual(headerNow.y + headerNow.height - 0.5);

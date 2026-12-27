@@ -78,6 +78,8 @@ let othersOpen = false;
 // Notes typed but not yet saved, by comment id; kept until the Hub has them.
 const dirtyNotes = new Map<string, string>();
 const noteTimers = new Map<string, number>();
+const pendingSaves = new Map<string, Promise<ReviewComment | undefined>>();
+let sending = false;
 // The stored note each edit started from, by comment id: a save finding the
 // comment changed since (on another device) does not overwrite it.
 const editBases = new Map<string, string>();
@@ -101,6 +103,10 @@ function linesLabel(lines: ReviewAnchor["lines"]): string {
 function showMessage(message: string | null): void {
   alertLine.textContent = message ?? "";
   alertLine.hidden = message === null;
+}
+
+function conflictMessage(theirs: string): string {
+  return `This comment was changed on another device to “${theirs}”. Your text is kept in the field; type in it again to save yours instead.`;
 }
 
 function isMissing(path: string): boolean {
@@ -194,11 +200,19 @@ function beginEdit(id: string): void {
   if (comment) editBases.set(id, comment.note);
 }
 
-async function saveNote(id: string): Promise<void> {
+function saveNote(id: string): void {
   window.clearTimeout(noteTimers.get(id));
   noteTimers.delete(id);
   const note = dirtyNotes.get(id);
   if (note === undefined || !store || conflicted.has(id)) return;
+  const pending = writeNote(store, id, note);
+  pendingSaves.set(id, pending);
+  void pending.finally(() => {
+    if (pendingSaves.get(id) === pending) pendingSaves.delete(id);
+  });
+}
+
+async function writeNote(store: ReviewStore, id: string, note: string): Promise<ReviewComment | undefined> {
   // Set when the comment's note changed elsewhere since this edit began
   // (another device's edit of the same comment): the other note.
   let theirs: string | null = null;
@@ -225,7 +239,7 @@ async function saveNote(id: string): Promise<void> {
     // over the other note on purpose.
     editBases.set(id, theirs);
     conflicted.add(id);
-    showMessage(`This comment was changed on another device to “${theirs}”. Your text is kept in the field; type in it again to save yours instead.`);
+    showMessage(conflictMessage(theirs));
     render();
     return;
   }
@@ -238,6 +252,7 @@ async function saveNote(id: string): Promise<void> {
     showMessage("That comment was removed on another device, so its note was not saved.");
     render();
   }
+  return result.applied ? result.comments.find(comment => comment.id === id) : undefined;
 }
 
 async function remove(id: string): Promise<void> {
@@ -253,7 +268,18 @@ async function remove(id: string): Promise<void> {
 
 // Sends the shown file's comments.
 async function send(): Promise<void> {
-  if (!store) return;
+  if (!store || sending) return;
+  sending = true;
+  sendButton.disabled = true;
+  try {
+    await sendShown(store);
+  } finally {
+    sending = false;
+    render();
+  }
+}
+
+async function sendShown(store: ReviewStore): Promise<void> {
   const path = shownPath();
   const stored = store.comments.filter(comment => comment.path === path);
   if (stored.length === 0) return;
@@ -264,14 +290,24 @@ async function send(): Promise<void> {
     return;
   }
   const basesBefore = new Map(editBases);
+  // Capture the saves already queued by blur, or flush the debounce if
+  // Send didn't move focus. Never adopt a later edit as the sent version.
+  const sentVersion = new Map(stored.map(comment => [comment.id, comment]));
+  const saves = comments.map(async ({ id, note }) => {
+    if (noteTimers.has(id)) saveNote(id);
+    const saved = await pendingSaves.get(id);
+    if (saved?.note === note) sentVersion.set(id, saved);
+  });
   const added = await addQuotesToChat(quotes, { anchor: sendButton.getBoundingClientRect() });
   if (!added) return;
+  await Promise.all(saves);
   // A note this tab edited while the agent was being chosen or the
   // conversation created (still typed, or typed and saved since) is newer
   // than the note sent: that comment stays, and its edit stays pending or
   // saved. Only the local versions actually sent are cleared.
   const sentNotes = new Map(comments.map(comment => [comment.id, comment.note]));
   const editedSince = (id: string) => {
+    if (conflicted.has(id)) return true;
     const dirty = dirtyNotes.get(id);
     if (dirty !== undefined) return dirty !== sentNotes.get(id);
     const saved = editBases.get(id);
@@ -288,7 +324,6 @@ async function send(): Promise<void> {
   }
   // A comment edited elsewhere while the agent was being chosen was not sent
   // as it now reads, so only comments still at the version taken are cleared.
-  const sentVersion = new Map(stored.map(comment => [comment.id, comment]));
   let kept = 0;
   const result = await store.apply(current => {
     kept = 0;
@@ -307,9 +342,11 @@ async function send(): Promise<void> {
     showMessage(`The review was added to chat, but its comments could not be cleared. ${refusalMessage(result.code)}`);
     return;
   }
-  showMessage(kept > 0
+  const conflict = store.comments.find(comment => sentVersion.has(comment.id) && conflicted.has(comment.id));
+  const summary = kept > 0
     ? `The review was added to chat. ${kept === 1 ? "One comment was" : `${kept} comments were`} changed on another device meanwhile, so ${kept === 1 ? "it was" : "they were"} kept.`
-    : null);
+    : "";
+  showMessage([summary, conflict && conflictMessage(conflict.note)].filter(Boolean).join(" ") || null);
   showConfirmation();
 }
 
@@ -541,7 +578,7 @@ function render(): void {
     open.hidden = isMissing(groupPath);
   }
   list.dataset.empty = String(comments.length === 0);
-  sendButton.disabled = shown.length === 0;
+  sendButton.disabled = sending || shown.length === 0;
   sendButton.title = shown.length === 0 ? "No comments on this file" : `Send the comments on ${path}`;
   panel.hidden = !on;
   if (on) place();

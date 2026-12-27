@@ -100,6 +100,24 @@ describe("render requests", () => {
     expect(closed).toEqual(["req-1", "req-2"]);
   });
 
+  test("an older open claimed after a newer open finishes cannot replace its holder", async () => {
+    const { requests, events, pages } = fixture();
+    const first = rejection(requests.request("opencode:a", "open", { path: "a.html" }, { newPage: true }));
+    const second = requests.request("opencode:a", "open", { path: "b.html" }, { newPage: true });
+    expect(requests.claim("req-2", "alice")).toEqual({ ok: true, claimId: "claim-1" });
+    requests.result("req-2", "alice", { claimId: "claim-1", page: "b.html", data: null });
+    await second;
+    expect(requests.claim("req-1", "alice").ok).toBe(false);
+    expect((await first).message).toContain("newer render_open");
+    const snapshot = requests.request("opencode:a", "snapshot", {});
+    expect(events.at(-1)?.claimId).toBe("claim-1");
+    expect(requests.claim("req-3", "alice", "claim-1").ok).toBe(true);
+    requests.result("req-3", "alice", { claimId: "claim-1", page: "b.html", data: "B" });
+    expect((await snapshot).data).toBe("B");
+    expect(pages).toEqual([["opencode:a", "b.html"]]);
+    expect(requests.inFlight()).toBe(0);
+  });
+
   test("another user's claim or result is refused", async () => {
     const { requests } = fixture();
     const pending = requests.request("opencode:a", "open", {}, { newPage: true });

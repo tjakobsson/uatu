@@ -119,6 +119,11 @@ and are remembered for it in this workspace:
 - **Disable scripts** stops the page's own scripts. Uatu's small helper script
   still runs, so selecting text and the element picker keep working.
 
+**For HTML you don’t trust, turn on Disable scripts.** Blocking external
+resources alone does not stop a page from sending data out. In Chromium and
+WebKit, a page script can use WebRTC to send data from workspace files it
+can read. This also applies when an agent opens the page.
+
 When a switch is on, the header names it ("external allowed", "scripts off").
 Editing the file, or a workspace file the page loads (such as its stylesheet,
 script or images), reloads the page in place and keeps its scroll position.

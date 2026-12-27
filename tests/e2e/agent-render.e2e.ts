@@ -347,9 +347,9 @@ test.describe("agent render operations", () => {
     expect(resultText(await renderTool(request, "render_snapshot"))).toContain('heading 1 "Routed in page"');
   });
 
-  test("a delayed claim answer for an earlier render_open never replaces the newer page", async ({ page, request }) => {
-    // The first open's claim reaches the session at once, but its answer
-    // reaches the tab only after the second open has finished.
+  for (const delay of ["request", "answer"]) test(`a delayed claim ${delay} for an earlier render_open never replaces the newer page`, async ({ page, request }) => {
+    // Hold either the request before the session sees it, or the answer
+    // after the session has already granted the claim.
     let release!: () => void;
     const released = new Promise<void>(resolve => { release = resolve; });
     let held!: () => void;
@@ -358,17 +358,20 @@ test.describe("agent render operations", () => {
     await page.route(url => /\/api\/render\/[^/]+\/claim$/.test(url.pathname), async route => {
       if (heldOnce) return route.continue();
       heldOnce = true;
-      const response = await route.fetch();
+      const response = delay === "answer" ? await route.fetch() : null;
       held();
       await released;
-      await route.fulfill({ response });
+      if (response) await route.fulfill({ response });
+      else await route.continue();
     });
     try {
       const first = renderTool(request, "render_open", { path: "site/render.html" });
       await holding;
       const second = await renderTool(request, "render_open", { path: "site/other.html" });
       expect(resultText(second)).toContain('title "Other fixture"');
+      const late = page.waitForResponse(response => /\/api\/render\/[^/]+\/claim$/.test(new URL(response.url()).pathname));
       release();
+      expect((await late).status()).toBe(delay === "answer" ? 200 : 404);
       const superseded = await first;
       expect(superseded.isError, resultText(superseded)).toBe(true);
       expect(resultText(superseded)).toContain("A newer render_open replaced this one.");

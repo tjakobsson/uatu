@@ -1257,6 +1257,12 @@ tool argument can loosen them. Markdown, AsciiDoc and SVG load workspace
 resources only. External images are blocked, page scripts do not run, and
 Mermaid diagrams are not drawn. SVG shows as an image.
 
+An agent can open HTML you haven’t opened yourself. Page scripts run by
+default and can use WebRTC to send workspace data outside Uatu, even when
+external resources are blocked. For HTML you don’t trust, use **Disable
+scripts** for that file on the rendering device. This WebRTC limitation
+does not apply to the Markdown, AsciiDoc or SVG wrappers.
+
 **Clicks stay inside the workspace.** Page handlers run as they would for
 you. A link to another workspace page loads it in the render page; a link to
 any other site is not followed, and the result says so. The browser also

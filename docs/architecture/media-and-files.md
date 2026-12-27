@@ -71,6 +71,10 @@ This parent policy does not apply to a page opened separately in a new tab.
   per-device switches in `preview/html-view-prefs.ts` for HTML. Agent
   wrappers for Markdown, AsciiDoc and SVG always enforce `wn` on the server,
   even when a link keeps an HTML page's token and mode in the wrapper URL.
+  The network restriction covers requests governed by CSP. In Chromium and
+  WebKit it does not cover WebRTC: an HTML page script can send workspace
+  data outside the frame in Preview or `render_open` even in `w` mode.
+  **Disable scripts** prevents the page from using that channel.
 - **Bridge injection.** For HTML responses `server/html-view-bridge.ts`
   splices `data-uatu-lines` into start tags (`render/html-lines.ts`) and adds a
   `<script nonce>` tag for `<token-path>__uatu/bridge.js`, the bundled

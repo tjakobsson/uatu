@@ -339,6 +339,14 @@ export class RenderRequests {
     this.timers.clearTimeout(entry.timer);
     entry.timer = this.timers.setTimeout(() => this.fail(entry, new RenderRequestError("timeout", `The render page did not finish within ${Math.round(this.operationTimeoutMs / 1000)} s.`)), this.operationTimeoutMs);
     if (entry.newPage) {
+      // Requests are in issue order, not claim order. Once a newer open
+      // wins, retire older unclaimed opens before they can take its holder.
+      for (const older of this.entries.values()) {
+        if (older === entry) break;
+        if (older.newPage && older.claimedBy === null && older.event.conversationId === entry.event.conversationId) {
+          this.fail(older, new RenderRequestError("page-error", "A newer render_open replaced this one."));
+        }
+      }
       // The winner holds the conversation's page from now on; the page's
       // path is what its result reports. Until then the same user's previous
       // path stands; another user's is not this holder's to list.

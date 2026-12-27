@@ -436,6 +436,11 @@ Review mode SHALL let the user pin comments to selections or picked elements of 
 - **AND** the draft's text is unchanged
 - **AND** the review's comments are cleared after insertion
 
+#### Scenario: Send while a note is saving
+- **WHEN** the user sends immediately after editing a note, before the save finishes
+- **THEN** the draft receives that note once and the sent comment clears without a conflict warning
+- **AND** edits made after sending started, on this device or another, are kept
+
 #### Scenario: Comments survive a reload
 - **WHEN** the user reloads the page with two pending comments
 - **THEN** both comments are still listed for that document
