@@ -37,7 +37,7 @@ import { claudeToolInteraction, createClaudeEventMemory, describeSessionScopedUp
 import { ClaudeNotificationLifecycle } from "./notification-lifecycle";
 import { claudeAccountState, claudeLoginState, parseClaudeAccountInfo } from "./account";
 import { TranscriptIndexes, type TranscriptView } from "./transcript-index";
-import { listTranscriptSessions, readTranscriptSession, readSessionTranscript, readTranscriptTitles, sessionTranscriptPath, subagentTranscriptPath, claudeConfigDir, transcriptCrons, reversibleTurnText, type ReversibleClaudeTurn, type TranscriptCron, type TranscriptSessionSummary } from "./transcript";
+import { listTranscriptSessions, readTranscriptSession, readSessionTranscript, readTranscriptTitles, sessionTranscriptPath, subagentTranscriptPath, claudeConfigDir, transcriptCrons, reversibleTurnText, type ReversibleClaudeTurn, type TranscriptCron, type TranscriptEntry, type TranscriptSessionSummary } from "./transcript";
 
 /**
  * The slice of an SDK `Query` this provider drives. Narrow on purpose: tests
@@ -4965,7 +4965,7 @@ function parseSubagentId(id: string): { parentSessionId: string; agentId: string
 }
 
 /** Visible user turns, in order, with their transcript positions. */
-function reversibleTurns(entries: Array<{ kind: string; uuid: string; message: Record<string, unknown> }>): ReversibleClaudeTurn[] {
+function reversibleTurns(entries: Array<Pick<TranscriptEntry, "kind" | "uuid" | "message" | "fromQueuedCommand">>): ReversibleClaudeTurn[] {
   const turns: ReversibleClaudeTurn[] = [];
   entries.forEach((entry, index) => {
     const text = reversibleTurnText(entry);

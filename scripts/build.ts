@@ -14,6 +14,7 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 
+import { TRANSCRIPT_SCAN_WORKER_ENTRY } from "../src/chat/claude/transcript-scan";
 import { PACKAGE_VERSION, readGitBuildInfo, type BuildInfo } from "../src/shared/version";
 
 function readFlag(argv: string[], name: string): string | undefined {
@@ -61,6 +62,9 @@ const result = Bun.spawnSync({
     ...(target ? [`--target=${target}`] : []),
     `--define=__UATU_BUILD__=${JSON.stringify(buildInfo)}`,
     path.join(root, "src/cli.ts"),
+    // Worker entrypoints, which Bun bundles beside the CLI at their paths
+    // below src/ (the entrypoints' common directory).
+    path.join(root, "src", TRANSCRIPT_SCAN_WORKER_ENTRY),
     "--outfile",
     outfile,
   ],
