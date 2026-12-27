@@ -2582,6 +2582,83 @@ for (const [level, failure] of [["worker", "fails"], ["worker", "expires"], ["ne
   });
 }
 
+/** A conversation with a foreground subagent, read at OpenCode's zero. `duringReread` runs in the reread the catalog
+ * asks for: once it has its page ("page"), or while it waits on the subagent's own history ("child"). */
+async function foregroundWorker(at: "page" | "child", duringReread: (f: { fake: ReturnType<typeof startOpenCodeV2Fake>; childId: string; sessionId: string; rows: () => ToolItem[] }) => Promise<void>) {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const prices = new ListPrices(async () => {
+    await gate;
+    return { table: priceTable({ openai: { id: "openai", models: { sub: { id: "Subscription Fixture", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+  });
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, listPrices: prices });
+  const refresh = priceRefreshes();
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, taskScheduler: refresh.scheduler, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  const session = await provider.createSession("Foreground worker");
+  await adapter.prompt(session.id, "initial", "Initial work");
+  const { childId } = fake.launchWorker(session.id, false);
+  fake.workerReport(childId, "Subscription Fixture", "high", 0, "openai");
+  await adapter.history(session.id);
+  const rows = () => projections.open(session.id).items().filter((item): item is ToolItem => item.type === "tool" && item.childConversationId === childId);
+  expect(rows().map(row => [row.status, row.usage?.costUsd])).toEqual([["running", 0]]);
+  const list = provider.listMessages.bind(provider);
+  let armed = true;
+  provider.listMessages = async (id, options) => {
+    const page = at === "page" ? await list(id, options) : undefined;
+    if (armed && id === (at === "page" ? session.id : childId)) { armed = false; await duringReread({ fake, childId, sessionId: session.id, rows }); }
+    return page ?? list(id, options);
+  };
+  return { ...refresh, adapter, rows, release, stop: async () => { await adapter.dispose(); await fake.stop(); } };
+}
+
+for (const at of ["page", "child"] as const) test(`a foreground subagent that completes during the price reread, from its ${at} on, is priced (#591)`, async () => {
+  const f = await foregroundWorker(at, async ({ fake, childId, rows }) => {
+    fake.completeForegroundWorker(childId, "Done");
+    await waitUntil(() => rows()[0]?.status === "completed", 3_000);
+  });
+  try {
+    f.release();
+    await waitUntil(() => f.refreshes.length === 1, 3_000);
+    await f.settled();
+    expect(f.pending).toHaveLength(1);
+    f.retry();
+    await f.settled();
+    expect(f.rows()).toHaveLength(1);
+    expect(f.rows()[0]!.usage).toMatchObject({ costEstimated: true });
+    expect(f.rows()[0]!.usage!.costUsd).toBeCloseTo(0.0036, 12);
+    expect(f.pending).toHaveLength(0);
+    expect(f.delays).toEqual([1_000]);
+  } finally { await f.stop(); }
+});
+
+for (const at of ["page", "child"] as const) test(`a subagent launched again during the price reread, from its ${at} on, is priced per launch, never on the wrong row (#591)`, async () => {
+  const f = await foregroundWorker(at, async ({ fake, childId, sessionId, rows }) => {
+    fake.completeForegroundWorker(childId, "Done");
+    fake.launchWorker(sessionId, false, childId);
+    // Two steps, so the launches' prices differ.
+    fake.workerReport(childId, "Subscription Fixture", "high", 0, "openai");
+    fake.workerReport(childId, "Subscription Fixture", "high", 0, "openai");
+    await waitUntil(() => rows().map(row => row.status).join() === "completed,running", 3_000);
+  });
+  try {
+    f.release();
+    await waitUntil(() => f.refreshes.length === 1, 3_000);
+    await f.settled();
+    expect(f.pending).toHaveLength(1);
+    // The launch's own steps may still be arriving during a reread, which then leaves it to the next one.
+    while (f.pending.length) {
+      // Until a read covers both launches, neither row states the other's spend.
+      f.rows().forEach((row, index) => expect([undefined, "0.0000", ["0.0036", "0.0072"][index]]).toContain(row.usage?.costUsd?.toFixed(4)));
+      f.retry();
+      await f.settled();
+    }
+    expect(f.rows().map(row => row.usage?.costUsd?.toFixed(4))).toEqual(["0.0036", "0.0072"]);
+  } finally { await f.stop(); }
+});
+
 test("a subagent that stays unreadable stops asking for price rereads, and the next ordinary read prices it (#591)", async () => {
   const f = await unpricedWorkers();
   try {

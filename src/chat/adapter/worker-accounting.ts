@@ -432,6 +432,9 @@ export class WorkerAccounting {
     const inspectionEpoch = inspectionKey ? this.attributionReadEpoch(inspectionKey) : undefined;
     const allocationPublications = new Map<string, AllocationPublication>();
     const allocationCommits: Array<{ owner: AttributionOwner; floor: number | undefined; occurrences?: string }> = [];
+    // Children whose launcher rows changed during the read and so kept the
+    // figures they had.
+    const unpricedRows = new Set<string>();
     return {
       inspected: page => {
         // An inspection predating parent eviction/revert cannot repopulate its cleared cache.
@@ -585,15 +588,20 @@ export class WorkerAccounting {
       stageAllocations: (projection, { latest, items, accountingItems, sourceProjection, excluded, cohortMembers, revokedChildren, revokedRows, sameToolAssociation }) => {
         if (coverage && latest && accountingItems) for (const [child, publication] of allocationPublications) {
           const key = attributionKey(id, child);
-          if (this.attributionEpochs.get(key) !== publication.owner || publication.owner.allocationRevision !== publication.revision) continue;
-          const sources = new Map(accountingItems.filter((item): item is ToolItem => item.type === "tool" && item.childConversationId === child).map(item => [item.id, item]));
           const current = items.filter((item): item is ToolItem => item.type === "tool" && item.childConversationId === child);
+          const changed = current.some(item => coverage.changed(item.id));
+          if (this.attributionEpochs.get(key) !== publication.owner || publication.owner.allocationRevision !== publication.revision) {
+            if (changed) unpricedRows.add(key);
+            continue;
+          }
+          const sources = new Map(accountingItems.filter((item): item is ToolItem => item.type === "tool" && item.childConversationId === child).map(item => [item.id, item]));
           const matches = (item: ToolItem) => {
             const source = sources.get(item.id);
             return source !== undefined && item.status === source.status && sameToolAssociation(item, source);
           };
           const proof = publication.proof && !revokedChildren.has(child) && current.length === publication.rows.length
             && current.every(matches) && projection.filter(item => item.type === "tool" && item.childConversationId === child && !excluded.has(item.id)).every(item => item.type === "tool" && matches(item));
+          if (!proof && changed) unpricedRows.add(key);
           const floor = Math.max(publication.owner.allocationFloor ?? 0, publication.rows.length, cohortMembers.get(child)?.size ?? 0, current.length);
           if (publication.incomplete || publication.proof && !proof) {
             const known = sourceProjection.filter(item => item.type === "tool" && item.childConversationId === child)
@@ -664,6 +672,10 @@ export class WorkerAccounting {
           commit.owner.generationOnly = false;
           commit.owner.allocationRevision++;
         }
+        // Which launch the accounting belongs to is only known from a page
+        // that shows the changed rows as they are now. The child stays unread
+        // until then (`hasUnreadSubagent`), so a price need outlives this read.
+        for (const key of unpricedRows) this.completeAttributions.delete(key);
       },
     };
   }
@@ -825,7 +837,8 @@ export class WorkerAccounting {
   }
 
   /** Whether a subagent launched in `items`, a read of `id`, still lacks its
-   * stored accounting: that read, or one nested beneath it, failed or expired. */
+   * stored accounting: that read, or one nested beneath it, failed or expired,
+   * or the rows that launched it changed during it. */
   hasUnreadSubagent(id: string, items: readonly ConversationItem[]): boolean {
     return items.some(item => (item.type === "tool" || item.type === "background_task") && item.childConversationId !== undefined
       && !this.completeAttributions.has(attributionKey(id, item.childConversationId)));
