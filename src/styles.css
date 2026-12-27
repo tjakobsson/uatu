@@ -12075,7 +12075,7 @@ html[data-ui-mode="touch"] .chat-prompt-rail {
   /* Centred on the surface, a long rail on a short one, as with a keyboard
      up, reached over the header or the composer, and under the clock where
      the status cluster has the corner. It stays on the transcript and below
-     the top inset: chat/ui.ts gives the transcript's edges from the surface's
+     the top inset: chat/prompt-rail.ts gives the transcript's edges from the surface's
      top and the number of dots, 1.15rem each and 0.1rem between. With less
      room than that its dots close up, each still its own target, and under
      their least height the oldest are cut off at the top. */
@@ -12689,7 +12689,7 @@ html[data-ui-mode="touch"] #chat-stop { order: 2; }
 html[data-ui-mode="touch"] #chat-context-usage { display: none; }
 /* Touch shows plan usage at the right end of the workspace line above the
    conversation picker (decided on a real-device review), one line such as
-   "Week 77%" with a chevron; the workspace label truncates first. ui.ts
+   "Week 77%" with a chevron; the workspace label truncates first. plan-usage-readout.ts
    moves the chip there in touch mode and back to the composer on desktop,
    and onto the composer's action row in a short band, which hides the
    workspace line. The line is the summary's data attributes drawn

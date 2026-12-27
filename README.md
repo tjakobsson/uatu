@@ -79,17 +79,17 @@ The app is a client, not a server — it runs no sessions of its own, so
 quitting it never stops anything. Desktop source lives in
 [`desktop/macos/`](desktop/macos/).
 
-### Edge channel (nightly)
+### Edge channel
 
 Want the bleeding edge instead? Builds of `main` — the CLI for every
-platform, plus a signed desktop app — are published nightly (when `main`
-has changed) to the rolling
+platform, plus a signed desktop app — are published after every
+merge to the rolling
 [`edge` prerelease](https://github.com/tjakobsson/uatu/releases/tag/edge):
 
 ```bash
 brew install tjakobsson/tap/uatu-edge                 # CLI (macOS and Linux)
 brew install --cask tjakobsson/tap/uatu-desktop@edge  # desktop app
-brew upgrade              # follows the nightly channel
+brew upgrade              # follows the edge channel
 ```
 
 Edge is exactly what's merged — expect occasional rough edges. Each
@@ -372,5 +372,5 @@ password never appears in that block.
 
 Development setup, validation, pull-request conventions, and the OpenSpec
 workflow are documented in [CONTRIBUTING.md](./CONTRIBUTING.md). A
-folder-by-folder tour of the runtime and its extension points lives in
+tour of the runtime and its extension points lives in
 [ARCHITECTURE.md](./ARCHITECTURE.md).

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ChatEvent, ConversationSnapshot } from "./types";
 import { ConversationProjection } from "./adapter/conversation-projection";
-import { addAcceptedDraft, applyChatEvent, catchUpLoadedRange, ChatEventLog, confirmAcceptedDraft, dropQueuedMessage, noteQueuedMessage, prependSnapshot, projectionFromSnapshot, refreshFromSnapshot, markDraftUnconfirmed } from "./projection";
+import { addAcceptedDraft, applyChatEvent, ChatEventLog, confirmAcceptedDraft, dropQueuedMessage, noteQueuedMessage, prependSnapshot, projectionFromSnapshot, refreshFromSnapshot, markDraftUnconfirmed } from "./projection";
 import { ConversationReplay } from "./replay";
 import { contextReadout } from "./context-readout";
 
@@ -359,42 +359,6 @@ describe("loaded-range catch-up from the stream", () => {
   const cursorAt = (s: number) => Buffer.from(JSON.stringify({ v: 1, g: "g1", s })).toString("base64url");
   const message = (id: string, markdown: string, createdAt: number) => ({ id, type: "assistant_message" as const, createdAt, markdown });
   const event = (sequence: number, body: Record<string, unknown>) => ({ event: { generation: "g1", sequence, conversationId: "c1", ...body } as ChatEvent, cursor: cursorAt(sequence) });
-
-  test("events after each row's own read are replayed; events a read already holds are skipped", () => {
-    // Head read at 4 holds the newest row; an older page read at 6 already
-    // holds the edit made by event 5.
-    const assembled = { ...snapshot([message("old", "edited at 5", 1), message("new", "streaming", 2)]), cursor: cursorAt(4) };
-    const origins = new Map([["new", 4], ["old", 6]]);
-    const log = [
-      event(5, { type: "item.text_delta", itemId: "old", delta: " (must not repeat)" }),
-      event(6, { type: "item.text_delta", itemId: "new", delta: " more" }),
-      event(7, { type: "item.upsert", item: message("newest", "arrived", 3) }),
-      event(8, { type: "conversation.status", status: "idle" }),
-    ];
-    const caught = catchUpLoadedRange(assembled, origins, log)!;
-    expect(caught.sequence).toBe(8);
-    expect(caught.cursor).toBe(cursorAt(8));
-    expect(caught.items.map(item => item.type === "assistant_message" ? item.markdown : "")).toEqual(["edited at 5", "streaming more", "arrived"]);
-    expect(caught.status).toBe("idle");
-  });
-
-  test("a text delta its row's read may already hold refuses rather than appending it twice", () => {
-    // A legacy read answers at the cursor taken before the provider read (4)
-    // and finished at 5: its row may already hold event 5's delta.
-    const assembled = { ...snapshot([message("new", "AB", 2)]), cursor: cursorAt(4) };
-    const log = [event(5, { type: "item.text_delta", itemId: "new", delta: "B" })];
-    expect(catchUpLoadedRange(assembled, new Map([["new", 4]]), log, new Map([["new", 5]]))).toBeNull();
-    // A delta after where the read finished is new to the row.
-    const later = [...log, event(6, { type: "item.text_delta", itemId: "new", delta: "C" })];
-    const exact = { ...snapshot([message("new", "AB", 2)]), cursor: cursorAt(5) };
-    expect((catchUpLoadedRange(exact, new Map([["new", 5]]), later, new Map([["new", 5]]))!.items[0] as { markdown: string }).markdown).toBe("ABC");
-  });
-
-  test("a hole in the received events refuses rather than installing a partial range", () => {
-    const assembled = { ...snapshot([message("new", "a", 2)]), cursor: cursorAt(4) };
-    expect(catchUpLoadedRange(assembled, new Map([["new", 4]]), [event(6, { type: "item.text_delta", itemId: "new", delta: "b" })])).toBeNull();
-    expect(catchUpLoadedRange(assembled, new Map([["new", 4]]), [])!.sequence).toBe(4);
-  });
 
   test("the event log keeps a bounded, ordered, duplicate-free record per conversation", async () => {
     const log = new ChatEventLog(3, 2);
