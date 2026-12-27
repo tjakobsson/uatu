@@ -118,7 +118,7 @@ jobs:
             code=false
             while IFS= read -r file; do
               case "$file" in
-                docs/*|openspec/*|.agents/*|.claude/*|.opencode/*|desktop/macos/*|ARCHITECTURE.md|CHANGELOG.md|CLAUDE.md|CONTRIBUTING.md|README.md|SECURITY.md|LICENSE|LICENSES/*|.github/*)
+                docs/*|openspec/*|.agents/*|.claude/*|.opencode/*|desktop/macos/*|ARCHITECTURE.md|CHANGELOG.md|CLAUDE.md|CONTRIBUTING.md|README.md|SECURITY.md|LICENSE|LICENSES/*|.github/*|src/*/README.md)
                   ;;
                 *)
                   # Unknown paths are code until explicitly classified above.
@@ -433,8 +433,23 @@ jobs:
         with:
           bun-version: 1.4.5
 
+      # The OpenSpec CLI runs on Node, not Bun, and needs 22.20 or newer.
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
       - name: Validate OpenSpec specs and changes
-        run: bunx @fission-ai/openspec validate --all --strict
+        run: bun run openspec validate --all --strict
+
+      - name: Check the generated OpenSpec skills
+        run: bun run openspec:skills --check
+
+      # A documentation-only change skips the unit job, but can still remove a
+      # folder's README.md or its line in CLAUDE.md.
+      - name: Check the folder READMEs
+        run: bun test tests/folder-readme-discipline.test.ts

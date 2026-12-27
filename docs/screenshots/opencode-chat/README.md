@@ -51,7 +51,7 @@ UATU_CAPTURE_CHAT_SCREENSHOTS=1 bunx playwright test \
   --project=e2e --workers=1
 ```
 
-Captures use Playwright's per-test `test-results/` output paths and PNG report attachments through `tests/e2e/evidence.ts`. These outputs are ignored by Git; the tests do not write to this documentation directory. Leave `UATU_E2E_SCREENSHOTS_DIR` unset for local-only output (the shared evidence helper can otherwise copy captures to an explicitly chosen evidence folder).
+Captures use Playwright's per-test `test-results/` output paths and PNG report attachments through `tests/e2e/evidence.ts`. These outputs are ignored by Git; the tests do not write to this documentation directory. The gallery specs are skipped unless `UATU_CAPTURE_CHAT_SCREENSHOTS=1` and capture regardless of `UATU_E2E_EVIDENCE`. Leave `UATU_E2E_SCREENSHOTS_DIR` unset for local-only output (the shared evidence helper can otherwise copy captures to an explicitly chosen evidence folder). Other e2e specs take screenshots only when `UATU_E2E_EVIDENCE=1` or `UATU_E2E_SCREENSHOTS_DIR` is set.
 
 To select only the two hold frames from the desktop gallery writer:
 
@@ -68,7 +68,7 @@ The refresh also runs the desktop held-unknown-admission case, but its collapsed
 queue frame is not selected for the gallery:
 
 ```sh
-bun run test:e2e tests/e2e/chat-discard-unconfirmed.e2e.ts \
+UATU_E2E_EVIDENCE=1 bun run test:e2e tests/e2e/chat-discard-unconfirmed.e2e.ts \
   --project=e2e --workers=1 \
   --grep 'local discard (desktop|touch) chromium.*confirms local-only removal|local discard desktop chromium.*held unknown admission'
 ```
@@ -92,6 +92,6 @@ The selection flags filter the named gallery frames; the supplementary `desktop-
 The two additional picker/configuration frames come from normal regression evidence:
 
 ```sh
-bunx playwright test tests/e2e/chat-mobile-picker-clipping.e2e.ts \
+UATU_E2E_EVIDENCE=1 bunx playwright test tests/e2e/chat-mobile-picker-clipping.e2e.ts \
   tests/e2e/chat-configuration-truth.e2e.ts --project=e2e
 ```

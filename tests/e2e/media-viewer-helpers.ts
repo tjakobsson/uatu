@@ -88,9 +88,12 @@ export async function expectShortViewerInvariants(
   page: Page,
   { rootFont, inset, height, pointer = "coarse" }: { rootFont: number; inset: number; height: number; pointer?: "coarse" | "fine" },
 ): Promise<void> {
+  // One style element, replaced on each call, so a page can check several views in turn.
+  await page.evaluate(() => document.querySelectorAll("style[data-short-view]").forEach(style => style.remove()));
   await page.addStyleTag({
     content: `html { font-size: ${rootFont}px !important; } .media-viewer-toolbar, .media-viewer-caption { --media-viewer-safe-bottom: ${inset}px !important; }`,
   });
+  await page.evaluate(() => document.head.lastElementChild?.setAttribute("data-short-view", ""));
   await page.setViewportSize({ width: 320, height });
   await afterAnimationFrames(page);
   const { problems: report, floor } = await page.evaluate(({ inset, height, pointer }) => {

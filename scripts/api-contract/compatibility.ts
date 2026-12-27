@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { parse as parseYaml } from "yaml";
 
+import { changelogEntries, readApiChangelog } from "./changelog";
+
 type JsonObject = Record<string, unknown>;
 export type ApiDomain = "hub" | "workspace";
 export type CompatibilityResult = {
@@ -570,19 +572,18 @@ export function assertCompatibilityPolicy(
   const base = revisions(baseMetadata);
   const proposed = revisions(proposedMetadata);
   const failures: string[] = [];
-  const entryHeader = `## Hub ${proposed.hub} / Workspace ${proposed.workspace}`;
-  const entryStart = changelog.indexOf(entryHeader);
-  const entryEnd = entryStart < 0 ? -1 : changelog.indexOf("\n## ", entryStart + entryHeader.length);
-  const entry = entryStart < 0 ? "" : changelog.slice(entryStart, entryEnd < 0 ? undefined : entryEnd);
-  const migrationMatch = /(?:^|\n)### Migration\s*\n([\s\S]*?)(?=\n### |$)/i.exec(entry);
-  const migrationText = migrationMatch?.[1]?.trim() ?? "";
+  // Every entry for the proposed pair counts: unreleased fragments sharing a
+  // pair are ordered by file name, not by when they landed.
+  const migrationTexts = changelogEntries(changelog)
+    .filter(entry => entry.hub === proposed.hub && entry.workspace === proposed.workspace)
+    .map(entry => /(?:^|\n)### Migration\s*\n([\s\S]*?)(?=\n### |$)/i.exec(entry.text)?.[1]?.trim() ?? "");
   for (const domain of ["hub", "workspace"] as const) {
     if (proposed[domain] < base[domain]) failures.push(`${domain}: revision decreased from ${base[domain]} to ${proposed[domain]}`);
     if (result.breaking[domain].length === 0) continue;
     if (proposed[domain] <= base[domain]) failures.push(`${domain}: breaking change requires a revision greater than ${base[domain]}`);
-    const migration = migrationText !== ""
-      && !/^none\b/i.test(migrationText)
-      && new RegExp(`\\b${domain}\\b`, "i").test(migrationText);
+    const migration = migrationTexts.some(text => text !== ""
+      && !/^none\b/i.test(text)
+      && new RegExp(`\\b${domain}\\b`, "i").test(text));
     if (!migration) failures.push(`${domain}: breaking change requires changelog migration guidance naming the domain`);
   }
   if (failures.length > 0) {
@@ -622,7 +623,7 @@ if (import.meta.main) {
     result,
     await readYaml(values["base-metadata"]),
     await readYaml(values.metadata),
-    await readFile(values.changelog, "utf8"),
+    await readApiChangelog(values.changelog),
   );
   console.log(`API compatibility passed; changed domains: ${result.changedDomains.join(", ") || "none"}`);
 }

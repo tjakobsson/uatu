@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readdir } from "node:fs/promises";
+import { readApiChangelog } from "../scripts/api-contract/changelog";
 import { assertCompatibilityPolicy, compareContracts } from "../scripts/api-contract/compatibility";
 
 import { createAjv, openApiOperations, readJson, readYaml, schemaForAjv, validateApi } from "../scripts/validate-api";
@@ -46,8 +47,12 @@ type Streaming = { channels: Record<string, unknown>; schemas: Record<string, ob
 describe("API contract structure", () => {
   test("admission uncertainty remains optional, closed, and restricted to unconfirmed entries", async () => {
     const { parseQueuedMessages } = await import("../src/chat/validation");
-    const { WORKSPACE_API_REVISION, HUB_API_REVISION, BUNDLED_WEB_REVISION } = await import("../src/shared/version");
-    expect([WORKSPACE_API_REVISION, HUB_API_REVISION, BUNDLED_WEB_REVISION]).toEqual([39, 15, 6]);
+    // Admission uncertainty shipped at workspace revision 39 and bundled-web
+    // revision 6: later revisions still carry it, so a bump edits no line here.
+    const { BUNDLED_WEB_REVISION } = await import("../src/shared/version");
+    const metadata = await readJson<{ workspaceApiRevision: number }>("api/contract.json");
+    expect(metadata.workspaceApiRevision).toBeGreaterThanOrEqual(39);
+    expect(BUNDLED_WEB_REVISION).toBeGreaterThanOrEqual(6);
     const spec = await readYaml<{ components: { schemas: Record<string, object> } }>("api/openapi.yaml");
     const schema = spec.components.schemas.QueuedMessage as { properties: Record<string, object> };
     const validate = createAjv().compile(schemaForAjv(schema, spec.components.schemas));
@@ -366,7 +371,7 @@ describe("API contract structure", () => {
     const [openapi, metadata, changelog] = await Promise.all([
       readYaml<Record<string, unknown>>("api/openapi.yaml"),
       readJson<Record<string, unknown>>("api/contract.json"),
-      Bun.file(new URL("CHANGELOG.md", new URL("./", import.meta.url))).text(),
+      readApiChangelog("api/CHANGELOG.md"),
     ]);
     // Pin the previous published request shape, not a checkout-relative base:
     // singleton requests still work, but object -> union changes SDK shape
@@ -388,7 +393,7 @@ describe("API contract structure", () => {
     const [metadata, openapi, changelog] = await Promise.all([
       readJson<{ stability: "experimental" | "stable"; hubApiRevision: number; workspaceApiRevision: number }>("api/contract.json"),
       readYaml<{ info: { version: string; summary: string; "x-uatu-revisions": { hubApiRevision: number; workspaceApiRevision: number } } }>("api/openapi.yaml"),
-      Bun.file(new URL("CHANGELOG.md", new URL("./", import.meta.url))).text(),
+      readApiChangelog("api/CHANGELOG.md"),
     ]);
     expect(openapi.info["x-uatu-revisions"]).toEqual({
       hubApiRevision: metadata.hubApiRevision,

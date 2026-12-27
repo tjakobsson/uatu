@@ -25,7 +25,7 @@ accounts area SHALL state this scope where logins are changed.
 - **THEN** the area states that logins apply to every workspace and every user of this Hub and to the agents' own tools on this machine
 
 ### Requirement: Agent accounts lists login state per agent and provider
-The Agent accounts area SHALL list every chat agent the Hub offers, its login state and available methods, with independent diagnostics and bounded requests. Status reads SHALL NOT start a login, change a credential, or spend model tokens.
+The Agent accounts area SHALL list every chat agent whose login the Hub manages, its login state and available methods, with independent diagnostics and bounded requests. Status reads SHALL NOT start a login, change a credential, or spend model tokens.
 
 #### Scenario: Account status describes Claude Code and OpenCode logins
 - **WHEN** Agent accounts reads agent status
@@ -69,6 +69,11 @@ The Agent accounts area SHALL list every chat agent the Hub offers, its login st
 - **WHEN** Claude Code starts but never answers the request for its login
 - **THEN** its row reports that it did not answer instead of staying "Checking"
 - **AND** the next visit starts Claude Code again
+
+#### Scenario: An agent the Hub does not manage has no entry
+- **WHEN** a chat agent declares that the Hub does not manage its login
+- **THEN** Agent accounts shows no entry for that agent
+- **AND** that agent's login guidance in chat names its own login command instead
 
 ### Requirement: Users log in with an API key
 For every key-accepting login method, Agent accounts SHALL offer its key and extra fields with the agent's types, options, placeholders and visibility conditions. Keys and every sensitive field SHALL always be masked; submission SHALL hand answers to the agent, then clear those fields. Saved keys MUST NOT be redisplayed or returned; agent errors MUST NOT repeat a key or answer. Rejected keys and missing required fields SHALL be reported beside that method.

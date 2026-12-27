@@ -6,8 +6,9 @@
 // summarises the parent's assignments and discloses the inheritance; the
 // credential API refuses an assignment or removal that names a child, and
 // names the parent that owns the policy instead; and a running child whose
-// parent's assignments changed under it is flagged for restart on the
-// credential card that names the parent.
+// parent's assignments changed under it is flagged for restart (#305) on its
+// dashboard row, on the parent's workspace assignment row, and in the visible
+// summary of the credential card that names the parent.
 
 import type { Page } from "@playwright/test";
 
@@ -243,7 +244,7 @@ test.describe("worktree credential policy is managed on the parent", () => {
     await page.close();
   });
 
-  test("a running child shows Restart required on the credential card", async ({ hub, hubContext }, info) => {
+  test("a running child shows Restart required on its row, the assignment row, and the credential card", async ({ hub, hubContext }, info) => {
     test.setTimeout(90_000);
     const parentId = "vault-restart";
     const page = await hubContext.newPage();
@@ -276,14 +277,26 @@ test.describe("worktree credential policy is managed on the parent", () => {
       };
     }).toEqual({ child: true, parent: false, parentAuthentication: ["Restart token B"] });
 
+    // The dashboard marks the running child's row.
+    await page.goto(`${hub.origin}/`);
+    await expect(rowFor(page, childId).locator(".row-detail")).toContainText("Restart required");
+
     await page.goto(`${hub.origin}/settings`);
+    // The parent's workspace assignment row — where a replacement is made —
+    // names the running child to restart.
+    const assignmentSection = page.locator("details.workspace-credential-section");
+    await assignmentSection.locator("summary").click();
+    await expect(assignmentSection).toHaveAttribute("open", "");
+    const assignmentNotice = page.locator("#workspace-credential-assignments .assignment-row .restart-required");
+    await expect(assignmentNotice).toHaveText("Restart required: restart feature/restart to apply the credential change.");
+
+    // The credential card says so in its summary, without being expanded.
     const card = page.locator(`details[data-credential-id="${second}"]`);
     await expect(card).toHaveCount(1);
-    await card.locator("summary").click();
-    await expect(card).toHaveAttribute("open", "");
-    const notice = card.locator(".restart-required");
+    await expect(card).not.toHaveAttribute("open", "");
+    const notice = card.locator("summary .restart-required");
     await expect(notice).toBeVisible();
-    await expect(notice).toContainText("Restart required");
+    await expect(notice).toHaveText("Restart required: restart feature/restart to apply the credential change.");
     // The replaced credential names nobody, so it raises no notice.
     const previous = page.locator(`details[data-credential-id="${first}"]`);
     await expect(previous).toHaveCount(1);

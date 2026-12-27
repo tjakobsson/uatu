@@ -252,8 +252,9 @@ The Hub SHALL reconcile authoritative Git inventory through the existing picker 
 
 #### Scenario: Picker discovery lists only unregistered Git checkouts
 - **WHEN** users access creation, discovery, or switching
-- **THEN** the existing picker SHALL be primary, with selector repository-then-branch reading alike for main/child and no separate repository title above it
-- **AND** repository headers SHALL have trailing forks, consecutive groups separated, and no row indentation
+- **THEN** the in-workspace switcher (workspace-switcher) SHALL be primary, with its status card's repository-then-branch reading alike for main/child and no separate repository title above it
+- **AND** its Checkouts heading SHALL carry one text **+ New** control, named `New worktree in <repository>`, for the current repository's main checkout only, in place of the old dropdown's trailing fork on every repository header; its repository groups SHALL be separated, with no row indentation
+- **AND** other repositories' fork controls SHALL remain on the Hub dashboard, whose repository headings keep their fork glyph
 - **AND** Register worktree… SHALL open one compact list of only Git-listed unregistered checkouts; registered checkouts SHALL remain picker/dashboard rows without a duplicate inventory surface
 
 #### Scenario: External registration preserves ownership and explicit policy disclosure

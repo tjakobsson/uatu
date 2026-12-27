@@ -3,7 +3,9 @@
 ## Purpose
 
 Define the hub's authentication and access-control model: a login gate in front of the dashboard and every proxied session on every interface, server-side session records (one opaque id over cookie and bearer transports, revocable immediately) with configured users and memory-hard password hashes, sign-out as server-side revocation, server-side brokering of child session tokens so users never handle them, CSRF protection on state-changing endpoints, and an explicitly documented trust model (all hub users share the daemon's OS user).
+
 ## Requirements
+
 ### Requirement: Hub access requires an authenticated user
 
 The hub SHALL authenticate all dashboard and proxied-session access, including loopback, against configured memory-hard password hashes. Login redirects SHALL preserve and revalidate safe return paths across errors; missing users SHALL prevent startup.
@@ -66,13 +68,13 @@ The hub SHALL authenticate all dashboard and proxied-session access, including l
 
 ### Requirement: Users can sign out
 
-Sign-out SHALL revoke only the presented server-side session immediately across cookie and bearer transports, clear its cookie, and remain available in dashboard and workspace controls through a protected POST.
+Sign-out SHALL revoke only the presented server-side session immediately across cookie and bearer transports, clear its cookie, and remain available on the Hub's own pages (the dashboard, Settings and its device sessions) through a protected POST. The in-session workspace switcher does not offer it; from a workspace it is one step away through the switcher's Hub dashboard or Settings link.
 
 #### Scenario: A user signs out from the dashboard or in-session workspace switcher
-- **WHEN** a user signs out from the dashboard or in-session workspace switcher
+- **WHEN** a user signs out from the dashboard or Settings, reached from a workspace through the in-session workspace switcher's Hub dashboard or Settings link
 - **THEN** The hub SHALL provide a logout action — a POST endpoint guarded by the same-origin check for cookie-authenticated requests — that marks the presented session revoked in the session store and clears the cookie.
 - **AND** Revocation SHALL be server-side and immediate: any subsequent request presenting that session id, by cookie or bearer, SHALL be treated as unauthenticated.
-- **AND** The dashboard SHALL surface sign-out as a control, and the in-session workspace switcher SHALL offer a sign-out entry.
+- **AND** The dashboard and Settings SHALL surface sign-out as a control; the in-session workspace switcher SHALL link to them instead of offering its own entry.
 - **AND** Signing out one session SHALL NOT affect other sessions of the same user.
 
 #### Scenario: Signing out re-gates the hub

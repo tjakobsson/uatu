@@ -184,6 +184,11 @@ New credentials SHALL have no workspace assignments by default. An authenticated
 - **WHEN** a clone job or workspace session starts, including later starts after onboarding
 - **THEN** the Hub SHALL configure normal Git, signing, and provider-tool selection from assignments
 
+#### Scenario: Running sessions affected by a credential change are named for restart
+- **WHEN** a workspace's effective credential configuration changes, such as a replaced assignment, while that workspace or a linked worktree inheriting its policy is running
+- **THEN** the dashboard SHALL mark each affected running session's row `Restart required`
+- **AND** Settings SHALL name the sessions to restart on the policy owner's workspace assignment row and in the always-visible summary of each credential card assigned to that policy owner
+
 #### Scenario: Clone authentication is retained only by explicit choice
 - **WHEN** clone onboarding presents authentication choices
 - **THEN** they SHALL be presented as separate choices
