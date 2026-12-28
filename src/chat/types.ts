@@ -358,6 +358,10 @@ export type TokenUsage = {
   // (OpenCode does, per message). Not a token component: token sums leave
   // it out, and absent means unpriced, which is not the same as free.
   costUsd?: number;
+  // `costUsd` is, or includes, a list-price estimate: Uatu's figure for a
+  // step OpenCode reported as costing 0 (opencode/v2/list-prices.ts), not a
+  // billed amount, and not in OpenCode's own session total. Readouts mark it.
+  costEstimated?: true;
 };
 
 export type AssistantMessageItem = TimelineItemBase & {
@@ -408,9 +412,10 @@ export type SubagentLine = {
 };
 
 /** Latest child execution and cumulative child-session cost, not task or parent cost.
- * Null means unreported/incomplete; a reported zero remains zero. USD is the SDK unit.
+ * Null means unreported/incomplete. A reported zero stays 0 here, but the worker
+ * row shows it as a dash, "No price reported". USD is the SDK unit.
  */
-export type WorkerSessionReport = { model?: string; effort: string | null; costUsd: number | null };
+export type WorkerSessionReport = { model?: string; effort: string | null; costUsd: number | null; costEstimated?: true };
 
 // An image a tool returned (a render screenshot), as base64 bytes. Shown as a
 // thumbnail in the tool row; never printed as text.

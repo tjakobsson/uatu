@@ -7,7 +7,7 @@
 import { subagentSpend, type ConversationModelTotals, type ConversationTotals, type ReceiptAmount } from "./conversation-totals";
 import { subagentLabel, type SubagentEntry } from "./timeline-renderer";
 import type { ConversationItem } from "./types";
-import { formatTokens, formatUsd } from "./usage";
+import { ESTIMATE_LABEL, formatCost, formatTokens, hasPrice } from "./usage";
 
 /** How the receipt is itemized. The same total, three ways. */
 export type ReceiptView = "agents" | "types" | "models";
@@ -76,7 +76,7 @@ function amountCells(document: Document, amount: ReceiptAmount, dash: boolean): 
   return [
     [formatTokens(amount.input + amount.cacheRead + amount.cacheWrite), `${amount.input.toLocaleString()} input · ${amount.cacheRead.toLocaleString()} cache read · ${amount.cacheWrite.toLocaleString()} cache write`],
     [formatTokens(amount.output), `${amount.output.toLocaleString()} output`],
-    [priced ? formatUsd(amount.costUsd ?? 0) : "—", priced ? "" : "No price reported"],
+    [priced ? formatCost(amount.costUsd ?? 0, amount.costEstimated) : "—", priced ? (amount.costEstimated ? ESTIMATE_LABEL : "") : "No price reported"],
   ].map(([text, title]) => {
     const cell = document.createElement("td");
     cell.textContent = text!;
@@ -97,7 +97,7 @@ function receiptRows(totals: ConversationTotals, view: ReceiptView, modelName: M
     return receipt.lines.map(line => ({
       label: line.label,
       note: said(models(line.models), role(line.kind), line.sameAgentAs === undefined ? undefined : `same agent as “${described.get(line.sameAgentAs) ?? "an earlier task"}”`),
-      amount: line, dash: !line.costUsd, depth: line.depth, kind: line.kind,
+      amount: line, dash: !hasPrice(line.costUsd), depth: line.depth, kind: line.kind,
     }));
   }
   if (receipt && view === "types") {
@@ -106,7 +106,7 @@ function receiptRows(totals: ConversationTotals, view: ReceiptView, modelName: M
       ...(line.agents === undefined ? {} : { count: line.agents }),
       // Tasks are only worth stating where they are not one per agent.
       note: said(models(line.models), role(line.kind), line.agents !== undefined && (line.tasks ?? 0) > line.agents ? `${line.tasks} tasks` : undefined),
-      amount: line, dash: !line.costUsd, kind: line.kind,
+      amount: line, dash: !hasPrice(line.costUsd), kind: line.kind,
     }));
   }
   // The agent's own totals are plain session rows; the folded ones also say
@@ -129,8 +129,9 @@ function receiptRows(totals: ConversationTotals, view: ReceiptView, modelName: M
 export function subagentTranscriptTitle(entries: readonly SubagentEntry[], items: readonly ConversationItem[], conversationId: string): string {
   const entry = entries.find(candidate => candidate.conversationId === conversationId);
   if (!entry) return "Subagent";
-  const spent = subagentSpend(items, conversationId)?.costUsd;
-  return spent ? `${subagentLabel(entry)} · ${formatUsd(spent)}` : subagentLabel(entry);
+  const spend = subagentSpend(items, conversationId);
+  if (!hasPrice(spend?.costUsd)) return subagentLabel(entry);
+  return subagentLabel(entry) + " · " + formatCost(spend.costUsd, spend.costEstimated) + (spend.costEstimated ? ", " + ESTIMATE_LABEL.toLowerCase() : "");
 }
 
 /**

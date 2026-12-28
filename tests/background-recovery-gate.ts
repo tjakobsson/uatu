@@ -7,7 +7,8 @@
 // cached record that a later read must fetch. A held cycle looks like a slow
 // one: it has been admitted, so its rows may show the Checking presentation.
 //
-// `hold()` waits for the cycles already admitted, then defers new ones until
+// `hold()` waits for the cycles already admitted, and for the session discovery
+// that admits one per conversation after a connect, then defers new ones until
 // `release()`. Everything else runs at once, as without a scheduler.
 
 import type { ChatTaskScheduler } from "../src/chat/task-scheduler";
@@ -23,8 +24,9 @@ export function backgroundRecoveryGate(): BackgroundRecoveryGate {
   let gate: Promise<void> | undefined, open = () => {};
   const taskScheduler: ChatTaskScheduler = {
     run(name, work) {
-      if (!name.startsWith("background.recovery:")) return (async () => work())();
-      const held = gate, task = held ? held.then(work) : (async () => work())();
+      const recovery = name.startsWith("background.recovery:");
+      if (!recovery && name !== "stream.discovery") return (async () => work())();
+      const held = recovery ? gate : undefined, task = held ? held.then(work) : (async () => work())();
       running.add(task);
       void task.catch(() => undefined).finally(() => running.delete(task));
       return task;

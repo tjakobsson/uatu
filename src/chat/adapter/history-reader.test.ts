@@ -13,7 +13,7 @@ import { ProviderUpdateCoalescer } from "../coalescer";
 import { compactWorkers } from "../compact-work";
 import type { AgentNotificationEvent } from "../notifications";
 import { createOpenCodeV2Memory, createOpenCodeV2Normalizer, normalizeStoredMessage, prepareStoredMessage } from "../opencode/v2/normalization";
-import { historyFacts, type ChatProvider, type NormalizedProviderEvent, type NormalizedProviderUpdate, type ProviderHistoryPage } from "../provider";
+import { historyFacts, type ChatProvider, type NormalizedProviderEvent, type NormalizedProviderUpdate, type ProviderHistoryPage, type WorkerSourceGuard } from "../provider";
 import { IdempotencyReceipts } from "../receipts";
 import { ConversationReplay, decodeReplayCursor } from "../replay";
 import type { ChatTaskScheduler } from "../task-scheduler";
@@ -2150,6 +2150,37 @@ test("a changed revert boundary judges the whole timeline's restored rows by tha
   } finally { await adapter.dispose(); }
 });
 
+test("a history read asked for after a change never shares a read that ended without it, however close the two are (#591)", async () => {
+  // The change lands a given number of microtasks after the older read's page, until that read has ended first.
+  for (let ticks = 0, ended = false; !ended; ticks++) {
+    const provider = Object.assign(new FakeProvider(), { waitForEventStream: async (_signal: AbortSignal) => {} });
+    provider.sessions = [fixtureSession("session")];
+    const gate = Promise.withResolvers<void>();
+    let entered = false, text = "before";
+    provider.listMessages = async () => {
+      const items: ConversationItem[] = [{ id: "reply", type: "assistant_message", markdown: text, createdAt: 1 }];
+      entered = true;
+      await gate.promise;
+      return { items, accounting: [] };
+    };
+    const c = coordinator(provider);
+    try {
+      const older = c.history("session").finally(() => { ended = true; });
+      await waitUntil(() => entered);
+      ended = false;
+      gate.resolve();
+      for (let tick = 0; tick < ticks; tick++) await null;
+      const late = ended;
+      text = "after";
+      c.reader.markDirty("session");
+      const { items } = await c.history("session");
+      expect(items, `${ticks} microtasks after the page`).toMatchObject([{ markdown: "after" }]);
+      await older;
+      ended = late;
+    } finally { gate.resolve(); await c.dispose(); }
+  }
+});
+
 describe("covered read association watch", () => {
   // Retained graph edges get a read-owned invalidation watch before any
   // transport can hang; the read gives it back however it ends.
@@ -2171,6 +2202,29 @@ describe("covered read association watch", () => {
       expect(c.accounting.associationReads()).toBe(0);
     } finally { gate.resolve(); await c.dispose(); }
   });
+});
+
+test("a worker row whose session cost is known again drops the estimate label of the cost it replaces (#591)", async () => {
+  const guard = (): WorkerSourceGuard => ({ isCurrent: () => true, retain: guard });
+  const provider = Object.assign(new FakeProvider(), {
+    waitForEventStream: async (_signal: AbortSignal) => {},
+    watchWorkerAssociations: () => ({ include: () => {}, snapshot: () => ({ workerSource: guard(), contradictedChildren: [] }) }),
+  });
+  provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
+  const worker: BackgroundTaskItem = { id: "task:worker", type: "background_task", taskType: "agent", taskId: "worker", createdAt: 1, description: "Review", status: "completed", childConversationId: "child" };
+  // The child's own accounting cannot be read, so the row's retained report is all there is.
+  provider.listMessages = async id => { if (id === "child") throw new Error("synthetic child outage"); return { items: [{ ...worker }], accounting: [] }; };
+  const c = coordinator(provider);
+  const session = () => c.projection("parent").items().flatMap(item => item.type === "background_task" ? [item.workerSession] : [])[0];
+  try {
+    c.projection("parent").seed([{ ...worker, workerSession: { model: "sub", effort: "high", costUsd: 0.0036, costEstimated: true } }]);
+    await c.history("parent");
+    expect(session()).toEqual({ model: "sub", effort: "high", costUsd: 0.0036, costEstimated: true });
+    // OpenCode's own total arrives; an inert coalescer leaves the row to the next read.
+    await c.accounting.observe("child", { sessionCostUsd: 0.05, updates: [] }, new ProviderUpdateCoalescer({ windowMs: 0, onFlush: () => undefined }));
+    await c.history("parent");
+    expect(session()).toEqual({ model: "sub", effort: "high", costUsd: 0.05 });
+  } finally { await c.dispose(); }
 });
 
 describe("native optional accounting ownership", () => {

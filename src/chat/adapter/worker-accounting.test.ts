@@ -6,7 +6,7 @@ import { ProviderUpdateCoalescer } from "../coalescer";
 import { normalizeProviderEvent, type ProviderEvent } from "../opencode/v1/normalization";
 import type { ProviderHistoryPage } from "../provider";
 import { ConversationReplay } from "../replay";
-import { isLiveConversationStatus, type ConversationItem, type ConversationStatus, type ToolItem } from "../types";
+import { isLiveConversationStatus, type ConversationItem, type ConversationStatus, type TokenUsage, type ToolItem } from "../types";
 import { ConversationNotFoundError } from "../workspace";
 import { FakeProvider, fixtureSession } from "../../../tests/chat/fake-provider";
 import { answered, asked, compactionRequest, continued, prompt, reply, rowsOf, taskRow } from "../../../tests/chat/subagent-fixtures";
@@ -503,7 +503,8 @@ describe("subagent attribution", () => {
     const report = (conversationId: string, cost: number) => provider.eventQueue.push({ normalized: { conversationId, updates: [], eventType: "session.usage.updated", outcome: "handled", sessionCostUsd: cost } } as never);
     report("parent", 999); // parent's receipt is never the child's cost
     report("child", 0);
-    await waitUntil(() => rows().every(row => row.workerSession?.costUsd === 0));
+    // A zero total before any child step has ended is not a cost yet (#591).
+    await waitUntil(() => rows().every(row => row.workerSession !== undefined && row.workerSession.costUsd === null));
     report("child", 0.3);
     report("child", 0.8); // includes cost not recoverable from visible message history
     report("child", 0.8); // replay is replacement, not +0.8
@@ -513,6 +514,78 @@ describe("subagent attribution", () => {
     await pump;
     expect(rows().map(row => row.workerSession?.costUsd)).toEqual([0.8, 0.8]);
     expect(rows().map(row => row.usage)).toEqual([undefined, undefined]); // display snapshots never enter task receipts
+    await coordinator.dispose();
+  });
+
+  test("a child step whose live cost is unknown keeps the estimate its accounting already counted (#591)", async () => {
+    const provider = new FakeProvider();
+    provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
+    provider.pages.set("first", { items: [taskRow("a", 1, "Review")] });
+    const coordinator = harness(provider, { coalesceWindowMs: 0 });
+    await coordinator.history("parent");
+    const usage = () => rowsOf(coordinator.projection("parent").items())[0]?.usage;
+    const pump = coordinator.startEventPump();
+    const ended = (reported: TokenUsage, priceUnknown?: true) => provider.eventQueue.push({ normalized: { conversationId: "child", updates: [], eventType: "session.step.ended", outcome: "handled", assistantUsage: { messageId: "m1", usage: reported }, ...(priceUnknown ? { priceUnknown } : {}) } } as never);
+    ended({ input: 1_200, output: 100, costUsd: 0.0036, costEstimated: true });
+    await coordinator.liveEventsApplied();
+    expect(usage()).toEqual({ input: 1_200, output: 100, costUsd: 0.0036, costEstimated: true });
+    // The same step ends on a stream that never saw it start: tokens, no cost.
+    ended({ input: 1_200, output: 120 }, true);
+    await coordinator.liveEventsApplied();
+    expect(usage()).toEqual({ input: 1_200, output: 120, costUsd: 0.0036, costEstimated: true });
+    // A real cost still replaces the estimate.
+    ended({ input: 1_200, output: 120, costUsd: 0.5 });
+    await coordinator.liveEventsApplied();
+    expect(usage()).toEqual({ input: 1_200, output: 120, costUsd: 0.5 });
+    await coordinator.dispose();
+    await pump;
+  });
+
+  for (const [cause, retire] of [
+    ["a catalog arrives", async (accounting: WorkerAccounting) => { accounting.retireForPrices(); }],
+    ["its step could not be priced", async (accounting: WorkerAccounting) => { expect(await accounting.retireUnpriced("child")).toEqual(["child", "parent"]); }],
+  ] as const) test(`a child accounting read in flight when ${cause} is not taken as complete, so the next parent read reads the child again (#591)`, async () => {
+    const provider = new FakeProvider();
+    Object.assign(provider, { waitForEventStream: async () => undefined });
+    provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
+    provider.pages.set("first", { items: [taskRow("a", 1, "Review")] });
+    const list = provider.listMessages.bind(provider);
+    let reads = 0;
+    let hold: { read: () => void; release: Promise<void> } | undefined;
+    provider.listMessages = async (id, options) => {
+      if (id !== "child") return list(id, options);
+      reads++;
+      const held = hold;
+      hold = undefined;
+      held?.read();
+      await held?.release;
+      return { items: [], accounting: [{ messageId: "m1", createdAt: 2, usage: { input: 100, costUsd: 0 } }] };
+    };
+    const coordinator = harness(provider);
+    // Control: an undisturbed read squares the child's accounting.
+    await coordinator.history("parent");
+    await coordinator.history("parent");
+    expect(reads).toBe(1);
+    await retire(coordinator.accounting);
+    let release!: () => void, read!: () => void;
+    const reading = new Promise<void>(resolve => { read = resolve; });
+    hold = { read, release: new Promise<void>(resolve => { release = resolve; }) };
+    const history = coordinator.history("parent");
+    await reading;
+    expect(reads).toBe(2);
+    await retire(coordinator.accounting);
+    release();
+    await history;
+    await coordinator.history("parent");
+    expect(reads).toBe(3);
+    await coordinator.dispose();
+  });
+
+  test("an unpriced step retires the accounting of its session under every ancestor (#591)", async () => {
+    const provider = new FakeProvider();
+    provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }, { ...fixtureSession("grandchild"), parentId: "child" }];
+    const coordinator = harness(provider);
+    expect(await coordinator.accounting.retireUnpriced("grandchild")).toEqual(["grandchild", "child", "parent"]);
     await coordinator.dispose();
   });
 

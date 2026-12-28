@@ -3,6 +3,7 @@ import type { AgentRuntime } from "../service";
 import type { UatuToolRegistry } from "../uatu-tools/registry";
 import { OpenCodeService, type OpenCodeGeneration, type OpenCodeServiceOptions } from "./opencode-service";
 import { createOpenCodeV1Provider } from "./v1/provider";
+import { sharedListPrices } from "./v2/list-prices";
 import { createOpenCodeV2Provider } from "./v2/provider";
 
 /**
@@ -13,12 +14,15 @@ import { createOpenCodeV2Provider } from "./v2/provider";
 export type OpenCodeProviderFactory = (options: { endpoint: string; password: string; directory: string; generation: OpenCodeGeneration; uatuTools?: UatuToolRegistry }) => ChatProvider;
 export type OpenCodeProviderFactories = Partial<Record<OpenCodeGeneration, OpenCodeProviderFactory>>;
 
+/** The real 2.x stack. 2.x reports a zero cost for subscription-covered models; it prices those at list prices. */
+export const createListPricedOpenCodeV2Provider: OpenCodeProviderFactory = options => createOpenCodeV2Provider({ ...options, listPrices: sharedListPrices(options.directory) });
+
 // Uatu's tool groups reach the 2.x stack only; 1.x's MCP config is
 // server-wide and is not wired (add-html-view-and-agent-render D6).
 const DEFAULT_PROVIDER_FACTORIES: Record<OpenCodeGeneration, OpenCodeProviderFactory> = {
   // The 1.x provider ignores `uatuTools`, so it never receives Uatu tools.
   1: createOpenCodeV1Provider,
-  2: createOpenCodeV2Provider,
+  2: createListPricedOpenCodeV2Provider,
 };
 
 export type OpenCodeAgentRuntimeOptions = OpenCodeServiceOptions & {

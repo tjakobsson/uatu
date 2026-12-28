@@ -14,7 +14,7 @@ import { ProviderTextReconciler } from "../text-reconciler";
 import { CHAT_REPEAT_CONTINUES, CHAT_STATUS_REPEAT, CHAT_TURN, CHAT_TURN_CONTINUES, isTerminalStatus, withRetainedReplyFacts, type ChatStatusLiveness, type ChatTurnIdentity, type ChatTurnToken } from "../turn-liveness";
 import { isLiveConversationStatus } from "../types";
 import type { BackgroundTaskItem, ChatEvent, ConversationItem, ConversationStatus, ConversationSummary, PermissionOutcome, PermissionRequest, QuestionOutcome, ReversibleHistoryState, ToolItem, WorkerActivity } from "../types";
-import { mergeAssistantMessage } from "../usage";
+import { mergeAssistantMessage, mergedUsage } from "../usage";
 import { WORKER_DISMISSAL_ALIAS_LIMIT, workerDismissalIdentities } from "../worker-dismissal-identity";
 import { workerExecutionClockRuns } from "../worker-state";
 
@@ -1015,7 +1015,7 @@ export function mergeInteraction(current: ConversationItem | undefined, incoming
       // updates — which know nothing about it.
       childConversationId: incoming.childConversationId ?? current.childConversationId,
       model: incoming.model ?? current.model,
-      ...(current.usage || incoming.usage ? { usage: { ...current.usage, ...incoming.usage } } : {}),
+      ...(current.usage || incoming.usage ? { usage: mergedUsage(current.usage, incoming.usage) } : {}),
       ...(incoming.descendants ?? current.descendants ? { descendants: incoming.descendants ?? current.descendants } : {}),
     };
   }
