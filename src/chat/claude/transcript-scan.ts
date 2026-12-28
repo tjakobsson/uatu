@@ -319,8 +319,11 @@ export class TranscriptScanner {
             scan.failure = { error };
           }
           const answer: ScanRequest = !scan.failure ? { id: reply.id, ack: true } : { id: reply.id, cancel: true };
-          // The handler may have stopped the worker.
-          if (!stopped) worker.postMessage(answer);
+          // Answered after a turn of the event loop. Answering at once lets a
+          // fast worker refill the message queue while it is being drained,
+          // and then no other work runs until the scan ends. The handler, or
+          // anything in that turn, may have stopped the worker.
+          setImmediate(() => { if (!stopped) worker.postMessage(answer); });
           return;
         }
         this.running.delete(reply.id);

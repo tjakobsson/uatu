@@ -147,7 +147,7 @@ test("a batch holds at most batchBytes of lines, unless a single line is longer"
   }
 });
 
-test("the event loop turns between the worker's batches", async () => {
+test("the event loop turns within every window of the worker's batches", async () => {
   const file = fixture(Array.from({ length: 200 }, (_, n) => user(n, "x".repeat(200))).join("\n") + "\n");
   let turns = 0;
   let running = true;
@@ -160,10 +160,9 @@ test("the event loop turns between the worker's batches", async () => {
     running = false;
   }
   expect(seen.length).toBeGreaterThan(20);
-  // Every batch is its own task: other work ran while the scan was under way,
-  // not only after the last batch.
-  expect(new Set(seen).size).toBeGreaterThan(1);
-  expect(seen[0]).toBeLessThan(seen.at(-1)!);
+  // At most a window's worth of batches arrives back to back: the worker posts
+  // the next one only after an acknowledgement that waited for a turn.
+  for (let n = SCAN_WINDOW; n < seen.length; n++) expect(seen[n]!).toBeGreaterThan(seen[n - SCAN_WINDOW]!);
 });
 
 test("the event loop turns between batches scanned on the main thread", async () => {
