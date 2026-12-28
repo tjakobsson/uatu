@@ -1,4 +1,5 @@
 import type { ToolItem } from "./types";
+import { uatuToolDisplayName } from "./uatu-tools/display-name";
 
 export type DiffLine = { sign: "-" | "+"; text: string };
 
@@ -383,6 +384,9 @@ export function patchDiffLines(patch: string): DiffLine[] {
 }
 
 export function humanizeToolName(name: string): string {
+  // Uatu's own tools ("Render: open"), whatever the agent's MCP naming.
+  const uatu = uatuToolDisplayName(name);
+  if (uatu) return uatu;
   const known: Record<string, string> = { webfetch: "Fetch", todowrite: "Todos", todoread: "Todos", task: "Agent task" };
   const lower = name.toLowerCase();
   if (known[lower]) return known[lower];

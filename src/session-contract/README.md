@@ -6,6 +6,7 @@ The private agreement between the Hub and a workspace session, server-only and i
 
 - `bootstrap.ts` — fd-3 policy bootstrap + readiness proof.
 - `headers.ts` — what crosses the hop.
+- `html-view-refusal.ts` — Uniform response to unauthorized HTML-view requests from the session or Hub.
 - `link.ts` — the session link: the Hub's one handle to a running session.
 - `paths.ts` — the `/s/<id>/` base path, the internal session paths, and `classifySessionPath`, which says what the Hub does with a session path.
 - `policy.ts` — chat-policy signing and verification.

@@ -8,7 +8,7 @@ import { MultiAgentChatService, parseQualifiedConversationId, qualifyConversatio
 import { ConversationProjection } from "./adapter/conversation-projection";
 import { createAcpMemory, normalizeAcpUpdate } from "./antigravity/normalization";
 import { createClaudeEventMemory, normalizeClaudeMessage, normalizeTranscriptEntries } from "./claude/normalization";
-import { readSessionTranscript } from "./claude/transcript";
+import { readSessionTranscript } from "../../tests/claude-transcript";
 import { createProviderEventMemory, normalizeProviderEvent as normalizeOpenCodeV1, normalizeProviderMessage } from "./opencode/v1/normalization";
 import { createOpenCodeV2Memory, createOpenCodeV2Normalizer, normalizeStoredMessage as normalizeOpenCodeV2History, prepareStoredMessage, storedExecutionLiveness } from "./opencode/v2/normalization";
 import { OPENCODE_COMPLETION_ALIAS } from "./opencode/normalization-types";
@@ -3188,4 +3188,29 @@ describe("workspace activity merges across agents", () => {
     expect(a.activityChanges.subscriberCount()).toBe(0);
     expect((await disposed.next()).done).toBe(true);
   });
+});
+
+test("the newest snapshot page carries the conversation's render page, and render.page reaches the agent's stream", async () => {
+  const published: Array<[string, string | null]> = [];
+  const provider = {
+    history: async (id: string) => ({ ...snapshot(id), items: [] }),
+    publishRenderPage: (id: string, path: string | null) => published.push([id, path]),
+    dispose: async () => {},
+  } as unknown as WorkspaceChatService;
+  const service = new MultiAgentChatService({ workspacePath: "/workspace", agents: [{ descriptor: OPENCODE_AGENT, service: provider }] });
+  try {
+    expect((await service.history("opencode:c")).renderPage).toBeUndefined();
+    service.publishRenderPage("opencode:c", "site/index.html");
+    expect(published).toEqual([["c", "site/index.html"]]);
+    expect((await service.history("opencode:c")).renderPage).toBe("site/index.html");
+    // Older pages describe the past; only the newest names the page.
+    expect((await service.history("opencode:c", { cursor: "older" })).renderPage).toBeUndefined();
+    service.publishRenderPage("opencode:c", null);
+    expect((await service.history("opencode:c")).renderPage).toBeUndefined();
+    // An unknown agent is ignored rather than thrown.
+    service.publishRenderPage("nobody:c", "x.html");
+    expect(published).toEqual([["c", "site/index.html"], ["c", null]]);
+  } finally {
+    await service.dispose();
+  }
 });

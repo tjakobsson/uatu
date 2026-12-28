@@ -30,7 +30,7 @@ test("Antigravity declares the capabilities its spec lists, and none it does not
   const provider = new AntigravityProvider({ workspacePath: "/workspace", executable: "/nonexistent/agy" });
   const declared = provider.describe();
   expect(declared).toEqual({ id: "antigravity", name: "Antigravity", capabilities: ["models", "variants", "modes", "commands", "permissions", "context", "immediate-steering", "send-now"] });
-  for (const absent of ["steering", "conversation-rename", "reversible-history", "background-tasks", "questions", "subagents", "scheduled-wakeups", "side-generation", "usage", "custom-model-id"]) {
+  for (const absent of ["steering", "conversation-rename", "reversible-history", "background-tasks", "questions", "subagents", "scheduled-wakeups", "side-generation", "usage", "custom-model-id", "uatu-tools"]) {
     expect(declared.capabilities).not.toContain(absent as never);
   }
   expect(declared.permissionScopeNote).toBeUndefined();

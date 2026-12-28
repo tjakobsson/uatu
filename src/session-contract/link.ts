@@ -5,7 +5,7 @@
 // while policy trust is ready. Hub code never reads the token or the policy
 // key; both live in this closure.
 
-import { HOP_BY_HOP_HEADERS, isHubHeader } from "./headers";
+import { encodeHubUser, HOP_BY_HOP_HEADERS, HUB_PUBLIC_HOST_HEADER, HUB_USER_HEADER, isHubHeader } from "./headers";
 import { sessionPath } from "./paths";
 import type { ChildPolicyRequest, PolicyAuthority, VerifiedChatPolicy } from "./policy";
 
@@ -38,8 +38,10 @@ export type SessionLink = {
   // same loopback shaping a proxied browser request gets, without a browser
   // request to copy from. Identity encoding keeps the session's bytes as-is.
   requestHeaders(accept?: string): Headers;
-  // Headers for a proxied browser request.
-  forwardHeaders(request: Request): Headers;
+  // Headers for a proxied browser request. `user` is the authenticated Hub
+  // user, stamped only where the session needs to know who acts (render
+  // claims and results); a caller's own copy never crosses.
+  forwardHeaders(request: Request, options?: { user?: string }): Headers;
   // The signed policy envelope for a policy action, or null when policy
   // trust is unavailable or the request is out of scope.
   sign(request: ChildPolicyRequest, policy: VerifiedChatPolicy): string | null;
@@ -90,7 +92,7 @@ export function createSessionLink(options: {
       headers.set("origin", origin);
       return headers;
     },
-    forwardHeaders(request) {
+    forwardHeaders(request, options = {}) {
       const headers = new Headers();
       for (const [name, value] of request.headers) {
         if (HOP_BY_HOP_HEADERS.has(name.toLowerCase())) continue;
@@ -98,6 +100,8 @@ export function createSessionLink(options: {
         headers.set(name, value);
       }
       headers.set("host", host);
+      headers.set(HUB_PUBLIC_HOST_HEADER, new URL(request.url).host);
+      if (options.user !== undefined) headers.set(HUB_USER_HEADER, encodeHubUser(options.user));
       // Identity encoding from the session: the loopback hop gains nothing
       // from compression, and an unencoded upstream body means its
       // Content-Length stays truthful after fetch() — which the Hub then

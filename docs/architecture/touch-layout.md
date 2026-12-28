@@ -113,7 +113,13 @@ when the keyboard has gone. Focus says only which pane it is for, and that
 pane is kept while a keyboard outlasts its field's focus. A surface hidden under
 Preview while its find field is typed in (`data-split-primary="hidden"`) is
 still the active tab: `chatSurfaceInView()` and the terminal's fit read the
-stamp, so Chat is not marked seen and the PTY keeps its grid.
+stamp, so Chat is not marked seen and the PTY keeps its grid. Bars and sheets
+over Preview (the picker's bar, review mode's sheet, the quote confirmation,
+Add to chat's placement) take Preview's own box from `previewOverlayInsets()`:
+its pane in a split, or the width beside the side insets and a rail above the
+tab bar. Preview's narrow rules apply to a phone-width pane too
+(`data-split-preview="narrow"`), and rendered HTML fills the pane, scrolling
+inside its frame.
 
 The e2e stand-ins for the iPhone Duo's displays are in
 `tests/e2e/foldable-helpers.ts`. Emulation does not reproduce the phone's

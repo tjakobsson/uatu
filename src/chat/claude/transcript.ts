@@ -3,7 +3,7 @@ import { promises as fs, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { boundedSet } from "../../shared/bounded-map";
-import { countChatWork, measureChatWork } from "../performance";
+import { countChatWork } from "../performance";
 import { nextCronFire } from "./cron";
 
 /**
@@ -114,36 +114,16 @@ export type TranscriptEntry = {
   error?: string;
 };
 
-export type TranscriptReadResult = {
-  entries: TranscriptEntry[];
-  // Lines that carried nothing for the timeline, counted by their declared
-  // type ("" for unparseable JSON). Honest bookkeeping, never payloads.
-  skipped: Record<string, number>;
-};
-
-export async function readSessionTranscript(file: string): Promise<TranscriptReadResult> {
-  const finish = measureChatWork("claude-read");
-  try {
-  const text = await fs.readFile(file, "utf8");
-  const entries: TranscriptEntry[] = [];
-  const skipped: Record<string, number> = {};
-  for (const line of text.split("\n")) {
-    const parsed = parseTranscriptLine(line);
-    if (parsed === null) continue;
-    if ("entry" in parsed) entries.push(parsed.entry);
-    else skipped[parsed.skipped] = (skipped[parsed.skipped] ?? 0) + 1;
-  }
-  return { entries, skipped };
-  } finally { finish(); }
-}
+/** A parsed, non-blank transcript line (see `parseTranscriptLine`). */
+export type TranscriptLine = { entry: TranscriptEntry } | { skipped: string };
 
 /**
  * One transcript line: its entry, the declared type of a line that carries
  * nothing for the timeline ("" when it is not JSON), or null for a blank
- * line. The single admission rule for whole-file reads and the transcript
- * index alike.
+ * line. The single admission rule for `scanTranscript`, the transcript
+ * index and the tests' whole-file helper.
  */
-export function parseTranscriptLine(line: string): { entry: TranscriptEntry } | { skipped: string } | null {
+export function parseTranscriptLine(line: string): TranscriptLine | null {
   if (!line.trim()) return null;
   let value: unknown;
   try {
@@ -301,6 +281,11 @@ export function readsAsWakeupPrompt(entry: { turnOrigin?: string; isMeta?: boole
 /** A user turn a revert can return to, with its mainline entry position. */
 export type ReversibleClaudeTurn = { uuid: string; text: string; entryIndex: number };
 
+/** Whether a scanned line opens a reversible turn on the mainline. */
+export function isReversibleTurn(line: TranscriptLine): boolean {
+  return "entry" in line && !line.entry.isSidechain && reversibleTurnText(line.entry) !== null;
+}
+
 /**
  * The prompt text of a mainline entry that opens a reversible turn, or null.
  * Interrupt markers are recorded as user entries but are not prompts: no
@@ -332,17 +317,10 @@ export const CRON_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
  * is every `CronCreate` id, alive or not, which is what classifies a
  * wakeup as a cron. `ScheduleWakeup` never appears: it does not survive
  * its process.
- */
-export function transcriptCrons(entries: readonly TranscriptEntry[], now: number): { alive: TranscriptCron[]; created: Set<string> } {
-  const fold = new TranscriptCronFold();
-  for (const entry of entries) fold.add(entry);
-  return fold.result(now);
-}
-
-/**
- * `transcriptCrons` one entry at a time, for a reader that sees a transcript
- * grow. It keeps only what the answer needs: the `CronCreate`/`CronDelete`
- * calls, the crons, the deleted ids, and the recorded wakeup fires.
+ *
+ * Folded one entry at a time, for a reader that sees a transcript grow. It
+ * keeps only what the answer needs: the `CronCreate`/`CronDelete` calls, the
+ * crons, the deleted ids, and the recorded wakeup fires.
  */
 export class TranscriptCronFold {
   private readonly calls = new Map<string, { name: string; input: Record<string, unknown> }>();

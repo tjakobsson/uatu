@@ -130,7 +130,8 @@ describe("media boundary preserves the other Hub protocols", () => {
       "x-uatu-hub-principal": "forged", "content-type": "text/plain" }, body: "streamed request" });
     expect(accepted.status).toBe(200);
     expect(await accepted.json()).toEqual({ method: "POST", host: `127.0.0.1:${child.port}`,
-      origin: `http://127.0.0.1:${child.port}`, body: "streamed request", privateMetadata: [] });
+      origin: `http://127.0.0.1:${child.port}`, body: "streamed request",
+      privateMetadata: ["x-uatu-hub-public-host"] });
     for (const foreign of [origin, "https://foreign.example", "null"]) {
       const refused = await fetch(url, { method: "POST", headers: { host, origin: foreign, cookie }, body: "refused" });
       expect(refused.status).toBe(403); await refused.body?.cancel();

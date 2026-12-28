@@ -1,4 +1,4 @@
-## Hub 15 / Workspace 40 (OpenCode list-price estimates)
+## Hub 16 / Workspace 41 (OpenCode list-price estimates)
 
 Compatibility: breaking (workspace)
 
@@ -11,4 +11,4 @@ Compatibility: breaking (workspace)
 
 ### Migration
 
-Regenerate strict workspace validators for revision 40: revision 39's closed `TokenUsage` and `WorkerSessionReport` reject `costEstimated`. Present a figure with `costEstimated` as an estimate (for example `≈ $0.0036`, with an accessible "list-price estimate" label), never as money spent, and treat any total that includes one as an estimate too. No stored-data migration is required. Hub revision remains 15. Bundled-web revision 7 refreshes cached web assets whose validators would reject the new field.
+Regenerate strict workspace validators for revision 41: revision 40's closed `TokenUsage` and `WorkerSessionReport` reject `costEstimated`. Present a figure with `costEstimated` as an estimate (for example `≈ $0.0036`, with an accessible "list-price estimate" label), never as money spent, and treat any total that includes one as an estimate too. No stored-data migration is required. Hub revision remains 16. Bundled-web revision 8 refreshes cached web assets whose validators would reject the new field.
