@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 import { escapeHtml, escapeHtmlAttribute } from "./html";
 
@@ -19,16 +19,16 @@ function decodeEntities(value: string): string {
 }
 
 describe("escapeHtml properties", () => {
-  test("output never contains an active HTML metacharacter", () => {
-    fc.assert(
+  test("output never contains an active HTML metacharacter", async () => {
+    await fc.assert(
       fc.property(arbitraryText, value => {
         expect(escapeHtml(value)).not.toMatch(/[<>"']/);
       }),
     );
   });
 
-  test("every ampersand in the output starts a known entity", () => {
-    fc.assert(
+  test("every ampersand in the output starts a known entity", async () => {
+    await fc.assert(
       fc.property(arbitraryText, value => {
         const stripped = escapeHtml(value).replaceAll(/&(?:amp|lt|gt|quot|#39);/g, "");
         expect(stripped).not.toContain("&");
@@ -36,16 +36,16 @@ describe("escapeHtml properties", () => {
     );
   });
 
-  test("escaping is lossless: decoding the five entities restores the input", () => {
-    fc.assert(
+  test("escaping is lossless: decoding the five entities restores the input", async () => {
+    await fc.assert(
       fc.property(arbitraryText, value => {
         expect(decodeEntities(escapeHtml(value))).toBe(value);
       }),
     );
   });
 
-  test("escapeHtmlAttribute upholds the same contract", () => {
-    fc.assert(
+  test("escapeHtmlAttribute upholds the same contract", async () => {
+    await fc.assert(
       fc.property(arbitraryText, value => {
         expect(escapeHtmlAttribute(value)).not.toMatch(/[<>"']/);
       }),

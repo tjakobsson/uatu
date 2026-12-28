@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { BackgroundControls, BackgroundWorkers, launcherChanged, nativeProof, prepareTool, retainLauncherEvidence, shellBirthIdentity, shellCommandFingerprint, workerExecutionIds, type PreOwnershipBoundaries, type WorkerOccurrenceEvidence } from "./background";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { compactWorkers } from "../../compact-work";
 import type { BackgroundTaskItem, ConversationItem } from "../../types";
 import { taskInspection } from "../../task-inspection";
@@ -2249,8 +2249,8 @@ test("incremental byte ledger bounds the serialized oracle through replacements,
   }
 });
 
-test("mixed occurrence updates keep the byte bound conservative against an independent full serialization", () => {
-  fc.assert(fc.property(fc.array(fc.record({
+test("mixed occurrence updates keep the byte bound conservative against an independent full serialization", async () => {
+  await fc.assert(fc.property(fc.array(fc.record({
     operation: fc.integer({ min: 0, max: 5 }),
     id: fc.integer({ min: 0, max: 8 }),
     body: fc.oneof(fc.string(), fc.constant('\"\\\n\u0000\ud800𐀀')),
