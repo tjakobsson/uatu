@@ -889,8 +889,8 @@ export class TranscriptNormalizer {
   constructor(
     private readonly parentSessionId?: string,
     resolveModel?: (id: string) => string,
-    // Told about every applied upsert: its position and whether it is new.
-    private readonly onUpsert?: (item: ConversationItem, position: number, added: boolean) => void,
+    // Told about every applied upsert: its position and the item it replaced.
+    private readonly onUpsert?: (item: ConversationItem, position: number, previous: ConversationItem | undefined) => void,
     private readonly onAccounting?: (entry: TranscriptAccounting) => void,
   ) {
     // Stored history joins on the same catalog aliases as the live stream —
@@ -924,8 +924,9 @@ export class TranscriptNormalizer {
       const existing = this.positions.get(update.item.id);
       const position = existing ?? this.items.length;
       if (existing === undefined) this.positions.set(update.item.id, position);
+      const previous = existing === undefined ? undefined : this.items[position];
       this.items[position] = update.item;
-      this.onUpsert?.(update.item, position, existing === undefined);
+      this.onUpsert?.(update.item, position, previous);
     }
     // The window-fill carrier for a stored assistant message rides its
     // updates, exactly as it does live — one producer for both sources.

@@ -12,11 +12,11 @@
 
 ## 2. Undo, redo and attribution without rebuilds (phase 2)
 
-- [ ] 2.1 Store raw model ids; resolve attribution when a page is built; drop the attribution key from the index's source identity, so resuming with a different model no longer rebuilds the index
-- [ ] 2.2 Record timeline length and item versions per reversible turn; version chains for items updated after a boundary
-- [ ] 2.3 Serve a staged boundary as a view; drop the boundary from the source identity
-- [ ] 2.4 Modify the main spec's rebuild requirement with a MODIFIED delta (`openspec/specs/claude-code-chat/spec.md`, "Claude transcript paging reuses unchanged native history", scenario "Mutations and uncertain freshness require authoritative reconciliation") so a moved boundary or an attribution change no longer rebuilds, keeping rebuilds for real file mutations (replace, truncate, delete, in-place rewrite)
-- [ ] 2.5 Tests: `rebuilds` and `entriesNormalized` stay 0 across undo, redo, restore and attribution changes; pages equal a full reread's
+- [x] 2.1 Store raw model ids; resolve attribution when a page is built; drop the attribution key from the index's source identity, so resuming with a different model no longer rebuilds the index
+- [x] 2.2 Record timeline length and item versions per reversible turn; version chains for items updated after a boundary
+- [x] 2.3 Serve a staged boundary as a view; drop the boundary from the source identity
+- [x] 2.4 Modify the main spec's rebuild requirement with a MODIFIED delta (`openspec/specs/claude-code-chat/spec.md`, "Claude transcript paging reuses unchanged native history", scenario "Mutations and uncertain freshness require authoritative reconciliation") so a moved boundary or an attribution change no longer rebuilds, keeping rebuilds for real file mutations (replace, truncate, delete, in-place rewrite)
+- [x] 2.5 Tests: `rebuilds` and `entriesNormalized` stay 0 across undo, redo, restore and attribution changes; pages equal a full reread's
 
 ## 3. Normalized item log (phase 3)
 
@@ -91,3 +91,15 @@ Small run, `--gb 0.02` (0.03 GiB written):
 Process: peak RSS 150 MiB; after GC heap 27 MiB, RSS 137 MiB. The
 attribution-change resume rereads the whole file (one extra index rebuild),
 as D1 expects until phase 2.
+
+Phase 2, `--gb 1` (1.01 GiB written) on 2026-12-29, with the machine busy with
+other work, so only the ratio to phase 1 on the same machine minutes earlier
+means anything:
+
+| Step | Phase 1 | Phase 2 | Bytes read in phase 2 |
+| --- | --- | --- | --- |
+| Model attribution changed | 10,629 ms | 2 ms | 0 |
+| Undo to the middle turn | not measured (a rebuild) | 2 ms | 0 |
+
+After GC the heap is the same (1,090 and 1,094 MiB): phase 2 does not lower
+what a reading retains. Phase 3 does.

@@ -4929,6 +4929,16 @@ describe("ClaudeProvider sessions", () => {
     expect(readFileSync(marker, "utf8")).toBe("after-turn-2");
 
     allowRewind = true;
+    // Moving the boundary and paging again normalizes no entry anew.
+    await withChatWork(async work => {
+      expect((await provider.undo!(storedId)).outcome).toBe("changed");
+      expect((await provider.listMessages(storedId, { limit: 10 })).items).toHaveLength(1);
+      expect((await provider.redo!(storedId)).outcome).toBe("changed");
+      expect((await provider.listMessages(storedId, { limit: 10 })).items).toHaveLength(2);
+      expect(work.counts["claude-transcript-entries"] ?? 0).toBe(0);
+      expect(work.counts["claude-transcript-bytes"] ?? 0).toBe(0);
+    });
+    writeFileSync(marker, "after-turn-2");
     const undone = await provider.undo!(storedId);
     expect(undone.outcome).toBe("changed");
     expect(undone.restoredDraft).toEqual({ text: "second prompt" });
