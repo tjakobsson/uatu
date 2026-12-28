@@ -331,8 +331,13 @@ test("Enter in the filter opens the first match, and the filter is empty when th
   await openTreeFile(page, "asciidoc-cheatsheet.adoc");
   await page.locator("#outline-toggle").click();
   const filter = page.locator(".uatu-outline input");
+  // With nothing typed Enter goes nowhere: the document stays scrolled.
+  const shell = page.locator(".preview-shell");
+  await shell.evaluate(element => { element.scrollTop = 600; });
   await filter.press("Enter");
-  await expect.poll(() => page.locator(".preview-shell").evaluate(shell => shell.scrollTop)).toBe(0);
+  await page.waitForTimeout(400);
+  expect(await shell.evaluate(element => element.scrollTop)).toBe(600);
+  await expect(filter).toBeFocused();
   const top = (heading: string) => page.locator("#preview :is(h2, h3)", { hasText: heading }).first().evaluate(element => element.getBoundingClientRect().top);
   // Lists, Checklist and Source Listings.
   await filter.fill("list");

@@ -2267,7 +2267,7 @@ function renderQuestion(item: QuestionRequest, open: boolean, active: boolean, o
 function decorateCodeFileLinks(container: HTMLElement): void {
   if (container.matches('[data-complete="false"]')) return;
   for (const code of container.querySelectorAll<HTMLElement>(".markdown-body code")) {
-    if (code.childElementCount > 0 || code.closest("a, button, pre, .chat-visual")) continue;
+    if (code.childElementCount > 0 || code.closest("a, button, pre, summary, .chat-visual")) continue;
     const candidate = code.textContent ?? "";
     if (candidate.length > 512 || !/^[^\s]*[./][^\s]*$/.test(candidate) || !resolveWorkspaceFileReference(candidate, appState.roots)) continue;
     code.replaceChildren(fileReferenceButton(candidate));

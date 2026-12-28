@@ -182,7 +182,6 @@ export async function fetchDocumentDiff(documentId: string): Promise<DocumentDif
 }
 
 let diffRenderGeneration = 0;
-// Whether the diff on screen was drawn with its lines wrapped.
 
 export async function renderDiffIntoPreview(
   documentId: string,

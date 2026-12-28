@@ -79,7 +79,7 @@ test("a path written as inline code opens the file once the reply is complete", 
   Reflect.set(globalThis, "NodeFilter", { SHOW_TEXT: 4 });
   appState.roots = [{ id: "/w", label: "w", path: "/w", docs: [{ id: "/w/src/server.ts", rootId: "/w", relativePath: "src/server.ts", name: "server.ts", mtimeMs: 1, kind: "text" }], hiddenCount: 0 }] as unknown as typeof roots;
   try {
-    const markup = '<div class="markdown-body"><p><code>src/server.ts</code> <code>src/absent.ts</code> <code>run src/server.ts</code></p><pre><code>src/server.ts</code></pre></div><details><summary>src/server.ts</summary></details>';
+    const markup = '<div class="markdown-body"><p><code>src/server.ts</code> <code>src/absent.ts</code> <code>run src/server.ts</code></p><pre><code>src/server.ts</code></pre><details><summary><code>src/server.ts</code></summary></details></div><details><summary>src/server.ts</summary></details>';
     const node = dom.document.createElement("article") as unknown as HTMLElement;
     node.dataset.complete = "false";
     node.innerHTML = markup;

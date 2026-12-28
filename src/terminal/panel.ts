@@ -2077,12 +2077,15 @@ export function setupTerminalPanel(
     // A minimized terminal is not in view: the toggle brings it back, with
     // the cursor in it, instead of taking its strip away too.
     if (effectiveDisplayMode() === "minimized") {
-      setDisplayMode("normal");
       if (visible) {
+        setDisplayMode("normal");
         closeSidebarDrawer();
         focusActivePane();
         return;
       }
+      // Hidden, the panel has no panes to store: showing it reads the ones
+      // stored for this window, then stores the mode with them.
+      state = { ...state, displayMode: "normal" };
     }
     setVisible(!visible, true, true);
   }

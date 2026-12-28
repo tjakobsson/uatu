@@ -299,7 +299,9 @@ test.describe("desktop", () => {
       await page.mouse.up();
       expect(await chatHeight()).toBeGreaterThanOrEqual(floor - 1);
       expect(await transcriptHeight()).toBeGreaterThanOrEqual(180);
-      await page.locator("#chat-send").click({ trial: true, force: true });
+      // Send takes a press only with something to send.
+      await page.locator("#chat-input").fill("Verify status");
+      await page.locator("#chat-send").click({ trial: true });
     });
   }
 
@@ -322,7 +324,8 @@ test.describe("desktop", () => {
     await expect(chatToggle).toHaveAttribute("aria-pressed", "true");
     await expect(html(page)).toHaveAttribute("data-chat-panel", "open");
     await expect.poll(() => page.evaluate(() => document.querySelector("#chat-surface")!.contains(document.activeElement))).toBe(true);
-    await page.locator("#chat-send").click({ trial: true, force: true });
+    await page.locator("#chat-input").fill("Verify status");
+    await page.locator("#chat-send").click({ trial: true });
 
     // A second press closes the Chat that is shown, as ever.
     await chatToggle.click();

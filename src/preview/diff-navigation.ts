@@ -83,7 +83,8 @@ function goToChange(direction: 1 | -1): void {
   const line = Math.max(scrollportRect(root).top, header) + LEAD_PX;
   const index = lastJump?.host === host && Math.abs(lastJump.scrollTop - root.scrollTop) < 2 && lastJump.index < changes.length
     ? (lastJump.index + direction + changes.length) % changes.length
-    : stepChange(changes, line, direction);
+    // At the top nothing has been passed, though the first rows are above the line.
+    : direction === 1 && root.scrollTop <= 0 ? 0 : stepChange(changes, line, direction);
   root.scrollTop += changes[index]!.top - line;
   settlePreviewHeader();
   readingPlaced();

@@ -90,10 +90,22 @@ async function press(page: Page, control: string): Promise<void> {
 
 const width = (page: Page) => page.locator(".preview-shell").evaluate(shell => (shell as HTMLElement).offsetWidth);
 
-/** Runs a change, waits until the Preview has the size it asks for, and lets everything after it settle. */
+/** What a change of layout shows in: the size of the Preview and of what it holds. */
+const layout = (page: Page) => page.evaluate(() => JSON.stringify([".preview-shell", ".preview-header", "#preview"].map(selector => {
+  const element = document.querySelector<HTMLElement>(selector)!;
+  return [element.offsetWidth, element.offsetHeight, element.scrollHeight];
+})));
+
+/** Runs a change, waits until the Preview is laid out anew, and until that has come to rest. */
 async function change(page: Page, run: () => Promise<unknown>): Promise<void> {
+  const before = await layout(page);
   await run();
-  await page.waitForTimeout(250);
+  await expect.poll(() => layout(page)).not.toBe(before);
+  await expect(async () => {
+    const now = await layout(page);
+    await page.waitForTimeout(150);
+    expect(await layout(page)).toBe(now);
+  }).toPass();
   await afterAnimationFrames(page, 2);
 }
 

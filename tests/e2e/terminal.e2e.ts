@@ -340,6 +340,33 @@ test.describe("terminal display modes", () => {
     await expect(page.locator(".terminal-pane[data-state=\"ready\"]")).toHaveCount(1);
   });
 
+  // How a panel is shown is shared by every window, its panes are each window's
+  // own: another window can leave this one's hidden panel stored as minimized.
+  test("showing a hidden panel stored as minimized brings back this window's own pane", async ({ page }) => {
+    await page.locator("#terminal-toggle").click();
+    await expect(page.locator(".terminal-pane[data-state=\"ready\"]")).toHaveCount(1);
+    const paneIds = () => page.evaluate(() => Object.keys(sessionStorage).filter(key => key.includes("terminal-panes"))
+      .flatMap(key => (JSON.parse(sessionStorage.getItem(key)!) as { panes: { id: string }[] }).panes.map(pane => pane.id)));
+    const own = await paneIds();
+    expect(own).toHaveLength(1);
+    await page.locator("#terminal-toggle").click();
+    await expect(page.locator("#terminal-panel")).toBeHidden();
+    // As another window's Minimize stores it.
+    expect(await page.evaluate(() => Object.keys(localStorage).filter(key => {
+      const value = localStorage.getItem(key)!;
+      if (!value.includes('"displayMode":"normal"')) return false;
+      localStorage.setItem(key, value.replace('"displayMode":"normal"', '"displayMode":"minimized"'));
+      return true;
+    }).length)).toBe(1);
+    await page.reload();
+    await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+    await expect(page.locator("#terminal-panel")).toBeHidden();
+    await page.locator("#terminal-toggle").click();
+    await expect(page.locator("#terminal-panel")).toHaveAttribute("data-display", "normal");
+    await expect(page.locator(".terminal-pane[data-state=\"ready\"]")).toHaveCount(1);
+    expect(await paneIds()).toEqual(own);
+  });
+
   test("minimize while right-docked rotates the header into a vertical strip", async ({ page }) => {
     await page.locator("#terminal-toggle").click();
     await expect(page.locator(".terminal-pane-host .xterm").first()).toBeVisible();

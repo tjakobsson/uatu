@@ -165,9 +165,9 @@ test.describe("a diff", () => {
     const next = page.getByRole("button", { name: "Next change" });
     const previous = page.getByRole("button", { name: "Previous change" });
     const inView = (text: string) => expect(page.locator("#preview [data-line]", { hasText: text }).first()).toBeInViewport();
-    // The top of the file is where the first change is.
+    // At the top of the file nothing has been passed yet, not even its second line.
     await next.click();
-    await expect(changes(page)).toHaveText(/^Change [12] of 3$/);
+    await expect(changes(page)).toHaveText("Change 1 of 3");
     await page.locator("#preview-title").click();
     while ((await changes(page).textContent()) !== "Change 3 of 3") await page.keyboard.press("F7");
     await inView("late, changed");
