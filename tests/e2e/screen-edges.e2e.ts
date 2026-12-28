@@ -258,6 +258,19 @@ for (const colorScheme of ["light", "dark"] as const) for (const name of ["folde
   });
 }
 
+for (const colorScheme of ["light", "dark"] as const) test(`the selected tab is readable in the bar under a split, ${colorScheme}`, async ({ page, request }) => {
+  await page.emulateMedia({ colorScheme });
+  await boot(page, request, { viewport: { width: 1024, height: 768 }, points: { top: 0, right: 0, bottom: 0, left: 0 }, rest: 1 });
+  await page.locator("#touch-tab-preview").click();
+  if (await page.locator("html").getAttribute("data-split") === "off") await page.locator("#split-toggle").click();
+  await expect(page.locator("html")).toHaveAttribute("data-split", /side|stacked/);
+  const selected = page.locator('.touch-tab[aria-selected="true"]');
+  const text = await selected.evaluate(element => getComputedStyle(element).color);
+  const where = await box(page, '.touch-tab[aria-selected="true"]');
+  const ground = await paintedColour(page, Math.round(where.left + 24), Math.round((where.top + where.bottom) / 2));
+  expect(contrast(text, ground), `${text} on ${ground}`).toBeGreaterThanOrEqual(4.5);
+});
+
 test.describe("the rail's marks: iPhone Duo, folded", () => {
   const display = DUO.folded;
   const area = usableArea(display);

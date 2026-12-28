@@ -161,6 +161,30 @@ test.describe("a diff", () => {
     await captureScreenshot(page, testInfo, "diff-unified");
   });
 
+  test("arrow keys leave Diff for a view that is still loading, and the chooser keeps the focus", async ({ page }) => {
+    // Both is the stored layout, and the file opens in Diff: neither of its views is at hand.
+    await page.locator("#view-both").click();
+    await expect(page.locator("#preview")).toHaveClass(/is-split/);
+    await page.locator("#view-diff").click();
+    await expect(page.locator('#preview [data-line-type="change-addition"][data-line]').first()).toBeVisible();
+    await page.reload();
+    await expect(page.locator('#preview [data-line-type="change-addition"][data-line]').first()).toBeVisible();
+    let release = (): void => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route(/\/api\/document\?/, async route => { await held; await route.continue(); });
+    const chosen = () => page.evaluate(() => document.activeElement?.id);
+    await page.locator("#view-diff").focus();
+    const asked = page.waitForRequest(/\/api\/document\?/);
+    await page.keyboard.press("ArrowRight");
+    await asked;
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await expect(page.locator("#view-control")).toBeVisible();
+    expect(await chosen()).toBe("view-rendered");
+    release();
+    await expect(page.locator("#preview")).toContainText("second, changed");
+    expect(await chosen()).toBe("view-rendered");
+  });
+
   test("the header's buttons and F7 step through the changes and say which one is shown", async ({ page }) => {
     const next = page.getByRole("button", { name: "Next change" });
     const previous = page.getByRole("button", { name: "Previous change" });

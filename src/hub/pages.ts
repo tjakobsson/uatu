@@ -1970,6 +1970,8 @@ function authSelectionFrom(select, hostInput, errorTarget) {
 // pathless listings at the effective default workspace parent; the resolved
 // path comes back with every listing.
 let browsePath = null;
+// The folder being opened, until its list is shown or cannot be.
+let browseGoal = null;
 let browseParent = null;
 // Assigned by initClonePage — loadBrowser rows open the dialog through it.
 let openAddWorkspaceDialog = () => {};
@@ -2088,11 +2090,23 @@ function currentFolderRow(listing, current) {
     button: action,
   });
 }
-async function loadBrowser({ fallbackToParent = false, target = browsePath } = {}) {
+// Without a target, the folder being opened or shown is read again. An answer for
+// a folder that is neither any more is dropped.
+async function loadBrowser({ fallbackToParent = false, target = browseGoal ?? browsePath } = {}) {
+  if (target !== browsePath) browseGoal = target;
+  try {
+    return await readFolder(target, fallbackToParent);
+  } finally {
+    if (browseGoal === target) browseGoal = null;
+  }
+}
+async function readFolder(target, fallbackToParent) {
+  const outdated = () => target !== (browseGoal ?? browsePath);
   let listing;
   try {
     const query = target === null ? "" : "?path=" + encodeURIComponent(target);
     const response = await fetch("/api/hub/browse" + query);
+    if (outdated()) return false;
     if (!response.ok) {
       if (fallbackToParent && response.status === 404 && browseParent) {
         const pathField = document.getElementById("browse-path");
@@ -2114,6 +2128,7 @@ async function loadBrowser({ fallbackToParent = false, target = browsePath } = {
     return false;
   }
   const current = await currentFolder(listing);
+  if (outdated()) return false;
   // A repaint of the same folder leaves a path being typed alone.
   const pathField = document.getElementById("browse-path");
   if (target !== browsePath || pathField.value === "" || pathField.value === browsePath) pathField.value = listing.path;

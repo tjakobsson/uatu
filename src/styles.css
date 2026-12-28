@@ -610,6 +610,15 @@ body.is-resizing-sidebar {
     position: relative;
   }
 
+  /* Over the headers and the fullscreen terminal that the wrapper lifts. */
+  html[data-ui-mode="desktop"].uatu-desktop-host .app-shell.is-sidebar-drawer-open::after {
+    z-index: 93;
+  }
+
+  html[data-ui-mode="desktop"].uatu-desktop-host .app-shell.is-sidebar-drawer-open .sidebar {
+    z-index: 94;
+  }
+
   html[data-ui-mode="desktop"] .app-shell.is-sidebar-drawer-open .sidebar {
     position: absolute;
     inset: 0 auto 0 0;
@@ -699,9 +708,10 @@ body.is-resizing-sidebar {
 /* Why a start was refused, beside the dot: the rail has no room for it. */
 .rail-connection-error {
   position: fixed;
-  z-index: 5;
-  top: calc(0.5rem + var(--corner-top));
-  left: calc(var(--sidebar-rail-width) + 0.5rem);
+  /* Over the native wrapper's frost, and below what covers the page's top. */
+  z-index: 95;
+  top: calc(0.5rem + var(--titlebar-inset, 0px) + var(--device-safe-top) + var(--corner-top));
+  left: calc(var(--device-safe-left) + var(--sidebar-rail-width) + 0.5rem);
   width: max-content;
   max-width: min(20rem, 100vw - var(--sidebar-rail-width) - 1rem);
   padding: 0.5rem 0.75rem;
@@ -12544,7 +12554,8 @@ html[data-ui-mode="desktop"] .chat-surface a[data-file-ref] {
 }
 
 html[data-ui-mode="touch"] .chat-surface a[data-file-ref] {
-  padding-block: 6px;
+  /* 28 points with the line of text itself. */
+  padding-block: calc((28px / var(--rest-scale, 1) - 1.15em) / 2);
 }
 
 .sr-only {
@@ -12677,7 +12688,8 @@ html[data-ui-mode="touch"] .touch-tab[data-shown]::after {
 }
 
 html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .touch-tab[aria-selected="true"]::after {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  /* More takes the label under 4.5:1 in the light theme, as in the rail. */
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 
 .touch-tab-bar :is(.touch-tab, .touch-split-toggle) > svg {
@@ -14902,9 +14914,6 @@ html[data-ui-mode="touch"] .chat-surface :is(
 ) {
   font-size: max(0.75rem, var(--touch-label));
 }
-html[data-ui-mode="touch"] .chat-surface :is(.chat-activity > summary, .chat-compact-workers > summary, .chat-pending-toggle) {
-  font-size: max(0.8125rem, var(--touch-label));
-}
 html[data-ui-mode="touch"] .chat-surface .chat-configuration-model-name {
   font-size: max(0.875rem, calc(12px / var(--rest-scale, 1)));
 }
@@ -14913,6 +14922,22 @@ html[data-ui-mode="touch"] .chat-surface .chat-header .eyebrow {
 }
 html[data-ui-mode="touch"] .chat-surface :is(.chat-activity summary, .chat-request summary, .chat-request button) {
   font-size: max(0.875rem, var(--touch-label));
+}
+/* After the rule above, which also names the summary of a step. */
+html[data-ui-mode="touch"] .chat-surface :is(.chat-activity > summary, .chat-compact-workers > summary, .chat-pending-toggle) {
+  font-size: max(0.8125rem, var(--touch-label));
+}
+html[data-ui-mode="touch"] .chat-surface :is(.chat-worker-name, .chat-worker-glyph, .chat-queued-message > p) {
+  font-size: max(0.875rem, calc(12px / var(--rest-scale, 1)));
+}
+html[data-ui-mode="touch"] .chat-surface :is(.chat-worker-meta, .chat-worker-dismiss, .chat-worker-dismissal-notice, .chat-queue-discovery, .chat-task-stop) {
+  font-size: max(0.8125rem, var(--touch-label));
+}
+html[data-ui-mode="touch"] .chat-surface :is(.chat-workers-dismiss, .chat-aside-ready, .chat-aside-note) {
+  font-size: max(0.75rem, var(--touch-label));
+}
+html[data-ui-mode="touch"] .chat-surface :is(.chat-worker-model, .chat-worker-tokens, .chat-worker-cost) {
+  font-size: max(0.6875rem, var(--touch-label));
 }
 
 html[data-ui-mode="touch"] .chat-assistant-message {
@@ -14937,7 +14962,6 @@ html[data-ui-mode="touch"] .chat-assistant-message + .chat-activity {
 html[data-ui-mode="touch"] .chat-activity > summary {
   min-height: var(--touch-target-tight);
   padding-block: calc((var(--touch-target-tight) - 1.45 * 0.8125rem) / 2);
-  font-size: 0.8125rem;
   line-height: 1.45;
 }
 
@@ -16253,7 +16277,8 @@ html[data-ui-mode="touch"][data-chat-keyboard] .chat-surface:has(.chat-rename-fo
 .chat-aside-ready::before { content: ""; position: absolute; inset: 8px 0; z-index: -1; background: var(--surface-raised); border: 1px solid var(--border-soft); border-radius: 6px; box-shadow: var(--shadow, 0 3px 12px rgb(0 0 0 / 20%)); }
 .chat-aside-ready:disabled { cursor: default; color: var(--text-subtle); }
 .chat-aside-ready:focus-visible { outline-offset: -2px; }
-.chat-transcript-area:has(> #chat-aside-ready:not([hidden])) .chat-timeline { padding-bottom: var(--touch-target); scroll-padding-bottom: var(--touch-target); }
+.chat-transcript-area:has(> #chat-aside-ready:not([hidden])) .chat-timeline { --chat-timeline-inset-bottom: var(--touch-target); padding-bottom: var(--chat-timeline-inset-bottom); scroll-padding-bottom: var(--chat-timeline-inset-bottom); }
+.chat-transcript-area:has(> #chat-aside-ready:not([hidden])):has(> #chat-requests-jump:not([hidden])) .chat-timeline { --chat-timeline-inset-bottom: 3.5rem; }
 .chat-aside-note { color: var(--text-subtle); font-size: 12px; }
 #chat-aside-close, #chat-aside-ready { min-height: var(--touch-target); min-width: var(--touch-target); }
 

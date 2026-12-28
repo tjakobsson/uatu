@@ -1431,7 +1431,7 @@ Compact touch Chat SHALL retain inline primary actions, one configuration/contex
 
 #### Scenario: Touch Chat presents composer actions and configuration, with or without Hub automatic-steer policy
 - **WHEN** touch Chat presents composer actions and configuration, with or without Hub automatic-steer policy
-- **THEN** Touch chat SHALL keep inline Attach, one two-line pill of model, mode and effort, then actual context,, Send with described Space-hold Queue access, and separate Stop while there is something to stop.
+- **THEN** Touch chat SHALL keep inline Attach, one two-line pill of model, mode and effort, then actual context, Send with described Space-hold Queue access, and separate Stop while there is something to stop.
 - **AND** The pill SHALL NOT repeat the agent, which the header names, and SHALL say "Auto" where the agent chooses the model.
 - **AND** Where the pill is too narrow, the effort SHALL drop out first and then the mode, before the model name is shortened; a very long model name MAY be shortened sooner.
 - **AND** Where Stop beside the pill would leave no room for the model name, Stop and Send SHALL take a row of their own, with Send where it was.

@@ -703,8 +703,7 @@ async function executeLoadDocument(documentId: string, trigger: DocumentLoadTrig
       // The kept render stands in for the reader's choice, which may differ
       // from it (the pane a split fell back to, or a split kept through a
       // layout or view switch). A switch during the outage may also have
-      // cleared the toolbars (a layout switch that found nothing cached hides
-      // the view chooser), even when the kept render is exactly the one asked
+      // changed what the toolbars offer, even when the kept render is exactly the one asked
       // for. So the toolbars are re-synced every time; the layout chooser
       // only for a document that can split.
       mountLayoutToolbar(documentSupportsSplit(doc));

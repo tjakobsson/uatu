@@ -697,6 +697,50 @@ test("cloning asks for a URL first, offers only credentials there are, and leads
   }
 });
 
+test("a list refreshed as a clone ends does not take back the folder just opened", async ({ hub, hubContext }) => {
+  const page = await hubContext.newPage();
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "uatu-browse-")));
+  await mkdir(path.join(root, "inner"));
+  let end = (): void => {};
+  const ended = new Promise<void>(resolve => { end = resolve; });
+  await page.route("**/api/hub/clone-jobs", route => route.fulfill({ json: { jobId: "slow" } }));
+  await page.route("**/api/hub/clone-jobs/slow/events", async route => {
+    await ended;
+    await route.fulfill({ contentType: "text/event-stream", body: 'event: result\ndata: {"status":"cancelled","running":false}\n\n' });
+  });
+  try {
+    await page.goto(`${hub.origin}/clone`);
+    await page.getByLabel("Folder path", { exact: true }).fill(root);
+    await page.keyboard.press("Enter");
+    const destination = page.locator("#clone-form [data-browse-target]");
+    await expect(destination).toHaveText(root);
+    await page.getByLabel("Git URL").fill("https://forge.example/a/b.git");
+    await page.locator("#clone-form").getByRole("button", { name: "Clone", exact: true }).click();
+    await expect(page.locator("#clone-panel")).toBeVisible();
+    // The folder opened is slow to answer, the first look at the one left slower still.
+    let looks = 0;
+    let refreshed = (): void => {};
+    const late = new Promise<void>(resolve => { refreshed = resolve; });
+    await page.route("**/api/hub/browse?*", async route => {
+      const asked = new URL(route.request().url()).searchParams.get("path");
+      const response = await route.fetch();
+      const first = asked === root && looks++ === 0;
+      await new Promise(resolve => setTimeout(resolve, first ? 1200 : asked === root ? 0 : 300));
+      await route.fulfill({ response });
+      if (first) refreshed();
+    });
+    await page.locator("#browser [data-folder]", { hasText: "inner" }).getByRole("link").first().click();
+    end();
+    await late;
+    await expect(destination).toHaveText(path.join(root, "inner"));
+    await page.waitForTimeout(500);
+    await expect(destination).toHaveText(path.join(root, "inner"));
+  } finally {
+    await page.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 for (const size of [{ name: "desktop", width: 1440, height: 900 }, { name: "Duo, folded on its side", width: 905, height: 621 }, { name: "phone", width: 390, height: 844 }]) {
   test(`${size.name}: a clone shows itself as it runs, and its failure is said at the address`, async ({ hub, hubContext }, info) => {
     const page = await hubContext.newPage();

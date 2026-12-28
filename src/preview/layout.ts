@@ -15,9 +15,10 @@ import {
 } from "../shared/types";
 import { initSeparator } from "../shared/separator";
 import { appState, safeLocalStorage } from "../shell/state";
+import { findDocumentById } from "../shell/storage";
 import { applyDocumentPayload, documentViewCache, loadDocument, type RenderedDocument } from "./mount";
 import { syncViewToggle } from "./view-mode";
-import { refitDiff } from "./diff";
+import { refitDiff, renderedDocumentStubFromMeta } from "./diff";
 import { fitPanes } from "./both-panes";
 import { keepPlaceBetweenPanes } from "./reading-place";
 import { ensureLayoutToolbar, shownLayout, syncLayoutToolbar } from "./layout-toolbar";
@@ -137,7 +138,11 @@ export function currentRenderedPayload(): RenderedDocument | null {
     return null;
   }
   const cache = documentViewCache.get(appState.selectedId);
-  return cache?.[appState.viewMode] ?? cache?.rendered ?? cache?.source ?? null;
+  const cached = cache?.[appState.viewMode] ?? cache?.rendered ?? cache?.source;
+  if (cached) return cached;
+  // Opened in Diff, neither view is loaded yet: the choosers go by the kind of file.
+  const doc = findDocumentById(appState.selectedId);
+  return doc ? renderedDocumentStubFromMeta(doc) : null;
 }
 
 // Apply the persisted ratio for the active split orientation to the source
