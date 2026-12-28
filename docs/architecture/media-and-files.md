@@ -36,7 +36,10 @@ This parent policy does not apply to a page opened separately in a new tab.
   token and mode segments, so a page's assets inherit both. Index lookups and
   wrapper base URLs use the watched `documentPath`, not the real path used
   for file bytes, so a symlinked root keeps its name. The bridge script
-  and the render wrapper sit under the same token path.
+  and the render wrapper sit under the same token path. When a wrapper
+  opens with a fragment, the bridge resolves it against the destination's
+  sanitized IDs before announcing `ready`. It replaces just the fragment,
+  leaving relative assets based at the file's folder.
 - **Tokens.** `server/html-view-tokens.ts`: 32 random bytes per view (a frame,
   a new tab, a render page), bound to one root and one mode, in memory only.
   Each accepted request slides the expiry to one hour idle; at 256 entries,
@@ -125,7 +128,10 @@ This parent policy does not apply to a page opened separately in a new tab.
   clears the unpaired counts of the documents it replaced. A
   change to one of those files, or to a page a link inside the frame led to,
   reloads the page now in the frame in place, like an edit of the page itself
-  (`preview/html-frame.ts`). Leaving a document cancels any pending asset
+  (`preview/html-frame.ts`). The frame keeps a shallow copy of the watched
+  root's index rows at load start. Each newly reported asset is compared
+  against that baseline, so a save between the fetch and the first report
+  also triggers a refresh. Leaving a document cancels any pending asset
   reload for it, not a pending change to the user's switches. An asset reload
   cannot navigate while an unmatched frame load leaves the bridge unbound,
   even if the old document's `unload` was lost. While a followed link shows

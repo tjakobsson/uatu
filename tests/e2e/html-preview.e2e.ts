@@ -18,6 +18,7 @@ import { captureScreenshot } from "./evidence";
 import { openChatPanel } from "./chat-helpers";
 import { expect, standardBeforeEach, test as base } from "./fixtures";
 import { attachPageDiagnosticsOnFailure, withEngineBrowsers } from "./page-diagnostics";
+import { recordDocumentFrames, waitForAppliedDocumentFrame } from "./sync-helpers";
 import { chooseView, expectView, expectViewOffered } from "./view-helpers";
 import { openTreeFile } from "./tree-helpers";
 import { expectTouchTarget } from "./touch-target-helpers";
@@ -223,6 +224,36 @@ async function advanceTokenClock(page: Page, ms: number): Promise<void> {
 // These cases also exercise WebKit's blocked-frame, navigation and touch
 // behavior without duplicating the entire preview suite.
 function frameNavigationCases(): void {
+  test("a stylesheet edit before the first resource report refreshes the frame", async ({ page }) => {
+    await recordDocumentFrames(page);
+    await page.reload();
+    await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+    await expect(page.locator("#follow-toggle")).toHaveAttribute("aria-pressed", "false");
+    // The stylesheet has loaded, but the blocking script keeps the bridge
+    // from announcing ready or reporting the stylesheet to the host.
+    let release!: () => void;
+    const released = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/site/app.js", async route => {
+      await released;
+      await route.continue();
+    }, { times: 1 });
+    await recordFrameMessages(page);
+    try {
+      await openFile(page, PAGE);
+      const styled = frame(page).locator("#styled");
+      await expect(styled).toHaveCSS("color", "rgb(0, 128, 0)");
+      await fs.writeFile(workspacePath("site/style.css"), "#styled { color: rgb(200, 0, 0); }\n");
+      await waitForAppliedDocumentFrame(page, { changed: "site/style.css" });
+      expect(await frameMessages(page, "resources")).toEqual([]);
+      release();
+      await expect(styled).toHaveCSS("color", "rgb(200, 0, 0)");
+      await expect(frame(page).locator("#heading")).toHaveText("Script ran");
+      await expect(page.locator("#preview-path")).toHaveText(PAGE);
+    } finally {
+      release();
+    }
+  });
+
   test("with scripts off, an external nested frame does not load even when external resources are allowed", async ({ page }) => {
     await openFile(page, NESTED_PAGE);
     await page.locator("#html-external-toggle").click();

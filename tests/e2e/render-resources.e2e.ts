@@ -17,6 +17,7 @@ const FONT_PAGE = `<!doctype html>
 <body><p>iiiiiiii</p></body></html>
 `;
 
+const paragraphs = "A paragraph to put the destination below the fold.\n\n".repeat(40);
 const FIXTURES = {
   ...RENDER_FIXTURES,
   "site/data.txt": "Local data",
@@ -28,6 +29,10 @@ const FIXTURES = {
   "docs/image.adoc": "= Image\n\nimage::https://outside.invalid/image.png[Remote]\n",
   "docs/jump.md": '# Guide\n\n[Details](#details)\n\n[Missing](#missing)\n\n<h2 id="details">Details</h2>\n',
   "docs/jump.adoc": "= Guide\n:toc:\n\n[[details]]\n== Details\n\nText.\n",
+  "docs/from.adoc": "= Links\n\nxref:other.adoc#_details[Details]\n",
+  "docs/other.adoc": `= Other\n\n${paragraphs}== Details\n\n${paragraphs}`,
+  "docs/from.md": "# Links\n\n[Details](other.md#details)\n",
+  "docs/other.md": `# Other\n\n${paragraphs}<h2 id="details">Details</h2>\n\n${paragraphs}`,
   "site/font.html": FONT_PAGE,
   "site/type/main.css": '@import "faces/mono.css";\n',
   "site/type/faces/mono.css": '@font-face { font-family: "Fixture Mono"; src: url("mono.woff2") format("woff2"); }\n',
@@ -115,6 +120,25 @@ for (const engine of ["chromium", "webkit"] as const) {
       await expect(image).toHaveJSProperty("complete", true);
       expect(requests).toEqual([]);
     });
+
+    for (const extension of ["md", "adoc"]) {
+      test(`a cross-document ${extension} fragment is in view when render_click returns`, async ({ page, request }) => {
+        await renderTool(request, "render_open", { path: `docs/from.${extension}` });
+        const snapshot = resultText(await renderTool(request, "render_snapshot"));
+        const clicked = await renderTool(request, "render_click", { ref: refFor(snapshot, /link "Details"/) });
+        expect(clicked.isError, resultText(clicked)).toBeUndefined();
+        expect(resultText(clicked)).toContain(`docs/other.${extension}`);
+        const target = page.frameLocator("#render-frames iframe").locator("h2");
+        const position = await target.evaluate(element => {
+          const box = element.getBoundingClientRect();
+          return { top: box.top, bottom: box.bottom, height: innerHeight, scroll: scrollY };
+        });
+        expect(position.scroll).toBeGreaterThan(0);
+        expect(position.top).toBeGreaterThanOrEqual(-1);
+        expect(position.bottom).toBeLessThanOrEqual(position.height);
+        expect(resultText(await renderTool(request, "render_snapshot"))).toContain('heading 2 "Details"');
+      });
+    }
 
     for (const path of ["docs/jump.md", "docs/jump.adoc"]) {
       test(`fragment clicks keep ${path} open for the agent and browser`, async ({ page, request }) => {

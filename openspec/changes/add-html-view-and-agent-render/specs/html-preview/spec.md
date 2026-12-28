@@ -133,6 +133,11 @@ When the shown HTML file or a workspace file it loads changes, the rendered page
 - **WHEN** the user selects another document before a reload of the previous HTML file completes
 - **THEN** the old page's reload does not replace the newly selected preview
 
+#### Scenario: An edit precedes the first report of a loaded asset
+- **WHEN** Follow is off and an asset changes after the frame fetched it but before the bridge reports it
+- **THEN** the preview reloads the current page with the new asset without waiting for another edit
+- **AND** a change to an unrelated file does not reload the frame
+
 #### Scenario: An asset reload loses to a followed link
 - **WHEN** the user follows a workspace link while an asset reload awaits a fresh token
 - **THEN** the late token does not replace the linked page

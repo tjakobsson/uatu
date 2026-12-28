@@ -36,6 +36,7 @@
 
 import { forwardFindKey } from "../find/shortcut";
 import { appUrl } from "../shared/app-url";
+import type { DocumentMeta } from "../shared/types";
 import { onDocumentsChanged } from "../shell/document-changes";
 import { presentationLocalStorage } from "../shell/presentation-storage";
 import { appState } from "../shell/state";
@@ -61,8 +62,11 @@ type HtmlFrame = {
   // Hosts the loaded page was refused, for the blocked-resources notice.
   blockedHosts: Set<string>;
   // The workspace files the loaded page fetched (root-relative path → the
-  // revision seen), and the shown file's own revision at its load.
+  // revision seen).
   resources: Map<string, string>;
+  // The index replaces rows in place. Keep the load's original rows so
+  // a delayed first report cannot mistake an intervening edit for a fetch.
+  loadDocs: readonly DocumentMeta[];
   ownRevision: string;
   // The workspace path (in the document's root) of the page in the frame, as
   // its bridge reported with its resources: a link followed inside the page
@@ -191,11 +195,13 @@ export async function htmlFrameUrl(payload: HtmlFramePayload): Promise<string | 
   return mintFrameUrl(payload.id, prefs);
 }
 
-// A document's revision as the index knows it, or "missing".
-function revisionOf(rootId: string | undefined, relativePath: string): string {
-  if (rootId === undefined) return "missing";
-  const root = appState.roots.find(candidate => candidate.id === rootId);
-  const doc = root?.docs.find(candidate => candidate.relativePath === relativePath);
+function frameDocs(frame: HtmlFrame): readonly DocumentMeta[] {
+  const rootId = findDocumentById(frame.documentId)?.rootId;
+  return appState.roots.find(root => root.id === rootId)?.docs ?? [];
+}
+
+function revisionOf(docs: readonly DocumentMeta[], relativePath: string): string {
+  const doc = docs.find(candidate => candidate.relativePath === relativePath);
   return doc ? String(doc.revision ?? doc.mtimeMs) : "missing";
 }
 
@@ -258,25 +264,29 @@ async function reloadInPlace(frame: HtmlFrame): Promise<void> {
   navigate(frame, minted.frameUrl);
 }
 
-onDocumentsChanged(() => {
-  const frame = current;
-  if (!frame || frame.resources.size === 0 || !frameIsCurrent(frame)) return;
+function reconcileResources(frame: HtmlFrame): void {
+  if (frame.resources.size === 0 || !frameIsCurrent(frame)) return;
   // The shown file's own edit reloads through mount.ts.
   if (ownRevisionOf(frame.documentId) !== frame.ownRevision) return;
-  const rootId = findDocumentById(frame.documentId)?.rootId;
+  const docs = frameDocs(frame);
   let changed = false;
   for (const [path, seen] of frame.resources) {
-    const now = revisionOf(rootId, path);
+    const now = revisionOf(docs, path);
     if (now === seen) continue;
     frame.resources.set(path, now);
     changed = true;
   }
   if (changed) void reloadInPlace(frame);
+}
+
+onDocumentsChanged(() => {
+  if (current) reconcileResources(current);
 });
 
 function navigate(frame: HtmlFrame, frameUrl: string): void {
   frame.pendingMint = null;
   frame.resources.clear();
+  frame.loadDocs = frameDocs(frame).slice();
   frame.pagePath = null;
   frame.outside = false;
   frame.ownLoad = true;
@@ -352,13 +362,19 @@ export function presentHtmlFrame(payload: HtmlFramePayload, frameUrl: string): {
     scrollY: 0,
     blockedHosts: new Set(),
     resources: new Map(),
+    loadDocs: [],
     ownRevision: ownRevisionOf(payload.id),
     pagePath: null,
     outside: false,
     ownLoad: false,
     pendingMint: null,
     bridge: connectFrameBridge(iframe, {
-      onUnload: () => forgetPageAssets(frame),
+      onUnload: () => {
+        forgetPageAssets(frame);
+        // A followed link starts its own load. A host navigation already
+        // took its baseline before assigning src.
+        if (!frame.ownLoad) frame.loadDocs = frameDocs(frame).slice();
+      },
       onReady: () => {
         if (current !== frame) return;
         // A restore or a lost unload can bring a new document directly here.
@@ -399,16 +415,16 @@ export function presentHtmlFrame(payload: HtmlFramePayload, frameUrl: string): {
       // Each report lists everything the current load fetched so far, so it
       // replaces the list (a page reached by a link has its own).
       onResources: (paths, page) => {
-        if (current !== frame) return;
+        if (current !== frame || frame.ownLoad) return;
         const pageChanged = frame.pagePath !== page;
         frame.pagePath = page;
         const opened = findDocumentById(frame.documentId);
-        const rootId = opened?.rootId;
         // A page reached by a link inside the frame is watched like its
         // assets; the opened file's own edits reload through mount.ts.
         const watched = page !== null && page !== opened?.relativePath ? [...paths, page] : paths;
-        frame.resources = new Map(watched.map(path => [path, frame.resources.get(path) ?? revisionOf(rootId, path)]));
+        frame.resources = new Map(watched.map(path => [path, frame.resources.get(path) ?? revisionOf(frame.loadDocs, path)]));
         if (pageChanged) syncControls();
+        reconcileResources(frame);
       },
       // A link followed inside the page left the workspace: the page it
       // linked from is no longer shown, and Back opens the opened file. (The

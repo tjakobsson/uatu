@@ -40,8 +40,18 @@ function wrapperFragment(win: Window, href: string): string | null {
   return url.href;
 }
 
-export function installWrapperFragmentClicks(win: Window): void {
+export function installWrapperFragments(win: Window): void {
   if (!isRenderWrapperUrl(win.location)) return;
+  // A cross-document link brings the source fragment, not necessarily
+  // the id the destination sanitizer emitted. Resolve it once the target
+  // exists, before the bridge announces the new document to the agent.
+  const resolveIncoming = () => {
+    const url = wrapperFragment(win, win.location.hash);
+    if (url && url !== win.location.href) win.location.replace(url);
+  };
+  if (win.document.readyState === "loading") {
+    win.document.addEventListener("DOMContentLoaded", resolveIncoming, { once: true });
+  } else resolveIncoming();
   win.document.addEventListener("click", event => {
     if (event.defaultPrevented || !(event.target instanceof Element)) return;
     const link = closestLink(event.target);

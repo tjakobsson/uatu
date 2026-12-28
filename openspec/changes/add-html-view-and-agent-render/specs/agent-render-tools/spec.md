@@ -101,6 +101,11 @@ Uatu SHALL block cross-origin navigation of the agent's render frame. Markdown, 
 - **THEN** it jumps to the matching anchor if present, including a sanitizer-prefixed id
 - **AND** the page remains available for the next snapshot even if no target exists
 
+#### Scenario: A cross-document link names a section
+- **WHEN** `render_click` follows a link to a fragment in another Markdown or AsciiDoc document
+- **THEN** the destination wrapper resolves the fragment against the rendered ids, including sanitizer prefixes
+- **AND** the requested section is in the viewport when navigation completes if the target exists
+
 #### Scenario: Navigation away is contained
 - **WHEN** a click follows a link to a workspace page
 - **THEN** the render page shows that page
