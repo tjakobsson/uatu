@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { ConversationProjection } from "./conversation-projection";
 import { ReversibleHistoryUnsupportedError } from "./errors";
 import { ReversibleHistory, type ReversibleHistoryContext } from "./reversible-history";
-import { ReversibleHistoryTargetError } from "../provider";
+import { ReversibleHistoryTargetError, type TranscriptReadIntent } from "../provider";
 import { IdempotencyReceipts } from "../receipts";
 import { ConversationReplay, type ReplaySubscription } from "../replay";
 import { isLiveConversationStatus, type ChatAgent, type ChatEvent, type ConversationItem, type ConversationSnapshot, type ReversibleHistoryResult, type ReversibleHistoryState } from "../types";
@@ -66,7 +66,7 @@ function harness(initial: TestHistoryState, visible: ConversationItem[] = [], op
   const lanes = new Map<string, Promise<void>>();
   const receipts = new IdempotencyReceipts({ maxEntries: 100, maxBytes: 1 << 20, ttlMs: 60_000 });
   const reads = {
-    visible: async (_id: string, _isCurrent?: () => boolean): Promise<ConversationItem[]> => rows,
+    visible: async (_id: string, _isCurrent: (() => boolean) | undefined, _intent: TranscriptReadIntent): Promise<ConversationItem[]> => rows,
   };
   let history!: ReversibleHistory;
   history = new ReversibleHistory({
@@ -89,7 +89,7 @@ function harness(initial: TestHistoryState, visible: ConversationItem[] = [], op
       history.remember(id, current);
       return { items: rows, reversibleHistory: current } as ConversationSnapshot;
     },
-    readVisibleHistory: (id, isCurrent) => reads.visible(id, isCurrent),
+    readVisibleHistory: (id, isCurrent, intent) => reads.visible(id, isCurrent, intent),
     discardBufferedUpdates: id => { discarded.push(id); },
     attributeLaunchers: async () => {},
     rebuildChildAttribution: async id => { rebuilt.push(id); },
@@ -147,6 +147,23 @@ describe("revert in flight", () => {
 });
 
 describe("reversible history mutations", () => {
+  test("a person's mutation reads as the front, a lifecycle event's reconciliation as background", async () => {
+    const fixture = harness({ staged: false, canUndo: true, canRedo: false }, [userMessage("latest", "latest", 1)]);
+    fixture.projection("session").seed([userMessage("latest", "latest", 1)]);
+    const intents: string[] = [];
+    fixture.reads.visible = async (_id, _isCurrent, intent) => { intents.push(intent); return [userMessage("latest", "latest", 1)]; };
+
+    await fixture.history.mutate("revert", "session", "revert", "message:latest");
+    // Once before the revert and once after it.
+    expect(intents).toEqual(["front", "front"]);
+
+    intents.length = 0;
+    fixture.history.scheduleReconciliation("session", "staged");
+    await waitUntil(() => !fixture.history.revertInFlight("session"));
+    expect(intents.length).toBeGreaterThan(0);
+    expect(intents.every(intent => intent === "background")).toBe(true);
+  });
+
   test("requires both the capability and every provider operation, and avoids interrupting a no-op", async () => {
     const incomplete = harness({ staged: false, canUndo: false, canRedo: false });
     incomplete.provider.undo = undefined;
@@ -408,7 +425,7 @@ describe("revert reconciliation", () => {
     fixture.setState({ staged: true, canUndo: false, canRedo: true });
     fixture.setVisible([]);
     const visible = fixture.reads.visible;
-    fixture.reads.visible = async (id, isCurrent) => { if (++reads === 1) await gate; return visible(id, isCurrent); };
+    fixture.reads.visible = async (id, isCurrent, intent) => { if (++reads === 1) await gate; return visible(id, isCurrent, intent); };
     fixture.history.scheduleReconciliation("session", "staged");
     await waitUntil(() => reads === 1);
     fixture.history.scheduleReconciliation("session", "staged");
@@ -547,12 +564,12 @@ describe("revert reconciliation", () => {
     fixture.projection("session").seed([original]);
     await fixture.history.read("session");
 
-    expect(await fixture.history.reconcile("session")).toEqual({ staged: false, canUndo: true, canRedo: false, revertedMessages: [] });
+    expect(await fixture.history.reconcile("session", undefined, "front")).toEqual({ staged: false, canUndo: true, canRedo: false, revertedMessages: [] });
     expect(fixture.rebuilt).toEqual([]);
 
     fixture.setState({ staged: true, canUndo: false, canRedo: true });
     fixture.setVisible([]);
-    expect(await fixture.history.reconcile("session")).toEqual({ staged: true, canUndo: false, canRedo: true, revertedMessages: [] });
+    expect(await fixture.history.reconcile("session", undefined, "front")).toEqual({ staged: true, canUndo: false, canRedo: true, revertedMessages: [] });
     expect(fixture.rebuilt).toEqual(["session"]);
     expect(fixture.history.current("session")?.staged).toBe(true);
     // The covered read owns its own buffered-update fence.
