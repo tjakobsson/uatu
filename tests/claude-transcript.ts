@@ -1,9 +1,9 @@
 import {
-  scanTranscript,
   type TranscriptCron,
   TranscriptCronFold,
   type TranscriptEntry,
 } from "../src/chat/claude/transcript";
+import { scanTranscript } from "../src/chat/claude/transcript-one-pass";
 
 export type TranscriptReadResult = {
   entries: TranscriptEntry[];

@@ -47,14 +47,12 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import {
-  isReversibleTurn,
-  scanTranscript,
-} from "../src/chat/claude/transcript";
+import { isReversibleTurn } from "../src/chat/claude/transcript";
 import {
   TranscriptIndex,
   type TranscriptSource,
 } from "../src/chat/claude/transcript-index";
+import { scanTranscript } from "../src/chat/claude/transcript-one-pass";
 import { claudeHistoryWorkload } from "../tests/fixtures/chat-performance";
 
 const GIB = 1024 ** 3;

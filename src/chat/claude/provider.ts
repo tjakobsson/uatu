@@ -44,12 +44,16 @@ import {
   readTranscriptSession,
   readTranscriptTitles,
   type ReversibleClaudeTurn,
-  scanTranscript,
   sessionTranscriptPath,
   subagentTranscriptPath,
   type TranscriptCron,
   type TranscriptSessionSummary,
 } from "./transcript";
+import { scanTranscript } from "./transcript-one-pass";
+import {
+  transcriptErrorReason,
+  warnUnreadTranscript,
+} from "./transcript-warnings";
 
 /**
  * The slice of an SDK `Query` this provider drives. Narrow on purpose: tests
@@ -5005,22 +5009,6 @@ async function captureFileState(absolute: string): Promise<SnapshotEntry> {
 function parseSubagentId(id: string): { parentSessionId: string; agentId: string } | null {
   const match = id.match(/^sub:([A-Za-z0-9-]+):([A-Za-z0-9-]+)$/);
   return match ? { parentSessionId: match[1]!, agentId: match[2]! } : null;
-}
-
-/** The error's code, else its name: never its message, which can carry transcript content. */
-function transcriptErrorReason(error: unknown): string {
-  return (error as NodeJS.ErrnoException | undefined)?.code ?? (error instanceof Error ? error.name : "unknown");
-}
-
-/**
- * Says that a transcript a decision depends on could not be read, unless it
- * simply does not exist (which the caller treats as an empty transcript). The
- * error's code (else its name) only, never its message or transcript content.
- */
-function warnUnreadTranscript(purpose: string, error: unknown): void {
-  if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return;
-  const reason = transcriptErrorReason(error);
-  console.warn(`uatu: could not read a Claude transcript while ${purpose} (${reason}); continuing as if it were empty`);
 }
 
 function reversibleState(turns: ReversibleClaudeTurn[], boundaryIndex: number | undefined): ReversibleHistoryState {

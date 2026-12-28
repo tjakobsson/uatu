@@ -1,10 +1,5 @@
 import fs from "node:fs";
-import {
-  NEWLINE,
-  parseTranscriptLine,
-  TRANSCRIPT_CHUNK_BYTES,
-  type TranscriptEntry,
-} from "./transcript";
+import { parseTranscriptLine, type TranscriptEntry } from "./transcript";
 
 /**
  * The transcript scan: reading a byte range of a Claude Code transcript and
@@ -53,6 +48,7 @@ export type ScanRange = {
   batchBytes?: number;
 };
 
+export const SCAN_CHUNK_BYTES = 8 * 1024 * 1024;
 /** The most bytes of complete lines one batch holds, unless a single line is
  * longer. Batches are smaller than chunks because the main thread receives
  * each one in a single task: deserializing a batch's entries costs about as
@@ -69,6 +65,7 @@ export const SCAN_WINDOW = 2;
 /** How long a starting worker may take to answer before scans run on the main
  * thread instead. */
 export const SCAN_WORKER_READY_MS = 5000;
+export const NEWLINE = 0x0a;
 const EMPTY = Buffer.alloc(0);
 
 /** The worker's file, beside this module. */
@@ -92,7 +89,7 @@ function yieldingAfter(onBatch: (batch: ScanBatch) => void): (batch: ScanBatch) 
  * the scan until it settles. An aborted `signal` stops the scan before its
  * next read. */
 export async function scanRange(read: ReadAt, range: ScanRange, onBatch: (batch: ScanBatch) => void | Promise<void>, signal?: AbortSignal): Promise<ScanEnd> {
-  const chunkBytes = range.chunkBytes ?? TRANSCRIPT_CHUNK_BYTES;
+  const chunkBytes = range.chunkBytes ?? SCAN_CHUNK_BYTES;
   const batchBytes = range.batchBytes ?? SCAN_BATCH_BYTES;
   let position = range.position;
   // The unfinished line, kept in parts and joined once its newline arrives,
