@@ -56,6 +56,9 @@ function hashSuffix(input: string): string {
 export const TASK_NOTIFICATION_ORIGIN = "task-notification";
 /** The `commandMode` Claude Code gives a queued task notification. */
 const QUEUED_NOTIFICATION_MODE = "task-notification";
+/** The `commandMode` of a queued prompt, whoever wrote it. */
+const QUEUED_PROMPT_MODE = "prompt";
+const HUMAN_ORIGIN = "human";
 /** The statuses a settled task's notification carries. */
 const TERMINAL_TASK_STATUSES: ReadonlySet<string> = new Set(["completed", "failed", "killed", "stopped"]);
 
@@ -101,8 +104,9 @@ export type TranscriptEntry = {
   // Not the person's words, so never a prompt or a bubble.
   isMeta?: boolean;
   // Set when the entry was read from a `queued_command` attachment rather
-  // than stored as a user record. Such a notification never counted as a turn,
-  // so undo keeps leaving it out; a stored user-form notice always did, and
+  // than stored as a user record. Neither a notification nor a prompt read
+  // that way ever counted as a turn, so undo keeps leaving them out; a stored
+  // user-form notice always did, and
   // saved rewind boundaries are turn indexes that depend on that.
   fromQueuedCommand?: true;
   // What started the turn this record opens, as newer CLIs store it:
@@ -138,7 +142,7 @@ export function parseTranscriptLine(line: string): TranscriptLine | null {
 
 function validateEntry(value: unknown): TranscriptEntry | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const { record, fromQueuedCommand } = queuedNotificationAsUser(value as Record<string, unknown>);
+  const { record, fromQueuedCommand } = queuedCommandAsUser(value as Record<string, unknown>);
   const compaction = record.type === "system" && record.subtype === "compact_boundary";
   const localCommand = record.type === "system" && record.subtype === "local_command" && typeof record.content === "string";
   const turnComplete = record.type === "system" && record.subtype === "turn_duration";
@@ -183,37 +187,44 @@ function validateEntry(value: unknown): TranscriptEntry | null {
 }
 
 /**
- * A task notification the CLI delivers while a turn runs is stored as an
- * `attachment` of type `queued_command`, not as the user record a settled
- * idle session gets. It is the same notification, so it is admitted as that
- * user record; every other attachment stays out of the timeline.
+ * What the CLI delivers to the model while a turn runs is stored as an
+ * `attachment` of type `queued_command`, not as the user record it gets
+ * between turns. Two of those belong in the timeline and are admitted as that
+ * user record: the notice that a task settled, and a prompt the person typed.
+ * Every other attachment stays out.
  */
-function queuedNotificationAsUser(record: Record<string, unknown>): { record: Record<string, unknown>; fromQueuedCommand: boolean } {
+function queuedCommandAsUser(record: Record<string, unknown>): { record: Record<string, unknown>; fromQueuedCommand: boolean } {
   const unchanged = { record, fromQueuedCommand: false };
   if (record.type !== "attachment") return unchanged;
   const attachment = record.attachment;
   if (!attachment || typeof attachment !== "object" || Array.isArray(attachment)) return unchanged;
-  const { type, prompt: rawPrompt, commandMode, origin } = attachment as { type?: unknown; prompt?: unknown; commandMode?: unknown; origin?: unknown };
+  const { type, prompt, commandMode, origin, isMeta } = attachment as Record<string, unknown>;
   if (type !== "queued_command") return unchanged;
-  const prompt = queuedPromptText(rawPrompt);
-  const notification = prompt === null ? null : parseTaskNotification(prompt);
-  if (prompt === null || notification === null) return unchanged;
+  const text = queuedPromptText(prompt);
+  if (text === null) return unchanged;
+  // The store puts authorship on the attachment; an outer origin counts too.
+  const authors = [originKind(origin), originKind(record.origin)].filter(kind => kind !== undefined);
+  const admitted = (author: string, content: unknown) => ({
+    record: { ...record, type: "user", origin: { kind: author }, message: { role: "user", content } },
+    fromQueuedCommand: true,
+  });
+  // The person's, by the attachment's mode or an explicit origin, whatever it
+  // pastes. Messages from other sessions share the mode, but name their origin
+  // and are marked `isMeta`.
+  if (commandMode === QUEUED_PROMPT_MODE || (commandMode === undefined && authors.includes(HUMAN_ORIGIN))) {
+    if (isMeta === true || record.isMeta === true || authors.some(kind => kind !== HUMAN_ORIGIN)) return unchanged;
+    return admitted(HUMAN_ORIGIN, prompt);
+  }
+  // Only where the store states neither mode nor origin does the envelope's
+  // shape decide.
+  if (commandMode !== undefined && commandMode !== QUEUED_NOTIFICATION_MODE) return unchanged;
+  if (authors.some(kind => kind !== TASK_NOTIFICATION_ORIGIN)) return unchanged;
   // Only a settled task is a completion. A queued notice without a terminal
   // status is a Monitor event, not a completion; converting it would mark a
   // live task completed, so the gate must stay.
-  if (!notification.status || !TERMINAL_TASK_STATUSES.has(notification.status)) return unchanged;
-  // A person's queued typed prompt stays theirs, whatever it pastes: the
-  // attachment's own mode or an explicit origin says so. Only where the
-  // store states neither does the envelope's shape decide.
-  if (commandMode !== undefined && commandMode !== QUEUED_NOTIFICATION_MODE) return unchanged;
-  // The store puts authorship on the attachment; an outer origin counts too.
-  for (const authored of [originKind(origin), originKind(record.origin)]) {
-    if (authored !== undefined && authored !== TASK_NOTIFICATION_ORIGIN) return unchanged;
-  }
-  return {
-    record: { ...record, type: "user", origin: { kind: TASK_NOTIFICATION_ORIGIN }, message: { role: "user", content: prompt } },
-    fromQueuedCommand: true,
-  };
+  const status = parseTaskNotification(text)?.status;
+  if (!status || !TERMINAL_TASK_STATUSES.has(status)) return unchanged;
+  return admitted(TASK_NOTIFICATION_ORIGIN, text);
 }
 
 /** A queued command's prompt: a string, or an array of content blocks whose text joins. */

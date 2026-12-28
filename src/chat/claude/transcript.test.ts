@@ -200,8 +200,45 @@ describe("reading one transcript", () => {
       queuedCommandRecord({ prompt: envelope, commandMode: "prompt" }),
     ].join(""));
     const { entries } = await readSessionTranscript(file);
-    expect(entries.map(entry => entry.uuid)).toEqual(["u1"]);
-    expect(normalizeTranscriptEntries(entries).items.filter(item => item.type === "background_task")).toEqual([]);
+    expect(entries.map(entry => entry.uuid)).toEqual(["u1", "n1"]);
+    expect(normalizeTranscriptEntries(entries).items).toEqual([
+      expect.objectContaining({ id: "message:u1", type: "user_message" }),
+      expect.objectContaining({ id: "message:n1", type: "user_message", text: envelope }),
+    ]);
+  });
+
+  test("a prompt typed while a turn ran replays as the person's message, and opens no reversible turn", async () => {
+    const { workspace, projectDir } = fixture();
+    const file = path.join(projectDir, "midturn.jsonl");
+    writeFileSync(file, [
+      userLine("u1", "go", "2026-09-09T04:47:00.000Z", { origin: { kind: "human" }, cwd: workspace }),
+      queuedCommandRecord({
+        uuid: "typed", commandMode: "prompt",
+        prompt: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "AA==" } }, { type: "text", text: "also check the docs" }],
+      }),
+      assistantLine("a1", "Will do.", "2026-09-09T04:47:03.000Z"),
+    ].join(""));
+    const { entries } = await readSessionTranscript(file);
+    expect(normalizeTranscriptEntries(entries).items.filter(item => item.type === "user_message")).toEqual([
+      expect.objectContaining({ id: "message:u1", text: "go" }),
+      expect.objectContaining({ id: "message:typed", text: "also check the docs", attachments: [{ name: "attachment-1.png", mimeType: "image/png" }] }),
+    ]);
+    // Saved rewind boundaries are turn indexes, so counting this prompt now would move them.
+    expect(entries.map(entry => reversibleTurnText(entry))).toEqual(["go", null, null]);
+  });
+
+  test("a queued prompt another session or the CLI wrote stays out of the timeline", async () => {
+    const { workspace, projectDir } = fixture();
+    const file = path.join(projectDir, "injected.jsonl");
+    writeFileSync(file, [
+      userLine("u1", "go", "2026-09-09T04:47:00.000Z", { origin: { kind: "human" }, cwd: workspace }),
+      queuedCommandRecord({ uuid: "peer", prompt: "from a peer", commandMode: "prompt", origin: { kind: "peer" } }),
+      queuedCommandRecord({ uuid: "meta", prompt: "from the CLI", commandMode: "prompt", isMeta: true }),
+      queuedCommandRecord({ uuid: "outer", prompt: "from the CLI", commandMode: "prompt", outer: { isMeta: true } }),
+      queuedCommandRecord({ uuid: "bash", prompt: "ls", commandMode: "bash" }),
+      queuedCommandRecord({ uuid: "unsaid", prompt: "who wrote this?" }),
+    ].join(""));
+    expect((await readSessionTranscript(file)).entries.map(entry => entry.uuid)).toEqual(["u1"]);
   });
 
   test("a stored user-form notice still counts as a reversible turn; a converted queued one does not", async () => {
@@ -228,7 +265,7 @@ describe("reading one transcript", () => {
     expect(entries.map(entry => reversibleTurnText(entry))).toEqual(["go"]);
   });
 
-  test("a queued_command with an explicit non-notification origin is not converted, and a block-array prompt is", async () => {
+  test("a queued_command with a human origin is the person's prompt, and a block-array envelope is a notification", async () => {
     const { workspace, projectDir } = fixture();
     const envelope = taskNotificationEnvelope();
     const file = path.join(projectDir, "forms.jsonl");
@@ -242,7 +279,7 @@ describe("reading one transcript", () => {
       queuedCommandRecord({ uuid: "b1", prompt: [{ type: "text", text: envelope.slice(0, 20) }, { type: "image" }, { type: "text", text: envelope.slice(20) }] }),
     ].join(""));
     const { entries } = await readSessionTranscript(file);
-    expect(entries.map(entry => entry.uuid)).toEqual(["u1", "t1", "b1"]);
+    expect(entries.map(entry => entry.uuid)).toEqual(["u1", "h1", "h2", "t1", "b1"]);
     expect(normalizeTranscriptEntries(entries).items.filter(item => item.type === "background_task")).toEqual([expect.objectContaining({ taskId: "bp1", status: "completed" })]);
   });
 

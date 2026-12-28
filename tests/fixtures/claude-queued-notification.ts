@@ -25,9 +25,11 @@ export function queuedCommandRecord(options: {
   prompt: unknown;
   commandMode?: string;
   origin?: { kind: string };
+  /** Marks a prompt the CLI or another session wrote. */
+  isMeta?: boolean;
   outer?: Record<string, unknown>;
 }): string {
-  const { uuid = "n1", attachmentType = "queued_command", parentUuid = "u1", timestamp = "2026-09-09T04:47:02.000Z", prompt, commandMode, origin, outer = {} } = options;
+  const { uuid = "n1", attachmentType = "queued_command", parentUuid = "u1", timestamp = "2026-09-09T04:47:02.000Z", prompt, commandMode, origin, isMeta, outer = {} } = options;
   return `${JSON.stringify({
     type: "attachment",
     uuid,
@@ -35,6 +37,6 @@ export function queuedCommandRecord(options: {
     isSidechain: false,
     timestamp,
     ...outer,
-    attachment: { type: attachmentType, prompt, ...(commandMode ? { commandMode } : {}), ...(origin ? { origin } : {}) },
+    attachment: { type: attachmentType, prompt, ...(commandMode ? { commandMode } : {}), ...(origin ? { origin } : {}), ...(isMeta ? { isMeta } : {}) },
   })}\n`;
 }
