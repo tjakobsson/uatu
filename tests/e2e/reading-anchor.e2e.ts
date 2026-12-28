@@ -57,9 +57,11 @@ async function wheelTo(page: Page, text: string, to: number, within = "#preview"
     if (Math.abs(by) > 1) await page.mouse.wheel(0, by);
     await afterAnimationFrames(page, 3);
     expect(Math.abs(await below(page, text, within) - to)).toBeLessThanOrEqual(1);
+    // Longer than the scroll takes to be over: a wheel still under way in WebKit
+    // passes the place and goes on.
+    await page.waitForTimeout(200);
+    expect(Math.abs(await below(page, text, within) - to)).toBeLessThanOrEqual(1);
   }).toPass();
-  // Longer than the scroll takes to be over.
-  await page.waitForTimeout(200);
 }
 
 /** The line of text now `depth` px under the header is followed, by a character of it. */
