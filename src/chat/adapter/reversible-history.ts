@@ -128,7 +128,7 @@ export class ReversibleHistory {
         }
         if (operation === "revert") {
           const target = this.ctx.projection(conversationId).items().find(item => item.id === messageId);
-          if (target?.type !== "user_message") throw new ReversibleHistoryTargetError();
+          if (target?.type !== "user_message" || target.withinTurn) throw new ReversibleHistoryTargetError();
         }
         if (operation === "restore" && !before.revertedMessages.some(message => message.id === messageId)) {
           throw new ReversibleHistoryTargetError();

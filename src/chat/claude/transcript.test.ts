@@ -220,8 +220,8 @@ describe("reading one transcript", () => {
     ].join(""));
     const { entries } = await readSessionTranscript(file);
     expect(normalizeTranscriptEntries(entries).items.filter(item => item.type === "user_message")).toEqual([
-      expect.objectContaining({ id: "message:u1", text: "go" }),
-      expect.objectContaining({ id: "message:typed", text: "also check the docs", attachments: [{ name: "attachment-1.png", mimeType: "image/png" }] }),
+      expect.not.objectContaining({ withinTurn: true }),
+      expect.objectContaining({ id: "message:typed", withinTurn: true, text: "also check the docs", attachments: [{ name: "attachment-1.png", mimeType: "image/png" }] }),
     ]);
     // Saved rewind boundaries are turn indexes, so counting this prompt now would move them.
     expect(entries.map(entry => reversibleTurnText(entry))).toEqual(["go", null, null]);

@@ -3047,6 +3047,14 @@ describe("reversible-history controls", () => {
     expect(button.getAttribute("aria-label")).toBe("Revert message");
   });
 
+  test("offers no Revert on a prompt sent within a turn", () => {
+    const host = target();
+    const item: ConversationItem = { id: "message:mid", type: "user_message", createdAt: 1, text: "also this", withinTurn: true };
+    new TimelineRenderer().render(host, projectionWith([item]), new Set(), true, true);
+    expect(host.querySelector('[data-chat-item-id="message:mid"]')?.textContent).toContain("also this");
+    expect(host.querySelector("[data-history-revert]")).toBeNull();
+  });
+
   test("reconciles escaped hidden turns and hides the dock when restored", () => {
     const shell = document.createElement("details");
     const label = document.createElement("span");

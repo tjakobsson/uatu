@@ -829,6 +829,7 @@ function normalizeMessage(
         createdAt: envelope.createdAt,
         text,
         ...(attachments.length ? { attachments } : {}),
+        ...(record.fromQueuedCommand === true ? { withinTurn: true as const } : {}),
       } }],
     };
   }
@@ -912,6 +913,7 @@ export class TranscriptNormalizer {
         ...(entry.toolUseResult ? { toolUseResult: entry.toolUseResult } : {}),
         ...(entry.origin ? { origin: entry.origin } : {}),
         ...(entry.isMeta ? { isMeta: true } : {}),
+        ...(entry.fromQueuedCommand ? { fromQueuedCommand: true } : {}),
         ...(entry.turnOrigin ? { turnOrigin: entry.turnOrigin } : {}),
         ...(entry.error ? { error: entry.error } : {}),
       },

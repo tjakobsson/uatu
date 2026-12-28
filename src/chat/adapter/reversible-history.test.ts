@@ -264,6 +264,15 @@ describe("reversible history mutations", () => {
     expect(fixture.history.pausesDelivery("session")).toBe(false);
   });
 
+  test("refuses a prompt sent within a turn before interrupting active work", async () => {
+    const midTurn: ConversationItem = { id: "message:mid", type: "user_message", createdAt: 2, text: "also this", withinTurn: true };
+    const fixture = harness({ staged: false, canUndo: true, canRedo: false }, [userMessage("visible", "visible prompt", 1), midTurn]);
+    fixture.projection("session").seed([userMessage("visible", "visible prompt", 1), midTurn]);
+    fixture.projection("session").statusUpdate("running");
+    await expect(fixture.history.mutate("revert", "session", "revert-mid", "message:mid")).rejects.toBeInstanceOf(ReversibleHistoryTargetError);
+    expect(fixture.interrupts).toEqual([]);
+  });
+
   test("joins lost-response retries, closes the interrupt-idle race, and keeps restored drafts private", async () => {
     const availableId = "11111111-2222-4333-8444-555555555555";
     const missingId = "99999999-0000-4000-8000-000000000000";
