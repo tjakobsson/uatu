@@ -324,7 +324,7 @@ export class Dock {
         // commits the boundary, wakes, and delivers every pending steer
         // with it, oldest first. The held queue stays pending behind it.
         const steered = await this.admitSteer(conversationId, requestId, text, attachmentRefs);
-        await this.ctx.reversibleHistory.reconcile(conversationId).catch(() => undefined);
+        await this.ctx.reversibleHistory.reconcile(conversationId, undefined, "front").catch(() => undefined);
         if (!this.settledTurns.has(conversationId)) this.dormantQueues.delete(conversationId);
         this.publishPausedChanges(conversationId);
         return this.followAcceptedSteer(conversationId, { messageId: steered.id, pending: true, delivery: "steer" as const, configuration: this.ctx.knownConfiguration(conversationId) ?? currentConfiguration }, context);
@@ -341,7 +341,7 @@ export class Dock {
         ...(mode ? { mode } : {}),
         ...(variant ? { variant } : {}),
       });
-      await this.ctx.reversibleHistory.reconcile(conversationId).catch(() => undefined);
+      await this.ctx.reversibleHistory.reconcile(conversationId, undefined, "front").catch(() => undefined);
       if (!this.settledTurns.has(conversationId)) this.dormantQueues.delete(conversationId);
       this.publishPausedChanges(conversationId);
       return { ...dispatched, pending: false, delivery: "queue" };

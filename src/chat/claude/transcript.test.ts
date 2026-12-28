@@ -1,13 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, realpathSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdtempSync, mkdirSync, renameSync, writeFileSync, realpathSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { CRON_EXPIRY_MS, transcriptCrons, claudeProjectDir, foldCommandMarkup, listTranscriptSessions, parseTaskNotification, promptText, readSessionTranscript, readTranscriptTitles, sessionTranscriptPath } from "./transcript";
+import { CRON_EXPIRY_MS, transcriptCrons, claudeProjectDir, foldCommandMarkup, listTranscriptSessions, parseTaskNotification, promptText, readSessionTranscript, readTranscriptSession, readTranscriptTitles, reversibleTurnText, sessionTranscriptPath } from "./transcript";
 import { normalizeTranscriptEntries } from "./normalization";
+import { compactWorkerEvidence } from "../worker-dismissal-evidence";
 import spikeWakeups from "../../../tests/fixtures/claude-sdk/spike-wakeups.json";
 import spikeRevival from "../../../tests/fixtures/claude-sdk/spike-cron-revival.json";
 import { nextCronFire } from "./cron";
+import { withChatWork } from "../../../tests/fixtures/chat-performance";
+import { queuedCommandRecord, taskNotificationEnvelope } from "../../../tests/fixtures/claude-queued-notification";
 
 function line(value: unknown): string {
   return `${JSON.stringify(value)}\n`;
@@ -150,9 +153,100 @@ describe("reading one transcript", () => {
     expect(sessions[0]!.firstPrompt).toBe("what happened?");
   });
 
+  test("a task notification delivered mid-turn as a queued_command attachment settles the same task row as the user record", async () => {
+    const { workspace, configDir, projectDir } = fixture();
+    const notification = taskNotificationEnvelope({ toolUseId: "toolu_bg", summary: 'Background command "CI" completed (exit code 0)' });
+    const launch = line({ type: "assistant", uuid: "a1", parentUuid: "u1", isSidechain: false, timestamp: "2026-09-09T04:47:01.000Z", message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_bg", name: "Bash", input: { command: "gh run watch", description: "CI", run_in_background: true } }] } });
+    const attachment = (type: string, prompt: string) => queuedCommandRecord({ parentUuid: "a1", prompt, commandMode: "task-notification", attachmentType: type });
+    const read = async (name: string, ...rest: string[]) => {
+      const file = path.join(projectDir, `${name}.jsonl`);
+      writeFileSync(file, [userLine("u1", "go", "2026-09-09T04:47:00.000Z", { origin: { kind: "human" }, cwd: workspace }), launch, ...rest].join(""));
+      return normalizeTranscriptEntries((await readSessionTranscript(file)).entries).items.filter(item => item.type === "background_task");
+    };
+    const viaUser = await read("user", userLine("n1", notification, "2026-09-09T04:47:02.000Z", { parentUuid: "a1", origin: { kind: "task-notification" } }));
+    const viaAttachment = await read("attached", attachment("queued_command", notification));
+    expect(viaUser).toEqual([expect.objectContaining({ id: "task:bp1", taskId: "bp1", toolUseId: "toolu_bg", status: "completed" })]);
+    expect(viaAttachment).toEqual(viaUser);
+    // The Hub's dismissal check reads this evidence: the finished worker the
+    // live stream shows must be in it, or a batch containing it is refused.
+    const evidence = compactWorkerEvidence(viaAttachment);
+    expect(evidence.filter(entry => entry.dismissible).map(entry => entry.executionId).sort())
+      .toEqual(["worker-dismissal:task:bp1", "worker-dismissal:tool:toolu_bg"]);
+    // Other attachments and queued commands that are not notifications render nothing.
+    expect(await read("other", attachment("queued_command", "hello"), attachment("todo_reminder", notification))).toEqual([]);
+  });
+
+  test("a queued_command the person typed is not a task notification, even when it pastes an envelope", async () => {
+    const { workspace, projectDir } = fixture();
+    const envelope = "<task-notification>\n<task-id>bp1</task-id>\n<status>completed</status>\n<summary>done</summary>\n</task-notification>";
+    const file = path.join(projectDir, "typed.jsonl");
+    writeFileSync(file, [
+      userLine("u1", "go", "2026-09-09T04:47:00.000Z", { origin: { kind: "human" }, cwd: workspace }),
+      queuedCommandRecord({ prompt: envelope, commandMode: "prompt" }),
+    ].join(""));
+    const { entries } = await readSessionTranscript(file);
+    expect(entries.map(entry => entry.uuid)).toEqual(["u1"]);
+    expect(normalizeTranscriptEntries(entries).items.filter(item => item.type === "background_task")).toEqual([]);
+  });
+
+  test("a stored user-form notice still counts as a reversible turn; a converted queued one does not", async () => {
+    const envelope = taskNotificationEnvelope({ taskId: "b1" });
+    expect(reversibleTurnText({ kind: "user", message: { content: "go" } })).toBe("go");
+    // Saved rewind boundaries are turn indexes, so the old counting holds.
+    expect(reversibleTurnText({ kind: "user", message: { content: envelope } })).toBe(envelope);
+    expect(reversibleTurnText({ kind: "user", fromQueuedCommand: true, message: { content: envelope } })).toBeNull();
+    const { workspace, projectDir } = fixture();
+    const file = path.join(projectDir, "turns.jsonl");
+    writeFileSync(file, [
+      userLine("u1", "go", "2026-09-09T04:47:00.000Z", { origin: { kind: "human" }, cwd: workspace }),
+      queuedCommandRecord({ prompt: envelope, commandMode: "task-notification" }),
+    ].join(""));
+    const { entries } = await readSessionTranscript(file);
+    expect(entries.map(entry => reversibleTurnText(entry))).toEqual(["go", null]);
+  });
+
+  test("a stored user record carrying fromQueuedCommand still counts as a reversible turn", async () => {
+    const { workspace, projectDir } = fixture();
+    const file = path.join(projectDir, "forged.jsonl");
+    writeFileSync(file, userLine("u1", "go", "2026-09-09T04:47:00.000Z", { origin: { kind: "human" }, cwd: workspace, fromQueuedCommand: true }));
+    const { entries } = await readSessionTranscript(file);
+    expect(entries.map(entry => reversibleTurnText(entry))).toEqual(["go"]);
+  });
+
+  test("a queued_command with an explicit non-notification origin is not converted, and a block-array prompt is", async () => {
+    const { workspace, projectDir } = fixture();
+    const envelope = taskNotificationEnvelope();
+    const file = path.join(projectDir, "forms.jsonl");
+    writeFileSync(file, [
+      userLine("u1", "go", "2026-09-09T04:47:00.000Z", { origin: { kind: "human" }, cwd: workspace }),
+      // The real shape: authorship sits on the attachment.
+      queuedCommandRecord({ uuid: "h1", prompt: envelope, origin: { kind: "human" } }),
+      // An outer origin is honoured too.
+      queuedCommandRecord({ uuid: "h2", prompt: envelope, outer: { origin: { kind: "human" } } }),
+      queuedCommandRecord({ uuid: "t1", prompt: envelope, commandMode: "task-notification", origin: { kind: "task-notification" } }),
+      queuedCommandRecord({ uuid: "b1", prompt: [{ type: "text", text: envelope.slice(0, 20) }, { type: "image" }, { type: "text", text: envelope.slice(20) }] }),
+    ].join(""));
+    const { entries } = await readSessionTranscript(file);
+    expect(entries.map(entry => entry.uuid)).toEqual(["u1", "t1", "b1"]);
+    expect(normalizeTranscriptEntries(entries).items.filter(item => item.type === "background_task")).toEqual([expect.objectContaining({ taskId: "bp1", status: "completed" })]);
+  });
+
+  test("a statusless queued notice is not converted; every terminal status is", async () => {
+    const { workspace, projectDir } = fixture();
+    const file = path.join(projectDir, "statuses.jsonl");
+    writeFileSync(file, [
+      userLine("u1", "go", "2026-09-09T04:47:00.000Z", { origin: { kind: "human" }, cwd: workspace }),
+      queuedCommandRecord({ uuid: "none", prompt: taskNotificationEnvelope({ status: null }), commandMode: "task-notification" }),
+      ...["completed", "failed", "killed", "stopped"].map(status => queuedCommandRecord({ uuid: status, prompt: taskNotificationEnvelope({ taskId: status, status }), commandMode: "task-notification" })),
+      queuedCommandRecord({ uuid: "weird", prompt: taskNotificationEnvelope({ status: "running" }), commandMode: "task-notification" }),
+    ].join(""));
+    const { entries } = await readSessionTranscript(file);
+    expect(entries.map(entry => entry.uuid)).toEqual(["u1", "completed", "failed", "killed", "stopped"]);
+  });
+
   test("a legacy notification is not a session's first prompt, but a person's envelope is", async () => {
     const { workspace, configDir, projectDir } = fixture();
-    const envelope = "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>done</summary>\n</task-notification>";
+    const envelope = taskNotificationEnvelope({ taskId: "b1" });
     // Written before `origin` existed: only the shape says what it is, and
     // the title must read it the same way the replayed timeline does.
     writeFileSync(path.join(projectDir, "legacy.jsonl"), [
@@ -434,6 +528,150 @@ describe("enumerating a workspace's sessions", () => {
     expect(sessions[0]!.firstPrompt).toBe("what is in this picture?");
   });
 
+  test("an image-only first prompt past the parsed limit is not rescanned on every append", async () => {
+    const { workspace, configDir, projectDir } = fixture();
+    const file = path.join(projectDir, "imageonly.jsonl");
+    const image = JSON.stringify({
+      type: "user", uuid: "u1", parentUuid: null, isSidechain: false,
+      timestamp: "2026-08-22T10:00:00.000Z", cwd: workspace,
+      message: { role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "A" } }] },
+    });
+    // Just over the 32 MiB parsed limit, with no typed prompt anywhere.
+    const filler = assistantLine("a", "x".repeat(1024 * 1024), "2026-08-22T10:00:01.000Z", { cwd: workspace });
+    writeFileSync(file, `${image}\n${filler.repeat(34)}`);
+    await withChatWork(async work => {
+      expect((await readTranscriptSession(workspace, "imageonly", configDir))?.firstPrompt).toBeNull();
+      const scanBytes = () => work.counts["claude-scan-bytes"] ?? 0;
+      expect(scanBytes()).toBeGreaterThan(32 * 1024 * 1024);
+      const before = scanBytes();
+      appendFileSync(file, userLine("u2", "later", "2026-08-22T11:00:00.000Z", { cwd: workspace }));
+      utimesSync(file, new Date(), new Date(Date.now() + 5_000));
+      const grown = await readTranscriptSession(workspace, "imageonly", configDir);
+      expect(grown?.firstPrompt).toBeNull();
+      expect(grown?.updatedAt).toBe(Math.round(statSync(file).mtimeMs));
+      // Titles scan appended bytes only; the head scan reads nothing. Each
+      // cache rereads its 4 KiB prefix first.
+      expect(scanBytes() - before).toBeLessThan(1024 + 2 * 4096);
+    });
+  });
+
+  test("a head without a typed prompt resumes its scan on growth and answers as a fresh scan would", async () => {
+    const { workspace, configDir, projectDir } = fixture();
+    const file = path.join(projectDir, "untyped.jsonl");
+    const image = JSON.stringify({
+      type: "user", uuid: "u1", parentUuid: null, isSidechain: false,
+      timestamp: "2026-08-22T10:00:00.000Z", cwd: workspace,
+      message: { role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "A" } }] },
+    });
+    const meta = (uuid: string, at: string) => userLine(uuid, "<local-command-stdout>ok</local-command-stdout>", at, { cwd: workspace, isMeta: true });
+    writeFileSync(file, `${image}\n${meta("m1", "2026-08-22T10:00:01.000Z")}`);
+    // The answer a fresh scan gives: the same bytes and mtime under a new name.
+    let copies = 0;
+    const fresh = async () => {
+      const id = `fresh-${copies++}`;
+      const copy = path.join(projectDir, `${id}.jsonl`);
+      copyFileSync(file, copy);
+      // In fractional seconds: a Date would drop the sub-millisecond part.
+      const { atimeMs, mtimeMs } = statSync(file);
+      utimesSync(copy, atimeMs / 1000, mtimeMs / 1000);
+      const summary = await readTranscriptSession(workspace, id, configDir);
+      return summary && { ...summary, id: "untyped" };
+    };
+    await withChatWork(async work => {
+      const scanned = () => work.counts["claude-scan-bytes"] ?? 0;
+      const read = async () => {
+        const before = scanned();
+        const summary = await readTranscriptSession(workspace, "untyped", configDir);
+        return { summary, bytes: scanned() - before };
+      };
+      expect((await read()).summary).toEqual(await fresh());
+      // Each append scans about what it added, in the head scan and the title
+      // scan alike, never the file from byte 0: across the head window too.
+      for (let event = 0; event < 40; event += 1) {
+        const appended = assistantLine(`a${event}`, "x".repeat(20_000), `2026-08-22T10:01:${String(event).padStart(2, "0")}.000Z`, { cwd: workspace });
+        appendFileSync(file, appended);
+        const { summary, bytes } = await read();
+        expect(bytes).toBeLessThanOrEqual(2 * Buffer.byteLength(appended) + 2 * 4096);
+        expect(summary).toEqual(await fresh());
+      }
+      expect(statSync(file).size).toBeGreaterThan(3 * 256 * 1024);
+      // A record split across appends: its first half is no entry yet.
+      const typed = userLine("u2", "now a typed prompt", "2026-08-22T10:02:00.000Z", { cwd: workspace });
+      appendFileSync(file, typed.slice(0, 40));
+      expect((await read()).summary).toEqual(await fresh());
+      appendFileSync(file, typed.slice(40));
+      const completed = await read();
+      expect(completed.summary?.firstPrompt).toBe("now a typed prompt");
+      expect(completed.summary).toEqual(await fresh());
+      // Identity is complete past the window: growth is served from cache.
+      appendFileSync(file, assistantLine("late", "y".repeat(300_000), "2026-08-22T10:03:00.000Z"));
+      const settled = await read();
+      expect(settled.summary).toEqual(await fresh());
+      expect(settled.summary?.updatedAt).toBe(Math.round(statSync(file).mtimeMs));
+    });
+  });
+
+  test.each([
+    ["with its identity settled", "typed prompt"],
+    ["while its head scan is unfinished", undefined],
+  ] as const)("a rewrite in place past the first bytes that records a foreign directory is refused, %s", async (_state, prompt) => {
+    const { workspace, configDir, projectDir } = fixture();
+    const file = path.join(projectDir, "deep.jsonl");
+    // The first record outgrows the 4 KiB prefix before it names a directory.
+    const opening = (cwd: string) => assistantLine("a0", "é".repeat(4_000), "2026-08-22T10:00:00.000Z", { cwd })
+      + (prompt ? userLine("u1", prompt, "2026-08-22T10:00:01.000Z", { cwd }) + assistantLine("a2", "x".repeat(300_000), "2026-08-22T10:00:01.500Z") : "");
+    const read = () => readTranscriptSession(workspace, "deep", configDir);
+    writeFileSync(file, opening(workspace));
+    const inode = statSync(file).ino;
+    expect(await read()).not.toBeNull();
+    await withChatWork(async work => {
+      const scanned = () => work.counts["claude-scan-bytes"] ?? 0;
+      // Growth rereads the prefix per cache and the recorded directory, not the head.
+      const appended = assistantLine("a1", "more", "2026-08-22T10:00:02.000Z", { cwd: workspace });
+      const before = scanned();
+      appendFileSync(file, appended);
+      expect(await read()).not.toBeNull();
+      const recorded = Buffer.byteLength(`"cwd":${JSON.stringify(workspace)}`);
+      expect(scanned() - before).toBe((prompt ? 1 : 2) * Buffer.byteLength(appended) + 2 * 4096 + recorded);
+    });
+    writeFileSync(file, opening(`${workspace}-elsewhere`) + assistantLine("a1", "x".repeat(1_000), "2026-08-22T10:00:03.000Z"));
+    expect(statSync(file).ino).toBe(inode);
+    expect(await read()).toBeNull();
+  });
+
+  test("a project with more transcripts than the caches hold keeps the active one's scan position", async () => {
+    const { workspace, configDir, projectDir } = fixture();
+    const active = path.join(projectDir, "active.jsonl");
+    writeFileSync(active, userLine("u1", "first question", "2026-08-22T10:00:00.000Z", { cwd: workspace }) + assistantLine("a1", "x".repeat(300_000), "2026-08-22T10:00:01.000Z"));
+    await withChatWork(async work => {
+      const scanned = () => work.counts["claude-scan-bytes"] ?? 0;
+      // Bytes read for the active transcript alone.
+      let activeBytes = 0;
+      const readActive = async () => {
+        const before = scanned();
+        const summary = await readTranscriptSession(workspace, "active", configDir);
+        activeBytes += scanned() - before;
+        return summary;
+      };
+      expect(await readActive()).not.toBeNull();
+      activeBytes = 0;
+      // More transcripts than either cache holds, the active one used throughout.
+      for (let other = 0; other < 4_200; other += 1) {
+        writeFileSync(path.join(projectDir, `other-${other}.jsonl`), userLine("u", "other", "2026-08-22T09:00:00.000Z", { cwd: workspace }));
+        await readTranscriptSession(workspace, `other-${other}`, configDir);
+        if (other % 100 === 99) await readActive();
+      }
+      await readActive();
+      expect(activeBytes).toBe(0);
+      const appended = assistantLine("a2", "more", "2026-08-22T10:00:02.000Z");
+      appendFileSync(active, appended);
+      expect((await readActive())?.firstPrompt).toBe("first question");
+      // The title scan reads the appended bytes; the head scan reads none.
+      // Each cache also rereads its 4 KiB prefix to see the file was appended to.
+      expect(activeBytes).toBe(Buffer.byteLength(appended) + 2 * 4096);
+    });
+  }, 30_000);
+
   test("a corrupt file degrades to a skip, never a failed enumeration", async () => {
     const { workspace, configDir, projectDir } = fixture();
     writeFileSync(path.join(projectDir, "corrupt.jsonl"), "not json\nstill not json\n");
@@ -443,6 +681,27 @@ describe("enumerating a workspace's sessions", () => {
     const { sessions, skippedFiles } = await listTranscriptSessions(workspace, configDir);
     expect(sessions.map(session => session.id)).toEqual(["good"]);
     expect(skippedFiles).toBe(1);
+  });
+
+  test("a transcript that grows between listings is summarized as a fresh scan would", async () => {
+    const { workspace, configDir, projectDir } = fixture();
+    const file = path.join(projectDir, "growing.jsonl");
+    writeFileSync(file, userLine("u1", "first question", "2026-08-22T10:00:00.000Z", { cwd: workspace }));
+    const summary = async () => (await listTranscriptSessions(workspace, configDir)).sessions[0];
+    expect(await summary()).toMatchObject({ createdAt: Date.parse("2026-08-22T10:00:00.000Z"), updatedAt: Date.parse("2026-08-22T10:00:00.000Z") });
+    // Still within the head window: read whole, its last entry is its recency.
+    appendFileSync(file, assistantLine("a1", "answer", "2026-08-22T10:00:05.000Z"));
+    expect(await summary()).toMatchObject({ firstPrompt: "first question", updatedAt: Date.parse("2026-08-22T10:00:05.000Z") });
+    // Grown past it: the head holds the identity, the mtime is its recency.
+    appendFileSync(file, assistantLine("a2", "x".repeat(300_000), "2026-08-22T10:00:09.000Z"));
+    expect(await summary()).toMatchObject({ firstPrompt: "first question", createdAt: Date.parse("2026-08-22T10:00:00.000Z"), updatedAt: Math.round(statSync(file).mtimeMs) });
+    appendFileSync(file, assistantLine("a3", "more", "2026-08-22T10:00:12.000Z"));
+    utimesSync(file, new Date(), new Date(Date.parse("2026-08-22T11:00:00.000Z")));
+    expect(await summary()).toMatchObject({ firstPrompt: "first question", updatedAt: Date.parse("2026-08-22T11:00:00.000Z") });
+    // A file replaced by a larger one is read afresh, not taken for growth.
+    writeFileSync(file + ".next", userLine("n1", "replaced", "2026-08-23T10:00:00.000Z", { cwd: workspace }) + assistantLine("n2", "y".repeat(400_000), "2026-08-23T10:00:01.000Z"));
+    renameSync(file + ".next", file);
+    expect(await summary()).toMatchObject({ firstPrompt: "replaced", createdAt: Date.parse("2026-08-23T10:00:00.000Z") });
   });
 
   test("a missing project directory is an empty list, not an error", async () => {
@@ -509,5 +768,57 @@ describe("transcript titles (D12)", () => {
       JSON.stringify({ type: "custom-title", customTitle: "Split", sessionId: "large" }),
     ].join("\n") + "\n");
     expect(await readTranscriptTitles(large)).toEqual({ generatedTitle: "Past the chunk", customTitle: "Split" });
+  });
+
+  test("a transcript rewritten in place and larger is titled from its new content", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "uatu-transcript-titles-"));
+    const file = path.join(root, "rewritten.jsonl");
+    const title = (aiTitle: string) => JSON.stringify({ type: "ai-title", aiTitle, sessionId: "rewritten" }) + "\n";
+    writeFileSync(file, title("Old"));
+    expect(await readTranscriptTitles(file)).toEqual({ generatedTitle: "Old" });
+    const inode = statSync(file).ino;
+    writeFileSync(file, title("New") + JSON.stringify({ type: "user", uuid: "u1", message: { role: "user", content: "x".repeat(500) } }) + "\n");
+    expect(statSync(file).ino).toBe(inode);
+    expect(await readTranscriptTitles(file)).toEqual({ generatedTitle: "New" });
+  });
+
+  test("a grown transcript's titles scan only the bytes appended since the last scan", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "uatu-transcript-titles-"));
+    const file = path.join(root, "grown.jsonl");
+    writeFileSync(file, [
+      JSON.stringify({ type: "user", uuid: "u1", message: { role: "user", content: "x".repeat(300_000) } }),
+      JSON.stringify({ type: "ai-title", aiTitle: "First", sessionId: "grown" }),
+    ].join("\n") + "\n");
+    await withChatWork(async work => {
+      const scanned = () => work.counts["claude-scan-bytes"] ?? 0;
+      expect(await readTranscriptTitles(file)).toEqual({ generatedTitle: "First" });
+      expect(scanned()).toBe(statSync(file).size);
+      // A title record whose first half lands now and second half later: the
+      // half is no title yet, and the whole record is one once it completes.
+      const split = JSON.stringify({ type: "custom-title", customTitle: "Split across appends", sessionId: "grown" });
+      const half = split.slice(0, 30);
+      let before = scanned();
+      appendFileSync(file, half);
+      expect(await readTranscriptTitles(file)).toEqual({ generatedTitle: "First" });
+      expect(scanned() - before).toBe(half.length + 4096); // plus the prefix check
+      const rest = `${split.slice(30)}\n${JSON.stringify({ type: "ai-title", aiTitle: "Second", sessionId: "grown" })}\n`;
+      before = scanned();
+      appendFileSync(file, rest);
+      // A later marker wins, as in a whole-file scan.
+      expect(await readTranscriptTitles(file)).toEqual({ generatedTitle: "Second", customTitle: "Split across appends" });
+      // The appended bytes, plus the incomplete line read again: never the file.
+      expect(scanned() - before).toBe(half.length + rest.length + 4096); // plus the prefix check
+      // An unchanged file is not read at all.
+      before = scanned();
+      expect(await readTranscriptTitles(file)).toEqual({ generatedTitle: "Second", customTitle: "Split across appends" });
+      expect(scanned()).toBe(before);
+      // A file that shrank is scanned from the start: no title it lost survives.
+      writeFileSync(file, `${JSON.stringify({ type: "ai-title", aiTitle: "Rewritten", sessionId: "grown" })}\n`);
+      expect(await readTranscriptTitles(file)).toEqual({ generatedTitle: "Rewritten" });
+      // So is one rewritten in place at the same size.
+      writeFileSync(file, `${JSON.stringify({ type: "ai-title", aiTitle: "Overwrote", sessionId: "grown" })}\n`);
+      utimesSync(file, new Date(), new Date(Date.now() + 5_000));
+      expect(await readTranscriptTitles(file)).toEqual({ generatedTitle: "Overwrote" });
+    });
   });
 });
