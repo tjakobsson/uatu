@@ -347,6 +347,11 @@ export function readingPlaced(): void {
   for (const content of contents()) note(content);
 }
 
+/** Another document takes the Preview: it begins at its top, also behind another tab. */
+export function readingLeft(): void {
+  for (const region of regions.values()) Object.assign(region, { anchor: null, offset: 0, actual: 0, adrift: false });
+}
+
 /** Run a change that lays the document out anew, and keep the reader where they are. */
 export function keepReading(change: () => void): void {
   settleReading();

@@ -75,7 +75,7 @@ import { markChoicesBelow } from "./choices-below";
 import { createLoginGuidance, loginStateOf } from "./login-guidance";
 import { copyChatText } from "./copy-actions";
 import { codeBlockCopyText } from "../shared/code-copy";
-import { StoppedTurns, turnInProgress } from "./stopped-turns";
+import { repliedSince, StoppedTurns, turnInProgress } from "./stopped-turns";
 import { onOwnWorkspaceActivity } from "../shell/attention-notice";
 import { announceConversationInventory, type ChatReplyState, conversationMark, conversationRuns, markedTitle, renderConversationInventoryAwareness, renderSelectedConversationDeleted, renderWaitingElsewhere, waitingConversationToOpen } from "./inventory-presentation";
 import { ConversationInventoryTracker, SerializedInventoryReconciler, WAITING_GROUP, conversationActivitySuffix, conversationDayGroup, dedupeConversationInventory, isConversationChooserActivationKey, patchConversationOptions, retainedPresentationConversationIds } from "./inventory-reconciler";
@@ -107,7 +107,8 @@ type Presentation = {
   dismissedSubagents: Record<string, string[]>;
   // The user messages whose replies this device saw stopped, by conversation:
   // the status that says so lasts only until the next turn.
-  stoppedTurns: Record<string, string[]>;
+  /** By conversation: the last item of each stopped turn, by its user message. */
+  stoppedTurns: Record<string, Record<string, string>>;
   // The model, mode and effort chosen for the next message, by conversation,
   // with the configuration they were chosen over.
   staged: Record<string, StoredStage>;
@@ -1636,7 +1637,7 @@ export function initChat(api = new ChatApiClient()): void {
     const focusLossBeforeRender = renderedRequestFocusLoss;
     const focusedRequestId = focusedBeforeRender && items.contains(focusedBeforeRender)
       ? focusedBeforeRender.closest(".chat-request[data-chat-item-id]")?.getAttribute("data-chat-item-id") : null;
-    const dirty = renderer.render(items, presentedProjection(projection, stoppedTurns, projection ? new Set(presentation.stoppedTurns[projection.conversationId]) : undefined), expanded, declares("subagents"), declares("reversible-history"), turnStartedAt(projection));
+    const dirty = renderer.render(items, presentedProjection(projection, stoppedTurns, projection ? new Map(Object.entries(presentation.stoppedTurns[projection.conversationId] ?? {})) : undefined), expanded, declares("subagents"), declares("reversible-history"), turnStartedAt(projection));
     if (focusedBeforeRender && focusedRequestId && focusLossBeforeRender === renderedRequestFocusLoss
       && !focusedBeforeRender.isConnected && document.activeElement === document.body) {
       renderedRequestFocusLoss.set(focusedBeforeRender, focusedRequestId);
@@ -2534,24 +2535,26 @@ export function initChat(api = new ChatApiClient()): void {
 
   // Undo also interrupts, and takes the message it stopped with it; a staged
   // Undo is not a stopped reply.
-  const noteStoppedTurn = () => {
+  const noteStoppedTurn = (late = false) => {
     if (projection?.status !== "interrupted" || projection.reversibleHistory?.revertedMessages.length) return;
-    const turn = turnInProgress(projection.items);
-    const noted = presentation.stoppedTurns[projection.conversationId] ?? [];
-    if (turn === undefined || noted.includes(turn)) return;
-    presentation.stoppedTurns[projection.conversationId] = [...noted, turn].slice(-MAX_STOPPED_TURNS);
+    const turn = turnInProgress(projection.items), end = projection.items.at(-1)?.id;
+    const noted = presentation.stoppedTurns[projection.conversationId] ?? {};
+    if (turn === undefined || end === undefined || noted[turn] === end || late && noted[turn] === undefined) return;
+    presentation.stoppedTurns[projection.conversationId] = Object.fromEntries(Object.entries({ ...noted, [turn]: end }).slice(-MAX_STOPPED_TURNS));
     save();
   };
   /** The newest reply ended by a stop, also where the agent reports background work since. */
   function lastReplyStopped(): boolean {
     if (!projection || projection.reversibleHistory?.revertedMessages.length || isLiveConversationStatus(projection.status)) return false;
     const turn = turnInProgress(projection.items);
-    return turn !== undefined && (projection.status === "interrupted" || (presentation.stoppedTurns[projection.conversationId] ?? []).includes(turn));
+    if (turn === undefined || projection.status === "interrupted") return turn !== undefined;
+    const end = presentation.stoppedTurns[projection.conversationId]?.[turn];
+    return end !== undefined && !repliedSince(projection.items, end);
   }
   // The projection as the transcript shows it, with stopped turns closed.
   const stoppedTurns = new StoppedTurns(), childStoppedTurns = new StoppedTurns();
-  const NO_TURNS: ReadonlySet<string> = new Set();
-  const presentedProjection = (source: ChatProjection | null, turns: StoppedTurns, remembered: ReadonlySet<string> = NO_TURNS): ChatProjection | null => {
+  const NO_TURNS: ReadonlyMap<string, string> = new Map();
+  const presentedProjection = (source: ChatProjection | null, turns: StoppedTurns, remembered: ReadonlyMap<string, string> = NO_TURNS): ChatProjection | null => {
     if (!source) return null;
     const presented = turns.present(source.items, source.reversibleHistory?.revertedMessages.length ? "idle" : source.status, remembered);
     return presented === source.items ? source : { ...source, items: presented };
@@ -2599,8 +2602,10 @@ export function initChat(api = new ChatApiClient()): void {
         composer.observe(event, result.outcome === "applied");
         if (projection.removedIds) removedRows.set(conversationId, projection.removedIds);
         if (event.type === "conversation.configuration") renderConfiguration();
+        // An item that comes late is still part of what was stopped; the next
+        // message, which can come before its turn's status, is not.
+        if (event.type === "conversation.status" || event.type === "item.upsert") noteStoppedTurn(event.type === "item.upsert");
         if (event.type === "conversation.status") {
-          noteStoppedTurn();
           if (event.status === "failed") setComposerError(event.message || "The active turn failed.");
           else if (isLiveConversationStatus(event.status)) setComposerError(null);
           // The chooser marks this conversation by it once another is shown.
@@ -5840,7 +5845,7 @@ function readPresentation(storage: Storage | null): Presentation {
       anchors: parseStoredPositions(value.anchors),
       workingSince: parseStoredTimestamps(value.workingSince),
       dismissedSubagents: parseStoredIdLists(value.dismissedSubagents),
-      stoppedTurns: parseStoredIdLists(value.stoppedTurns),
+      stoppedTurns: parseStoredIdMaps(value.stoppedTurns),
       staged: parseStoredStages(value.staged),
     };
   } catch { return structuredClone(EMPTY_PRESENTATION); }
@@ -5857,6 +5862,13 @@ function parseStoredIdLists(value: unknown): Record<string, string[]> {
   return Object.fromEntries(Object.entries(value)
     .filter((entry): entry is [string, unknown[]] => Array.isArray(entry[1]))
     .map(([key, list]) => [key, list.filter((item): item is string => typeof item === "string")]));
+}
+
+function parseStoredIdMaps(value: unknown): Record<string, Record<string, string>> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value)
+    .filter((entry): entry is [string, object] => Boolean(entry[1]) && typeof entry[1] === "object" && !Array.isArray(entry[1]))
+    .map(([key, ids]) => [key, Object.fromEntries(Object.entries(ids).filter((entry): entry is [string, string] => typeof entry[1] === "string"))]));
 }
 
 function parseStoredConfiguration(value: unknown): ConversationConfiguration | null {

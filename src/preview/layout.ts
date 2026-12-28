@@ -13,6 +13,7 @@ import {
   type SplitLayout,
   type ViewLayout,
 } from "../shared/types";
+import { initSeparator } from "../shared/separator";
 import { appState, safeLocalStorage } from "../shell/state";
 import { applyDocumentPayload, documentViewCache, loadDocument, type RenderedDocument } from "./mount";
 import { syncViewToggle } from "./view-mode";
@@ -145,12 +146,7 @@ export function currentRenderedPayload(): RenderedDocument | null {
 export function applySplitRatioToDom(): void {
   const sourcePane = previewElement.querySelector<HTMLElement>(".preview-pane-source");
   if (!sourcePane) return;
-  // Auto-stack renders as a column even with the is-split-h class — pick the
-  // ratio axis to match the visual orientation, not just the stored class.
-  const isStackedVisually =
-    previewElement.classList.contains("is-split-v") ||
-    previewElement.getAttribute("data-auto-stack") === "true";
-  const orientation: "h" | "v" = isStackedVisually ? "v" : "h";
+  const orientation: "h" | "v" = stackedNow() ? "v" : "h";
   const ratio = appState.splitRatio[orientation];
   if (orientation === "h") {
     sourcePane.style.flexBasis = `${ratio * 100}%`;
@@ -169,44 +165,56 @@ export function applySplitRatioToDom(): void {
 // orientation-aware delta math).
 export const MIN_PANE_SIZE = 160; // CSS pixels
 
-export function attachSplitResizer(resizer: HTMLElement): void {
+// Auto-stack mode keeps the stored `is-split-h` class but renders as a column.
+const stackedNow = (): boolean => previewElement.classList.contains("is-split-v") || previewElement.getAttribute("data-auto-stack") === "true";
+
+type SplitRoom = { orientation: "h" | "v"; total: number; now: number; max: number };
+
+/** Where the divider of Both is and may go, or null while it has nowhere to go:
+ *  the one ratio two panes at their minimum allow must not replace the reader's. */
+function splitRoom(sourcePane: HTMLElement): SplitRoom | null {
+  const renderedPane = previewElement.querySelector<HTMLElement>(".preview-pane-rendered");
+  if (!renderedPane || !sourcePane.isConnected) return null;
+  const orientation = stackedNow() ? "v" : "h";
+  const side = orientation === "v" ? "height" : "width";
+  const [total, now, rendered] = [previewElement, sourcePane, renderedPane].map(box => box.getBoundingClientRect()[side]) as [number, number, number];
+  // The divider's own size, and stacked the line above Source, stay as they are.
+  const max = now + rendered - MIN_PANE_SIZE;
+  return max < MIN_PANE_SIZE ? null : { orientation, total, now, max };
+}
+
+function setSourceSize({ orientation, total, max }: SplitRoom, size: number): void {
+  appState.splitRatio[orientation] = Math.max(MIN_PANE_SIZE, Math.min(max, size)) / total;
+  applySplitRatioToDom();
+}
+
+export function attachSplitResizer(resizer: HTMLElement, sourcePane: HTMLElement): void {
+  initSeparator(resizer, {
+    panel: sourcePane,
+    orientation: () => stackedNow() ? "horizontal" : "vertical",
+    grows: () => 1,
+    range: () => {
+      const room = splitRoom(sourcePane);
+      return room && { now: Math.max(MIN_PANE_SIZE, room.now), min: MIN_PANE_SIZE, max: room.max };
+    },
+    resizeTo: value => {
+      const room = splitRoom(sourcePane);
+      if (!room) return;
+      setSourceSize(room, value);
+      writeSplitRatioPreference(safeLocalStorage(), appState.splitRatio);
+    },
+  });
   resizer.addEventListener("pointerdown", event => {
-    const sourcePane = previewElement.querySelector<HTMLElement>(".preview-pane-source");
-    const renderedPane = previewElement.querySelector<HTMLElement>(".preview-pane-rendered");
-    if (!sourcePane || !renderedPane) return;
+    const room = splitRoom(sourcePane);
+    if (!room) return;
+    const { orientation } = room;
     event.preventDefault();
-    // Auto-stack mode keeps the stored `is-split-h` class but renders as a
-    // column visually; treat it as vertical for drag math so clientY drives
-    // the resize instead of clientX.
-    const isStackedVisually =
-      previewElement.classList.contains("is-split-v") ||
-      previewElement.getAttribute("data-auto-stack") === "true";
-    const orientation: "h" | "v" = isStackedVisually ? "v" : "h";
-    const containerRect = previewElement.getBoundingClientRect();
-    const total = orientation === "h" ? containerRect.width : containerRect.height;
-    // Available space for the panes (subtract resizer width / height).
-    const resizerRect = resizer.getBoundingClientRect();
-    const resizerExtent = orientation === "h" ? resizerRect.width : resizerRect.height;
-    const usable = Math.max(1, total - resizerExtent);
-    // No room for two panes at their minimum: there is nowhere to drag to,
-    // and the one ratio the clamp allows must not replace the reader's own.
-    if (usable < 2 * MIN_PANE_SIZE) return;
     resizer.setPointerCapture(event.pointerId);
     resizer.classList.add("is-dragging");
     const startPos = orientation === "h" ? event.clientX : event.clientY;
-    const startRatio = appState.splitRatio[orientation];
-    const sourceStart = startRatio * usable;
-    const minRatio = MIN_PANE_SIZE / usable;
-    const maxRatio = 1 - minRatio;
 
     const onMove = (move: PointerEvent) => {
-      const delta = (orientation === "h" ? move.clientX : move.clientY) - startPos;
-      const nextSourceSize = sourceStart + delta;
-      let ratio = nextSourceSize / usable;
-      if (ratio < minRatio) ratio = minRatio;
-      if (ratio > maxRatio) ratio = maxRatio;
-      appState.splitRatio[orientation] = ratio;
-      applySplitRatioToDom();
+      setSourceSize(room, room.now + (orientation === "h" ? move.clientX : move.clientY) - startPos);
     };
     const onUp = (up: PointerEvent) => {
       resizer.releasePointerCapture(up.pointerId);

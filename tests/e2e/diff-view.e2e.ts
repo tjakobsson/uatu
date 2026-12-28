@@ -672,3 +672,35 @@ test("changed words are marked only between lines that are versions of each othe
     await expect.poll(async () => (await marks()).sort()).toEqual(expected);
   }
 });
+
+test.describe("touch", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("a followed file's diff that loads behind Chat opens at its top and counts its changes", async ({ page, request }) => {
+    const code = (word: string, changed = false) => Array.from({ length: 300 }, (_, line) => `export const ${word}${line} = ${changed && line % 20 === 10 ? "\"changed\"" : line};`).join("\n") + "\n";
+    await request.post("/__e2e/reset", { data: { extras: { "one.ts": code("one"), "two.ts": code("two") }, git: true } });
+    await page.goto("/one.ts");
+    await page.locator("#touch-tab-files").tap();
+    if (await page.locator("#follow-toggle").getAttribute("aria-pressed") !== "true") await page.locator("#follow-toggle").tap();
+    await expect(page.locator("#follow-toggle")).toHaveAttribute("aria-pressed", "true");
+    await fs.writeFile(workspacePath("one.ts"), code("one", true));
+    await page.locator("#touch-tab-preview").tap();
+    await expect(page.locator("#preview-path")).toHaveText("one.ts");
+    await page.locator("#view-diff").tap();
+    await expect(page.locator("#diff-change-count")).toHaveText("15 changes");
+    await page.evaluate(() => window.scrollTo(0, 2000));
+    await page.waitForTimeout(400);
+
+    await page.locator("#touch-tab-chat").tap();
+    await expect(page.locator("#preview")).toBeHidden();
+    await fs.writeFile(workspacePath("two.ts"), code("two", true));
+    await expect(page.locator("#preview diffs-container").getByText("two10 ").first()).toBeAttached();
+    // Everything that follows the rows is done too, while Preview is still hidden.
+    await page.waitForTimeout(400);
+    await page.locator("#touch-tab-preview").tap();
+    await expect(page.locator("#preview-path")).toHaveText("two.ts");
+    await expect(page.locator("#diff-change-count")).toHaveText("15 changes");
+    await page.waitForTimeout(400);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  });
+});

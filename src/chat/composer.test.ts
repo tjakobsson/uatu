@@ -503,6 +503,44 @@ test("Cancel frees the message unchanged and puts the draft back", async () => {
   expect(f.projection().queued[0]).toMatchObject({ text: "Pending", editId: undefined }); expect(f.texts.get("one")).toBe("My draft");
 });
 
+test("an image still uploading when its edit is cancelled joins no other draft", async () => {
+  const upload = deferred<{ id: string; mimeType: string; sizeBytes: number }>();
+  const f = fixture({ uploadAttachment: () => upload.promise });
+  f.composer.edit("My draft"); f.setProjection({ queued: [entry({ delivery: "queue", editId: "edit-1" })] });
+  await f.composer.pending("native-original", "edit");
+  const attached = f.composer.attach([image()]);
+  await f.composer.cancelEdit();
+  upload.resolve({ id: "late", mimeType: "image/png", sizeBytes: 5 }); await attached;
+  expect(f.texts.get("one")).toBe("My draft"); expect(f.composer.pendingAttachments()).toEqual([]);
+});
+
+test("the kept draft is not switched to while an image uploads into the other", async () => {
+  const upload = deferred<{ id: string; mimeType: string; sizeBytes: number }>();
+  const f = fixture({ uploadAttachment: () => upload.promise });
+  f.composer.edit("New"); f.kept.set("one", "Kept");
+  const attached = f.composer.attach([image()]);
+  f.composer.swapKeptDraft();
+  expect(f.texts.get("one")).toBe("New"); expect(f.errors.at(-1)![0]).toContain("Wait for the images");
+  upload.resolve({ id: "stored", mimeType: "image/png", sizeBytes: 5 }); await attached;
+  f.composer.swapKeptDraft();
+  expect(f.texts.get("one")).toBe("Kept"); expect(f.composer.pendingAttachments()).toEqual([]);
+});
+
+test("a refused save ends an edit taken over before the queue ever showed it", async () => {
+  const f = fixture({ editQueued: async (_id, messageId, _request, edit) => {
+    if (edit.action === "begin") return { messageId, editId: "edit-1", text: "Pending" };
+    throw new ChatTransportError("The edit has ended", 409);
+  } });
+  f.setProjection({ queued: [entry({ delivery: "queue" })] });
+  await f.composer.pending("native-original", "edit"); f.composer.edit("Half done");
+  const taken = [entry({ delivery: "queue", editId: "edit-2" })];
+  f.setProjection({ queued: taken }); f.composer.observe(queueEvent(taken, "editing"), true);
+  expect(f.composer.editing()).not.toBeNull();
+  await f.composer.submit();
+  f.composer.observe(queueEvent(taken, "editing"), true);
+  expect(f.composer.editing()).toBeNull(); expect(f.texts.get("one")).toBe("Half done");
+});
+
 test("an edit ended elsewhere keeps the text as a draft; frames older than the edit end nothing", async () => {
   for (const [queued, kind, words] of [[[entry({ delivery: "queue", editId: "edit-2" })], "editing", "somewhere else"], [[], "removed", "no longer in the queue"]] as const) {
     const f = fixture(); f.setProjection({ queued: [entry({ delivery: "queue" })] });

@@ -73,6 +73,11 @@ A turn that ended by a stop SHALL keep a visible "Stopped" marker at its end, an
 - **WHEN** another message is sent after a stopped reply, or the page is reloaded on the same device
 - **THEN** the marker stays between the stopped reply and the next message
 
+#### Scenario: A worker wakes the agent after the stop
+- **WHEN** a background worker that outlived the stop wakes the agent without a new message
+- **THEN** the marker stays where the reply was stopped, and what the agent does since follows it with its own status
+- **AND** the composer states the state of that later work, not "Stopped"
+
 #### Scenario: Undo is not a stopped reply
 - **WHEN** a turn is interrupted because its message was undone
 - **THEN** no marker is shown

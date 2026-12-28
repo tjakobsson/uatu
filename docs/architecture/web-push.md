@@ -125,8 +125,10 @@ overwrites a stored choice to do it:
   panel collapses and one the user just asked for covers Preview
   (`data-chat-overlay`) until something is opened in Preview
   (`uncoverPreview()`).
-- `shared/separator.ts` makes every divider a keyboard-operable `separator`;
-  each owner keeps its own drag, limits and storage.
+- `shared/separator.ts` makes the dividers of the sidebar, its panes, Chat, the
+  terminal and its panes, and Both's two panes keyboard-operable `separator`s;
+  each owner keeps its own drag, limits and storage. The outline's edge is
+  resized with a pointer only.
 
 `shell/skip-links.ts` brings each surface on screen the way its own control does
 and focuses it. Focus has one ring: the global `:focus-visible` rule in

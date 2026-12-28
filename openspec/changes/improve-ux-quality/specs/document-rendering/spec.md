@@ -157,7 +157,7 @@ The preview header SHALL remain pinned to the top of the preview pane while the 
 
 #### Scenario: Preview controls stay reachable while the sidebar is collapsed
 - **WHEN** the sidebar is collapsed
-- **THEN** the follow and pin controls remain visible in the preview header
+- **THEN** the view chooser, Wrap and the document's actions remain in the preview header
 
 ### Requirement: Anchors into the document clear the pinned preview header at every depth
 When a reader clicks any anchor whose target is anchored inside the current document, the scroll operation MUST land the visible target content below the bottom edge of the sticky preview header rather than behind it — regardless of the target element's type.

@@ -71,6 +71,29 @@ test("a worker that a stop left running says that it still works", async ({ page
   await expect(summary).toHaveAttribute("title", "");
 });
 
+test("what a worker wakes after the stop is shown live, below the marker", async ({ page, request }) => {
+  const id = await running(page, request);
+  await page.locator("#chat-stop").click();
+  const items = page.locator("#chat-items"), marker = items.locator(".chat-turn-status");
+  await expect(marker).toHaveText("Stopped");
+  await control(request, { action: "status", conversationId: id, status: "running" });
+  await control(request, { action: "item", conversationId: id, item: { id: "tool:late", type: "tool", name: "bash", status: "running", createdAt: 5, input: JSON.stringify({ command: "bun lint" }) } });
+  const late = page.locator('[data-chat-item-id="tool:late"]');
+  await expect(late.locator(".chat-activity-status")).toHaveText("running");
+  await expect(page.locator('[data-chat-item-id="tool:t"] .chat-activity-status')).toHaveText("stopped");
+  await control(request, { action: "item", conversationId: id, item: { id: "part:late", type: "assistant_message", createdAt: 6, markdown: "The worker is done" } });
+  await control(request, { action: "status", conversationId: id, status: "completed" });
+  for (const reloaded of [false, true]) {
+    if (reloaded) { await page.reload(); await openChatPanel(page); }
+    await expect(items).toContainText("The worker is done");
+    await expect(marker).toHaveCount(1);
+    const order = await items.evaluate(element => element.textContent ?? "");
+    expect(order.indexOf("Stopped")).toBeGreaterThan(order.indexOf("I have started"));
+    expect(order.indexOf("Stopped")).toBeLessThan(order.indexOf("The worker is done"));
+    await expect(page.locator("#chat-composer-status")).not.toHaveAttribute("data-state", "stopped");
+  }
+});
+
 test("the button and the hint name what the message will do", async ({ page, request }) => {
   const id = await running(page, request, ["models"]);
   const send = page.locator("#chat-send"), hint = page.locator("#chat-keyboard-hint");

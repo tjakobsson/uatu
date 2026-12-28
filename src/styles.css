@@ -544,7 +544,7 @@ html[data-ui-mode="desktop"][data-desktop-occluded]:not(.uatu-desktop-host) .ter
   display: none;
 }
 
-/* Every divider is 12px to press (shared/separator.ts) in the 4–8px its line
+/* Every such divider is 12px to press (shared/separator.ts) in the 4–8px its line
    takes in the layout: negative margins lay the rest over its neighbours. */
 .sidebar-resizer {
   grid-area: resize;
@@ -8155,12 +8155,11 @@ html[data-ui-mode="touch"]:not([data-active-tab="preview"], [data-split="side"],
   background: var(--accent);
 }
 
-/* Larger invisible hit-target around the 4px visible bar, matching the
-   terminal-pane resizer pattern so users don't have to be pixel-perfect. */
+/* 12px to press around the 4px line, as every divider has (shared/separator.ts). */
 .preview-split-resizer::before {
   content: "";
   position: absolute;
-  inset: -3px;
+  inset: -4px;
 }
 
 /* For a finger, as wide as the divider between Preview and its neighbour. More

@@ -3,7 +3,7 @@
 // page opens at is tab-place.ts's.
 
 import { previewScrollRoot } from "../shell/preview-scroll-root";
-import { readingPlaced, settleReading } from "../shell/reading-anchor";
+import { readingLeft, readingPlaced, settleReading } from "../shell/reading-anchor";
 import { appState } from "../shell/state";
 
 type LeftAt = { view: string; layout: string; top: number };
@@ -45,6 +45,7 @@ export function leaveShownDocument(): void {
   const top = onScreen() && !arrival ? previewScrollRoot().scrollTop : hiddenAt;
   leftAt.set(shown, { view: appState.viewMode, layout: appState.viewLayout, top });
   shown = null;
+  readingLeft();
   endArrival();
 }
 

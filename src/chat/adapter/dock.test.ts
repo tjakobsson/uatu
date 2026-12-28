@@ -2763,6 +2763,26 @@ describe("steering (opencode-v2-steering)", () => {
     expect(fixture.dock.queued("session")).toEqual([]);
   });
 
+  test("after a failed turn, a message sent while another is edited goes on once the edit ends", async () => {
+    for (const end of ["save", "cancel", "remove"] as const) {
+      const provider = new FakeProvider();
+      provider.sessions = [fixtureSession("session")];
+      const fixture = harness(provider);
+      await fixture.prompt("session", "r1", "first");
+      const second = await fixture.prompt("session", "r2", "second");
+      const { editId } = await fixture.edit(second.messageId, "e-1", { action: "begin" });
+      fixture.status("failed");
+      await fixture.prompt("session", "r3", "go on");
+      await Bun.sleep(10);
+      expect(provider.prompts.map(prompt => prompt.text), end).toEqual(["first"]);
+      if (end === "save") await fixture.edit(second.messageId, "e-2", { action: "save", editId: editId!, text: "second please" });
+      else if (end === "cancel") await fixture.edit(second.messageId, "e-2", { action: "cancel", editId: editId! });
+      else await fixture.removeQueued("session", second.messageId, "remove");
+      await waitUntil(() => provider.prompts.length === 2);
+      expect(provider.prompts[1]!.text, end).toBe(end === "save" ? "second please" : end === "cancel" ? "second" : "go on");
+    }
+  });
+
   test("after a failed turn, ending an edit or removing a message sends nothing until the user's next message", async () => {
     for (const end of ["save", "cancel", "remove", "remove another"] as const) {
       const provider = new FakeProvider();

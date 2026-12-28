@@ -65,7 +65,7 @@ type HeldMessage = QueuedMessage & {
   // Edited out of the agent's inbox: handed back to a turn still running.
   steerAfterEdit?: true;
 };
-type HeldQueue = HeldMessage[] & { deliveryEpoch?: object; awaitingFreshIdle?: true };
+type HeldQueue = HeldMessage[] & { deliveryEpoch?: object; awaitingFreshIdle?: true; stoppedAtEdit?: true };
 
 function heldDispatchInput(held: HeldMessage) {
   return {
@@ -452,6 +452,7 @@ export class Dock {
       }
       this.scheduleDelivery(conversationId);
     }
+    if (status === "failed") delete this.heldQueues.get(conversationId)?.stoppedAtEdit;
     this.publishPausedChanges(conversationId);
   }
 
@@ -1316,9 +1317,9 @@ export class Dock {
 
   /** Delivery that stopped at an open edit goes on once the edit is over. After
    * a failed turn it was not the edit that stopped it: the queue waits for the
-   * user's next message. */
+   * user's next message, which can have come while the edit was open. */
   private resumeAfterEdit(conversationId: string): void {
-    if (this.ctx.projection(conversationId).status !== "failed") this.scheduleDelivery(conversationId);
+    if (this.ctx.projection(conversationId).status !== "failed" || this.heldQueues.get(conversationId)?.stoppedAtEdit) this.scheduleDelivery(conversationId);
   }
 
   async removeQueued(conversationId: string, messageId: string, requestId: string): Promise<{ removed: true }> {
@@ -1566,7 +1567,9 @@ export class Dock {
     const held = queue?.[0];
     if (!queue || !held) return;
     // Neither an unconfirmed handoff nor an open edit is overtaken.
-    if (held.unconfirmedSteerId || held.editId) return;
+    if (held.unconfirmedSteerId) return;
+    if (held.editId) { queue.stoppedAtEdit = true; return; }
+    delete queue.stoppedAtEdit;
     // Re-held, not lost: a conversation that reports busy again before this
     // ran keeps the message queued, and the next end-of-turn retries. A
     // straggling duplicate completion can still release a head early; that

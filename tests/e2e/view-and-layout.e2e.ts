@@ -1024,6 +1024,26 @@ test("Dragging the stacked split resizer reallocates vertical space", async ({ p
   expect(finalBox.height).toBeGreaterThan(initialBox.height + 30);
 });
 
+for (const [layout, forward, side] of [["split-h", "ArrowRight", "width"], ["split-v", "ArrowDown", "height"]] as const) {
+  test(`The divider of Both moves with the keyboard in ${layout}`, async ({ page }) => {
+    await chooseLayout(page, layout);
+    const divider = page.getByRole("separator", { name: "Resize split panes" });
+    const size = async () => (await page.locator("#preview .preview-pane-source").boundingBox())![side];
+    await expect(divider).toHaveAttribute("aria-orientation", layout === "split-h" ? "vertical" : "horizontal");
+    const start = await size();
+    expect(Math.abs(Number(await divider.getAttribute("aria-valuenow")) - start)).toBeLessThanOrEqual(3);
+    await divider.focus();
+    await page.keyboard.press(forward);
+    expect(Math.abs(await size() - start - 16)).toBeLessThanOrEqual(2);
+    await page.keyboard.press("Home");
+    expect(Math.abs(await size() - 160)).toBeLessThanOrEqual(3);
+    await expect(divider).toHaveAttribute("aria-valuenow", "160");
+    await page.reload();
+    await expect(divider).toBeVisible();
+    expect(Math.abs(await size() - 160)).toBeLessThanOrEqual(3);
+  });
+}
+
 test("Side by side turns into Stacked on a phone's width and keeps the stored choice", async ({ page }) => {
   const layout = (value: string) => page.locator(`.uatu-layout-toolbar [data-layout-value="${value}"]`);
   await chooseLayout(page, "split-h");

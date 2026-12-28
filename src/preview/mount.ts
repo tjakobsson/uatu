@@ -485,9 +485,9 @@ export async function renderSplitPayloads(
   const resizer = document.createElement("div");
   resizer.className = "preview-split-resizer";
   resizer.setAttribute("role", "separator");
-  resizer.setAttribute("aria-orientation", orientation === "split-h" ? "vertical" : "horizontal");
   resizer.setAttribute("aria-label", "Resize split panes");
-  resizer.setAttribute("tabindex", "0");
+  // Before the panes are in the page: it measures nothing until they are laid out.
+  attachSplitResizer(resizer, sourcePane);
 
   const renderedPane = document.createElement("div");
   renderedPane.className = "preview-pane preview-pane-rendered markdown-body";
@@ -519,7 +519,6 @@ export async function renderSplitPayloads(
   // ResizeObserver may further override the orientation visually, but the
   // ratio is applied to whichever orientation is currently rendered.
   applySplitRatioToDom();
-  attachSplitResizer(resizer);
   applyAutoStackIfNeeded();
   // The rendered pane is always present in split layout, so the outline
   // enumerates it (and scroll-spy roots on that pane, not the shell).

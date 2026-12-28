@@ -34,7 +34,7 @@ The page's first Tab stops SHALL be links to Files, Preview, Chat and, where the
 - **THEN** the link to Terminal is absent
 
 ### Requirement: Panel dividers are keyboard-operable separators
-Every divider that resizes panels (sidebar width, sidebar panes, Chat, the terminal panel and its split panes) SHALL be a focusable `separator` that states its orientation, value and limits, and SHALL be operable with the keyboard. It SHALL accept a pointer press across at least 12 CSS pixels whatever the thickness of the drawn line.
+Every divider that resizes panels (sidebar width, sidebar panes, Chat, the terminal panel and its split panes, Source and Rendered in Both) SHALL be a focusable `separator` that states its orientation, value and limits, and SHALL be operable with the keyboard. It SHALL accept a pointer press across at least 12 CSS pixels whatever the thickness of the drawn line.
 
 #### Scenario: Arrow keys move the divider
 - **WHEN** a divider has focus and the user presses an arrow key along its axis

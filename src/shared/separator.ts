@@ -1,5 +1,5 @@
-// The one behaviour of every divider the user resizes panels with (the
-// sidebar, its panes, Chat, the terminal and its panes): a focusable
+// The one behaviour of the dividers the user resizes panels with (the sidebar,
+// its panes, Chat, the terminal and its panes, and Both's two panes): a focusable
 // `separator` that says its value and limits in pixels, moved with the arrow
 // keys along its axis (Shift for bigger steps) and to a limit with Home and
 // End. Each owner keeps its own pointer drag and storage; styles.css gives

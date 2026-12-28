@@ -307,6 +307,8 @@ test("an empty workspace says what happens next, and opens the file that arrives
   await fs.writeFile(workspacePath("first.md"), "# First\n");
   await expect(treeRow(page, "first.md")).toBeVisible();
   await expect(page.locator("#preview")).not.toContainText("New files appear here");
+  await expect(page.locator("#preview-path")).toHaveText("first.md");
+  await expect(page.locator("#preview h1")).toHaveText("First");
 });
 
 test("a repository without a commit says so instead of a failure", async ({ page, request }, testInfo) => {

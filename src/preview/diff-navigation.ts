@@ -30,6 +30,9 @@ const LEAD_PX = 56;
 // jump, a step counts from that change instead.
 let lastJump: { host: Element; scrollTop: number; index: number; total: number } | null = null;
 
+/** Waits to count the changes of a diff drawn while the Preview is hidden. */
+let arrival: ResizeObserver | null = null;
+
 /** The diff on screen, where it is drawn in rows. */
 export function shownDiff(): HTMLElement | null {
   return document.querySelector<HTMLElement>("#preview .uatu-diff-body diffs-container");
@@ -41,8 +44,22 @@ export function syncDiffNavigation(documentShown: boolean): void {
   navigation.hidden = !documentShown || !shownDiff()?.shadowRoot?.querySelector("[data-line][data-line-type^=change-]");
   status.textContent = "";
   lastJump = null;
-  showCount(navigation.hidden ? 0 : shownChanges().length);
+  arrival?.disconnect();
+  arrival = null;
+  const host = shownDiff();
+  if (navigation.hidden || !host || onScreen(host)) { showCount(navigation.hidden ? 0 : shownChanges().length); return; }
+  // Behind another tab its rows have no places to tell one change from the next.
+  showCount(0);
+  arrival = new ResizeObserver(() => {
+    if (!onScreen(host)) return;
+    arrival?.disconnect();
+    arrival = null;
+    if (shownDiff() === host) showCount(shownChanges().length);
+  });
+  arrival.observe(host);
 }
+
+const onScreen = (element: Element): boolean => element.getClientRects().length > 0;
 
 // Between the buttons: how many changes there are, and which one the reader
 // was taken to for as long as they stay there.

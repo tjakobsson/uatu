@@ -306,6 +306,8 @@ export class Composer {
     if (this.disposed) return;
     this.update(id, p => ({ ...p, queued: p.queued.map(entry => entry.id === edit.messageId && entry.editId === edit.editId ? { ...entry, editId: undefined } : entry) }));
     this.presentation.error(null, id); this.presentation.note(null);
+    // An image still on its way belonged to the edit, not to the draft that returns.
+    if (this.staging.has(id)) this.generations.set(id, (this.generations.get(id) ?? 0) + 1);
     this.endEdit(id);
   }
   // Ending an edit is receipt-keyed and changes one entry once, so an
@@ -341,7 +343,8 @@ export class Composer {
       this.presentation.error(message, id); this.presentation.note(null); this.presentation.announce(message, true);
       this.changed("restored", id);
       // A refusal can mean the edit is over; the queue as it stands says so.
-      if (error instanceof ChatTransportError && error.status === 409) await this.conversation.refresh(id);
+      // That read is newer than the edit's begin, seen in a queue frame or not.
+      if (error instanceof ChatTransportError && error.status === 409) { this.unseenEdits.delete(edit.editId); await this.conversation.refresh(id); }
     }
   }
   /** Whether another draft waits behind the one being written. */
@@ -350,6 +353,7 @@ export class Composer {
   /** Trades the draft being written for the kept one; either may be empty. */
   swapKeptDraft(id = this.conversation.selected()): void {
     if (!id || this.editing(id) || !this.hasKeptDraft(id)) return;
+    if (this.staging.has(id)) { this.presentation.error("Wait for the images to upload, then switch drafts.", id); return; }
     this.exchangeKept(id);
     this.changed("edit", id);
   }
