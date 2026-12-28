@@ -102,6 +102,33 @@ const TABLE: [method: string, suffix: string, expected: SessionPathClass][] = [
   ["GET", "/api/media", "media"],
   ["HEAD", "/api/media", "media"],
   ["GET", "/api/media/x", "forward"],
+  // The HTML view: forwarded without the Hub's cookie check for GET/HEAD
+  // only; every other method is refused.
+  ["GET", "/html-view/tok/w/0/index.html", "html-view"],
+  ["HEAD", "/html-view/tok/xn/0/img/a.png", "html-view"],
+  ["POST", "/html-view/tok/w/0/index.html", "html-view-refused"],
+  ["PUT", "/html-view/tok/w/0/index.html", "html-view-refused"],
+  ["DELETE", "/html-view/", "html-view-refused"],
+  ["GET", "/html-view", "forward"],
+  ["GET", "/html-viewer/x", "forward"],
+  ["GET", "/api/html-view/tokens", "forward"],
+  ["POST", "/api/html-view/tokens", "forward"],
+  // Render claims and results: forwarded with the Hub user stamped; the
+  // render request stream is internal.
+  ["GET", "/api/render/pages", "render-action"],
+  ["POST", "/api/render/req-1/claim", "render-action"],
+  ["POST", "/api/render/req-1/result", "render-action"],
+  ["GET", "/api/render/req-1/claim", "forward"],
+  ["POST", "/api/render/req-1/other", "forward"],
+  ["POST", "/api/render/a/b/claim", "forward"],
+  ["POST", "/api/render/pages/opencode:a/release", "render-action"],
+  ["GET", "/api/render/pages/opencode:a/release", "forward"],
+  ["POST", "/api/render/pages/a/b/release", "forward"],
+  ["POST", "/api/render/pages/opencode:a/moved", "render-action"],
+  ["GET", "/api/render/pages/opencode:a/moved", "forward"],
+  ["POST", "/api/render/pages/a/b/moved", "forward"],
+  ["GET", "/api/render/events", "refused-stream"],
+  ["POST", "/api/render/events", "refused-stream"],
   // Internal routes the Hub calls directly: refused to browsers, on any
   // method.
   ["POST", "/api/internal/hub-policy-proof", "refused-internal"],
@@ -127,8 +154,8 @@ describe("classifySessionPath", () => {
     });
   }
 
-  test("agrees with the regex the Hub used to keep by hand", () => {
-    const previous = /^\/api\/(events|activity|chat\/notifications\/events|chat\/conversations\/(events|[^/]+\/events))$/;
+  test("agrees with the regex the Hub used to keep by hand, plus the render stream added since", () => {
+    const previous = /^\/api\/(events|activity|chat\/notifications\/events|chat\/conversations\/(events|[^/]+\/events)|render\/events)$/;
     for (const [method, suffix] of TABLE) {
       expect(classifySessionPath(method, suffix) === "refused-stream").toBe(previous.test(suffix));
     }
@@ -138,6 +165,8 @@ describe("classifySessionPath", () => {
     expect(classifySessionRequest("POST", "/s/uatu/api/chat/conversations/c/prompts", "/s/uatu/")).toBe("policy-action");
     expect(classifySessionRequest("POST", "/s/other/api/chat/conversations/c/prompts", "/s/uatu/")).toBe("forward");
     expect(classifySessionRequest("GET", "/s/uatu/api/media", "/s/uatu/")).toBe("media");
+    expect(classifySessionRequest("GET", "/s/uatu/html-view/tok/w/0/a.html", "/s/uatu/")).toBe("html-view");
+    expect(classifySessionRequest("GET", "/s/other/html-view/tok/w/0/a.html", "/s/uatu/")).toBe("forward");
   });
 
   test("a snapshot suffix yields its still-encoded conversation segment", () => {
@@ -158,6 +187,7 @@ describe("classifySessionPath", () => {
       "/api/chat/conversations/sample/events",
       "/api/activity",
       "/api/chat/notifications/events",
+      "/api/render/events",
     ]);
   });
 });

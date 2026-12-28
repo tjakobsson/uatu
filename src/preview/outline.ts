@@ -28,6 +28,7 @@ import { coarsePointer, onUiModeChange } from "../shell/ui-mode";
 import { presentationLocalStorage } from "../shell/presentation-storage";
 import { tabBarBottomInset } from "../shell/tab-bar";
 import { copySourceButton, outlineToggleButton } from "./header";
+import { setMarkableDocument } from "./marking";
 import { collectHeadings, spyTriggerOffset, type OutlineHeading } from "./outline-headings";
 import {
   maxRailWidth,
@@ -717,7 +718,7 @@ function resolveRoots(): { headingsRoot: HTMLElement; scrollRoot: HTMLElement } 
 
 export type OutlineDocument = {
   id: string;
-  kind: "markdown" | "asciidoc" | "text";
+  kind: "markdown" | "asciidoc" | "html" | "text";
   view: ViewMode;
 };
 
@@ -725,6 +726,7 @@ export type OutlineDocument = {
 // Called from mount.ts after every render. `doc` is null for non-document
 // previews (commit / empty), which hide the whole bar.
 export function refreshOutline(doc: OutlineDocument | null): void {
+  setMarkableDocument(doc);
   const isDocKind = doc !== null && (doc.kind === "markdown" || doc.kind === "asciidoc");
   const renderedVisible = doc !== null && doc.view === "rendered";
 

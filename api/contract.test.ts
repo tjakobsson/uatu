@@ -278,6 +278,19 @@ describe("API contract structure", () => {
     for (const gitIgnoreStatus of [true, null, "clean"]) expect(validate({ ...doc, gitIgnoreStatus })).toBe(false);
     expect(validate({ ...doc, ignoreVisibilityException: "true" })).toBe(false);
   });
+  test("document metadata classifies HTML as its own kind, which revision 39's closed enum rejects", async () => {
+    const spec = await readYaml<{ components: { schemas: Record<string, object> } }>("api/openapi.yaml");
+    const schemas = spec.components.schemas;
+    const validate = createAjv().compile(schemaForAjv(schemas.DocumentMeta, schemas));
+    const doc = { id: "/docs/index.html", rootId: "/docs", relativePath: "index.html", name: "index.html", kind: "html", mtimeMs: 1, revision: 2 };
+    expect(validate(doc), JSON.stringify(validate.errors)).toBe(true);
+    expect(validate({ ...doc, kind: "page" })).toBe(false);
+    const schema = schemas.DocumentMeta as { properties: Record<string, { enum?: string[] }> };
+    const previousKind = { enum: schema.properties.kind!.enum!.filter(kind => kind !== "html") };
+    const previous = createAjv().compile(schemaForAjv({ ...schema, properties: { ...schema.properties, kind: previousKind } }, schemas));
+    expect(previous(doc)).toBe(false);
+    expect(previous({ ...doc, kind: "text" })).toBe(true);
+  });
   test("background task uncertainty and child inspection agree across strict wire validators", async () => {
     const { parseConversationItem } = await import("../src/chat/validation");
     const openapi = await readYaml<{ components: { schemas: Record<string, object> } }>("api/openapi.yaml");

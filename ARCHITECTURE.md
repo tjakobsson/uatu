@@ -318,6 +318,12 @@ Images, SVGs, Mermaid diagrams and chat media zoom and pan through one engine an
 4. If the file type has a custom preview shape (image, binary, etc.), add it under `src/preview/` and route it from `src/preview/mount.ts`'s `loadDocument`.
 5. Cover the new path in `tests/e2e/preview-renderers.e2e.ts`.
 
+### Add a Uatu tool group
+
+1. Create the group in a module of its own (for example `src/chat/uatu-tools/<group>.ts`): a `UatuToolGroup` with a lowercase `name` (the server becomes `uatu-<name>`), `safe` (whether calls run without a permission prompt), one or two sentences of `guidance` naming the tools and their purpose, and `tools`, each with a `[a-zA-Z0-9_-]+` name (`<group>_<verb>`, so the timeline names it "<Group>: <verb>"), a description, a `z.object(...)` input schema and a handler. The handler gets the parsed arguments and `{ conversationId, rootConversationId, signal }`; act only for that conversation's workspace, and return `{ content, isError? }` with text and image entries.
+2. Register it once on the registry `registeredChatAgents()` receives (`registry.register(group)`). Claude Code and OpenCode 2.x then offer it to every conversation without per-agent code, and declare `uatu-tools`.
+3. Unit-test the handlers directly, and attribution through `invokeUatuTool`. The real-agent checks in `src/chat/claude/real-claude.integration.test.ts` (`UATU_REAL_CLAUDE=1`) and `src/chat/opencode/real-opencode.integration.test.ts` (`UATU_REAL_OPENCODE=1`) show how to prove a tool call end to end with a fixture group.
+
 ### Add an HTTP route
 
 1. Add the route to `src/server/routes.ts` inside the `buildRoutes(deps)` function. Use `deps` for anything the handler needs (the watch session, the metrics snapshot, e2e helpers, etc.) — do not reach into module-level state from inside the handler.

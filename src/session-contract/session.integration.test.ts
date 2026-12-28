@@ -295,7 +295,7 @@ describe("session contract against a real workspace session", () => {
   test("every per-stream path answers 410 through the Hub and never reaches the session", async () => {
     const refused = INTERNAL_SESSION_PATHS.filter(item => classifySessionPath(item.method, item.path) === "refused-stream");
     expect(refused.map(item => item.path)).toContain("/api/chat/notifications/events");
-    expect(refused).toHaveLength(5);
+    expect(refused).toHaveLength(6);
     for (const item of refused) {
       const before = reached.length;
       const response = await throughHub(item.path);
@@ -384,7 +384,7 @@ describe("session contract against a real workspace session", () => {
     // falling under the session API's prefix pattern.
     const template = (suffix: string) => `/s/{workspaceId}${suffix.replace("/sample/", "/{conversationId}/")}`;
     const refused = INTERNAL_SESSION_PATHS.filter(item => classifySessionPath(item.method, item.path).startsWith("refused-"));
-    expect(refused).toHaveLength(7);
+    expect(refused).toHaveLength(8);
     const unnamed = refused
       .filter(item => !excluded.exclusions.some(exclusion => exclusion.path === template(item.path) && /^not proxied\./.test(exclusion.reason ?? "")));
     expect(unnamed.map(item => item.path)).toEqual([]);

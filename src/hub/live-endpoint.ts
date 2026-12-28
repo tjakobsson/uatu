@@ -393,7 +393,7 @@ export class LiveEndpoint {
     // handle in the set (or attach it again as transport recovery after read).
     const pending: LiveAttachment = { detach() {} };
     stream.subscriptions.set(id, pending);
-    const attachment = this.deps.broker.subscribe(stream, stream.workspaceId, subscription, { reconnect });
+    const attachment = this.deps.broker.subscribe(stream, stream.workspaceId, subscription, { reconnect, user: stream.principal.user });
     if (stream.ended || stream.subscriptions.get(id) !== pending) {
       attachment.detach();
       return;

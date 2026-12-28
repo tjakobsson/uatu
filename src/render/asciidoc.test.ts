@@ -1,3 +1,4 @@
+import { AbstractBlock } from "@asciidoctor/core";
 import { describe, expect, test } from "bun:test";
 
 import { normalizeAsciidoctorListings, renderAsciidocToHtml, rewriteInPageAnchors } from "./asciidoc";
@@ -444,5 +445,89 @@ Body.
     const { html, metadata } = await renderAsciidocToHtml(big);
     expect(metadata).toBeUndefined();
     expect(html.startsWith('<pre><code class="hljs">')).toBe(true);
+  });
+});
+
+describe("source line tracing", () => {
+  const traced = async (source: string): Promise<string[]> => {
+    const { html } = await renderAsciidocToHtml(source);
+    return [...html.matchAll(/<(\w+)[^>]*?(?: class="([^"]*)")?[^>]* data-uatu-lines="(\d+-\d+)"/g)].map(m => `${m[1]}:${m[3]}`);
+  };
+  const source = [
+    "= T", // 1
+    "", // 2
+    "intro", // 3
+    "", // 4
+    "== S1", // 5
+    "", // 6
+    "para", // 7
+    "more", // 8
+    "", // 9
+    "[source,js]", // 10
+    "----", // 11
+    "x", // 12
+    "----", // 13
+    "", // 14
+    "|===", // 15
+    "|a|b", // 16
+    "|===", // 17
+    "", // 18
+    "== S2", // 19
+    "", // 20
+    "last", // 21
+    "",
+  ].join("\n");
+
+  test("sections, paragraphs, listings and tables carry their line ranges", async () => {
+    expect(await traced(source)).toEqual([
+      "div:3-3",
+      "div:5-17",
+      "div:7-8",
+      "div:11-13",
+      "table:15-17",
+      "div:19-21",
+      "div:21-21",
+    ]);
+  });
+
+  test("tracing a long section reads each block's location a bounded number of times", async () => {
+    const count = 400;
+    const { prototype } = AbstractBlock as unknown as { prototype: { getSourceLocation: () => unknown } };
+    const original = prototype.getSourceLocation;
+    let reads = 0;
+    prototype.getSourceLocation = function (this: unknown) {
+      reads += 1;
+      return original.call(this);
+    };
+    try {
+      const lines = await traced(Array.from({ length: count }, (_, index) => `Paragraph ${index}.`).join("\n\n"));
+      expect(lines).toHaveLength(count);
+      expect(lines.at(-1)).toBe(`div:${count * 2 - 1}-${count * 2 - 1}`);
+    } finally {
+      prototype.getSourceLocation = original;
+    }
+    expect(reads).toBeGreaterThan(0);
+    expect(reads).toBeLessThanOrEqual(count * 4);
+  });
+
+  test("the role used for tracing does not reach the output", async () => {
+    const { html } = await renderAsciidocToHtml(source);
+    expect(html).not.toContain("uatu-lines-");
+    expect(html).toContain('<div class="listingblock" data-uatu-lines="11-13">');
+  });
+
+  test("a block's range stops before the next block's attribute line", async () => {
+    expect(await traced("para\n\n[NOTE]\n====\nbody\n====\n")).toEqual(["div:1-1", "div:4-6", "div:5-6"]);
+  });
+
+  test("CRLF sources and an authored role are handled", async () => {
+    const { html } = await renderAsciidocToHtml("[.lead]\r\nA paragraph.\r\n\r\nNext.\r\n");
+    expect(html).toContain('data-uatu-lines="2-2"');
+    expect(html).toContain('data-uatu-lines="4-4"');
+  });
+
+  test("a forged range value is refused by the sanitizer", async () => {
+    const { html } = await renderAsciidocToHtml("pass:[<p data-uatu-lines=\"1-2 x\">a</p>]\n");
+    expect(html).not.toContain("1-2 x");
   });
 });

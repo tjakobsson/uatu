@@ -2,6 +2,8 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 import { applyChatEvent, type ChatProjection } from "./projection";
 import { RATE_LIMIT_ITEM_ID, type BackgroundTaskItem, type ConversationItem, type TokenUsage, type ToolItem } from "./types";
+import { QUOTE_CHIP_SELECTOR, readQuoteChip } from "./quote-chip";
+import { formatQuote, quotedPrompt } from "../preview/quote";
 
 const dom = parseHTML("<!doctype html><html><body><div id=\"items\"></div></body></html>");
 beforeAll(() => {
@@ -1518,6 +1520,46 @@ describe("presentation details", () => {
       expect(replacement.getAttribute("src")).toContain("/replacement");
       replacement.dispatchEvent(new dom.window.Event("error"));
       expect(host.querySelector("img")).toBeNull();
+    });
+
+    test("action names give a quoted message's typed words, never its quote text", () => {
+      const host = target();
+      const quote = formatQuote({ path: "docs/a.md", lines: { start: 2, end: 2 }, elementPath: "p", text: "Alpha" });
+      new QueueDockRenderer().render(host, [queued({ id: "typed", text: quotedPrompt("Look", [quote]) }), queued({ id: "one", text: quotedPrompt("", [quote]) }), queued({ id: "two", text: quotedPrompt("", [quote, quote]) })], steering);
+      expect([...host.querySelectorAll("[data-queue-remove]")].map(node => node.getAttribute("aria-label"))).toEqual(["Remove “Look”", "Remove “1 quote”", "Remove “2 quotes”"]);
+    });
+
+    test("quote-only messages with the same name are told apart by number", () => {
+      const host = target();
+      const quote = (text: string) => formatQuote({ path: "docs/a.md", lines: { start: 2, end: 2 }, elementPath: "p", text });
+      new QueueDockRenderer().render(host, [queued({ id: "a", text: quotedPrompt("", [quote("Alpha")]) }), queued({ id: "b", text: quotedPrompt("", [quote("Beta")]) })], steering);
+      expect([...host.querySelectorAll("[data-queue-remove]")].map(node => node.getAttribute("aria-label"))).toEqual(["Remove “1 quote”, pending message 1", "Remove “1 quote”, pending message 2"]);
+    });
+
+    test("card patches add, update and remove quote chips, keeping typed text before them", () => {
+      const host = target();
+      const dock = new QueueDockRenderer();
+      const first = formatQuote({ path: "docs/a.md", lines: { start: 2, end: 2 }, elementPath: "p", text: "Alpha" });
+      const second = formatQuote({ path: "docs/b.md", lines: { start: 5, end: 5 }, elementPath: "h2", text: "Beta" });
+      const entry = queued({ id: "quoted", text: quotedPrompt("", [first]) });
+      dock.render(host, [entry], steering);
+      const card = host.querySelector("article")!;
+      const chips = () => [...card.querySelectorAll(QUOTE_CHIP_SELECTOR)].map(chip => readQuoteChip(chip));
+      const order = () => [...card.children].map(child => child.tagName === "P" ? "p" : child.className);
+      expect(chips()).toEqual([first]);
+      // Typed text joins a quote-only card ahead of its quotes.
+      dock.render(host, [{ ...entry, text: quotedPrompt("Look", [first]) }], steering);
+      expect(host.querySelector("article")).toBe(card);
+      expect(order()).toEqual(["chat-queued-heading", "p", "chat-message-quotes", "chat-queued-row"]);
+      dock.render(host, [{ ...entry, text: quotedPrompt("Look", [first, second]) }], steering);
+      expect(host.querySelector("article")).toBe(card);
+      expect(chips()).toEqual([first, second]);
+      dock.render(host, [{ ...entry, text: "Look" }], steering);
+      expect(chips()).toEqual([]);
+      expect(card.querySelector(".chat-message-quotes")).toBeNull();
+      dock.render(host, [{ ...entry, text: quotedPrompt("Look", [second]) }], steering);
+      expect(chips()).toEqual([second]);
+      expect(order()).toEqual(["chat-queued-heading", "p", "chat-message-quotes", "chat-queued-row"]);
     });
 
     test("replacement warning and model note retain identity without child mutations on unrelated repaints", async () => {
@@ -3475,5 +3517,36 @@ describe("a wildcard permission shows the call it would allow", () => {
     expect(permissionCallArguments("not json")).toBe("not json");
     expect(permissionCallArguments(undefined)).toBeUndefined();
     expect(permissionCallArguments("   ")).toBeUndefined();
+  });
+});
+
+describe("tool-result images", () => {
+  const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+  test("an image shows as a thumbnail that opens in the viewer from a blob: URL, with the row open and no base64 as text", () => {
+    const renderer = new TimelineRenderer();
+    const target = dom.document.createElement("div") as unknown as HTMLElement;
+    const tool: ToolItem = { id: "tool:shot", type: "tool", createdAt: 1, name: "uatu-render_render_screenshot", status: "completed", output: "Captured", images: [{ mimeType: "image/png", data: PNG }] };
+    renderer.render(target, projectionWith([tool]), new Set());
+    const row = target.querySelector("[data-chat-item-id='tool:shot']")!;
+    expect(row.hasAttribute("open")).toBe(true);
+    const view = row.querySelector(".chat-tool-image")!;
+    const source = view.getAttribute("data-attachment-view")!;
+    expect(source.startsWith("blob:")).toBe(true);
+    expect(view.getAttribute("data-attachment-view-type")).toBe("image/png");
+    expect(view.querySelector("img")?.getAttribute("src")).toBe(source);
+    expect(target.innerHTML).not.toContain(PNG);
+    expect(row.textContent).not.toContain("Screenshot not retained");
+    // A re-render keeps the same URL rather than minting another.
+    renderer.render(target, projectionWith([{ ...tool, output: "Captured again" }]), new Set());
+    expect(target.querySelector(".chat-tool-image")!.getAttribute("data-attachment-view")).toBe(source);
+  });
+
+  test("an image the history did not retain shows the placeholder", () => {
+    const renderer = new TimelineRenderer();
+    const target = dom.document.createElement("div") as unknown as HTMLElement;
+    renderer.render(target, projectionWith([{ id: "tool:gone", type: "tool", createdAt: 1, name: "uatu-render_render_screenshot", status: "completed", output: "Captured", imagesOmitted: true }]), new Set());
+    expect(target.querySelector(".chat-tool-image-missing")?.textContent).toBe("Screenshot not retained");
+    expect(target.querySelector(".chat-tool-image")).toBeNull();
   });
 });

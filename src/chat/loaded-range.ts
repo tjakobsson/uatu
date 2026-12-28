@@ -225,8 +225,10 @@ function catchUpLoadedRange(assembled: ConversationSnapshot, origins: ReadonlyMa
 /** A projection as the snapshot it would install as, over a template's
  * paging fields (older cursor, history frontier). */
 function snapshotOfProjection(projection: ChatProjection, template: ConversationSnapshot): LoadedRange {
+  // The render page follows the events, like the queue: never the template's.
+  const { renderPage: _templatePage, ...paging } = template;
   return {
-    ...template,
+    ...paging,
     conversation: projection.conversation ?? template.conversation,
     ...(projection.configuration ? { configuration: projection.configuration } : {}),
     generation: projection.generation,
@@ -235,5 +237,6 @@ function snapshotOfProjection(projection: ChatProjection, template: Conversation
     queued: projection.queued,
     ...(projection.reversibleHistory ? { reversibleHistory: projection.reversibleHistory } : {}),
     ...(projection.rowReads ? { rowReads: projection.rowReads.rows } : {}),
+    ...(projection.renderPage ? { renderPage: projection.renderPage } : {}),
   };
 }
