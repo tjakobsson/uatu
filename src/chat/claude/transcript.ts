@@ -372,17 +372,10 @@ export const CRON_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
  * is every `CronCreate` id, alive or not, which is what classifies a
  * wakeup as a cron. `ScheduleWakeup` never appears: it does not survive
  * its process.
- */
-export function transcriptCrons(entries: readonly TranscriptEntry[], now: number): { alive: TranscriptCron[]; created: Set<string> } {
-  const fold = new TranscriptCronFold();
-  for (const entry of entries) fold.add(entry);
-  return fold.result(now);
-}
-
-/**
- * `transcriptCrons` one entry at a time, for a reader that sees a transcript
- * grow. It keeps only what the answer needs: the `CronCreate`/`CronDelete`
- * calls, the crons, the deleted ids, and the recorded wakeup fires.
+ *
+ * Folded one entry at a time, for a reader that sees a transcript grow. It
+ * keeps only what the answer needs: the `CronCreate`/`CronDelete` calls, the
+ * crons, the deleted ids, and the recorded wakeup fires.
  */
 export class TranscriptCronFold {
   private readonly calls = new Map<string, { name: string; input: Record<string, unknown> }>();

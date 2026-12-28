@@ -5,8 +5,7 @@ import path from "node:path";
 import { claudeHistoryWorkload } from "../../../tests/fixtures/chat-performance";
 import { queuedCommandRecord, taskNotificationEnvelope } from "../../../tests/fixtures/claude-queued-notification";
 import { normalizeTranscriptEntries } from "./normalization";
-import { transcriptCrons } from "./transcript";
-import { readSessionTranscript } from "../../../tests/claude-transcript";
+import { readSessionTranscript, transcriptCrons } from "../../../tests/claude-transcript";
 import { TranscriptIndex, TranscriptIndexes, type TranscriptSource } from "./transcript-index";
 
 const roots: string[] = [];

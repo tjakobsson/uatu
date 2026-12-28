@@ -70,6 +70,12 @@ if (options.measure) {
   process.exit(0);
 }
 
+const gigabytes = Number(options.gb);
+if (!Number.isFinite(gigabytes) || gigabytes <= 0) {
+  console.error(`--gb must be a positive number of GiB, not "${options.gb}"`);
+  process.exit(1);
+}
+
 let directory: string | undefined;
 let file = options.file;
 try {
@@ -79,7 +85,7 @@ try {
     directory = await mkdtemp(path.join(parent, "uatu-claude-bench-"));
     file = path.join(directory, "transcript.jsonl");
     const started = performance.now();
-    await generate(file, Number(options.gb) * GIB, options.seed);
+    await generate(file, gigabytes * GIB, options.seed);
     if (!options.json) console.error(`generated ${((await stat(file)).size / GIB).toFixed(2)} GiB in ${((performance.now() - started) / 1000).toFixed(1)} s: ${file}`);
   }
   const child = Bun.spawn([process.execPath, import.meta.path, "--measure", file], { stdout: "pipe", stderr: "inherit" });

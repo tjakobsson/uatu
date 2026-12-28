@@ -1,4 +1,4 @@
-import { scanTranscript, type TranscriptEntry } from "../src/chat/claude/transcript";
+import { scanTranscript, TranscriptCronFold, type TranscriptCron, type TranscriptEntry } from "../src/chat/claude/transcript";
 
 export type TranscriptReadResult = {
   entries: TranscriptEntry[];
@@ -20,4 +20,11 @@ export async function readSessionTranscript(file: string): Promise<TranscriptRea
     else skipped[line.skipped] = (skipped[line.skipped] ?? 0) + 1;
   });
   return { entries, skipped };
+}
+
+/** The crons (`TranscriptCronFold`) of a transcript held whole. */
+export function transcriptCrons(entries: readonly TranscriptEntry[], now: number): { alive: TranscriptCron[]; created: Set<string> } {
+  const fold = new TranscriptCronFold();
+  for (const entry of entries) fold.add(entry);
+  return fold.result(now);
 }
