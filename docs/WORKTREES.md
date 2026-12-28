@@ -138,7 +138,7 @@ refresh to appear.
 A worktree created by Git, Claude Code or OpenCode is external. Open its
 parent's **Add existing worktree** list (see above) and explicitly add it
 before opening it as a Uatu workspace. Registration preserves
-its path and does not grant Uatu deletion ownership. In an Existing branch flow,
+its path and does not grant Uatu deletion ownership. In the **From an existing branch** flow,
 an already-checked-out branch offers that checkout's Open or registration action,
 and selecting a remote ref there shows which local branch it will create before
 you commit to it.

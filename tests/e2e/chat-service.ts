@@ -564,7 +564,7 @@ export class FakeE2EChatService implements WorkspaceChatService {
     let result: QueueEditResult = { messageId };
     if (edit.action === "begin") {
       held.editId = `edit-${this.nextId++}`;
-      result = { messageId, editId: held.editId, text: held.text, ...(held.attachments ? { attachments: held.attachments } : {}) };
+      result = { messageId, editId: held.editId, text: held.text, ...(held.attachments ? { attachments: held.attachments } : {}), ...(held.configuration.model ? { model: held.configuration.model } : {}) };
     } else {
       if (held.editId !== edit.editId) throw new QueuedMessageEditEndedError();
       if (edit.action === "save") {

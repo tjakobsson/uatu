@@ -112,6 +112,12 @@ test("the transcript has a short name, and Wrap and Copy have a row above the co
   const pressed = () => wraps.evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-pressed")));
   expect(await pressed()).toEqual(["true", "true"]);
   expect(await overflow()).toBe(0);
+  // Its colour is the only sign that it is on, so the pointer leaves it.
+  const colour = () => first.locator(".chat-code-wrap").evaluate(button => getComputedStyle(button).color);
+  const on = await colour();
+  await first.locator(".chat-code-wrap").hover();
+  await page.waitForTimeout(250);
+  expect(await colour()).toBe(on);
   const top = async () => (await wraps.nth(1).boundingBox())!.y;
   await wraps.nth(1).scrollIntoViewIfNeeded();
   await wraps.nth(1).click();

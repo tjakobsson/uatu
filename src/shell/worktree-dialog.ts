@@ -1036,9 +1036,10 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
       place();
       // An actionable reason outranks everything. Otherwise a form view puts
       // the caret where the user types; the register list, which has no
-      // field, focuses its heading rather than its Cancel button.
+      // field, focuses its heading rather than its Cancel button. A deletion
+      // starts on Cancel, before the checkbox that agrees to a loss.
       (main.querySelector<HTMLElement>("[role=alert]")
-        ?? (view === "discover" ? title : main.querySelector<HTMLElement>('input:not([type=hidden]), [data-cancel]')))?.focus();
+        ?? (view === "discover" ? title : main.querySelector<HTMLElement>(view === "delete" ? "[data-cancel]" : "input:not([type=hidden]), [data-cancel]")))?.focus();
     }
 
     // The branch list opens inside the dialog. Centred by its own margins the

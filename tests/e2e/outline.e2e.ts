@@ -48,6 +48,20 @@ test("outline works for Markdown documents too", async ({ page }) => {
   expect(await links.count()).toBe(4);
 });
 
+test("the pressed outline button looks pressed under the pointer too", async ({ page }) => {
+  const button = page.locator("#outline-toggle");
+  const look = () => button.evaluate(node => (({ color, backgroundColor, borderColor }) => [color, backgroundColor, borderColor])(getComputedStyle(node)));
+  await button.focus();
+  await page.keyboard.press("Enter");
+  await expect(button).toHaveAttribute("aria-pressed", "true");
+  await page.mouse.move(0, 0);
+  await page.waitForTimeout(250);
+  const pressed = await look();
+  await button.hover();
+  await page.waitForTimeout(250);
+  expect(await look()).toEqual(pressed);
+});
+
 test("Escape closes the open outline", async ({ page }) => {
   await openTreeFile(page, "asciidoc-cheatsheet.adoc");
   await page.locator("#outline-toggle").click();

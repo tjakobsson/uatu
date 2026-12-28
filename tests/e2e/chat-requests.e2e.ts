@@ -291,6 +291,25 @@ test.describe("Allow always asks for confirmation", () => {
     await expect(page.locator("#chat-conversation-select")).toHaveValue(conversationId);
   };
 
+  test("the answers stand inside the confirmation's box, on its own background", async ({ page, request }) => {
+    const id = await boot(page, request);
+    await publish(request, id, shell("shell", 20, ["git status *"]));
+    const card = page.locator('[data-chat-item-id="permission:shell"]');
+    await card.getByRole("button", { name: "Allow always" }).click();
+    const box = await card.locator(".chat-request-confirm").evaluate(node => {
+      const row = node.querySelector<HTMLElement>(".chat-request-actions")!;
+      const outer = node.getBoundingClientRect(), inner = row.getBoundingClientRect(), style = getComputedStyle(node);
+      return {
+        below: outer.bottom - parseFloat(style.borderBottomWidth) - inner.bottom,
+        beside: inner.left - outer.left - parseFloat(style.borderLeftWidth),
+        own: style.backgroundColor, row: getComputedStyle(row).backgroundColor,
+      };
+    });
+    expect(box.below).toBeGreaterThanOrEqual(-0.05);
+    expect(box.beside).toBeGreaterThanOrEqual(-0.05);
+    expect(box.row).toBe(box.own);
+  });
+
   test("shows the agent's pattern apart from the command, and replies only on Confirm", async ({ page, request }, testInfo) => {
     await page.setViewportSize({ width: 1400, height: 1000 });
     const id = await boot(page, request);

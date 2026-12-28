@@ -421,9 +421,9 @@ export function initSidebarPanes() {
           return;
         }
         // The topmost visible pane has no boundary above it to drag, and a
-        // collapsed pane has no body to resize, but its header still takes the
-        // double-tap.
-        const prevPane = paneCollapsed(paneId) ? null : previousVisiblePane(paneId);
+        // collapsed pane or an empty Search has no body to resize, but the
+        // header still takes the double-tap.
+        const prevPane = paneCollapsed(paneId) || paneCompact(paneId) ? null : previousVisiblePane(paneId);
         const prevPaneId = prevPane?.dataset.paneId as PaneId | undefined;
         const drag = prevPane && prevPaneId && isPaneId(prevPaneId)
           ? startBoundaryDrag(prevPane, pane)

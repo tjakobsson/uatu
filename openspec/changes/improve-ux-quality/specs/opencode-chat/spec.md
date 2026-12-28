@@ -1532,7 +1532,7 @@ Users SHALL be able to submit content, queue follow-ups, edit or remove pending 
 - **AND** A delivered message SHALL leave the dock and begin its own turn at the end of the timeline.
 - **AND** The user SHALL be able to remove any message that is still pending; a removed message is never delivered.
 - **AND** Removal of a message that has already been delivered SHALL be refused without altering the conversation.
-- **AND** The user SHALL be able to edit a pending message where it stands: it keeps its place in the list, and the invoking client's composer receives its text and attachments with Save and Cancel edit.
+- **AND** The user SHALL be able to edit a pending message where it stands: it keeps its place among the queued messages, and the invoking client's composer receives its text and attachments with Save and Cancel edit.
 - **AND** A message under edit SHALL NOT be delivered, sent now or steered, and no message behind it SHALL be delivered automatically before it. Steer and Send now on a message behind it still work.
 - **AND** A draft already in the composer SHALL NOT be mixed with the edited message; it is set aside as below.
 
@@ -1619,7 +1619,7 @@ Users SHALL be able to submit content, queue follow-ups, edit or remove pending 
 
 #### Scenario: An edit is saved or cancelled
 - **WHEN** the user saves the edit
-- **THEN** the new text and attachments stand at the same place under the configuration of the original submission, and delivery goes on from there
+- **THEN** the new text and attachments stand at the same place among the queued messages under the configuration of the original submission, whose model decides whether it can carry images, and delivery goes on from there
 - **AND** an empty message cannot be saved, and a slash command keeps to the rules for commands
 - **WHEN** the user cancels the edit
 - **THEN** the message is as it was before
@@ -1729,7 +1729,7 @@ OpenCode 2.x SHALL declare steering and support fixed steer/queue actions, safe 
 - **THEN** For each pending entry, the user SHALL be able to:
   - switch a queued message to steer, which hands it to the agent as a steer at once; on a dormant queue or an idle conversation this is how a held message is sent now;
   - switch a steer back to queue, which withdraws it from the agent and holds it in the workspace's queue in its submission order;
-  - edit a steer, which withdraws it from the agent and holds it at its place while it is edited;
+  - edit a steer, which withdraws it from the agent and holds it below the remaining steers while it is edited; it goes back in behind them;
   - remove a steer, which withdraws it from the agent.
 
 #### Scenario: Withdrawal races native delivery and the agent confirms or refuses cancellation

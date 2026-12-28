@@ -2746,6 +2746,18 @@ describe("steering (opencode-v2-steering)", () => {
     expect(provider.prompts[2]).toMatchObject({ text: "third" });
   });
 
+  test("beginning an edit names the model the held message goes to, whatever the conversation uses by then", async () => {
+    const provider = new FakeProvider();
+    provider.sessions = [fixtureSession("session")];
+    const sent = { providerId: "anthropic", modelId: "claude" };
+    provider.configurations.set("session", { model: sent });
+    const fixture = harness(provider);
+    await fixture.prompt("session", "r1", "first");
+    const second = await fixture.prompt("session", "r2", "second");
+    provider.configurations.set("session", { model: { providerId: "openai", modelId: "gpt" } });
+    await expect(fixture.edit(second.messageId, "e-1", { action: "begin" })).resolves.toMatchObject({ messageId: second.messageId, model: sent });
+  });
+
   test("removing the message under edit sends the one behind it", async () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("session")];

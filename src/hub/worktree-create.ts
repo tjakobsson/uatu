@@ -112,7 +112,7 @@ export async function planWorktreeCreation(input: WorktreeCreationInput): Promis
     refuse("ref-unavailable", "The selected branch is no longer available. Choose another branch; no ref was substituted.", { retry: "refresh" });
   }
   if (request.mode !== "existing-local" && refs.local.includes(branch)) {
-    refuse("branch-exists", "That branch name already exists. Choose another name or use Existing branch; no branch was reset.");
+    refuse("branch-exists", "That branch name already exists. Choose another name or choose From an existing branch; no branch was reset.");
   }
   // Occupancy is per repository identity: the same branch name in another
   // repository is not a conflict.
@@ -203,7 +203,7 @@ export function classifyWorktreeAddFailure(stderr: string, plan: WorktreeCreatio
     return WorktreeOperationError.of("branch-in-use", "That branch is already checked out. Open its existing checkout instead; it cannot be forced into another tree.", { retry: "open-existing" });
   }
   if (/already exists/.test(text) && /branch/.test(text)) {
-    return WorktreeOperationError.of("branch-exists", "That branch name already exists. Choose another name or use Existing branch; no branch was reset.");
+    return WorktreeOperationError.of("branch-exists", "That branch name already exists. Choose another name or choose From an existing branch; no branch was reset.");
   }
   if (/not a valid object name|invalid reference|unknown revision|no such ref/.test(text)) {
     return WorktreeOperationError.of("ref-unavailable", "The selected branch is no longer available. Choose another branch; no ref was substituted.", { retry: "refresh" });

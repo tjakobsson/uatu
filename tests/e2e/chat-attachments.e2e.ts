@@ -1,6 +1,6 @@
 import type { APIRequestContext, Locator, Page, Route } from "@playwright/test";
 
-import { chooseChatModel, openChatPanel } from "./chat-helpers";
+import { chooseChatModel, openChatPanel, openChatPending } from "./chat-helpers";
 import { captureScreenshot } from "./evidence";
 import { expect, test } from "./fixtures";
 import {
@@ -287,6 +287,36 @@ test.describe("chat image attachments", () => {
     const delivered = page.locator("#chat-items [data-chat-item-id]").last();
     await expect(delivered).toContainText("and look at this");
     await expect(delivered.locator(".chat-message-attachment-thumb")).toHaveCount(1);
+  });
+
+  test("a queued message under edit takes images by the model it was sent with, also after a reload", async ({ page, request }) => {
+    await control(request, { action: "models", models: [
+      { selection: { providerId: "openai", modelId: "seeing" }, provider: "OpenAI", name: "Seeing", contextLimit: 100000, imageInput: true },
+      { selection: { providerId: "openai", modelId: "blind" }, provider: "OpenAI", name: "Blind", contextLimit: 100000 },
+    ] });
+    await control(request, { action: "nextConversationConfiguration", configuration: { model: { providerId: "openai", modelId: "seeing" } } });
+    await newConversation(page);
+    await send(page, "Start the work");
+    await attachViaPicker(page, "follow-up.png");
+    await send(page, "and look at this");
+    const held = page.locator("#chat-queue .is-held"), attach = page.locator("#chat-attach");
+    await expect(held).toHaveCount(1);
+    await chooseChatModel(page, "Blind");
+    await page.locator("#chat-configuration-done").click();
+    await expect(attach).toHaveAttribute("aria-label", "Blind cannot see images");
+
+    await openChatPending(page);
+    await held.locator("[data-queue-edit]").click();
+    await expect(attach).toHaveAttribute("aria-label", "Attach images");
+    await page.reload();
+    await openChatPanel(page);
+    await expect(page.locator("#chat-send")).toHaveText("Save");
+    await expect(attach).toHaveAttribute("aria-label", "Attach images");
+    await page.locator("#chat-input").fill("and look at this again");
+    await page.locator("#chat-send").click();
+    await expect(held).toContainText("and look at this again");
+    await expect(held).not.toContainText("Being edited");
+    await expect(attach).toHaveAttribute("aria-label", "Blind cannot see images");
   });
 
   test("stored attachments require the workspace credential to serve", async ({ page, request }) => {

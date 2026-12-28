@@ -994,8 +994,8 @@ export type QueueEdit =
   | { action: "save"; editId: string; text: string; attachments?: MessageAttachment[] }
   | { action: "cancel"; editId: string };
 /** `messageId` is the entry as it now stands. `begin` also answers with the
- * edit's identity and the content being edited. */
-export type QueueEditResult = { messageId: string; editId?: string; text?: string; attachments?: MessageAttachment[] };
+ * edit's identity, the content being edited and the model it goes to. */
+export type QueueEditResult = { messageId: string; editId?: string; text?: string; attachments?: MessageAttachment[]; model?: ModelSelection };
 
 export type ConversationSnapshot = {
   conversation: ConversationSummary;

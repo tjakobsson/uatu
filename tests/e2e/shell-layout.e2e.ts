@@ -67,8 +67,12 @@ test.describe("desktop", () => {
     // is opened, and the wide window's choice is not touched.
     await page.locator("#chat-collapse").click();
     await page.setViewportSize({ width: 640, height: 800 });
+    // An open outline goes with the Preview it belongs to.
+    await page.locator("#outline-toggle").click();
+    await expect(page.locator(".uatu-outline")).toBeVisible();
     await page.locator("#chat-expand").click();
     await expect(html(page)).toHaveAttribute("data-chat-overlay", "");
+    await expect(page.locator(".uatu-outline")).toBeHidden();
     await expect(page.locator("#chat-timeline")).toBeVisible();
     await expect(page.locator(".preview-shell")).toBeHidden();
     expect(JSON.parse((await stored(page, "uatu:chat-panel"))!).open).toBe(false);

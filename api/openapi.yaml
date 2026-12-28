@@ -2665,7 +2665,7 @@ components:
           minLength: 1
           maxLength: 512
           pattern: '^[^\u0000-\u001f\u007f]+$'
-          description: "Present while someone edits this queued message in place: the opaque identity of that edit. The message keeps its position, and neither it nor any later queued message is delivered automatically until the edit is saved or cancelled. A later message can still be steered or sent now explicitly. A new edit replaces it."
+          description: "Present while someone edits this queued message in place: the opaque identity of that edit. The message keeps its position among the queued messages (a steer is withdrawn first and waits after the remaining steers), and neither it nor any later queued message is delivered automatically until the edit is saved or cancelled. A later message can still be steered or sent now explicitly. A new edit replaces it."
         admissionUncertaintyId:
           type: string
           minLength: 1

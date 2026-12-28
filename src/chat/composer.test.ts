@@ -441,6 +441,28 @@ test("saving puts the edited text back in its place, never sends a prompt, and r
   expect(f.texts.get("one")).toBe("My draft"); expect(f.composer.hasKeptDraft()).toBe(false);
 });
 
+test("an edited message's images are judged by the model it goes to, not by the composer's", async () => {
+  const seeing = { providerId: "p", modelId: "seeing" }, blind = { providerId: "p", modelId: "blind" };
+  const stored = { id: "stored", name: "old.png", mimeType: "image/png" };
+  for (const [own, composers, saves] of [[seeing, blind, true], [blind, seeing, false]] as const) {
+    const steps: QueueEdit[] = [];
+    const f = fixture({ editQueued: async (_id, messageId, _request, edit) => {
+      steps.push(edit);
+      return edit.action === "begin" ? { messageId, editId: "edit-1", text: "Pending", attachments: [stored], model: own } : { messageId };
+    } });
+    f.context.imageSupport = edit => (edit ? edit.model : composers) === blind ? { supported: false, modelName: "Blind" } : { supported: true };
+    f.setProjection({ queued: [entry({ delivery: "queue", attachments: [stored] })] });
+    await f.composer.pending("native-original", "edit");
+    await f.composer.attach([image("new.png")]);
+    expect(f.composer.pendingAttachments()).toHaveLength(saves ? 2 : 1);
+    await f.composer.submit();
+    expect(steps.some(step => step.action === "save")).toBe(saves);
+    expect(f.composer.editing() === null).toBe(saves);
+    // The picker does not change this message, so it is not offered as a way out.
+    if (!saves) expect(f.errors.map(([text]) => text)).toEqual(expect.arrayContaining([expect.stringContaining("This message goes to Blind, which cannot see images")]));
+  }
+});
+
 test("what is added while a save is on its way stays as a draft, images too", async () => {
   const saved = deferred<QueueEditResult>(); const steps: QueueEdit[] = [];
   const f = fixture({ editQueued: async (_id, messageId, _request, edit) => { steps.push(edit); return edit.action === "begin" ? { messageId, editId: "edit-1", text: "Pending" } : saved.promise; } });

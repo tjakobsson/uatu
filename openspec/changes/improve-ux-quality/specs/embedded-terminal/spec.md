@@ -477,7 +477,7 @@ Same-tab reload, workspace round trips, and history restoration SHALL preserve e
 ## ADDED Requirements
 
 ### Requirement: The keyboard can leave the terminal
-Ctrl+Shift+Up (also Cmd+Shift+Up) in a terminal pane SHALL move focus to the panel's first control. Tab, Escape and Ctrl with a letter SHALL still reach the shell. The panel header SHALL show the key while a pane has focus and there is room, and the terminal's accessible description SHALL state it.
+Ctrl+Shift+Up (also Cmd+Shift+Up) in a terminal pane SHALL move focus to the panel's first control. Tab, Escape and Ctrl with a letter SHALL still reach the shell, except where Escape closes an open terminal dialog, sheet or drawer, or leaves a chosen fullscreen or touch mode's Terminal tab. The panel header SHALL show the key while a pane has focus and there is room, and the terminal's accessible description SHALL state it.
 
 #### Scenario: Leaving for the toolbar
 - **WHEN** a pane has focus and the user presses Ctrl+Shift+Up

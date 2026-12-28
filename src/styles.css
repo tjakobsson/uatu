@@ -7725,7 +7725,7 @@ html[data-chat-code-nowrap] .chat-assistant-content pre:not(.chat-visual *) > co
   cursor: default;
 }
 
-.action-icon:hover:not(:disabled) {
+.action-icon:hover:not(:disabled, [aria-pressed="true"]) {
   color: var(--text-strong);
   background: var(--surface-raised);
   border-color: var(--border-medium);
@@ -7983,7 +7983,9 @@ html[data-chat-code-nowrap] .chat-assistant-content pre:not(.chat-visual *) > co
    that swaps the Preview surface out for another tab has never covered it. Up
    to now an open outline was merely OCCLUDED behind the fixed Files and
    Terminal surfaces, which outranked its `z-index: 3`. The sheet outranks them
-   instead, so the tie has to be stated rather than won by luck of stacking. */
+   instead, so the tie has to be stated rather than won by luck of stacking.
+   Desktop Chat over Preview takes the outline with it too. */
+html[data-ui-mode="desktop"][data-chat-overlay] .uatu-outline,
 html[data-ui-mode="touch"]:not([data-active-tab="preview"], [data-split="side"], [data-split="stacked"]) .uatu-outline {
   display: none;
 }
@@ -8995,6 +8997,12 @@ html:not([data-chat-answering]) .chat-request[data-request-state="needs-answer"]
   padding: 0.5rem 0.75rem 0.65rem;
   border-radius: 0 0 0.5rem 0.5rem;
   background: var(--surface-raised);
+}
+/* In the confirmation's box, on that box's ground and lower edge. */
+html:not([data-chat-answering]) .chat-request[data-request-state="needs-answer"] .chat-request-confirm .chat-request-actions {
+  margin-bottom: -0.6rem;
+  padding-bottom: 0.6rem;
+  background: var(--surface-muted);
 }
 html:not([data-chat-answering]) .chat-request[data-request-state="needs-answer"] :is(input, .chat-question-option) {
   scroll-margin-bottom: min(4.5rem, 20vh);
@@ -10101,7 +10109,7 @@ html:not([data-chat-code-nowrap]) .chat-assistant-content pre:not(.chat-visual *
 
 /* A tap leaves its hover behind. */
 @media (hover: hover) and (pointer: fine) {
-  .chat-code-copy:hover {
+  .chat-code-copy:hover:not([aria-pressed="true"]) {
     color: var(--text-strong);
     background: var(--surface-subtle);
   }

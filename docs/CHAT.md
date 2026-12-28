@@ -316,7 +316,7 @@ to the conversation.
 ### Choosing a model
 
 Type in the configuration panel's search and press Enter to take the first
-match. **Let <agent> choose**, which the composer shows as **Auto**, is available until the conversation has run with a
+match. **Let ‹agent› choose**, which the composer shows as **Auto**, is available until the conversation has run with a
 model. From then on a prompt that names no model keeps the one in use, so
 start a new conversation to leave the choice to the agent.
 
@@ -449,12 +449,13 @@ list while retaining complete model rows and touch targets. Browser regressions
 cover resizing, scrolling to the last model and selecting it; physical-iPhone
 acceptance remains user-owned.
 
-**Edit** opens a pending message in the composer and leaves it at its place in the
-list, marked **Being edited**. Send reads **Save**: the changed message goes back
+**Edit** opens a pending message in the composer and leaves it at its place among
+the queued messages, marked **Being edited**. Send reads **Save**: the changed message goes back
 to the same place. **Cancel edit** leaves it as it was. Until then it is not sent,
 and later messages wait for it, also when the reply ends. A steer that OpenCode
-still holds is withdrawn first; after Save or Cancel it is a steer again while the
-turn runs, and stays queued otherwise. The edit survives a reload. Another screen
+still holds is withdrawn first and waits below the remaining steers; after Save or
+Cancel it is a steer again while the turn runs, behind those already there, and
+stays queued otherwise. The edit survives a reload. Another screen
 shows that the message is being edited, and Edit there takes it over; the first
 screen then keeps your text as a draft.
 

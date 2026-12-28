@@ -221,3 +221,31 @@ test.describe("an iPhone Duo", () => {
     });
   }
 });
+
+test.describe("a touch screen with the desktop layout", () => {
+  test.use({ viewport: { width: 1194, height: 834 }, hasTouch: true, isMobile: true });
+  test("dragging the header of a Search without results changes no pane", async ({ page, request }) => {
+    await page.addInitScript(() => localStorage.setItem("uatu:presentation:v1:%2F:uatu:ui-mode", "desktop"));
+    await boot(page, request, { git: true });
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    const search = page.locator('[data-pane-id="search"]');
+    if (!await search.isVisible()) {
+      await page.locator("#panels-toggle").click();
+      await page.locator("#panels-menu").getByText("Search", { exact: true }).click();
+      await page.keyboard.press("Escape");
+    }
+    await expect(search).toHaveAttribute("data-compact", "");
+    const state = () => page.evaluate(() => ({
+      stored: Object.entries(localStorage).filter(([key]) => key.endsWith("uatu:sidebar-panes")),
+      heights: [...document.querySelectorAll<HTMLElement>("[data-pane-id]")].map(pane => Math.round(pane.getBoundingClientRect().height)),
+    }));
+    const before = await state();
+    const header = (await search.locator(".pane-header").boundingBox())!;
+    const x = header.x + 60, y = header.y + header.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y - 60, { steps: 4 });
+    await page.mouse.up();
+    expect(await state()).toEqual(before);
+  });
+});

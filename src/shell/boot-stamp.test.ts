@@ -341,6 +341,8 @@ describe("boot stamp — the sidebar", () => {
     expect(expanded({ "uatu:touch-expanded-pane": "change-overview" })).toEqual(["change-overview"]);
     expect(expanded({ "uatu:touch-expanded-pane": "none" })).toEqual([]);
     expect(expanded({ [SIDEBAR_PANES_KEY]: JSON.stringify({ files: { visible: false } }) })).toEqual(["change-overview"]);
+    // The last one is hidden: Files, not the first in order.
+    expect(expanded({ "uatu:touch-expanded-pane": "git-log" })).toEqual(["files"]);
   });
 
   test("the rail stands for a collapsed sidebar, and for one that yields to an open Chat", () => {

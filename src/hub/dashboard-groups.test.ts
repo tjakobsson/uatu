@@ -226,15 +226,20 @@ describe("rare actions fold into one More menu", () => {
   test("a lone checkout's More leads with what its narrow row hides, and only with that", () => {
     // The stylesheet's part, which has no layout here.
     let narrow = false;
-    Object.assign(globalThis, { getComputedStyle: () => ({ display: narrow ? "none" : "block" }) });
-    const page = mounted([{ id: "atlas", displayName: "Atlas", branch: "main", repositoryId: "r", running: true, createWorktree: true }], { atlas: ["Open", "Stop Atlas", "Rename workspace"] });
-    page.document.querySelector('[aria-label="New worktree in main"]')!.textContent = "New worktree";
-    page.press('[aria-label="More actions for Atlas"]');
-    narrow = true;
-    page.press('[aria-label="More actions for Atlas"]');
-    expect(page.opened.map(menu => menu.items.map(item => item.label))).toEqual([["Rename workspace"], ["New worktree", "Stop Atlas", "Rename workspace"]]);
-    page.opened[1]!.items[1]!.choose();
-    expect(page.pressed).toEqual(["atlas: Stop Atlas"]);
+    const original = Object.getOwnPropertyDescriptor(globalThis, "getComputedStyle");
+    Object.defineProperty(globalThis, "getComputedStyle", { configurable: true, writable: true, value: () => ({ display: narrow ? "none" : "block" }) });
+    try {
+      const page = mounted([{ id: "atlas", displayName: "Atlas", branch: "main", repositoryId: "r", running: true, createWorktree: true }], { atlas: ["Open", "Stop Atlas", "Rename workspace"] });
+      page.document.querySelector('[aria-label="New worktree in main"]')!.textContent = "New worktree";
+      page.press('[aria-label="More actions for Atlas"]');
+      narrow = true;
+      page.press('[aria-label="More actions for Atlas"]');
+      expect(page.opened.map(menu => menu.items.map(item => item.label))).toEqual([["Rename workspace"], ["New worktree", "Stop Atlas", "Rename workspace"]]);
+      page.opened[1]!.items[1]!.choose();
+      expect(page.pressed).toEqual(["atlas: Stop Atlas"]);
+    } finally {
+      if (original) Object.defineProperty(globalThis, "getComputedStyle", original); else Reflect.deleteProperty(globalThis, "getComputedStyle");
+    }
   });
 
   test("what takes something away comes last, after one line, Remove at the end", () => {

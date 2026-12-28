@@ -1853,7 +1853,7 @@ export function initChat(api = new ChatApiClient()): void {
       delete presentation.staged[id];
       save();
     },
-    imageSupport: () => attachmentModelSupport(),
+    imageSupport: edit => attachmentModelSupport(edit),
     refresh: (id, entry) => refreshSelectedConversation(id, entry),
     historyEnded: (id, unanswered) => {
       // A handed-over resync joins a running recovery or starts one. A
@@ -1883,7 +1883,7 @@ export function initChat(api = new ChatApiClient()): void {
     },
   }, {
     changed: (change, id) => {
-      if (change === "draft") closeCommandMenu();
+      if (change === "draft") closeCommandMenu(); else syncAttachControl();
       if (change === "attachments" || change === "submit" || (change === "edit" || change === "history" || change === "restored") && activeConversationId() === id) renderAttachments();
       if (change === "accepted" && projection?.conversationId === id) renderConfiguration();
       syncControls();
@@ -1914,14 +1914,15 @@ export function initChat(api = new ChatApiClient()): void {
   const currentUnavailableAttachments = () => composer.unavailableAttachments();
   const noteAttachmentRefusal = (id: string, count = 1) => composer.noteAttachmentRefusal(id, count);
 
-  // Whether the displayed model can see images. No selection means the agent
+  // Whether the displayed model can see images, or the one a message under
+  // edit goes to. No selection means the agent
   // chooses — unknown is not "no", so the intake stays open and the provider
   // is the judge. A known selection without image support gates the intake,
   // naming the model (spec: visible but inactive, because the model choice
   // flips constantly and a vanishing control would be undiscoverable).
-  const attachmentModelSupport = (): { supported: true } | { supported: false; modelName: string } => {
+  const attachmentModelSupport = (edit: ComposerEdit | null): { supported: true } | { supported: false; modelName: string } => {
     if (!declares("models")) return { supported: true };
-    const selection = displayedConfiguration().model;
+    const selection = edit ? edit.model : displayedConfiguration().model;
     const record = selection ? models.find(model => sameModel(model.selection, selection)) : undefined;
     if (!record) return { supported: true };
     return record.imageInput === true
@@ -1931,14 +1932,14 @@ export function initChat(api = new ChatApiClient()): void {
 
   const syncAttachControl = () => {
     if (!attachButton?.isConnected) return;
-    const support = attachmentModelSupport();
+    const edit = composer.editing(), support = attachmentModelSupport(edit);
     // Unavailable, but it answers a press: a finger has no tooltip.
     if (support.supported) attachButton.removeAttribute("aria-disabled");
     else attachButton.setAttribute("aria-disabled", "true");
     const label = support.supported ? "Attach images" : `${support.modelName} cannot see images`;
     attachButton.title = label;
     attachButton.setAttribute("aria-label", label);
-    const reason = support.supported ? null : `${label}. Choose another model to attach one.`;
+    const reason = support.supported ? null : edit ? `This message goes to ${support.modelName}, which cannot see images.` : `${label}. Choose another model to attach one.`;
     if (attachReason !== null && attachReason !== reason && composerError.textContent === attachReason) setComposerError(null);
     attachReason = reason;
   };
@@ -5854,7 +5855,7 @@ function readPresentation(storage: Storage | null): Presentation {
 function parseStoredEdits(value: unknown): Record<string, ComposerEdit> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   return Object.fromEntries(Object.entries(value).flatMap(([key, edit]: [string, Partial<ComposerEdit> | null]) =>
-    typeof edit?.messageId === "string" && typeof edit.editId === "string" ? [[key, { messageId: edit.messageId, editId: edit.editId }]] : []));
+    typeof edit?.messageId === "string" && typeof edit.editId === "string" ? [[key, { messageId: edit.messageId, editId: edit.editId, ...(model => model ? { model } : {})(parseStoredConfiguration({ model: edit.model })?.model) }]] : []));
 }
 
 function parseStoredIdLists(value: unknown): Record<string, string[]> {

@@ -1016,6 +1016,22 @@ describe("deletion with local data", () => {
     expect(buttons(h)).toEqual(["Cancel", "Delete worktree"]);
   });
 
+  test("the focus starts on Cancel, not on the checkbox that agrees to the loss", async () => {
+    const h = withData({ untracked: { count: 1, sample: ["scratch.txt"] } });
+    const focused: string[] = [];
+    let prototype = Object.getPrototypeOf(document.createElement("button")) as object;
+    while (!Object.hasOwn(prototype, "focus") && Object.getPrototypeOf(prototype) !== Object.prototype) prototype = Object.getPrototypeOf(prototype);
+    const original = Object.getOwnPropertyDescriptor(prototype, "focus");
+    Object.defineProperty(prototype, "focus", { configurable: true, writable: true, value(this: HTMLElement) { focused.push(this.getAttribute("name") ?? this.textContent ?? ""); } });
+    try {
+      await open(h, { view: "delete", id: "atlas-child" });
+    } finally {
+      if (original) Object.defineProperty(prototype, "focus", original); else Reflect.deleteProperty(prototype, "focus");
+    }
+    expect(acknowledge(h)).not.toBeNull();
+    expect(focused.at(-1)).toBe("Cancel");
+  });
+
   test("all three categories appear in a fixed order, and a running tree keeps Stop and delete", async () => {
     const h = withData({
       ignored: { count: 1, sample: [".env"] },

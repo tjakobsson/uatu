@@ -111,7 +111,7 @@
         if (uiMode === "touch") {
           const last = read("uatu:touch-expanded-pane");
           let expanded = last === "none" ? null : order.includes(last) && last !== "search" ? last : "files";
-          if (expanded !== null && !panes[expanded].visible) expanded = order.find(id => panes[id].visible) ?? null;
+          if (expanded !== null && !panes[expanded].visible) expanded = panes.files.visible ? "files" : order.find(id => panes[id].visible) ?? null;
           for (const id of order) panes[id].collapsed = id !== expanded;
         }
         const yields = panelOpen && window.innerWidth > 900 && window.innerWidth - width - 6 < 770;

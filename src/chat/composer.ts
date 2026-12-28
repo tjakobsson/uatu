@@ -6,7 +6,7 @@ import { newRequestId } from "./ids";
 import { addAcceptedDraft, confirmAcceptedDraft, dropQueuedMessage, markDraftUnconfirmed, noteQueuedMessage, projectionFromSnapshot, removeAcceptedDraft, type ChatProjection } from "./projection";
 import { localHistoryOperation, parsePromptSlashCommand, sideQuestionOperation } from "./slash-commands";
 import { CHAT_ATTACHMENT_MAX_BYTES, CHAT_ATTACHMENT_MIME_TYPES, CHAT_ATTACHMENTS_PER_MESSAGE, isLiveConversationStatus, steerRefusedRequestId } from "./types";
-import type { AutomaticBackgroundFeedback, ChatCapability, ChatCommand, ChatEvent, ConversationConfiguration, ConversationSnapshot, ConversationStatus, MessageAttachment, MessageDelivery, QueuedMessage, ReversibleHistoryResult } from "./types";
+import type { AutomaticBackgroundFeedback, ChatCapability, ChatCommand, ChatEvent, ConversationConfiguration, ConversationSnapshot, ConversationStatus, MessageAttachment, MessageDelivery, ModelSelection, QueuedMessage, ReversibleHistoryResult } from "./types";
 
 export type PendingAttachment = MessageAttachment & { id: string; previewUrl: string };
 export type PendingAction = "remove" | "edit" | "queue" | "steer" | "send-now" | "discard";
@@ -51,7 +51,9 @@ export interface ComposerConversation {
   refreshCommands(agentId: string): void;
   configuration(): { value: ConversationConfiguration; stage: unknown };
   consumeConfiguration(id: string, stage: unknown): void;
-  imageSupport(): { supported: true } | { supported: false; modelName: string };
+  /** Whether the model a message goes to can see images: the held one of the
+   * edit given, otherwise the composer's choice. */
+  imageSupport(edit: ComposerEdit | null): { supported: true } | { supported: false; modelName: string };
   refresh(id: string, pending?: { id: string; action: PendingQueueAction }): Promise<boolean>;
   /** A history operation on the selected conversation ended. `unanswered`: it
    * hands over a resync its reads left unanswered, which starts recovery as a
@@ -73,7 +75,9 @@ export interface ComposerDrafts {
   readEdit(id: string): ComposerEdit | null;
   writeEdit(id: string, edit: ComposerEdit | null): void;
 }
-export type ComposerEdit = { messageId: string; editId: string };
+/** `model` is the one the message was sent with, which it goes to whatever the
+ * composer shows meanwhile; absent, the agent chooses. */
+export type ComposerEdit = { messageId: string; editId: string; model?: ModelSelection };
 
 export type ComposerChange = "state" | "attachments" | "pending" | "projection" | "accepted" | "restored" | "draft" | "submit" | "edit" | "history";
 export interface ComposerPresentation {
@@ -406,8 +410,8 @@ export class Composer {
   async attach(files: readonly File[]): Promise<void> {
     const id = this.conversation.selected();
     if (!id || !files.length || !this.conversation.declares("attachments") || this.disposed) return;
-    const support = this.conversation.imageSupport();
-    if (!support.supported) { this.presentation.error(`${support.modelName} cannot see images. Pick a model with image support to attach.`); return; }
+    const edit = this.editing(id), support = this.conversation.imageSupport(edit);
+    if (!support.supported) { this.presentation.error(edit ? `This message goes to ${support.modelName}, which cannot see images.` : `${support.modelName} cannot see images. Pick a model with image support to attach.`); return; }
     const generation = this.generations.get(id) ?? 0;
     const task = (this.staging.get(id) ?? Promise.resolve()).then(async () => {
       for (const file of files) {
@@ -560,8 +564,8 @@ export class Composer {
       if (this.editing(id)?.editId !== edit?.editId) { this.giveBack(id, text, edit); this.presentation.note("Message not sent; draft kept"); return; }
       if ((this.refusals.get(id) ?? 0) !== refusals) { this.merge(id, text); this.presentation.note("Message not sent; draft kept"); return; }
       if (!text.trim() && !this.pendingAttachments(id).length) { if (!this.drafts.read(id).trim() && text) this.drafts.write(id, text); return; }
-      const support = this.conversation.imageSupport();
-      if (!support.supported && this.pendingAttachments(id).length) { this.merge(id, text); this.presentation.error(`${support.modelName} cannot see images. Remove them or pick a model with image support.`); return; }
+      const support = this.conversation.imageSupport(edit);
+      if (!support.supported && this.pendingAttachments(id).length) { this.merge(id, text); this.presentation.error(edit ? `This message goes to ${support.modelName}, which cannot see images. Remove them to save.` : `${support.modelName} cannot see images. Remove them or pick a model with image support.`); return; }
       await (edit ? this.saveEdit(id, edit, text) : this.dispatch(id, text, options));
     } finally { this.busy = false; if (!this.editing(id)) this.returnKeptDraft(id); this.changed(); }
   }
@@ -778,7 +782,7 @@ export class Composer {
         if (this.withdrawals.get(id)?.has(messageId)) throw new ChatTransportError("Withdrawal is still unconfirmed", 409, STEER_WITHDRAWAL_UNCONFIRMED_CODE);
         if ("editId" in result && result.editId) {
           this.unseenEdits.add(result.editId); this.loadedEdits.add(result.editId);
-          this.drafts.writeEdit(id, { messageId: result.messageId, editId: result.editId });
+          this.drafts.writeEdit(id, { messageId: result.messageId, editId: result.editId, ...(result.model ? { model: result.model } : {}) });
           this.loadPending(id, { text: result.text ?? entry.text, attachments: result.attachments });
           if (this.conversation.read()?.conversationId === id) this.reconcileEdit(this.conversation.read()!);
         }

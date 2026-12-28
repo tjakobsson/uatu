@@ -844,7 +844,7 @@ export class Dock {
           if (!steer) throw this.notPendingError(conversationId, messageId);
           held = await this.holdSteer(conversationId, steer, requestId, { editId, steerAfterEdit: true });
         }
-        return { messageId: held.id, editId, text: held.text, ...(held.attachments?.length ? { attachments: held.attachments } : {}) };
+        return { messageId: held.id, editId, text: held.text, ...(held.attachments?.length ? { attachments: held.attachments } : {}), ...(held.model ? { model: held.model } : {}) };
       }
       const attachments = edit.action === "save" ? await validate(edit.text, edit.attachments) : [];
       const held = find();
