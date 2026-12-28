@@ -119,6 +119,12 @@
 - [x] 11.1 Reconcile edits that arrive before the first report of an HTML asset. Test an edit while the page is loading with Follow off.
 - [x] 11.2 Resolve incoming cross-document fragments in render wrappers. Check the destination viewport when render_click returns in Chromium and WebKit.
 
+## 12. Link clicks and pending notes
+
+- [x] 12.1 Treat a same-document empty fragment as a jump, not a reload. Check `#` with and without a handler and keep the empty URL distinct.
+- [x] 12.2 Respect inline and assigned click handlers returning false without weakening link containment. Check Chromium and WebKit.
+- [x] 12.3 Flush pending review notes with keepalive when hidden and on pagehide. Verify immediate reload, close and concurrent edits at desktop and touch sizes.
+
 ## Workflow follow-up
 
 - Coordinate with the `add-chat-as-unit` session so its `uatu-chat` group uses the shared registry and adds its tools to `UATU_OFFERED_TOOLS` for readable names.

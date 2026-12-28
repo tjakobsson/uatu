@@ -92,6 +92,16 @@ Uatu SHALL block cross-origin navigation of the agent's render frame. Markdown, 
 - **WHEN** an agent calls `render_click` with the "Buy" button's reference
 - **THEN** the page's click handlers run and the result reports success
 
+#### Scenario: An empty fragment is not a page load
+- **WHEN** `render_click` follows a same-document `href="#"` link
+- **THEN** it runs the handler and reports the in-page click without waiting for a document load
+- **AND** an empty `href=""` remains a page navigation
+
+#### Scenario: An inline or assigned click handler cancels a link
+- **WHEN** a link's `onclick` handler returns `false` during `render_click`
+- **THEN** the handler's changes remain and the link is not followed
+- **AND** rewriting a link or stopping propagation cannot make the browser follow an unapproved target
+
 #### Scenario: Fill and press
 - **WHEN** an agent fills a text field and presses Enter
 - **THEN** the field holds the text and the key event reaches the page

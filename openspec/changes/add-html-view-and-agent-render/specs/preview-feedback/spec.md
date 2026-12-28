@@ -445,6 +445,11 @@ Review mode SHALL let the user pin comments to selections or picked elements of 
 - **WHEN** the user reloads the page with two pending comments
 - **THEN** both comments are still listed for that document
 
+#### Scenario: A focused note is still waiting for its save
+- **WHEN** the user types a note and the page becomes hidden or receives `pagehide` before the save timer fires
+- **THEN** the page sends the pending edit with keepalive without waiting for blur
+- **AND** a concurrent change to that note on another device is not overwritten
+
 #### Scenario: A comment whose source changed is flagged
 - **WHEN** the shown file changes so a comment's quoted text no longer appears at its lines
 - **THEN** the comment is marked as possibly outdated and still keeps its original quote

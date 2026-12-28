@@ -28,6 +28,37 @@ function fakeHub(initial: ReviewCommentList) {
 }
 
 describe("ReviewStore", () => {
+  test("hide and pagehide start one immediate keepalive, saving only eligible edits", async () => {
+    const hub = fakeHub({ revision: 1, comments: [item("a"), item("b"), item("c", "remote"), item("d")] });
+    const requests: RequestInit[] = [];
+    const store = new ReviewStore({ url: "/x", changed: () => {}, fetcher: (url, init) => {
+      if (init?.method === "PUT") requests.push(init);
+      return hub.fetcher(url, init);
+    } });
+    await store.refresh();
+    const notes = new Map([["a", "one"], ["b", "two"], ["c", "mine"], ["d", "unsaved"]]);
+    const bases = new Map([["a", ""], ["b", ""], ["c", "old"], ["d", ""]]);
+    const conflicts = new Set(["d"]);
+    const first = store.flushNotes(notes, bases, conflicts);
+    void store.flushNotes(notes, bases, conflicts);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.keepalive).toBe(true);
+    expect((await first).map(comment => comment.id)).toEqual(["a", "b"]);
+    expect(hub.list.comments.map(comment => comment.note)).toEqual(["one", "two", "remote", ""]);
+    expect(store.comments).toEqual(hub.list.comments);
+  });
+
+  test("a stale hide flush cannot replace an unseen remote edit or revive a removal", async () => {
+    const hub = fakeHub({ revision: 1, comments: [item("a"), item("b")] });
+    const store = new ReviewStore({ url: "/x", changed: () => {}, fetcher: hub.fetcher });
+    await store.refresh();
+    hub.list = { revision: 2, comments: [item("a", "theirs")] };
+    const saved = await store.flushNotes(new Map([["a", "mine"], ["b", "second"]]), new Map([["a", ""], ["b", ""]]), new Set());
+    expect(saved).toEqual([]);
+    expect(hub.puts).toHaveLength(1);
+    expect(hub.list.comments).toEqual([item("a", "theirs")]);
+  });
+
   test("every read and write names the folder the page was served for", async () => {
     const hub = fakeHub({ revision: 0, comments: [] });
     const urls: string[] = [];

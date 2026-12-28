@@ -85,7 +85,9 @@ export function classifyLink(target: string, current: string): Navigation {
   }
   const tokenPath = tokenPathOf(current);
   if (url.origin !== here.origin || !tokenPath || !url.pathname.startsWith(tokenPath)) return { kind: "external-blocked", url: url.href };
-  if (url.pathname === here.pathname && url.search === here.search && url.hash) return { kind: "hash", url: url.href };
+  // URL.hash is empty for both "#" and "". Only the former has a
+  // fragment delimiter and navigates without a new document.
+  if (url.pathname === here.pathname && url.search === here.search && url.href.includes("#")) return { kind: "hash", url: url.href };
   const wrapper = isRenderWrapperPath(url.pathname) ? renderWrapperUrl(`${url.origin}${url.pathname}`) : null;
   if (wrapper) return { kind: "page", url: `${wrapper}${url.hash}` };
   return { kind: "page", url: url.href };
@@ -95,7 +97,7 @@ export function classifyLink(target: string, current: string): Navigation {
 // URLs carry its capability token, so a followed link is named by the
 // workspace file it loads, and a blocked Uatu address is not spelled out.
 export function describeNavigation(navigation: Navigation, current: string): string {
-  if (navigation.kind === "hash") return `moved to ${new URL(navigation.url).hash}`;
+  if (navigation.kind === "hash") return `moved to ${new URL(navigation.url).hash || "#"}`;
   if (navigation.kind === "page") {
     const path = renderPagePath(navigation.url);
     const hash = path ? new URL(navigation.url).hash : "";
@@ -151,6 +153,27 @@ async function observe(context: ActionContext, run: () => Navigation | undefined
   return { navigation, change: changes.length ? `The page changed: ${changes.join(", ")}.` : "No visible change." };
 }
 
+// Returning false from an inline or assigned onclick sets the browser's
+// internal cancellation flag directly. The containment guard has already
+// set that flag, so observe the handler's return value during this dispatch.
+// Reassigning an existing handler keeps its place in the listener order.
+function observeClickReturns(event: Event, cancel: () => void, restore: Array<() => void>): void {
+  for (const target of event.composedPath()) {
+    if (!("onclick" in target) || typeof target.onclick !== "function") continue;
+    const handler = target.onclick;
+    const wrapped = function (this: EventTarget, click: Event) {
+      const result = handler.call(this, click);
+      if (click === event && result === false) cancel();
+      return result;
+    };
+    target.onclick = wrapped;
+    restore.push(() => {
+      // Respect a page that removed or replaced its handler while running.
+      if (target.onclick === wrapped) target.onclick = handler;
+    });
+  }
+}
+
 export async function clickElement(context: ActionContext, element: Element): Promise<ActionOutcome> {
   const win = context.window;
   element.scrollIntoView?.({ block: "center", inline: "nearest" });
@@ -163,6 +186,7 @@ export async function clickElement(context: ActionContext, element: Element): Pr
     let decided: Navigation | undefined;
     // Whether a page handler cancelled the click (a script router, say).
     let pageCancelled = false;
+    const restore: Array<() => void> = [];
     // Capturing on the window, so it decides before any page handler runs:
     // the browser's own navigation is cancelled at once, whatever handlers
     // do later (rewrite the href, stop propagation), and a link in the view
@@ -183,6 +207,7 @@ export async function clickElement(context: ActionContext, element: Element): Pr
       let resolved = href;
       try { resolved = new URL(href, win.document.baseURI).href; } catch { /* classified as written */ }
       decided = classifyLink(resolved, win.location.href);
+      pageCancelled = event.defaultPrevented;
       event.preventDefault();
       // Page handlers see the click as uncancelled until they cancel it
       // themselves; their cancelling is recorded, and the click stays
@@ -192,6 +217,7 @@ export async function clickElement(context: ActionContext, element: Element): Pr
         defaultPrevented: { configurable: true, get: () => pageCancelled },
         returnValue: { configurable: true, get: () => !pageCancelled, set: (value: unknown) => { if (value === false) pageCancelled = true; } },
       });
+      observeClickReturns(event, () => { pageCancelled = true; }, restore);
     };
     win.addEventListener("click", guard, { capture: true });
     try {
@@ -204,6 +230,7 @@ export async function clickElement(context: ActionContext, element: Element): Pr
       else element.dispatchEvent(new MouseEvent("click", init));
     } finally {
       win.removeEventListener("click", guard, { capture: true });
+      for (const reset of restore) reset();
     }
     const followed = decided as Navigation | undefined;
     if (followed?.kind === "page" || followed?.kind === "hash") {

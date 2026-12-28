@@ -25,6 +25,24 @@ const FIXTURES = {
     <script>fetch("data.txt").then(r => r.text()).then(text => document.querySelector("p").textContent = text,
       () => document.querySelector("p").textContent = "Fetch failed");</script>`,
   "site/link.html": '<!doctype html><title>Link</title><a href="https://outside.invalid/page">Leave</a><a href="../docs/image.md">Guide</a>',
+  "site/controls.html": `<!doctype html><title>Controls</title><h1>Controls</h1>
+    <a href="#">Plain</a>
+    <a href="#" onclick="document.querySelector('h1').textContent = 'Clicked'">Tab</a>
+    <a href="">Reload</a>
+    <a href="other.html" onclick="document.querySelector('h1').textContent = 'Inline ran'; return false">Inline</a>
+    <a href="other.html" id="assigned">Assigned</a>
+    <a href="other.html" id="rewrite">Rewrite</a>
+    <script>
+      document.getElementById("assigned").onclick = function(event) {
+        event.stopPropagation();
+        document.querySelector("h1").textContent = this.textContent + " ran";
+        return false;
+      };
+      document.getElementById("rewrite").onclick = function(event) {
+        this.href = "data.html";
+        event.stopPropagation();
+      };
+    </script>`,
   "docs/image.md": "# Image\n\n![Remote](https://outside.invalid/image.png)\n",
   "docs/image.adoc": "= Image\n\nimage::https://outside.invalid/image.png[Remote]\n",
   "docs/jump.md": '# Guide\n\n[Details](#details)\n\n[Missing](#missing)\n\n<h2 id="details">Details</h2>\n',
@@ -57,6 +75,35 @@ for (const engine of ["chromium", "webkit"] as const) {
       await expect(paragraph).not.toHaveText("Loading");
       await expect(paragraph).toHaveText("Local data");
     });
+
+    test("empty fragment controls finish without a load and empty href still reloads", async ({ request }) => {
+      await renderTool(request, "render_open", { path: "site/controls.html" });
+      const snapshot = resultText(await renderTool(request, "render_snapshot"));
+      for (const name of ["Plain", "Tab"]) {
+        const click = await renderTool(request, "render_click", { ref: refFor(snapshot, new RegExp(`link "${name}"`)) });
+        expect(click.isError, resultText(click)).toBeUndefined();
+        expect(resultText(click)).toContain("moved to #");
+      }
+      expect(resultText(await renderTool(request, "render_snapshot"))).toContain('heading 1 "Clicked"');
+      const reload = await renderTool(request, "render_click", { ref: refFor(snapshot, /link "Reload"/) });
+      expect(reload.isError, resultText(reload)).toBeUndefined();
+      expect(resultText(await renderTool(request, "render_snapshot"))).toContain('heading 1 "Controls"');
+    });
+
+    for (const name of ["Inline", "Assigned"]) {
+      test(`${name} onclick returning false keeps the page and its changes`, async ({ request }) => {
+        await renderTool(request, "render_open", { path: "site/controls.html" });
+        const snapshot = resultText(await renderTool(request, "render_snapshot"));
+        const click = await renderTool(request, "render_click", { ref: refFor(snapshot, new RegExp(`link "${name}"`)) });
+        expect(click.isError, resultText(click)).toBeUndefined();
+        expect(resultText(click)).not.toContain("Navigating");
+        expect(resultText(await renderTool(request, "render_snapshot"))).toContain(`heading 1 "${name} ran"`);
+        // A non-cancelling handler may not redirect the manual follow.
+        const next = await renderTool(request, "render_click", { ref: refFor(snapshot, /link "Rewrite"/) });
+        expect(resultText(next)).toContain("Navigating to site/other.html");
+        expect(resultText(await renderTool(request, "render_snapshot"))).toContain('heading 1 "Another page"');
+      });
+    }
 
     for (const surface of ["Preview link", "agent page script"]) {
       test(`${surface} cannot navigate a frame to another origin`, async ({ page, request }) => {

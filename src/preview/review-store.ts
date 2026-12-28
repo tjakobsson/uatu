@@ -31,10 +31,15 @@ function wire(comment: ReviewComment): Omit<ReviewComment, "updatedAt"> {
   return rest;
 }
 
+function updateBody(list: ReviewCommentList, comments: ReviewComment[]): string {
+  return JSON.stringify({ expectedRevision: list.revision, comments: comments.map(wire) });
+}
+
 export class ReviewStore {
   private current: ReviewCommentList | null = null;
   private failed = false;
   private writes: Promise<unknown> = Promise.resolve();
+  private lastFlush: string | null = null;
   // Advances whenever a write lands, so a read that started before it
   // cannot put the older list back.
   private epoch = 0;
@@ -93,11 +98,45 @@ export class ReviewStore {
     return run;
   }
 
-  private async put(list: ReviewCommentList, comments: ReviewComment[]): Promise<{ status: number; body: Record<string, unknown> }> {
+  // A page being discarded cannot wait for the write queue or a conflict
+  // retry. Start one revision-checked PUT now, combining all pending edits.
+  // Never replay this snapshot over a newer revision. If it didn't land,
+  // normal saves still reconcile the edits when the tab resumes.
+  flushNotes(notes: ReadonlyMap<string, string>, bases: ReadonlyMap<string, string>, conflicts: ReadonlySet<string>): Promise<readonly ReviewComment[]> {
+    const list = this.current;
+    if (!list || !notes.size) return Promise.resolve([]);
+    const changed = new Set<string>();
+    const comments = list.comments.map(comment => {
+      const note = notes.get(comment.id);
+      if (note === undefined || note === comment.note || conflicts.has(comment.id) || bases.get(comment.id) !== comment.note) return comment;
+      changed.add(comment.id);
+      return { ...comment, note };
+    });
+    if (!changed.size) return Promise.resolve([]);
+    // visibilitychange and pagehide often arrive together.
+    const body = updateBody(list, comments);
+    if (this.lastFlush === body) return Promise.resolve([]);
+    this.lastFlush = body;
+    const flush = this.put(body, true).then(response => {
+      const saved = response.status === 200 ? parseList(response.body) : null;
+      if (!saved) return [];
+      this.epoch++;
+      this.adopt(saved);
+      return saved.comments.filter(comment => changed.has(comment.id));
+    }).catch(() => []).finally(() => {
+      if (this.lastFlush === body) this.lastFlush = null;
+    });
+    // A resumed tab must see the acknowledgment before its next queued edit.
+    this.writes = Promise.all([this.writes, flush]).then(() => undefined);
+    return flush;
+  }
+
+  private async put(bodyText: string, keepalive = false): Promise<{ status: number; body: Record<string, unknown> }> {
     const response = await this.fetcher(this.url, {
       method: "PUT",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ expectedRevision: list.revision, comments: comments.map(wire) }),
+      body: bodyText,
+      keepalive,
     });
     const body = await response.json().catch(() => ({})) as Record<string, unknown>;
     return { status: response.status, body: body && typeof body === "object" ? body : {} };
@@ -111,7 +150,7 @@ export class ReviewStore {
         if (!base) return { ok: false, code: "unavailable" };
         const next = edit(base.comments);
         if (next === null) return { ok: true, applied: false };
-        const { status, body } = await this.put(base, next);
+        const { status, body } = await this.put(updateBody(base, next));
         if (status === 200) {
           const list = parseList(body);
           if (!list) return { ok: false, code: "unavailable" };

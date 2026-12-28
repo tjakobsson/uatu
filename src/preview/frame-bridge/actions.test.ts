@@ -11,6 +11,16 @@ describe("contained navigation", () => {
     expect(tokenPathOf("https://hub.example/s/ws/api/state")).toBeNull();
   });
 
+  test("an empty fragment stays in the document but an empty href reloads it", () => {
+    for (const current of [PAGE, `${PAGE}#section`]) {
+      expect(classifyLink("#", current)).toEqual({ kind: "hash", url: `${PAGE}#` });
+      expect(classifyLink("", current)).toEqual({ kind: "page", url: PAGE });
+    }
+    expect(classifyLink("other.html#", PAGE).kind).toBe("page");
+    expect(classifyLink("?different#", PAGE).kind).toBe("page");
+    expect(describeNavigation(classifyLink("#", PAGE), PAGE)).toBe("moved to #");
+  });
+
   test("workspace pages load in the render page; Markdown, AsciiDoc and SVG through the wrapper", () => {
     expect(classifyLink("other.html", PAGE)).toEqual({ kind: "page", url: "https://hub.example/s/ws/html-view/TOKEN/wn/0/site/other.html" });
     expect(classifyLink("../docs/guide.md#usage", PAGE)).toEqual({ kind: "page", url: "https://hub.example/s/ws/html-view/TOKEN/wn/__uatu/render?path=docs%2Fguide.md#usage" });

@@ -530,7 +530,93 @@ for (const size of SIZES) {
       }
     });
 
-    test("sending immediately after typing clears the note even when its save is still pending", async ({ browser, hub }) => {
+    for (const action of ["reload", "close", "hidden", "pagehide"]) {
+      test(`a focused note survives immediate ${action} before its save timer`, async ({ browser, hub }) => {
+        const workspace = hub.workspaces[0]!;
+        const context = await signedInContext(browser, hub, size);
+        try {
+          const page = await openReviewDoc(context, workspace);
+          await turnOnReview(page);
+          await pinParagraph(page, "First paragraph here.", "Before");
+          await expect.poll(async () => (await stored(page, workspace))[0]?.note).toBe("Before");
+          const field = items(page).locator("textarea");
+          await field.fill("Just typed");
+          if (action === "reload") await page.reload();
+          else if (action === "close") await page.close({ runBeforeUnload: true });
+          else {
+            const keepalive = await page.evaluate(async action => {
+              const original = window.fetch;
+              const saves: boolean[] = [];
+              window.fetch = (input, init) => {
+                if (init?.method === "PUT" && String(input).includes("/api/hub/review-comments")) saves.push(init.keepalive === true);
+                return original(input, init);
+              };
+              try {
+                if (action === "hidden") {
+                  Object.defineProperty(document, "hidden", { configurable: true, value: true });
+                  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+                  document.dispatchEvent(new Event("visibilitychange"));
+                } else window.dispatchEvent(new PageTransitionEvent("pagehide"));
+                await Promise.resolve();
+                return saves;
+              } finally {
+                window.fetch = original;
+              }
+            }, action);
+            expect(keepalive).toEqual([true]);
+          }
+          // Read independently of the page's DOM and any local draft state.
+          await expect.poll(async () => {
+            const response = await context.request.get(new URL(commentsUrl(workspace), workspace.sessionUrl).href);
+            return (await response.json()).comments[0]?.note;
+          }).toBe("Just typed");
+        } finally {
+          await context.close();
+        }
+      });
+    }
+
+    test("a delayed older save does not undo a newer pagehide save", async ({ browser, hub }) => {
+      const workspace = hub.workspaces[0]!;
+      const context = await signedInContext(browser, hub, size);
+      let release!: () => void;
+      const released = new Promise<void>(resolve => { release = resolve; });
+      try {
+        const page = await openReviewDoc(context, workspace);
+        await turnOnReview(page);
+        await pinParagraph(page, "First paragraph here.", "Original");
+        await expect.poll(async () => (await stored(page, workspace))[0]?.note).toBe("Original");
+        let held = false;
+        await page.route("**/api/hub/review-comments**", async route => {
+          if (route.request().method() === "PUT" && !held) {
+            held = true;
+            await released;
+          }
+          await route.continue();
+        });
+        const field = item(page, "First paragraph here.").locator("textarea");
+        await field.fill("Older");
+        await field.blur();
+        await expect.poll(() => held).toBe(true);
+        await field.fill("Newest");
+        const saved = page.waitForResponse(response => response.url().includes("/api/hub/review-comments")
+          && response.request().method() === "PUT" && response.ok());
+        await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+        await (await saved).finished();
+        release();
+        await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+        // A later edit must serialize after the delayed save and any retry.
+        await pinParagraph(page, "Second paragraph here.", "Other");
+        await expect.poll(async () => (await stored(page, workspace)).map(comment => comment.note)).toEqual(["Newest", "Other"]);
+        await expect(field).toHaveValue("Newest");
+        await expect(panel(page).getByRole("alert")).toBeHidden();
+      } finally {
+        release();
+        await context.close();
+      }
+    });
+
+    for (const save of ["blur", "pagehide"]) test(`sending immediately after typing clears the note even when its ${save} save is still pending`, async ({ browser, hub }) => {
       const workspace = hub.workspaces[0]!;
       await childChatControl(workspace, { action: "seed", title: "Review", items: [] });
       const context = await signedInContext(browser, hub, size);
@@ -551,6 +637,13 @@ for (const size of SIZES) {
         });
         const field = items(page).locator("textarea");
         await field.fill("Just typed");
+        if (save === "pagehide") {
+          await page.evaluate(() => {
+            window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+            window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+          });
+          await expect.poll(() => held).toBe(true);
+        }
         const send = panel(page).getByRole("button", { name: "Send to chat" });
         await press(page, send);
         await expect.poll(() => held).toBe(true);
@@ -667,6 +760,9 @@ for (const size of SIZES) {
         }, commentsUrl(workspace));
         await field.press("End");
         await page.keyboard.type(" more");
+        // A lifecycle flush must not overwrite the concurrent change,
+        // whether this tab has already seen its live notification or not.
+        await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
         await field.blur();
         await expect(panel(page).getByRole("alert")).toContainText("changed on another device");
         await expect(panel(page).getByRole("alert")).toContainText("Theirs");

@@ -1180,7 +1180,12 @@ Mention the macOS permission prompt.
 
 Comments are kept on the Hub for your account and that workspace, so they
 survive reloads and appear on your other devices; other Hub users never see
-them. Your other open pages update when you add, edit or remove one. When two
+them. Uatu saves a note when you pause typing or leave the field. If you
+hide, reload or close the tab first, it also sends pending edits immediately
+with a keepalive request. This last save is best effort: the browser can
+refuse it if the review list exceeds its keepalive budget or you’re offline.
+
+Your other open pages update when you add, edit or remove one. When two
 devices change the list at once, Uatu applies your change again to the latest
 list instead of overwriting the other device's. If both devices edit the same
 comment's note, Uatu does not overwrite the other device's note: it shows that
@@ -1264,7 +1269,9 @@ scripts** for that file on the rendering device. This WebRTC limitation
 does not apply to the Markdown, AsciiDoc or SVG wrappers.
 
 **Clicks stay inside the workspace.** Page handlers run as they would for
-you. A link to another workspace page loads it in the render page; a link to
+you. A link with `href="#"` stays on the page, and a handler that cancels a
+click by returning `false` or calling `preventDefault()` keeps the page in
+place. A link to another workspace page loads it in the render page; a link to
 any other site is not followed, and the result says so. The browser also
 blocks scripts from navigating the render frame to another origin. Forms
 do not submit and popups do not open.

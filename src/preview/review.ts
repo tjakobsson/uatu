@@ -78,8 +78,10 @@ let othersOpen = false;
 // Notes typed but not yet saved, by comment id; kept until the Hub has them.
 const dirtyNotes = new Map<string, string>();
 const noteTimers = new Map<string, number>();
-const pendingSaves = new Map<string, Promise<ReviewComment | undefined>>();
-let sending = false;
+const pendingSaves = new Map<string, Promise<void>>();
+// Local acknowledgments during the active send, from either save path.
+// The keepalive can land before a queued blur save even starts.
+let sending: Map<string, ReviewComment> | null = null;
 // The stored note each edit started from, by comment id: a save finding the
 // comment changed since (on another device) does not overwrite it.
 const editBases = new Map<string, string>();
@@ -212,12 +214,35 @@ function saveNote(id: string): void {
   });
 }
 
-async function writeNote(store: ReviewStore, id: string, note: string): Promise<ReviewComment | undefined> {
+async function flushNotes(): Promise<void> {
+  if (!store || !dirtyNotes.size) return;
+  const saved = await store.flushNotes(dirtyNotes, editBases, conflicted);
+  for (const comment of saved) {
+    const { id, note } = comment;
+    sending?.set(id, comment);
+    // The tab may have become visible and the user may have typed more.
+    if (!dirtyNotes.has(id) || conflicted.has(id)) continue;
+    editBases.set(id, note);
+    if (dirtyNotes.get(id) !== note) continue;
+    dirtyNotes.delete(id);
+    window.clearTimeout(noteTimers.get(id));
+    noteTimers.delete(id);
+  }
+}
+
+async function writeNote(store: ReviewStore, id: string, note: string): Promise<void> {
   // Set when the comment's note changed elsewhere since this edit began
   // (another device's edit of the same comment): the other note.
   let theirs: string | null = null;
+  let superseded = false;
   const result = await store.apply(comments => {
     theirs = null;
+    // Recheck on every attempt, including a 409 retry. A newer edit or
+    // its keepalive acknowledgment can overtake a queued note write.
+    if (dirtyNotes.get(id) !== note || conflicted.has(id)) {
+      superseded = true;
+      return null;
+    }
     // Read when this write runs, not when it was queued: an earlier save of
     // this tab that landed meanwhile has moved the base to its note.
     const base = editBases.get(id);
@@ -229,6 +254,7 @@ async function writeNote(store: ReviewStore, id: string, note: string): Promise<
     }
     return comments.map(candidate => (candidate.id === id ? { ...candidate, note } : candidate));
   });
+  if (superseded) return;
   if (!result.ok) {
     showMessage(refusalMessage(result.code));
     return;
@@ -252,7 +278,10 @@ async function writeNote(store: ReviewStore, id: string, note: string): Promise<
     showMessage("That comment was removed on another device, so its note was not saved.");
     render();
   }
-  return result.applied ? result.comments.find(comment => comment.id === id) : undefined;
+  if (result.applied && sending) {
+    const saved = result.comments.find(comment => comment.id === id);
+    if (saved) sending.set(id, saved);
+  }
 }
 
 async function remove(id: string): Promise<void> {
@@ -269,17 +298,17 @@ async function remove(id: string): Promise<void> {
 // Sends the shown file's comments.
 async function send(): Promise<void> {
   if (!store || sending) return;
-  sending = true;
+  sending = new Map();
   sendButton.disabled = true;
   try {
-    await sendShown(store);
+    await sendShown(store, sending);
   } finally {
-    sending = false;
+    sending = null;
     render();
   }
 }
 
-async function sendShown(store: ReviewStore): Promise<void> {
+async function sendShown(store: ReviewStore, acknowledgments: ReadonlyMap<string, ReviewComment>): Promise<void> {
   const path = shownPath();
   const stored = store.comments.filter(comment => comment.path === path);
   if (stored.length === 0) return;
@@ -293,10 +322,9 @@ async function sendShown(store: ReviewStore): Promise<void> {
   // Capture the saves already queued by blur, or flush the debounce if
   // Send didn't move focus. Never adopt a later edit as the sent version.
   const sentVersion = new Map(stored.map(comment => [comment.id, comment]));
-  const saves = comments.map(async ({ id, note }) => {
+  const saves = comments.map(({ id }) => {
     if (noteTimers.has(id)) saveNote(id);
-    const saved = await pendingSaves.get(id);
-    if (saved?.note === note) sentVersion.set(id, saved);
+    return pendingSaves.get(id);
   });
   const added = await addQuotesToChat(quotes, { anchor: sendButton.getBoundingClientRect() });
   if (!added) return;
@@ -328,10 +356,12 @@ async function sendShown(store: ReviewStore): Promise<void> {
   const result = await store.apply(current => {
     kept = 0;
     return current.filter(comment => {
-      const sent = sentVersion.get(comment.id);
-      if (!sent) return true;
+      const original = sentVersion.get(comment.id);
+      if (!original) return true;
       // Edited here since sending (also while this write waited).
       if (locallyEdited.has(comment.id) || dirtyNotes.has(comment.id)) return true;
+      const saved = acknowledgments.get(comment.id);
+      const sent = saved && saved.note === sentNotes.get(comment.id) ? saved : original;
       if (sent.updatedAt === comment.updatedAt && sent.note === comment.note && sent.quote === comment.quote
         && JSON.stringify(sent.moreAnchors ?? null) === JSON.stringify(comment.moreAnchors ?? null)) return false;
       kept += 1;
@@ -578,7 +608,7 @@ function render(): void {
     open.hidden = isMissing(groupPath);
   }
   list.dataset.empty = String(comments.length === 0);
-  sendButton.disabled = sending || shown.length === 0;
+  sendButton.disabled = sending !== null || shown.length === 0;
   sendButton.title = shown.length === 0 ? "No comments on this file" : `Send the comments on ${path}`;
   panel.hidden = !on;
   if (on) place();
@@ -668,6 +698,10 @@ export function initReviewMode(): void {
     data: () => void store?.refresh(),
   });
   registerRecoveryWork(() => store?.refresh() ?? Promise.resolve());
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") void flushNotes();
+  });
+  window.addEventListener("pagehide", flushNotes);
   onMarkingChange(() => { render(); scheduleOutdated(); });
   onHtmlFramePageChange(() => { render(); scheduleOutdated(); });
   onDocumentsChanged(render);
