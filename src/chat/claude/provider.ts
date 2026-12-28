@@ -832,7 +832,7 @@ export class ClaudeProvider implements ChatProvider {
   // enforced here, durably: a cancelled wakeup never holds a session and
   // its fires are blocked at the UserPromptSubmit hook (D12).
   private readonly cancelledWakeups = new Map<string, Map<string, string>>();
-  /** The reason each session's paused listing last failed with since its transcript was last read, so a listing that keeps failing the same way logs once. */
+  /** The reason each session's paused listing last failed with since its history was last read, so a listing that keeps failing the same way logs once. */
   private readonly unreadPausedListings = new Map<string, string>();
   // Where each task's output file is, by session and task (`taskOutputKey`),
   // kept past the task's settling and the session's retirement (bounded):
@@ -1514,7 +1514,9 @@ export class ClaudeProvider implements ChatProvider {
       resolveModel: id => this.attributeModel(id, sessionId),
       boundary: this.staged.get(sessionId)?.boundaryIndex,
     }, undefined, intent);
-    // Readable again: the next failed paused listing is news.
+    // Readable again: the next failed paused listing is news. `getSession`
+    // proves less (it samples the file, on every streamed event), so it does
+    // not reset this.
     this.unreadPausedListings.delete(sessionId);
     return view;
   }

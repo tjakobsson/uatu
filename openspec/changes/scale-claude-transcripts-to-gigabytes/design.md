@@ -93,7 +93,7 @@ product callers change:
   fork holds more mainline reversible turns than the boundary. The fork is
   not the conversation's indexed file (the index is keyed by conversation
   and its source names the routed file), so it uses `scanTranscript`
-  (`transcript.ts`): one pass in 8 MiB chunks, lines decoded one at a time,
+  (`transcript-one-pass.ts`): one pass in 8 MiB chunks, lines decoded one at a time,
   bounded to the size statted at open, stopping as soon as a turn past the
   boundary is seen. The work counter `claude-one-pass-bytes` records what it
   read.
