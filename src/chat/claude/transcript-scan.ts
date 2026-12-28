@@ -9,7 +9,7 @@ import { parseTranscriptLine, type TranscriptEntry } from "./transcript";
  * cost, so one shared Bun Worker does them and posts the entries back in
  * batches of at most SCAN_BATCH_BYTES of lines; the transcript index
  * normalizes a batch as it arrives, and the event loop runs other work
- * between batches. The worker reads the
+ * at least once per window of SCAN_WINDOW batches. The worker reads the
  * index's own open file descriptor (threads share descriptors), so it sees
  * exactly the file the index checked. When the worker cannot start, does not
  * answer, or stops, the same scan runs (or continues) on the main thread.
@@ -76,7 +76,7 @@ export const TRANSCRIPT_SCAN_WORKER_ENTRY = `chat/claude/${TRANSCRIPT_SCAN_WORKE
 type ReadAt = (buffer: Buffer, position: number) => Promise<number>;
 
 /** A batch handler for the main-thread scan: after each batch the event loop
- * takes a turn, as it does between the worker's batches. */
+ * takes a turn. */
 function yieldingAfter(onBatch: (batch: ScanBatch) => void): (batch: ScanBatch) => Promise<void> {
   return async batch => {
     onBatch(batch);
