@@ -37,7 +37,23 @@ import { claudeToolInteraction, createClaudeEventMemory, describeSessionScopedUp
 import { ClaudeNotificationLifecycle } from "./notification-lifecycle";
 import { claudeAccountState, claudeLoginState, parseClaudeAccountInfo } from "./account";
 import { TranscriptIndexes, type TranscriptView } from "./transcript-index";
-import { listTranscriptSessions, readTranscriptSession, readSessionTranscript, readTranscriptTitles, sessionTranscriptPath, subagentTranscriptPath, claudeConfigDir, transcriptCrons, reversibleTurnText, type ReversibleClaudeTurn, type TranscriptCron, type TranscriptEntry, type TranscriptSessionSummary } from "./transcript";
+import {
+  claudeConfigDir,
+  isReversibleTurn,
+  listTranscriptSessions,
+  readTranscriptSession,
+  readTranscriptTitles,
+  type ReversibleClaudeTurn,
+  sessionTranscriptPath,
+  subagentTranscriptPath,
+  type TranscriptCron,
+  type TranscriptSessionSummary,
+} from "./transcript";
+import { scanTranscript } from "./transcript-one-pass";
+import {
+  transcriptErrorReason,
+  warnUnreadTranscript,
+} from "./transcript-warnings";
 
 /**
  * The slice of an SDK `Query` this provider drives. Narrow on purpose: tests
@@ -816,6 +832,8 @@ export class ClaudeProvider implements ChatProvider {
   // enforced here, durably: a cancelled wakeup never holds a session and
   // its fires are blocked at the UserPromptSubmit hook (D12).
   private readonly cancelledWakeups = new Map<string, Map<string, string>>();
+  /** The reason each session's paused listing last failed with since its history was last read, so a listing that keeps failing the same way logs once. */
+  private readonly unreadPausedListings = new Map<string, string>();
   // Where each task's output file is, by session and task (`taskOutputKey`),
   // kept past the task's settling and the session's retirement (bounded):
   // the reader's last refresh after a settle must still find it. Never a
@@ -1475,7 +1493,7 @@ export class ClaudeProvider implements ChatProvider {
    * the transcript in front, exempt from eviction. This is the one place that
    * rule lives.
    */
-  private readTranscript(sessionId: string, intent: TranscriptReadIntent): Promise<TranscriptView> {
+  private async readTranscript(sessionId: string, intent: TranscriptReadIntent): Promise<TranscriptView> {
     const child = parseSubagentId(sessionId);
     if (child) {
       return this.transcripts.read(sessionId, {
@@ -1486,7 +1504,7 @@ export class ClaudeProvider implements ChatProvider {
       }, child.parentSessionId, intent);
     }
     const chosen = this.live.get(sessionId)?.windowSelection ?? this.configurations.get(sessionId)?.model?.modelId;
-    return this.transcripts.read(sessionId, {
+    const view = await this.transcripts.read(sessionId, {
       file: sessionTranscriptPath(this.workspacePath, this.nativeId(sessionId), this.configDir),
       sidechains: false,
       parentSessionId: sessionId,
@@ -1496,6 +1514,11 @@ export class ClaudeProvider implements ChatProvider {
       resolveModel: id => this.attributeModel(id, sessionId),
       boundary: this.staged.get(sessionId)?.boundaryIndex,
     }, undefined, intent);
+    // Readable again: the next failed paused listing is news. `getSession`
+    // proves less (it samples the file, on every streamed event), so it does
+    // not reset this.
+    this.unreadPausedListings.delete(sessionId);
+    return view;
   }
 
   async *events(signal: AbortSignal): AsyncIterable<NormalizedProviderEvent> {
@@ -1891,6 +1914,7 @@ export class ClaudeProvider implements ChatProvider {
     if (this.windowRetryTimer) clearTimeout(this.windowRetryTimer);
     for (const timer of this.titleRefreshTimers.values()) clearTimeout(timer);
     this.titleRefreshTimers.clear();
+    this.unreadPausedListings.clear();
     // Shutdown runs in one order, so no wait can hold up what releases it:
     // (a) the provider is marked disposed (above); (b) every pending request
     // ends; (c) admitted work in flight gets a bounded grace to finish;
@@ -2000,7 +2024,12 @@ export class ClaudeProvider implements ChatProvider {
     const known = this.pending.has(sessionId) || await this.getSession(sessionId);
     if (!known) throw new Error(`unknown Claude conversation: ${sessionId}`);
     const nativeId = this.nativeId(sessionId);
-    const hasTranscript = await fs.access(sessionTranscriptPath(this.workspacePath, nativeId, this.configDir)).then(() => true, () => false);
+    // The spawn resumes only a transcript that is there. One that cannot be
+    // checked (not ENOENT) is reported, and the spawn is left as it was.
+    const hasTranscript = await fs.access(sessionTranscriptPath(this.workspacePath, nativeId, this.configDir)).then(() => true, (error: unknown) => {
+      warnUnreadTranscript("starting a Claude session", error);
+      return false;
+    });
     // A start that outlived the workspace's shutdown (it was waiting above)
     // must not leave a process behind: it starts no query and fails its
     // caller as a disposed provider does.
@@ -2095,7 +2124,7 @@ export class ClaudeProvider implements ChatProvider {
     // models, skills appear mid-session — so every session start re-reads
     // both (captureModels also refreshes the command inventory).
     void this.captureModels(query);
-    if (hasTranscript) session.revivedReady = this.primeRevivedCrons(session, nativeId);
+    if (hasTranscript) session.revivedReady = this.primeRevivedCrons(session);
     return session;
   }
 
@@ -2670,13 +2699,20 @@ export class ClaudeProvider implements ChatProvider {
         // hidden and unused) so the boundary and Redo remain real.
         for (const [id, staged] of this.staged) {
           if (!staged.commit) continue;
-          let accepted = false;
+          // Accepted once the fork holds a reversible turn past the
+          // boundary; the scan stops as soon as it finds one.
+          let turnsSeen = 0;
           try {
-            const { entries } = await readSessionTranscript(sessionTranscriptPath(this.workspacePath, staged.commit.fork, this.configDir));
-            accepted = reversibleTurns(entries.filter(entry => !entry.isSidechain)).length > staged.boundaryIndex;
-          } catch {
-            // No fork transcript: nothing was accepted.
+            await scanTranscript(sessionTranscriptPath(this.workspacePath, staged.commit.fork, this.configDir), line => {
+              if (isReversibleTurn(line)) turnsSeen++;
+              return turnsSeen <= staged.boundaryIndex;
+            });
+          } catch (error) {
+            // No fork transcript: nothing was accepted. Any other failure is
+            // treated the same, but said, since it decides the routing.
+            warnUnreadTranscript("recovering an interrupted revert commit", error);
           }
+          const accepted = turnsSeen > staged.boundaryIndex;
           if (accepted) {
             // The continuation happened; the lost finalization is replayed.
             this.staged.delete(id);
@@ -3296,17 +3332,23 @@ export class ClaudeProvider implements ChatProvider {
     if (updates.length > 0) this.emit(session.id, { updates, outcome: "handled", eventType: "wakeups.reconciled" });
   }
 
-  /** Reads which crons the CLI rebuilt for a resumed session (D11). */
-  private async primeRevivedCrons(session: LiveSession, nativeId: string): Promise<void> {
+  /**
+   * Reads which crons the CLI rebuilt for a resumed session (D11), from the
+   * conversation's transcript index: usually already caught up, since the
+   * conversation was just opened.
+   */
+  private async primeRevivedCrons(session: LiveSession): Promise<void> {
     try {
-      const { entries } = await readSessionTranscript(sessionTranscriptPath(this.workspacePath, nativeId, this.configDir));
-      const { alive, created } = transcriptCrons(entries, this.now());
+      const { alive, created } = (await this.readTranscript(session.id, "background")).crons(this.now());
       for (const id of created) boundedAdd(session.cronIds, id);
       // A Stop that already ran settled nothing it did not know about.
       if (session.revivedSettled) return;
       for (const cron of alive) session.revived.set(cron.id, cron);
-    } catch {
-      // No transcript to read: nothing was rebuilt.
+    } catch (error) {
+      // No transcript to read: nothing was rebuilt. An unreadable one loses
+      // the rebuilt crons too, so it is said (not when shutdown disposed
+      // the indexes under the read).
+      if (!this.disposed) warnUnreadTranscript("restoring a resumed session's scheduled wakeups", error);
     }
   }
 
@@ -3324,7 +3366,14 @@ export class ClaudeProvider implements ChatProvider {
     let alive: TranscriptCron[];
     try {
       alive = (await this.readTranscript(sessionId, "background")).crons(this.now()).alive;
-    } catch {
+    } catch (error) {
+      // Shutdown disposed the indexes under the read: not an unreadable transcript.
+      if (this.disposed) return [];
+      const reason = transcriptErrorReason(error);
+      if (this.unreadPausedListings.get(sessionId) !== reason) {
+        this.unreadPausedListings.set(sessionId, reason);
+        warnUnreadTranscript("listing a conversation's paused wakeups", error);
+      }
       return [];
     }
     const cancelled = this.cancelledWakeups.get(sessionId);
@@ -4962,16 +5011,6 @@ async function captureFileState(absolute: string): Promise<SnapshotEntry> {
 function parseSubagentId(id: string): { parentSessionId: string; agentId: string } | null {
   const match = id.match(/^sub:([A-Za-z0-9-]+):([A-Za-z0-9-]+)$/);
   return match ? { parentSessionId: match[1]!, agentId: match[2]! } : null;
-}
-
-/** Visible user turns, in order, with their transcript positions. */
-function reversibleTurns(entries: Array<Pick<TranscriptEntry, "kind" | "uuid" | "message" | "fromQueuedCommand">>): ReversibleClaudeTurn[] {
-  const turns: ReversibleClaudeTurn[] = [];
-  entries.forEach((entry, index) => {
-    const text = reversibleTurnText(entry);
-    if (text !== null) turns.push({ uuid: entry.uuid, text, entryIndex: index });
-  });
-  return turns;
 }
 
 function reversibleState(turns: ReversibleClaudeTurn[], boundaryIndex: number | undefined): ReversibleHistoryState {
