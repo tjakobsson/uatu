@@ -37,7 +37,19 @@ import { claudeToolInteraction, createClaudeEventMemory, describeSessionScopedUp
 import { ClaudeNotificationLifecycle } from "./notification-lifecycle";
 import { claudeAccountState, claudeLoginState, parseClaudeAccountInfo } from "./account";
 import { TranscriptIndexes, type TranscriptView } from "./transcript-index";
-import { listTranscriptSessions, readTranscriptSession, readTranscriptTitles, scanTranscript, sessionTranscriptPath, subagentTranscriptPath, claudeConfigDir, isReversibleTurn, type ReversibleClaudeTurn, type TranscriptCron, type TranscriptSessionSummary } from "./transcript";
+import {
+  claudeConfigDir,
+  isReversibleTurn,
+  listTranscriptSessions,
+  readTranscriptSession,
+  readTranscriptTitles,
+  type ReversibleClaudeTurn,
+  scanTranscript,
+  sessionTranscriptPath,
+  subagentTranscriptPath,
+  type TranscriptCron,
+  type TranscriptSessionSummary,
+} from "./transcript";
 
 /**
  * The slice of an SDK `Query` this provider drives. Narrow on purpose: tests
@@ -816,7 +828,7 @@ export class ClaudeProvider implements ChatProvider {
   // enforced here, durably: a cancelled wakeup never holds a session and
   // its fires are blocked at the UserPromptSubmit hook (D12).
   private readonly cancelledWakeups = new Map<string, Map<string, string>>();
-  /** The reason each session's paused listing last failed with, so a page read that keeps failing the same way logs once. */
+  /** The reason each session's paused listing last failed with since its transcript was last read, so a listing that keeps failing the same way logs once. */
   private readonly unreadPausedListings = new Map<string, string>();
   // Where each task's output file is, by session and task (`taskOutputKey`),
   // kept past the task's settling and the session's retirement (bounded):
@@ -1477,7 +1489,7 @@ export class ClaudeProvider implements ChatProvider {
    * the transcript in front, exempt from eviction. This is the one place that
    * rule lives.
    */
-  private readTranscript(sessionId: string, intent: TranscriptReadIntent): Promise<TranscriptView> {
+  private async readTranscript(sessionId: string, intent: TranscriptReadIntent): Promise<TranscriptView> {
     const child = parseSubagentId(sessionId);
     if (child) {
       return this.transcripts.read(sessionId, {
@@ -1488,7 +1500,7 @@ export class ClaudeProvider implements ChatProvider {
       }, child.parentSessionId, intent);
     }
     const chosen = this.live.get(sessionId)?.windowSelection ?? this.configurations.get(sessionId)?.model?.modelId;
-    return this.transcripts.read(sessionId, {
+    const view = await this.transcripts.read(sessionId, {
       file: sessionTranscriptPath(this.workspacePath, this.nativeId(sessionId), this.configDir),
       sidechains: false,
       parentSessionId: sessionId,
@@ -1498,6 +1510,9 @@ export class ClaudeProvider implements ChatProvider {
       resolveModel: id => this.attributeModel(id, sessionId),
       boundary: this.staged.get(sessionId)?.boundaryIndex,
     }, undefined, intent);
+    // Readable again: the next failed paused listing is news.
+    this.unreadPausedListings.delete(sessionId);
+    return view;
   }
 
   async *events(signal: AbortSignal): AsyncIterable<NormalizedProviderEvent> {
@@ -3345,7 +3360,6 @@ export class ClaudeProvider implements ChatProvider {
     let alive: TranscriptCron[];
     try {
       alive = (await this.readTranscript(sessionId, "background")).crons(this.now()).alive;
-      this.unreadPausedListings.delete(sessionId);
     } catch (error) {
       // Shutdown disposed the indexes under the read: not an unreadable transcript.
       if (this.disposed) return [];

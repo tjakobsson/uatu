@@ -38,12 +38,23 @@
  * stall (a 10 ms interval timer's largest gap), and for the process: peak
  * RSS, and heap and RSS after a full GC with the reading still retained.
  */
-import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  rm,
+  stat,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { scanTranscript, isReversibleTurn } from "../src/chat/claude/transcript";
-import { TranscriptIndex, type TranscriptSource } from "../src/chat/claude/transcript-index";
+import {
+  isReversibleTurn,
+  scanTranscript,
+} from "../src/chat/claude/transcript";
+import {
+  TranscriptIndex,
+  type TranscriptSource,
+} from "../src/chat/claude/transcript-index";
 import { claudeHistoryWorkload } from "../tests/fixtures/chat-performance";
 
 const GIB = 1024 ** 3;

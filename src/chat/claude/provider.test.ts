@@ -8120,6 +8120,25 @@ describe("scheduled wakeups hold, fire, release, and lose (claude-scheduled-wake
       await provider.dispose();
     });
 
+    test("a paused-wakeup listing that fails again after any successful read logs again", async () => {
+      const { provider, workspace, configDir } = transcriptProvider("delete", () => 0);
+      const file = path.join(claudeProjectDir(workspace, configDir), "resumable.jsonl");
+      let denied = true;
+      const warnings = await captureWarnings({
+        open: (target, open) => { if (denied && target === file) throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" }); return open(); },
+      }, async () => {
+        expect(await provider.listPausedWakeups("resumable")).toEqual([]);
+        denied = false;
+        expect((await provider.listMessages("resumable", { limit: 10 })).items.length).toBeGreaterThan(0);
+        denied = true;
+        // Growth makes the next read open the file again.
+        appendFileSync(file, "\n");
+        expect(await provider.listPausedWakeups("resumable")).toEqual([]);
+      });
+      expect(warnings).toHaveLength(2);
+      await provider.dispose();
+    });
+
     test("a paused-wakeup listing cut short by shutdown reports no unreadable transcript", async () => {
       const { provider } = transcriptProvider("delete", () => 0);
       const warnings = await captureWarnings({}, async () => {

@@ -1,5 +1,10 @@
 import fs from "node:fs";
-import { NEWLINE, parseTranscriptLine, TRANSCRIPT_CHUNK_BYTES, type TranscriptEntry } from "./transcript";
+import {
+  NEWLINE,
+  parseTranscriptLine,
+  TRANSCRIPT_CHUNK_BYTES,
+  type TranscriptEntry,
+} from "./transcript";
 
 /**
  * The transcript scan: reading a byte range of a Claude Code transcript and
