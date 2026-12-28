@@ -9,11 +9,12 @@
 //   bun run scripts/build.ts --target=bun-darwin-arm64 --outfile=dist/uatu-darwin-arm64
 //
 // `--version` overrides the embedded version string (default: package.json) —
-// the edge workflow stamps `<base>-edge.<timestamp>.<shortsha>` so nightly
+// the edge workflow stamps `<base>-edge.<timestamp>.<shortsha>` so edge
 // binaries self-identify and the uatu-edge formula's self-test passes.
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 
+import { TRANSCRIPT_SCAN_WORKER_ENTRY } from "../src/chat/claude/transcript-scan";
 import { PACKAGE_VERSION, readGitBuildInfo, type BuildInfo } from "../src/shared/version";
 
 function readFlag(argv: string[], name: string): string | undefined {
@@ -61,6 +62,9 @@ const result = Bun.spawnSync({
     ...(target ? [`--target=${target}`] : []),
     `--define=__UATU_BUILD__=${JSON.stringify(buildInfo)}`,
     path.join(root, "src/cli.ts"),
+    // Worker entrypoints, which Bun bundles beside the CLI at their paths
+    // below src/ (the entrypoints' common directory).
+    path.join(root, "src", TRANSCRIPT_SCAN_WORKER_ENTRY),
     "--outfile",
     outfile,
   ],

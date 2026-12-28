@@ -933,7 +933,7 @@ export class WorkerAccounting {
       let origins: ProviderHistoryPage["workerOriginCoverage"];
       do {
         signal?.throwIfAborted();
-        const page = await this.ctx.provider.listMessages(childId, { cursor, limit: RECONSTRUCTION_READ_LIMIT, ...(signal ? { signal } : {}), ...(complete ? {} : { timeline: true }) });
+        const page = await this.ctx.provider.listMessages(childId, { cursor, limit: RECONSTRUCTION_READ_LIMIT, intent: "background", ...(signal ? { signal } : {}), ...(complete ? {} : { timeline: true }) });
         signal?.throwIfAborted();
         if (page.isWorkerSourceCurrent) {
           if (!page.isWorkerSourceCurrent()) throw new HistoryReadChangedError();
@@ -1380,7 +1380,7 @@ export class WorkerAccounting {
       if (!current() || session?.parentId !== edge.upper) return;
     }
     for (const id of new Set(path.flatMap(edge => [edge.upper, edge.lower]))) {
-      const page = await this.ctx.provider.listMessages(id, { limit: RECONSTRUCTION_READ_LIMIT, signal, timeline: true });
+      const page = await this.ctx.provider.listMessages(id, { limit: RECONSTRUCTION_READ_LIMIT, signal, timeline: true, intent: "background" });
       if (!current() || !page.timeline || !page.workerSource || page.isWorkerSourceCurrent && !page.isWorkerSourceCurrent()) return;
       sources.observe(page.workerSource);
       pages.set(id, readChildTranscript(page.timeline, new Set([id])));

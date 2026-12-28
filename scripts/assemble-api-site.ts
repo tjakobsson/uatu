@@ -5,13 +5,14 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+import { readApiChangelog } from "./api-contract/changelog";
+
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const execFileAsync = promisify(execFile);
 const sourceArtifacts = [
   "api/openapi.yaml",
   "api/streaming.yaml",
   "api/agent.md",
-  "api/CHANGELOG.md",
   "api/contract.schema.json",
   "api/operations.yaml",
   "api/exclusions.yaml",
@@ -36,6 +37,11 @@ export async function assembleApiArtifacts(outputPath: string): Promise<void> {
     await writeFile(join(api, name), content);
     hashes[name] = createHash("sha256").update(content).digest("hex");
   }
+  // The published changelog is the assembled view: released entries plus the
+  // unreleased fragments in api/changelog.d/.
+  const changelog = await readApiChangelog(join(root, "api", "CHANGELOG.md"));
+  await writeFile(join(api, "CHANGELOG.md"), changelog);
+  hashes["CHANGELOG.md"] = createHash("sha256").update(changelog).digest("hex");
 
   const sourceMetadata = JSON.parse(await readFile(join(root, "api", "contract.json"), "utf8")) as Record<string, unknown>;
   const metadata = {

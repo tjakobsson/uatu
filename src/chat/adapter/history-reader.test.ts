@@ -77,8 +77,8 @@ function coordinator(provider: FakeProvider & { waitForEventStream?: (signal: Ab
   const reversibleHistory: ReversibleHistory = new ReversibleHistory({
     provider, taskScheduler: undefined, receipt: (key, operation) => receipts.run(key, operation), admit, requireSession,
     projection, turnActive: id => isLiveConversationStatus(projection(id).status),
-    readCoveredHistory: (id, isCurrent) => reader.replacement(id, isCurrent),
-    readVisibleHistory: (id, isCurrent) => reader.visible(id, isCurrent),
+    readCoveredHistory: (id, isCurrent, intent) => reader.replacement(id, isCurrent, intent),
+    readVisibleHistory: (id, isCurrent, intent) => reader.visible(id, isCurrent, intent),
     discardBufferedUpdates: id => coalescer?.discard(id),
     attributeLaunchers: (id, items) => accounting.attributeLaunchers(id, items, items),
     rebuildChildAttribution: id => accounting.rebuildChildAttribution(id),
@@ -427,7 +427,7 @@ describe("question authority across history reads", () => {
     };
     const h = coordinator(provider);
     const read = (limit: number) => mode === "replacement"
-      ? h.reader.replacement("parent") : h.history("parent", { limit });
+      ? h.reader.replacement("parent", undefined, "front") : h.history("parent", { limit });
     const pump = h.startEventPump();
     const older = read(1);
     let younger: ReturnType<HistoryReader["history"]> | undefined;
@@ -482,7 +482,7 @@ describe("question authority across history reads", () => {
     provider.listPermissions = async () => { if (hold) { hold = false; entered = true; await gate; } return []; };
     const h = coordinator(provider);
     const pump = h.startEventPump();
-    const older = mode === "replacement" ? h.reader.replacement("child") : h.history("child", { limit: 1 });
+    const older = mode === "replacement" ? h.reader.replacement("child", undefined, "front") : h.history("child", { limit: 1 });
     try {
       await waitUntil(() => entered);
       expect(h.projection("child").has("question:grandchild-pending")).toBe(false);
@@ -760,7 +760,7 @@ describe("question authority across history reads", () => {
       pending = [question("old")];
       hold = true;
       // Exercise the real complete-replacement reader, not a copied merge.
-      reading = mode === "replacement" ? h.reader.replacement("parent") : h.history("parent");
+      reading = mode === "replacement" ? h.reader.replacement("parent", undefined, "front") : h.history("parent");
       await waitUntil(() => entered);
       expect(h.projection("parent").has("question:old")).toBe(false);
       expect(h.interactions.holdsQuestionCreatedAt("question:old")).toBe(false);
@@ -832,7 +832,7 @@ describe("question authority across history reads", () => {
       const projection = h.projection("parent"), old = projection.get("question:same");
       pending = [];
       hold = true;
-      reading = mode === "replacement" ? h.reader.replacement("parent") : h.history("parent");
+      reading = mode === "replacement" ? h.reader.replacement("parent", undefined, "front") : h.history("parent");
       await waitUntil(() => entered); // absence has staged this exact old row
       provider.eventQueue.push({ type: "question.asked", data: { sessionID: "parent", id: "same", timestamp: Date.now(),
         questions: [{ question: "New native question", options: [{ label: "A" }] }] } });

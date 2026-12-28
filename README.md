@@ -79,17 +79,17 @@ The app is a client, not a server — it runs no sessions of its own, so
 quitting it never stops anything. Desktop source lives in
 [`desktop/macos/`](desktop/macos/).
 
-### Edge channel (nightly)
+### Edge channel
 
 Want the bleeding edge instead? Builds of `main` — the CLI for every
-platform, plus a signed desktop app — are published nightly (when `main`
-has changed) to the rolling
+platform, plus a signed desktop app — are published after every
+merge to the rolling
 [`edge` prerelease](https://github.com/tjakobsson/uatu/releases/tag/edge):
 
 ```bash
 brew install tjakobsson/tap/uatu-edge                 # CLI (macOS and Linux)
 brew install --cask tjakobsson/tap/uatu-desktop@edge  # desktop app
-brew upgrade              # follows the nightly channel
+brew upgrade              # follows the edge channel
 ```
 
 Edge is exactly what's merged — expect occasional rough edges. Each
@@ -338,14 +338,15 @@ model, mode, and command catalogs are still pending.
 
 Claude Code history is read incrementally: uatu keeps an in-memory index of
 each transcript it read (at most 128 MiB of transcript and 256 transcripts per
-workspace, least recently read dropped first) and later reads parse only what
-was appended. A replaced, shortened or rewritten transcript, a staged revert, or
-changed model attribution rebuilds the index. OpenCode history reuse stays in
-memory, with an estimated 32 MiB and eight-conversation limit; OpenCode's
-current API has no revision covering both history stores, so it shares
-concurrent reads and reconciles later reads against both stores. Older-page
-cursors survive new messages; only a change to the earlier history requires a
-fresh snapshot. No cache files are written to the workspace.
+workspace, least recently read dropped first, but never the conversation you
+opened or refreshed last) and later reads parse only what was appended. A
+replaced, shortened or rewritten transcript, a staged revert, or changed model
+attribution rebuilds the index. OpenCode history reuse stays in memory, with an
+estimated 32 MiB and eight-conversation limit; OpenCode's current API has no
+revision covering both history stores, so it shares concurrent reads and
+reconciles later reads against both stores. Older-page cursors survive new
+messages; only a change to the earlier history requires a fresh snapshot. No
+cache files are written to the workspace.
 
 Chat starts OpenCode lazily, waits for it to answer at all, then waits a
 shorter slice for it to report healthy. A cold OpenCode start on a slow
@@ -372,5 +373,5 @@ password never appears in that block.
 
 Development setup, validation, pull-request conventions, and the OpenSpec
 workflow are documented in [CONTRIBUTING.md](./CONTRIBUTING.md). A
-folder-by-folder tour of the runtime and its extension points lives in
+tour of the runtime and its extension points lives in
 [ARCHITECTURE.md](./ARCHITECTURE.md).
