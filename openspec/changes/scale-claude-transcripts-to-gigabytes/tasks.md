@@ -49,43 +49,45 @@ Design study (copies of a real session, ids rewritten per copy):
 | 1 GB | 2.0 s | 850 MiB | ≈27% of file |
 | 4 GB | 8.7 s | 2.5 GiB | ≈27% of file |
 
-Phase 1, measured on 2026-12-26 with a synthetic seed on a shared development
-machine (Bun 1.5.0). Each run completed every step.
+Phase 1, measured on 2026-12-28 with a synthetic seed on a shared development
+machine (Bun 1.5.0), with the index parsing in the scan worker (#727). Each run
+completed every step. Without the worker (2026-12-26), the 3 GiB cold read took
+11,039 ms and peak RSS was 6,987 MiB: the worker is faster but peaks higher.
 
 `bun run bench:claude-transcript -- --gb 1 --dir /var/tmp` (1.01 GiB written):
 
 | Step | Time | Bytes read | Longest stall |
 | --- | --- | --- | --- |
-| Recovery scan (whole file, worst case) | 979 ms | 1,029 MiB | 7 ms |
-| Cold read (index, newest page) | 3,329 ms | 1,029 MiB | 40 ms |
-| Older page | 0 ms | 0 | 0 ms |
+| Recovery scan (whole file, worst case) | 1,210 ms | 1,029 MiB | 25 ms |
+| Cold read (index, newest page) | 2,400 ms | 1,029 MiB | 25 ms |
+| Older page | 1 ms | 0 | 0 ms |
 | Resume crons (warm index) | 0 ms | 0 | 0 ms |
-| Resume crons, attribution changed (rebuild) | 3,259 ms | 1,029 MiB | 50 ms |
+| Resume crons, attribution changed (rebuild) | 2,271 ms | 1,029 MiB | 30 ms |
 
-Process: peak RSS 2,621 MiB; after GC heap 1,089 MiB, RSS 1,691 MiB.
+Process: peak RSS 3,050 MiB; after GC heap 1,083 MiB, RSS 1,658 MiB.
 
 Past 2 GiB (the size whose whole-file reads used to throw), `--gb 3` (3.01 GiB written):
 
 | Step | Time | Bytes read | Longest stall |
 | --- | --- | --- | --- |
-| Recovery scan (whole file, worst case) | 3,098 ms | 3,079 MiB | 9 ms |
-| Cold read (index, newest page) | 11,039 ms | 3,079 MiB | 222 ms |
+| Recovery scan (whole file, worst case) | 3,868 ms | 3,079 MiB | 21 ms |
+| Cold read (index, newest page) | 7,002 ms | 3,079 MiB | 76 ms |
 | Older page | 0 ms | 0 | 0 ms |
 | Resume crons (warm index) | 0 ms | 0 | 0 ms |
-| Resume crons, attribution changed (rebuild) | 10,100 ms | 3,079 MiB | 91 ms |
+| Resume crons, attribution changed (rebuild) | 6,486 ms | 3,079 MiB | 89 ms |
 
-Process: peak RSS 6,987 MiB; after GC heap 3,263 MiB, RSS 4,323 MiB. Readable, but far over the 512 MiB ceiling that phases 2–3 deliver.
+Process: peak RSS 8,354 MiB; after GC heap 3,268 MiB, RSS 4,489 MiB. Readable, but far over the 512 MiB ceiling that phases 2–3 deliver.
 
 Small run, `--gb 0.02` (0.03 GiB written):
 
 | Step | Time | Bytes read | Longest stall |
 | --- | --- | --- | --- |
-| Recovery scan (whole file, worst case) | 38 ms | 26.6 MiB | 9 ms |
-| Cold read (index, newest page) | 88 ms | 26.6 MiB | 20 ms |
+| Recovery scan (whole file, worst case) | 38 ms | 26.6 MiB | 8 ms |
+| Cold read (index, newest page) | 105 ms | 26.6 MiB | 13 ms |
 | Older page | 0 ms | 0 | 0 ms |
 | Resume crons (warm index) | 0 ms | 0 | 0 ms |
-| Resume crons, attribution changed (rebuild) | 69 ms | 26.6 MiB | 14 ms |
+| Resume crons, attribution changed (rebuild) | 62 ms | 26.6 MiB | 7 ms |
 
-Process: peak RSS 179 MiB; after GC heap 31 MiB, RSS 118 MiB. The
+Process: peak RSS 150 MiB; after GC heap 27 MiB, RSS 137 MiB. The
 attribution-change resume rereads the whole file (one extra index rebuild),
 as D6 expects.
