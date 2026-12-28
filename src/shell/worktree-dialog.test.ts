@@ -9,7 +9,7 @@
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
-import { dashboardPage } from "../hub/pages";
+import { createDashboard, type DashboardPage } from "../hub/dashboard-page";
 
 import { bindWorktreeBranches, openWorktreeDialog, openWorktreeFork, worktreeDialogStyle, worktreeProvenanceLabel, workspaceIsCheckout, worktreeRowActions, worktreeRowFrom, type WorktreeDialogOptions } from "./worktree-dialog";
 
@@ -167,9 +167,12 @@ test("dashboard script refreshes the open Register list through its one live str
     close() { this.closed = true; }
     emit() { this.listener?.({ data: JSON.stringify({ ws: "atlas", topic: "worktrees", event: { kind: "data" } }) }); }
   }
-  const script = dashboardPage("test");
-  const start = script.indexOf("function initDashboardWorktreeLive()");
-  new Function("window", "document", "EventSource", `${script.slice(start, script.indexOf("async function refresh(force)", start))}; initDashboardWorktreeLive();`)(h.window, h.document, Stream);
+  // The dashboard's start(), with its state read answering nothing so only
+  // the worktree live subscription does any work.
+  createDashboard({
+    window: Object.assign(h.window, { EventSource: Stream, setInterval: () => 0 }),
+    document: h.document, isBusy: () => false, readHubState: async () => null, loadDashboardCredentials: async () => {},
+  } as unknown as DashboardPage).start();
   await open(h);
   expect(streams).toHaveLength(1);
   expect(h.requests).toHaveLength(1);

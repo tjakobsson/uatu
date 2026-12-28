@@ -372,5 +372,5 @@ password never appears in that block.
 
 Development setup, validation, pull-request conventions, and the OpenSpec
 workflow are documented in [CONTRIBUTING.md](./CONTRIBUTING.md). A
-folder-by-folder tour of the runtime and its extension points lives in
+tour of the runtime and its extension points lives in
 [ARCHITECTURE.md](./ARCHITECTURE.md).
