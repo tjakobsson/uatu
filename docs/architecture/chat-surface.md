@@ -283,8 +283,8 @@ Desktop queue height uses 40% of the measured panel height, not a fixed rem
 estimate of the viewport.
 Expanded cards in desktop mode, with any pointer, instead share the measured remaining space:
 the transcript prefers half, bounded to 200–420px. Measured work/action floors
-and short-window emergency behavior still take precedence. Comfortable/touch
-allocation is unchanged; cards retain independent scrolling and visible headers.
+and short-window emergency behavior still take precedence. Touch mode keeps
+its smaller allocation; cards retain independent scrolling and visible headers.
 Low, wide screens (`data-chat-low`) keep the composer to one row until its field
 has focus (`data-chat-composer-row`) and fold the workspace line into the
 chooser's row (`chat/viewport.ts`).

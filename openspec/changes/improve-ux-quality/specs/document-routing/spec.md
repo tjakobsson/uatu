@@ -14,6 +14,10 @@ An address without a document SHALL show `Document not found` with the path unde
 ### Requirement: Back and Forward restore the scroll position
 Back and Forward SHALL return a document to the scroll position it had when the reader left it, in preference to its address's fragment. That position SHALL last for the page's lifetime. Opening a document any other way SHALL start at its top or its fragment, except the first one of a new page (see "A new page opens at the place its tab left").
 
+#### Scenario: Back to a document shown in Both
+- **WHEN** the reader returns with Back to a document they left scrolled in Both
+- **THEN** each pane is where it was, and where there is room for one pane, the one that was shown is shown again
+
 #### Scenario: Back after following a link
 - **WHEN** the reader scrolls down a document, opens another and presses Back
 - **THEN** the first document shows the place they left

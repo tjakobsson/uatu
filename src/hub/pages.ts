@@ -804,6 +804,7 @@ function authenticatedPage(pageName: AuthenticatedPage, authenticatedUser: strin
     <summary>More options<span id="clone-options-hint" class="row-detail"></span></summary>
     <div class="form-stack">
     <label>Folder name (optional, defaults from the URL)<input type="text" id="clone-folder-name" /></label>
+    <p class="local-error" id="clone-folder-error" role="alert" hidden></p>
     <label>Workspace name (optional, defaults from the folder)<input type="text" id="clone-display-name" maxlength="64" /></label>
     ${sharedUidAdvisory}
     <p id="clone-no-credentials" class="row-detail" style="margin: 0;" hidden>No credentials are stored on this Hub. If the repository needs a login, Git asks for it here. <a href="/settings#credentials-pane">Store credentials</a></p>
@@ -2294,6 +2295,7 @@ const cloneStartAfter = document.getElementById("clone-start-after");
 const cloneUnlock = document.getElementById("clone-unlock");
 const cloneUnlockPassphrase = document.getElementById("clone-unlock-passphrase");
 const cloneFormError = document.getElementById("clone-form-error");
+const cloneFolderError = document.getElementById("clone-folder-error");
 const cloneActionError = document.getElementById("clone-action-error");
 const cloneSubmit = cloneForm.querySelector('button[type="submit"]');
 const cloneOutputLimit = 64 * 1024;
@@ -2965,6 +2967,7 @@ function connectCloneEvents() {
 cloneForm.onsubmit = async event => {
   event.preventDefault();
   setLocalError(cloneFormError, "");
+  setLocalError(cloneFolderError, "");
   const input = document.getElementById("clone-url");
   const folderNameInput = document.getElementById("clone-folder-name");
   const url = input.value.trim();
@@ -3032,7 +3035,6 @@ cloneForm.onsubmit = async event => {
     connectCloneEvents();
   } catch (error) {
     // The form is preserved on an actionable failure.
-    setLocalError(cloneFormError, error.message);
     setCloneActive(false);
     cloneBusy = false;
     uiBusy -= 1;
@@ -3050,8 +3052,10 @@ cloneForm.onsubmit = async event => {
     // it, marked; for any other reason the address does.
     const named = { url: input, folderName: folderNameInput }[error.payload?.field];
     if (named === folderNameInput) document.getElementById("clone-options").open = true;
-    if (named) refuseField(named, cloneFormError, error.message);
-    else if (document.activeElement === button || document.activeElement === document.body) input.focus();
+    if (named) refuseField(named, named === folderNameInput ? cloneFolderError : cloneFormError, error.message);
+    else setLocalError(cloneFormError, error.message);
+    if (named) return;
+    if (document.activeElement === button || document.activeElement === document.body) input.focus();
   }
 };
 cloneResponseForm.onsubmit = async event => {

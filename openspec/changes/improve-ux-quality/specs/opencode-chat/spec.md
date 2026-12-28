@@ -581,7 +581,7 @@ The collapsed touch defaults are an explicit exception to desktop automatic expa
 - **WHEN** touch Chat renders empty or nonempty pending-message and worker sets, including updates or reselection
 - **THEN** Touch chat SHALL show at most one initially collapsed pending-message summary and one initially collapsed worker summary, omitting an empty summary.
 - **AND** Pending text SHALL identify only nonzero steer/queued categories without repeating the total, such as `1 queued` or `2 steers · 1 queued`.
-- **AND** Its header and inline pending actions SHALL use at least 36 points of height with independent 12px gaps including before Remove, preserving existing confirmations.
+- **AND** Its header SHALL be at least 28 points high and its inline pending actions at least 36, with independent 12px gaps including before Remove, preserving existing confirmations.
 - **AND** Cards SHALL share compact delivery labels and message content on a line where space permits rather than forcing three rows; long messages and warnings SHALL remain readable.
 
 #### Scenario: Touch worker summaries distinguish current activity from uncertainty

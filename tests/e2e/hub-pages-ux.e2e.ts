@@ -637,6 +637,19 @@ test("cloning asks for a URL first, offers only credentials there are, and leads
   await submit.click();
   await expect(clone.locator("#clone-form-error")).toBeVisible();
   await expect(url).toBeFocused();
+  // A folder name that is refused is refused at its own field.
+  await url.fill("https://forge.example/a/b.git");
+  await options.click();
+  const folderName = clone.getByLabel("Folder name");
+  await folderName.fill("a/b");
+  await options.click();
+  await submit.click();
+  await expect(folderName).toBeFocused();
+  await expect(folderName).toHaveAccessibleDescription("checkout folder name must be a single folder name");
+  await expect(clone.locator("#clone-folder-error")).toBeInViewport({ ratio: 1 });
+  await expect(clone.locator("#clone-form-error")).toBeHidden();
+  await folderName.fill("ab");
+  await expect(clone.locator("#clone-folder-error")).toBeHidden();
   await page.reload();
   await options.click();
   await expect(clone.getByLabel("Folder name")).toBeVisible();

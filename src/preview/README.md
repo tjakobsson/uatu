@@ -25,7 +25,7 @@ The right pane — every renderer that mounts HTML into `#preview`: rendered / s
 - `pinned-focus.ts` — Tab in the header scrolls nothing.
 - `reading-place.ts` — the line at the top, carried from view to view.
 - `responsive-pick.ts` — a responsive image's source selection and the pick the viewer waits for.
-- `scroll-memory.ts` — a document's reading position per session, for Back and Forward.
+- `scroll-memory.ts` — a document's reading position per session, for Back and Forward; in Both, each pane's and the pane being read.
 - `source-map.ts` — which source line makes a rendered heading or block.
 - `source-stops.ts` — where each block and its line are.
 - `svg-images.ts` — visibility-bound image loading and suspension.

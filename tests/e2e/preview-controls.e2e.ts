@@ -590,6 +590,45 @@ test.describe("desktop", () => {
     await expect(page.getByRole("radio", { name: "Both, Source and Rendered", exact: true })).toBeChecked();
   });
 
+  test("Back returns to each pane of Both where it was, and to the one pane a short preview showed", async ({ page, request }) => {
+    await open(page, request, "long.md");
+    await chooseLayout(page, "split-v");
+    const [source, rendered] = [page.locator(".preview-pane-source"), page.locator(".preview-pane-rendered")];
+    const top = (pane: Locator) => pane.evaluate(node => node.scrollTop);
+    const scrollTo = async (pane: Locator, to: number) => {
+      await pane.evaluate((node, offset) => { node.scrollTop = offset; }, to);
+      await expect.poll(() => top(pane)).toBe(to);
+    };
+    const leaveAndReturn = async () => {
+      await openTreeFile(page, "README.md");
+      await expect(page.locator("#preview-path")).toHaveText("README.md");
+      await page.goBack();
+      await expect(page.locator("#preview-path")).toHaveText("long.md");
+    };
+    // Unlinked, so that neither place follows from the other.
+    await page.locator("#link-scroll-toggle").click();
+    await expect(page.locator("#link-scroll-toggle")).toHaveAttribute("aria-pressed", "false");
+    await scrollTo(source, 700);
+    await scrollTo(rendered, 300);
+    await leaveAndReturn();
+    await expect.poll(async () => [Math.round(await top(source)), Math.round(await top(rendered))]).toEqual([700, 300]);
+
+    await page.setViewportSize({ width: 1000, height: 400 });
+    await expect(source).toBeHidden();
+    await page.locator("#other-pane-toggle").click();
+    await expect(source).toBeVisible();
+    await scrollTo(source, 900);
+    await openTreeFile(page, "README.md");
+    await expect(page.locator("#preview-path")).toHaveText("README.md");
+    await page.locator("#other-pane-toggle").click();
+    await expect(rendered).toBeVisible();
+    await page.goBack();
+    await expect(page.locator("#preview-path")).toHaveText("long.md");
+    await expect(source).toBeVisible();
+    await expect(rendered).toBeHidden();
+    await expect.poll(async () => Math.round(await top(source))).toBe(900);
+  });
+
   test("a header made narrow by a neighbour keeps to a title row, the path and facts, and one row of controls", async ({ page, request }) => {
     await open(page, request, "long.md");
     await chooseLayout(page, "split-v");

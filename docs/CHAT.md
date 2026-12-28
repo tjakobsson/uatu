@@ -401,8 +401,8 @@ borders, content gap and outer margins so actions remain scroll-reachable.
 With both cards collapsed, normal transcript/safe-area budgets remain wherever
 the measured minimum headers, whole actions and composer leave that space. With
 either expanded, cards can use most of the region left after measured header,
-composer, notices and safe-area padding. Touch and comfortable-density layouts
-keep 20% of that region for conversation, bounded to 32–96px; whole actions can
+composer, notices and safe-area padding. Touch mode
+keeps 20% of that region for conversation, bounded to 32–96px; whole actions can
 reduce it, down to the lesser of 16px or 10% of the remaining region in an
 insufficient band. Short lists do not fill
 that capacity: they return unused height to conversation. This expanded policy
@@ -700,7 +700,7 @@ physical action minimums can reduce it. Expanded desktop work first reserves a w
 action plus its scroll insets. If both work panes cannot keep their full
 allocations, the inactive pane compacts before the dock falls back to Show work;
 both headers remain reachable when an inline action still fits.
-Touch and comfortable-density layouts use the smaller
+Touch mode uses the smaller
 reserve described above. Expanded cards do not require Show work when normal
 in-flow actions fit. A new replacement warning is revealed once within Pending after the restored
 draft has laid out; later updates respect deliberate independent pane scrolling.
