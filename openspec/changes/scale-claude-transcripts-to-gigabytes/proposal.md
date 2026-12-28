@@ -18,8 +18,8 @@ copies of a real session:
   4 GB transcript holds over 1 GB of heap for as long as it is open.
 - Undo, redo and a model-attribution change rebuild the index from byte 0:
   a full cold read for each click.
-- Five adapter reads ask for the whole timeline (`timeline: true`, in
-  `src/chat/adapter.ts`), copying every item.
+- Several adapter reads ask for the whole timeline (`timeline: true`, in
+  `src/chat/adapter.ts` and `src/chat/adapter/`), copying every item.
 - Two provider paths read the whole file as one UTF-8 string: restart
   recovery of an interrupted revert commit, and the rebuilt crons read on
   every resume. Bun limits a string to 2^31−1 characters and a Buffer to
@@ -49,7 +49,7 @@ phase 1 lands first.
    is cached on disk under `$XDG_STATE_HOME/uatu`, size-capped, and validated
    against the transcript. Without a cache, the first open shows the newest
    part first and offers Load older once a background pass finishes.
-5. **Named adapter facts.** The five whole-timeline adapter reads are
+5. **Named adapter facts.** The whole-timeline adapter reads are
    replaced by named facts the index answers directly.
 
 ## Capabilities
@@ -67,14 +67,14 @@ None.
 ## Impact
 
 - Product code: `src/chat/claude/` (transcript, transcript index, provider,
-  normalization; later a worker and a cache module), `src/chat/adapter.ts`
-  (phase 5), `src/chat/performance.ts` (work counters).
+  normalization; later a cache module), `src/chat/adapter.ts` and
+  `src/chat/adapter/` (phase 5), `src/chat/performance.ts` (work counters).
 - Disk: phase 4 writes a cache under `$XDG_STATE_HOME/uatu` (mode 0700),
   bounded by an LRU size cap.
 - Memory: per workspace session, huge Claude transcripts stay under 512 MiB
   (phase 3).
 - Scripts: `scripts/bench-claude-transcript.ts` (`bun run
   bench:claude-transcript`), never part of `bun test`.
-- Supersedes design D7 (memory bound) of `fast-claude-history-loading`; that
-  change should be archived before this one, as a follow-up.
+- Supersedes design D7 (memory bound) of `fast-claude-history-loading`
+  (archived).
 - No new dependencies.

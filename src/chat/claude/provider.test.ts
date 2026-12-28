@@ -8120,6 +8120,16 @@ describe("scheduled wakeups hold, fire, release, and lose (claude-scheduled-wake
       await provider.dispose();
     });
 
+    test("a paused-wakeup listing cut short by shutdown reports no unreadable transcript", async () => {
+      const { provider } = transcriptProvider("delete", () => 0);
+      const warnings = await captureWarnings({}, async () => {
+        const listing = provider.listPausedWakeups("resumable");
+        await provider.dispose();
+        expect(await listing).toEqual([]);
+      });
+      expect(warnings).toEqual([]);
+    });
+
     test("a transcript whose access is denied is reported, and the spawn does not switch to resume", async () => {
       const { provider, queries, workspace, configDir } = transcriptProvider("missed", () => 0);
       const file = path.join(claudeProjectDir(workspace, configDir), "resumable.jsonl");

@@ -164,7 +164,7 @@ export async function scanTranscript(
       if (start < fresh.length) parts.push(Buffer.from(fresh.subarray(start)));
     }
     const last = parts.length ? parseTranscriptLine(Buffer.concat(parts).toString("utf8")) : null;
-    if (last && visit(last) === false) return { bytesRead };
+    if (last) visit(last);
     return { bytesRead };
   } finally {
     countChatWork("claude-one-pass-bytes", bytesRead);

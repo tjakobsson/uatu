@@ -23,20 +23,17 @@ real session and rewriting UUIDs and `toolu_`/`msg_`/`req_` ids per copy:
 
 The committed benchmark (`bun run bench:claude-transcript`) reproduces this
 on a synthetic seed, which is more text-heavy than the real session (prose
-is retained in full). At 1 GiB on the development machine after phase 1:
-cold read 3.3 s, peak RSS 2.9 GiB, heap after GC 1.1 GiB, longest event-loop
-stall 31 ms (chunked async reads keep the loop responsive; the cost is
-memory and total time), an older page 1 ms and 0 bytes, a resume's crons
-0 bytes from the warm index, and a full recovery scan 1.4 s with no string
-larger than one line.
+is retained in full). The figures after phase 1 are recorded once, under
+Evidence in `tasks.md`. Parsing in the scan worker (#727) keeps the event loop
+responsive; the cost that remains is memory and total time.
 
 Other costs found:
 
 - `undo`, `redo` and `restore` move the staged boundary, and the boundary and
   the attribution key are part of the index's source identity: each such
   change rebuilds from byte 0.
-- `src/chat/adapter.ts` asks for `timeline: true` in five places (worker
-  evidence, covered replacement recovery, subagent accounting
+- The adapter (`src/chat/adapter.ts` and `src/chat/adapter/`) asks for
+  `timeline: true` in several places (worker evidence, covered replacement recovery, subagent accounting
   reconstruction, title repair, background-task reconciliation), each copying
   every item.
 - Two provider reads used `readSessionTranscript`, which decoded the whole
@@ -58,11 +55,9 @@ Other costs found:
      schema version.
   3. The memory ceiling per workspace session for huge Claude transcripts is
      512 MiB.
-- Two branches in flight touch the same area and merge first or alongside:
-  `fix/claude-transcript-cpu` (incremental title scan, one-file
-  `getSession`, keeping the viewed transcript retained) and
-  `perf/claude-transcript-worker` (a Bun Worker for line parsing). Phase 1
-  is independent of both; phase 3 builds on the worker.
+- Two merged changes touch the same area: #726 (incremental title scan,
+  one-file `getSession`, keeping the viewed transcript retained) and #727 (a
+  Bun Worker for line parsing). Phase 3 builds on the worker.
 
 ## Goals / Non-Goals
 
@@ -72,7 +67,7 @@ undo, redo and attribution changes do no transcript I/O; reopening a large
 transcript after a restart costs little.
 
 Non-goals: OpenCode and Antigravity history; the session catalog scan
-(covered by `fix/claude-transcript-cpu`); rendering cost in the browser.
+(covered by #726); rendering cost in the browser.
 
 ## Decisions
 
@@ -130,7 +125,7 @@ a view; they read no bytes and normalize nothing.
 
 ### D3. Phase 3: a normalized item log and compact tables
 
-A worker pass (building on `perf/claude-transcript-worker`) parses and
+A worker pass (building on the scan worker, #727) parses and
 normalizes lines and appends each normalized item version to a log file next
 to the cache (D4). The main thread keeps only compact tables: per position,
 the log offset and length of the current version; the prefix fingerprints;
@@ -157,7 +152,7 @@ finishes, the client is told to refresh, and Load older appears.
 
 ### D5. Phase 5: named adapter facts
 
-The five `timeline: true` adapter reads are replaced by named facts the
+The `timeline: true` adapter reads are replaced by named facts the
 index answers from its tables (worker evidence by id, replacement coverage,
 subagent accounting, the title source, background tasks). The timeline
 option remains for providers that have no index.
@@ -166,8 +161,8 @@ option remains for providers that have no index.
 
 D7 there bounds retention by consumed source bytes and keeps the index being
 read regardless of size. Phase 3 replaces that with a heap-weighted bound
-and the 512 MiB ceiling. Archive `fast-claude-history-loading` before this
-change (a follow-up, not part of this change).
+and the 512 MiB ceiling. `fast-claude-history-loading` is archived, so the main
+spec holds its requirements.
 
 ## Test Strategy
 
@@ -205,7 +200,7 @@ change (a follow-up, not part of this change).
 - In phase 1, resuming a conversation that has no index yet (never opened in
   this session) or whose model attribution changed builds the whole normalized
   index, so a multi-GiB conversation resumed cold can use several GiB of
-  memory (phase-1 figures: about 2.9 GiB peak RSS at 1 GiB). Phases 2-3 bound it.
+  memory (peak RSS under Evidence in `tasks.md`). Phases 2-3 bound it.
 - The recovery scan stops at chunk granularity: it reads at least one
   8 MiB chunk (or the file).
 - The cache (phase 4) holds transcript content on disk outside Claude's
