@@ -65,7 +65,7 @@ export const SCAN_WINDOW = 2;
 /** How long a starting worker may take to answer before scans run on the main
  * thread instead. */
 export const SCAN_WORKER_READY_MS = 5000;
-const NEWLINE = 0x0a;
+export const NEWLINE = 0x0a;
 const EMPTY = Buffer.alloc(0);
 
 /** The worker's file, beside this module. */

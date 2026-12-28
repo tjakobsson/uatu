@@ -6,7 +6,9 @@ export type ChatPerformanceLabel = "transcript-render" | "work-geometry" | "rail
   | "claude-transcript-bytes" | "claude-transcript-entries"
   // Transcript bytes the session-summary and title scans read, and the
   // transcript files they opened.
-  | "claude-scan-bytes" | "claude-scan-opens";
+  | "claude-scan-bytes" | "claude-scan-opens"
+  // Transcript bytes a one-pass scan (scanTranscript) read.
+  | "claude-one-pass-bytes";
 export type ChatPerformanceData = { counts: Partial<Record<ChatPerformanceLabel, number>>; durations: Partial<Record<ChatPerformanceLabel, number>> };
 declare global { var __uatuChatPerformance: ChatPerformanceData | undefined; }
 

@@ -12,7 +12,7 @@ import { livenessChecker, livenessConformance } from "../../../tests/fixtures/li
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { readSessionTranscript } from "./transcript";
+import { readSessionTranscript } from "../../../tests/claude-transcript";
 
 describe("Claude native text-block capture identity", () => {
   test.each(["after the prefix", "before the block start"] as const)("completion %s keeps late stream events from bringing back the text", timing => {
