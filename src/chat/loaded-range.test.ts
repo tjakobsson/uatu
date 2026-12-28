@@ -203,6 +203,18 @@ describe("loaded-range placement", () => {
 });
 
 describe("loaded-range catch-up from the stream", () => {
+  for (const path of [null, "new.html"]) {
+    test(`a caught-up range keeps the stream's render page (${path}), not the template's`, async () => {
+      const head = page(4, [answer(1)], { renderPage: "old.html" });
+      const chat = surface(head, head);
+      const reading = chat.read();
+      chat.deliver({ generation: "g1", sequence: 5, conversationId: "c1", type: "render.page", path });
+      const snapshot = installable(await reading);
+      expect(snapshot.renderPage).toBe(path ?? undefined);
+      expect(projectionFromSnapshot(snapshot).renderPage).toBe(path);
+    });
+  }
+
   test("events after each row's own read are replayed; events a read already holds are skipped", async () => {
     // The head read at 4 holds the newest row; the older page read at 6
     // already holds the edit made by event 5.

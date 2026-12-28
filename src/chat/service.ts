@@ -80,6 +80,8 @@ export interface WorkspaceChatService {
   saveAttachment(bytes: Uint8Array): Promise<{ id: string; mimeType: string; sizeBytes: number }>;
   resolveAttachment(id: string): Promise<StoredAttachment | null>;
   renameConversation(id: string, requestId: string, title: string): Promise<{ conversation: ConversationSummary }>;
+  /** Publishes `render.page` on the conversation's stream; never starts the runtime. */
+  publishRenderPage?(id: string, path: string | null): void;
   cancel(id: string, requestId: string): Promise<{ cancelled: true }>;
   undo(id: string, requestId: string): Promise<ReversibleHistoryResult>;
   redo(id: string, requestId: string): Promise<ReversibleHistoryResult>;
@@ -312,6 +314,7 @@ export class LazyChatService implements WorkspaceChatService {
   async revert(id: string, messageId: string, requestId: string) { return (await this.requireAdapter()).revert(id, messageId, requestId); }
   async restore(id: string, messageId: string, requestId: string) { return (await this.requireAdapter()).restore(id, messageId, requestId); }
   async renameConversation(id: string, requestId: string, title: string) { return (await this.requireAdapter()).renameConversation(id, requestId, title); }
+  publishRenderPage(id: string, path: string | null) { if (!this.disposed) this.adapter?.publishRenderPage(id, path); }
   async respondPermission(id: string, interactionId: string, requestId: string, outcome: PermissionOutcome, choiceId?: string) {
     return (await this.requireAdapter()).respondPermission(id, interactionId, requestId, outcome, choiceId);
   }

@@ -5,6 +5,7 @@ import type { NormalizedEventOutcome, NormalizedProviderEvent, NormalizedProvide
 import { CHAT_TEXT_SEAL, CHAT_TURN_CONTINUES, type ChatStatusLiveness } from "../turn-liveness";
 import { nativeVisualMessageIdentity } from "../visual-identity";
 import { OPENCODE_TEXT_START_FALLBACK } from "./normalization-types";
+import { dataUrlImage, isImageMimeType, toolImageFields } from "../tool-images";
 
 /**
  * The normalization core both OpenCode generations share.
@@ -853,6 +854,7 @@ export function normalizeToolPart(part: RecordValue, createdAt: number): Normali
     ?? (typeof metadata.output === "string" ? metadata.output : undefined)
     ?? json(state.result);
   const error = errorMessage(state.error);
+  const images = toolPartImages(state);
   if (isCommand(name, state)) {
     const exitCode = number(metadata.exit) ?? number(metadata.exitCode);
     const status = activityStatus(state.status);
@@ -880,8 +882,23 @@ export function normalizeToolPart(part: RecordValue, createdAt: number): Normali
     input,
     output,
     error,
+    ...images,
     ...(childConversationId === undefined ? {} : { childConversationId }),
   } };
+}
+
+/**
+ * A tool part's images. 2.x: `content` file entries (`{type: "file", mime,
+ * uri}`, a `data:` URI for an MCP image); 1.x: completed-state `attachments`
+ * (file parts, `{mime, url}`). An image entry whose URI names no bytes is
+ * omitted, never printed.
+ */
+function toolPartImages(state: RecordValue): ReturnType<typeof toolImageFields> {
+  const v2 = array(state.content).map(item => record(item)).filter(item => item.type === "file" && isImageMimeType(item.mime))
+    .map(item => dataUrlImage(item.uri, item.mime));
+  const v1 = array(state.attachments).map(item => record(item)).filter(item => isImageMimeType(item.mime))
+    .map(item => dataUrlImage(item.url, item.mime));
+  return toolImageFields([...v2, ...v1]);
 }
 
 function normalizeToolEvent(type: string, data: RecordValue, conversationId: string | undefined, eventId: string, createdAt: number): KnownEvent {

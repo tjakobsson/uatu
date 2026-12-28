@@ -62,12 +62,17 @@ import {
   buildRoutes,
   SERVE_IDLE_TIMEOUT_SECONDS,
 } from "../../src/server/routes";
+import { createHtmlViewTokenTable } from "../../src/server/html-view-tokens";
 import { terminalBackendAvailable } from "../../src/terminal/backend";
 import { createTerminalServer } from "../../src/terminal/server";
 import { LiveBroker, type LiveSessionChange, type LiveUpstreamSource } from "../../src/hub/live-broker";
 import { LiveEndpoint } from "../../src/hub/live-endpoint";
 import { LIVE_STREAM_PATH } from "../../src/shared/live-protocol";
 import { FakeE2EChatService, type ReversibleFileFixture, type UsageReadOutcome } from "./chat-service";
+import { invokeUatuTool } from "../../src/chat/uatu-tools/registry";
+import { RenderRequests } from "../../src/chat/uatu-tools/render-requests";
+import { createRenderToolGroup } from "../../src/chat/uatu-tools/render-tools";
+import { resolveRenderPath } from "../../src/server/render-paths";
 import { startOpenCodeV2Fake } from "./opencode-v2-fake";
 import { e2eTerminalShell } from "./terminal-shell";
 import type { ChatAgentDescriptor, ChatCapability, ChatCommand, ChatEvent, ChatModel, ConversationConfiguration, ConversationItem, ConversationSnapshot, ConversationStatus, ConversationSummary, AgentUsageReport } from "../../src/chat/types";
@@ -914,6 +919,33 @@ async function handleE2EChat(request: Request): Promise<Response> {
   return Response.json({ error: "invalid chat control" }, { status: 400 });
 }
 
+// The HTML view token table runs on a clock tests can move forward
+// (`POST /__e2e/html-view-clock {advanceMs}`), so a test can expire every
+// minted token without waiting an hour. Only ever moves forward.
+let htmlViewClockOffsetMs = 0;
+const htmlViewTokens = createHtmlViewTokenTable({ now: () => Date.now() + htmlViewClockOffsetMs });
+
+// Render requests and the render tools (add-html-view-and-agent-render D7).
+// Scripted calls come from `POST /__e2e/render-tool {tool, args,
+// conversationId}`, standing in for an agent. Prompts reaching this harness
+// directly are unsigned, so it acts as the live stream's one user ("e2e");
+// under a Hub the prompting user comes from the signed policy as in
+// production. The claim timeout is short (UATU_E2E_RENDER_CLAIM_TIMEOUT_MS)
+// so no-tab and lost-page paths answer within a test's patience.
+const renderRequests = new RenderRequests({
+  ...(E2E_HUB_CHILD ? {} : { localUser: "e2e" }),
+  claimTimeoutMs: Number(process.env.UATU_E2E_RENDER_CLAIM_TIMEOUT_MS ?? 4_000),
+  publishPage: (conversationId, path) => chatService.publishRenderPage(conversationId, path),
+});
+const renderTools = createRenderToolGroup({ requests: renderRequests, resolvePath: input => resolveRenderPath(watchSession, input) });
+
+async function handleE2ERenderTool(request: Request): Promise<Response> {
+  const body = await request.json() as { tool?: string; args?: unknown; conversationId?: string };
+  const tool = renderTools.tools.find(candidate => candidate.name === body.tool);
+  if (!tool) return Response.json({ error: "unknown render tool" }, { status: 400 });
+  return Response.json(await invokeUatuTool(tool, body.args ?? {}, { conversationId: body.conversationId }));
+}
+
 let server: ReturnType<typeof Bun.serve>;
 let boundary: MediaHttpBoundary<ReturnType<typeof Bun.serve>> | undefined;
 let workspaceRoutes!: ReturnType<typeof buildRoutes>;
@@ -977,6 +1009,8 @@ const inner = Bun.serve({
       handleE2EReset,
       handleE2EPersonalState,
       handleE2EChat,
+      htmlViewTokens,
+      renderRequests,
     })),
   },
   fetch: async (request, srv) => {
@@ -999,6 +1033,12 @@ const inner = Bun.serve({
         return Response.json({ ok: true });
       }
       return Response.json({ pending: terminalSessionsDelay?.pending ?? false });
+    }
+    if (pathname === "/__e2e/render-tool" && request.method === "POST") return handleE2ERenderTool(request);
+    if (pathname === "/__e2e/html-view-clock" && request.method === "POST") {
+      const body = (await request.json()) as { advanceMs?: number };
+      if (typeof body.advanceMs === "number" && body.advanceMs > 0) htmlViewClockOffsetMs += body.advanceMs;
+      return Response.json({ ok: true });
     }
     if (pathname === "/__e2e/terminal-close-delay" && request.method === "GET") {
       return Response.json({ pending: terminalClosesHeld });
@@ -1105,6 +1145,7 @@ let shuttingDown = false;
 const shutdown = async () => {
   if (shuttingDown) return;
   shuttingDown = true;
+  renderRequests.dispose();
   liveEndpoint.endAll();
   liveBroker.dispose();
   for (const router of fakeRouters) await router.dispose().catch(() => undefined);

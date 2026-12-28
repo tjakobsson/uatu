@@ -4,8 +4,9 @@ import { activeInteractionRequests } from "./interaction-order";
 import { workerExecutionClockRuns, workerState, workerStateLabel } from "./worker-state";
 import type { BackgroundTaskItem } from "./types";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
-import { ATTACHMENT_VIEW_SELECTOR, attachmentViewAttributes, clearAttachmentView } from "./attachment-view";
+import { ATTACHMENT_VIEW_SELECTOR, attachmentViewAttributes, attachmentViewSelectorFor, clearAttachmentView } from "./attachment-view";
 import { loginActionMarkup, type LoginAction } from "./login-action";
+import { quotedMessageMarkup, quotedMessageName } from "./quote-chip";
 import { renderTerminalText, tailStart, terminalLinesToHtml, terminalTextToHtml } from "./ansi";
 import { appState } from "../shell/state";
 import { renderChatMarkdown } from "./markdown";
@@ -18,7 +19,8 @@ import type { AcceptedDraft, ChatProjection } from "./projection";
 import { formatUsd } from "./usage";
 import { wakeupRowLabel } from "./scheduled-wakeups";
 import { dateTime, dayLabel, fullDate, knownTime, localDayKey, localDaysBetween, nextLocalMidnight, weekdayClock } from "./dates";
-import { LOGIN_FAILED_NOTICE_CODE, isLiveConversationStatus, isRateLimitStanding, type ActivityStatus, type ConversationItem, type ConversationStatus, type MessageAttachment, type PermissionOutcome, type QueuedMessage, type QuestionRequest, type RevertedUserMessage, type StructuredQuestion, type TokenUsage, type ToolItem } from "./types";
+import { LOGIN_FAILED_NOTICE_CODE, isLiveConversationStatus, isRateLimitStanding, type ActivityStatus, type ConversationItem, type ConversationStatus, type MessageAttachment, type PermissionOutcome, type QueuedMessage, type QuestionRequest, type RevertedUserMessage, type StructuredQuestion, type TokenUsage, type ToolImage, type ToolItem } from "./types";
+import { uatuToolDisplayName } from "./uatu-tools/display-name";
 
 type RenderedEntry = { node: HTMLElement; item: ConversationItem; active: boolean; variant: string; shellVariant?: string };
 const deferredBodies = new WeakMap<HTMLElement, () => void>();
@@ -1117,7 +1119,7 @@ export function decorateAttachmentImages(root: HTMLElement): void {
 
 function renderDraft(draft: AcceptedDraft): string {
   const label = draft.awaiting ? "Sent — waiting for the agent to confirm" : draft.unconfirmed ? "Acceptance unconfirmed — do not repeat" : draft.messageId.startsWith("pending:") ? "Sending…" : "Delivered, waiting for agent history";
-  return `<article class="chat-item chat-user-message is-pending" data-chat-item-id="draft-${escapeHtmlAttribute(draft.requestId)}">${renderMessageAttachments(draft.attachments)}${draft.text ? `<p>${escapeHtml(draft.text)}</p>` : ""}<small>${label}</small></article>`;
+  return `<article class="chat-item chat-user-message is-pending" data-chat-item-id="draft-${escapeHtmlAttribute(draft.requestId)}">${renderMessageAttachments(draft.attachments)}${quotedMessageMarkup(draft.text, "p")}<small>${label}</small></article>`;
 }
 
 // What the dock needs beyond the entries to decide each one's actions
@@ -1181,13 +1183,13 @@ export function queuedActions(entry: QueuedMessage, context: QueueDockContext): 
 function renderQueued(entry: QueuedMessage, context: QueueDockContext, discriminator?: number, heldAdmissionBlocked = false): string {
   const id = escapeHtmlAttribute(entry.id);
   const classes = `chat-queued-message ${entry.delivery === "steer" ? "is-steer" : "is-held"}`;
-  const message = entry.text.trim() ? entry.text : "Image attachment";
+  const message = quotedMessageName(entry.text) || "Image attachment";
   const actions: Array<[string, string]> = entry.unconfirmed
     ? context.withdrawalRetries?.has(entry.id) ? [["data-queue-remove", "Retry withdrawal"]]
       : entry.admissionUncertaintyId ? [["data-queue-discard", "Discard local record"]] : []
     : queuedActions(entry, context);
   const buttons = actions.map(([attribute, label]) => `<button type="button" class="chat-queued-action${attribute === "data-queue-remove" ? " chat-queued-remove" : ""}" aria-label="${escapeHtmlAttribute(`${label} “${message}”${discriminator === undefined ? "" : `, pending message ${discriminator}`}`)}" ${attribute}="${id}"${context.pendingActions?.has(entry.id) ? " disabled" : ""}>${escapeHtml(label)}</button>`).join("");
-  return `<article class="${classes}" role="listitem" data-chat-queued-id="${id}" data-delivery="${entry.delivery}"${entry.paused ? " data-paused" : ""}><div class="chat-queued-heading"><strong class="chat-queued-badge">${entry.delivery === "steer" ? "Steer" : "Queue"}</strong>${entry.unconfirmed ? '<span class="chat-queued-paused">Outcome unconfirmed</span>' : entry.paused ? '<span class="chat-queued-paused">Paused</span>' : ""}<small class="chat-queued-tag">${entry.unconfirmed ? "Do not repeat this pending message" : escapeHtml(queuedTag(entry, heldAdmissionBlocked))}</small></div>${renderMessageAttachments(entry.attachments)}${entry.text ? `<p>${escapeHtml(entry.text)}</p>` : ""}<footer class="chat-queued-row"><span class="chat-queued-actions">${buttons}</span></footer></article>`;
+  return `<article class="${classes}" role="listitem" data-chat-queued-id="${id}" data-delivery="${entry.delivery}"${entry.paused ? " data-paused" : ""}><div class="chat-queued-heading"><strong class="chat-queued-badge">${entry.delivery === "steer" ? "Steer" : "Queue"}</strong>${entry.unconfirmed ? '<span class="chat-queued-paused">Outcome unconfirmed</span>' : entry.paused ? '<span class="chat-queued-paused">Paused</span>' : ""}<small class="chat-queued-tag">${entry.unconfirmed ? "Do not repeat this pending message" : escapeHtml(queuedTag(entry, heldAdmissionBlocked))}</small></div>${renderMessageAttachments(entry.attachments)}${quotedMessageMarkup(entry.text, "p")}<footer class="chat-queued-row"><span class="chat-queued-actions">${buttons}</span></footer></article>`;
 }
 
 // Only pending-card shapes belong here. In particular, never move a live
@@ -1209,11 +1211,19 @@ function patchQueuedCard(node: HTMLElement, next: HTMLElement, previousHtml: str
     const images = next.querySelector<HTMLElement>(attachments);
     if (images) { heading.after(images); decorateAttachmentImages(images); }
   }
+  const footer = node.querySelector("footer")!;
+  const quotes = ":scope > .chat-message-quotes";
+  if (previous.querySelector(quotes)?.outerHTML !== next.querySelector(quotes)?.outerHTML) {
+    node.querySelector(quotes)?.remove();
+    const chips = next.querySelector(quotes);
+    if (chips) footer.before(chips);
+  }
   const text = node.querySelector(":scope > p");
   const nextText = next.querySelector(":scope > p");
   if (text?.textContent !== nextText?.textContent) {
     if (text && nextText) text.textContent = nextText.textContent;
-    else if (nextText) node.querySelector("footer")!.before(nextText);
+    // The typed words come before the quotes, as renderQueued orders them.
+    else if (nextText) (node.querySelector(quotes) ?? footer).before(nextText);
     else text?.remove();
   }
   const actions = node.querySelector<HTMLElement>(".chat-queued-actions")!;
@@ -1350,7 +1360,9 @@ export class QueueDockRenderer {
     const ordered: HTMLElement[] = [];
     const textCounts = new Map<string, number>();
     const submissionCounts = new Map<string, number>();
-    const accessibleText = (text: string) => text.trim().replace(/\s+/g, " ");
+    // The name the actions read out (quotedMessageName), so two messages
+    // whose names match get numbers even when their quotes differ.
+    const accessibleText = (text: string) => quotedMessageName(text).trim().replace(/\s+/g, " ");
     for (const entry of queued) {
       const text = accessibleText(entry.text);
       textCounts.set(text, (textCounts.get(text) ?? 0) + 1);
@@ -1568,7 +1580,7 @@ export function renderItem(item: ConversationItem, open: boolean, activeRequest:
     const action = allowRevert
       ? `<footer class="chat-message-actions"><button type="button" class="chat-message-revert" data-history-revert="${id}" aria-label="Revert message" title="Revert message"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M6 4 2.5 7.5 6 11M3 7.5h6a4 4 0 0 1 4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button></footer>`
       : "";
-    return `<article class="chat-item chat-user-message" data-chat-item-id="${id}"${stamp}>${renderMessageAttachments(item.attachments)}${item.text ? `<div>${escapeHtml(item.text)}</div>` : ""}${action}</article>`;
+    return `<article class="chat-item chat-user-message" data-chat-item-id="${id}"${stamp}>${renderMessageAttachments(item.attachments)}${quotedMessageMarkup(item.text, "div")}${action}</article>`;
   }
   if (item.type === "assistant_message") return `<article class="chat-item chat-assistant-message" data-chat-item-id="${id}" data-complete="${completedAssistant}"${stamp}><div class="chat-assistant-content markdown-body">${renderChatMarkdown(item.markdown, { streaming: !completedAssistant, visuals: item.visuals })}</div></article>`;
   if (item.type === "turn_status") {
@@ -1740,7 +1752,10 @@ function renderActivityOutput(output: string | undefined, status: ActivityStatus
 
 function renderTool(item: ToolItem, open: boolean, readerClosed: boolean, todo: TodoSummary | undefined, allowSubagents: boolean, deferClosed = false, worker?: BackgroundTaskItem): string {
   const detail = describeToolDetail(item);
-  const body = deferClosed && !open && !(autoOpen(item.status, item.output) && !readerClosed) ? "" : toolBody(detail, item, allowSubagents, worker);
+  // A row with a screenshot (or its placeholder) opens itself so the
+  // thumbnail is in view, unless the reader closed it.
+  const auto = autoOpen(item.status, item.output) || hasToolImages(item);
+  const body = deferClosed && !open && !(auto && !readerClosed) ? "" : `${toolBody(detail, item, allowSubagents, worker)}${renderToolImages(item)}`;
   // A todo update stays collapsed, but its summary reports what moved and to
   // which task — every todowrite call carries the whole list, so showing the
   // list each time reprints it verbatim on every tool call.
@@ -1751,7 +1766,85 @@ function renderTool(item: ToolItem, open: boolean, readerClosed: boolean, todo: 
   const subject = detail.kind === "todo" ? todo?.task : `${toolSubject(detail) ?? ""}${subagentCost}` || undefined;
   const outcome = worker ? workerActivityStatus(worker) : item.status;
   const state = worker ? workerStateLabel(worker.status, worker.stateUncertain, worker.activity) : undefined;
-  return activityShell(escapeHtmlAttribute(item.id), outcome, label, subject, body, open, autoOpen(item.status, item.output) && !readerClosed, readerClosed, timestampAttribute(item.createdAt), state ?? activityStatusText(item.status, item.elapsedMs));
+  // Uatu's own tools show a friendly name; the agent's raw tool name stays
+  // on the label for debugging. Every other tool renders as before.
+  const rawName = uatuToolDisplayName(item.name) ? item.name : undefined;
+  return activityShell(escapeHtmlAttribute(item.id), outcome, label, subject, body, open, auto && !readerClosed, readerClosed, timestampAttribute(item.createdAt), state ?? activityStatusText(item.status, item.elapsedMs), rawName);
+}
+
+function hasToolImages(item: ToolItem): boolean {
+  return !!item.images?.length || item.imagesOmitted === true;
+}
+
+/**
+ * A tool row's images as thumbnails that open in the shared media viewer,
+ * through the same attachment-view contract as message attachments (the
+ * viewer only accepts `blob:` or same-origin sources, so the bytes become a
+ * `blob:` URL), and a "Screenshot not retained" placeholder where the
+ * agent's history dropped an image. Base64 never appears as text.
+ */
+function renderToolImages(item: ToolItem): string {
+  if (!hasToolImages(item)) return "";
+  const thumbnails = (item.images ?? []).map((image, index) => {
+    const source = toolImageUrl(image);
+    if (!source) return "";
+    const name = `${uatuToolDisplayName(item.name) ?? item.name} image ${index + 1}`;
+    return `<button type="button" class="chat-attachment-view chat-tool-image" role="listitem" ${attachmentViewAttributes({ source, name, type: image.mimeType })} aria-label="${escapeHtmlAttribute(`View ${name} full size`)}"><img class="chat-tool-image-thumb" src="${escapeHtmlAttribute(source)}" alt="${escapeHtmlAttribute(name)}"></button>`;
+  }).join("");
+  const missing = item.imagesOmitted ? `<span class="chat-tool-image-missing" role="listitem">Screenshot not retained</span>` : "";
+  return `<div class="chat-tool-images" role="list" aria-label="Tool images">${thumbnails}${missing}</div>`;
+}
+
+// One `blob:` URL per image's bytes, reused across re-renders of its row. A
+// bounded set: once more than this many are held, the oldest ones nothing
+// shows any more are revoked, and a row that renders one again mints a fresh
+// one. A URL still in use (a thumbnail or viewer on the page, or markup built
+// in this task and not yet inserted) is kept and revoked on a later pass.
+const TOOL_IMAGE_URLS_HELD = 32;
+const toolImageUrls = new Map<string, string>();
+const toolImageUrlsIssued = new Set<string>();
+
+function toolImageUrlInUse(url: string): boolean {
+  if (toolImageUrlsIssued.has(url)) return true;
+  if (typeof document === "undefined") return false;
+  return document.querySelector(`[src="${CSS.escape(url)}"], ${attachmentViewSelectorFor(url)}`) !== null;
+}
+
+function evictToolImageUrls(): void {
+  for (const [key, url] of toolImageUrls) {
+    if (toolImageUrls.size <= TOOL_IMAGE_URLS_HELD) return;
+    if (toolImageUrlInUse(url)) continue;
+    toolImageUrls.delete(key);
+    URL.revokeObjectURL(url);
+  }
+}
+
+function issueToolImageUrl(url: string): string {
+  if (toolImageUrlsIssued.size === 0) queueMicrotask(() => toolImageUrlsIssued.clear());
+  toolImageUrlsIssued.add(url);
+  return url;
+}
+
+function toolImageUrl(image: ToolImage): string | null {
+  const key = `${image.mimeType};${image.data}`;
+  const held = toolImageUrls.get(key);
+  if (held) {
+    toolImageUrls.delete(key);
+    toolImageUrls.set(key, held);
+    return issueToolImageUrl(held);
+  }
+  let url: string;
+  try {
+    const binary = atob(image.data);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    url = URL.createObjectURL(new Blob([bytes], { type: image.mimeType }));
+  } catch {
+    return null;
+  }
+  toolImageUrls.set(key, issueToolImageUrl(url));
+  evictToolImageUrls();
+  return url;
 }
 
 // One rendering for every diff the chat shows — a tool's edit, a patch, and a
@@ -1860,12 +1953,12 @@ export function workspaceRelative(reference: string): string {
 // `auto` marks a row the stream opened rather than the reader. It is carried in
 // the DOM because that is where the next render reads the open state back from,
 // and the two have to stay distinguishable there.
-function activityShell(id: string, status: string, label: string, subject: string | undefined, body: string, open: boolean, auto: boolean, readerClosed: boolean, stamp: string, statusText = status): string {
+function activityShell(id: string, status: string, label: string, subject: string | undefined, body: string, open: boolean, auto: boolean, readerClosed: boolean, stamp: string, statusText = status, rawName?: string): string {
   const subjectHtml = subject ? `<span class="chat-activity-subject">${escapeHtml(workspaceRelative(subject))}</span>` : "";
   // Both markers ride on the rebuilt node, because a rebuild is how this row
   // survives streaming and neither state is recoverable from the item itself.
   const markers = `${!open && auto ? " data-auto-open" : ""}${readerClosed ? ` ${READER_CLOSED}` : ""}`;
-  return `<details class="chat-item chat-activity is-${status}" data-chat-item-id="${id}"${stamp}${open || auto ? " open" : ""}${markers}><summary><span>${escapeHtml(label)}</span>${subjectHtml}<span class="chat-activity-status">${escapeHtml(statusText)}</span></summary>${body}</details>`;
+  return `<details class="chat-item chat-activity is-${status}" data-chat-item-id="${id}"${stamp}${open || auto ? " open" : ""}${markers}><summary><span${rawName ? ` title="${escapeHtmlAttribute(rawName)}" data-tool-name="${escapeHtmlAttribute(rawName)}"` : ""}>${escapeHtml(label)}</span>${subjectHtml}<span class="chat-activity-status">${escapeHtml(statusText)}</span></summary>${body}</details>`;
 }
 
 /** "Background task finished" / "failed" / "stopped", or "Background task" while it runs. */

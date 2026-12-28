@@ -46,6 +46,15 @@ describe("Uatu presentation guidance", () => {
     } finally { await fs.rm(root, { recursive: true, force: true }); }
   });
 
+  test("additional guidance (the Uatu tool groups') follows the presentation hints in the same file", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "uatu-guidance-additional-"));
+    try {
+      const file = await preparePresentationGuidanceFile({ XDG_STATE_HOME: root }, "Uatu provides tools.");
+      expect(await fs.readFile(file, "utf8")).toBe(`${CHAT_PRESENTATION_GUIDANCE}\n\nUatu provides tools.`);
+      await removePresentationGuidanceFile(file);
+    } finally { await fs.rm(root, { recursive: true, force: true }); }
+  });
+
   test("startup sweeps proven-dead owned sessions while preserving live and unknown directories", async () => {
     const scratch = path.join(os.homedir(), ".cache/opencode/scratch/uatu-544-review-resume-20261030");
     await fs.mkdir(scratch, { recursive: true });

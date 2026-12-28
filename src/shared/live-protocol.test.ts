@@ -12,6 +12,8 @@ import {
   liveSubscriptionsPath,
   parseLiveEnvelope,
   parseLiveHello,
+  parseRenderPageNotice,
+  parseRenderRequestNotice,
   parseLiveStreamQuery,
   parseLiveSubscriptionChange,
   sanitizeWorkspaceActivity,
@@ -125,7 +127,7 @@ describe("per-subscription transport recovery", () => {
     expect(parseLiveSubscriptionChange({ add: [subscription] })).toHaveProperty("error");
     expect(parseLiveStreamQuery(new URLSearchParams({ subs: JSON.stringify([subscription]) }))).toHaveProperty("error");
   });
-  test.each(["document", "inventory", "worktrees", "personal"])("%s cannot carry either boolean recovery marker", topic => {
+  test.each(["document", "inventory", "worktrees", "personal", "render"])("%s cannot carry either boolean recovery marker", topic => {
     for (const reconnect of [false, true]) {
       const subscription = { topic, cursor: "native", reconnect };
       expect(parseLiveSubscriptionChange({ add: [subscription] })).toHaveProperty("error");
@@ -250,5 +252,34 @@ describe("worktrees topic", () => {
   test("an invalidation envelope parses", () => {
     expect(parseLiveEnvelope(JSON.stringify({ ws: "a", topic: "worktrees", cursor: "", event: { kind: "data", data: WORKTREE_INVALIDATION } })))
       .toEqual({ ws: "a", topic: "worktrees", cursor: "", event: { kind: "data", data: { type: "worktree.inventory" } } });
+  });
+});
+
+describe("render topic", () => {
+  const notice = { type: "render.request" as const, requestId: "r1", conversationId: "opencode:a", op: "open", args: { path: "a.html" } };
+
+  test("subscribes without a key, and a presented cursor is dropped", () => {
+    expect(parseLiveSubscriptionChange({ add: [{ topic: "render", cursor: "abc" }] })).toEqual({ add: [{ topic: "render" }] });
+    expect(parseLiveSubscriptionChange({ add: [{ topic: "render", key: "x" }] })).toEqual({ error: "render subscription takes no key" });
+  });
+
+  test("a request envelope parses field by field; anything else is dropped", () => {
+    expect(parseLiveEnvelope(JSON.stringify({ ws: "a", topic: "render", cursor: "", event: { kind: "data", data: { ...notice, user: "alice", extra: 1 } } })))
+      .toEqual({ ws: "a", topic: "render", cursor: "", event: { kind: "data", data: notice } });
+    expect(parseLiveEnvelope(JSON.stringify({ ws: "a", topic: "render", cursor: "", event: { kind: "ready" } }))).toEqual({ ws: "a", topic: "render", cursor: "", event: { kind: "ready" } });
+    expect(parseLiveEnvelope(JSON.stringify({ ws: "a", topic: "render", cursor: "", event: { kind: "data", data: { ...notice, op: "Open" } } }))).toBeNull();
+    expect(parseLiveEnvelope(JSON.stringify({ ws: "a", topic: "render", key: "k", cursor: "", event: { kind: "data", data: notice } }))).toBeNull();
+    expect(parseRenderRequestNotice({ ...notice, claimId: "c1" })).toEqual({ ...notice, claimId: "c1" });
+    expect(parseRenderRequestNotice({ ...notice, args: [] })).toBeNull();
+    expect(parseRenderRequestNotice({ ...notice, claimId: "" })).toBeNull();
+  });
+
+  test("a page-change envelope carries only the conversation", () => {
+    const change = { type: "render.page" as const, conversationId: "opencode:a" };
+    expect(parseLiveEnvelope(JSON.stringify({ ws: "a", topic: "render", cursor: "", event: { kind: "data", data: { ...change, user: "alice", path: "x" } } })))
+      .toEqual({ ws: "a", topic: "render", cursor: "", event: { kind: "data", data: change } });
+    expect(parseRenderPageNotice({ ...change, conversationId: "" })).toBeNull();
+    expect(parseRenderPageNotice(notice)).toBeNull();
+    expect(parseRenderRequestNotice(change)).toBeNull();
   });
 });
