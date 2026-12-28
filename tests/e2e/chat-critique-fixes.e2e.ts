@@ -51,7 +51,10 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`critique re
     // The hint is always hidden while Send is disabled, so wait for the held
     // message's submission to finish before reading it.
     await expect(send).toBeEnabled(); await expect(hint).toBeHidden();
-    await page.reload(); await expect(input).toHaveValue("Already learned"); await expect(hint).toBeHidden();
+    await page.reload(); await expect(input).toHaveValue("Already learned");
+    // It is hidden until the running conversation has loaded, too.
+    await expect(send).toBeEnabled(); await expect(page.locator("#chat-stop")).toBeEnabled();
+    await expect(hint).toBeHidden();
   });
 
   test("expanded Pending retains focus and independent scrollers after the intact worker card", async ({ page, request }) => {

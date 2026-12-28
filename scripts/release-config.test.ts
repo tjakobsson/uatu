@@ -162,6 +162,24 @@ describe("artifact publication workflow", () => {
     expect(unsignedSteps.every(step => !(step.run ?? "").includes("gh release upload"))).toBe(true);
   });
 
+  test("edge workflow builds the newest main on every merge, one run at a time", async () => {
+    const workflow = parseYaml(await read(".github/workflows/edge.yml"));
+
+    // Merges publish; the nightly run stays as the retry for a merge run that
+    // got no macOS runner or failed partway.
+    expect(workflow.on.push).toEqual({ branches: ["main"] });
+    expect(workflow.on.schedule).toHaveLength(1);
+    expect(workflow.on).toHaveProperty("workflow_dispatch");
+
+    // Cancelling a run mid-publish would leave the rolling release with mixed
+    // assets. A waiting run is replaced by a newer one, so each run must build
+    // main itself, not the commit that triggered it.
+    expect(workflow.concurrency).toEqual({ group: "edge", "cancel-in-progress": false });
+    const checkout = (workflow.jobs.build.steps as Array<{ uses?: string; with?: { ref?: string } }>)
+      .find(step => step.uses?.startsWith("actions/checkout@"));
+    expect(checkout?.with?.ref).toBe("main");
+  });
+
   test("edge workflow fails without secrets, orders versions by timestamp, and gates the tap on publishing", async () => {
     const workflow = parseYaml(await read(".github/workflows/edge.yml"));
     const steps = workflow.jobs.build.steps as Array<{ id?: string; name?: string; run?: string; env?: Record<string, string> }>;

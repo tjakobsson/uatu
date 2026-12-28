@@ -17,7 +17,7 @@ import { ConversationReplay, decodeReplayCursor, encodeReplayCursor, ReplaySubsc
 import { applyChatEvent, prependSnapshot, projectionFromSnapshot } from "./projection";
 import { CHAT_REPEAT_CONTINUES, CHAT_STATUS_REPEAT, CHAT_TEXT_SEAL, CHAT_TURN, CHAT_TURN_CONTINUES, executionEvidence, executionLive, isVisualTurnLive, type ChatStatusLiveness, type ChatTextSeal, type ChatTurnIdentity } from "./turn-liveness";
 import { CHAT_TEXT_BLOCKS, nativeVisualMessageIdentity, visualCaptureIdentity } from "./visual-identity";
-import type { NormalizedProviderUpdate } from "./provider";
+import type { NormalizedProviderUpdate, TranscriptReadIntent } from "./provider";
 import { createWatchedVisualReader, VisualReadError, VisualStore } from "./visual-store";
 import type { WorkspaceChatService } from "./service";
 import { ConversationNotFoundError } from "./workspace";
@@ -210,7 +210,7 @@ async function visualSubscriptionHarness(agentId: string, initial: ConversationI
   for (const item of initial) projection.upsert(item);
   const current = (): ConversationSnapshot => ({ ...snapshot("c"), generation: "g", cursor: replay.latestCursor(), conversation: projection.withVisualStatus({ ...summary("c"), status: projection.status }), items: projection.items() });
   const provider = {
-    history: async (_id?: string, _options?: { cursor?: string }) => current(),
+    history: async (_id?: string, _options?: { cursor?: string; intent?: TranscriptReadIntent }) => current(),
     subscribe: async (_id: string, options?: { cursor?: string; signal?: AbortSignal }) => {
       const handoff = replay.handoff(cursor => ({ ...current(), cursor }), options?.cursor, options?.signal);
       return { snapshot: handoff.snapshot, events: handoff.subscription };
@@ -1112,12 +1112,15 @@ test.each([false, true])("provider resync reseeds rewritten assistant text befor
     { id: "tool", type: "tool", createdAt: 3, name: "Read", status: "running", output: "large tool output" },
   ]);
   try {
+    const history = spyOn(h.provider, "history");
     // seed() is additive recovery, not a history rewrite. Use the same
     // atomic replacement/text reset that a provider rewrite uses.
     h.projection.replace([{ id: "answer", type: "assistant_message", createdAt: 1, markdown: "rewritten answer " }]);
     if (covered) h.projection.apply({ kind: "text", itemId: "answer", identity: "answer", mode: "incremental", text: "already covered " });
     const reset = await deliveredBatch(h.replay, h.iterator);
     expect(reset[0]).toMatchObject({ type: "resync", reason: "conversation-rewritten" });
+    // The reread is for the conversation on screen.
+    expect(history.mock.calls).toEqual([["c", { intent: "front" }]]);
     const delta = "![New](new.png)";
     const original = h.projection.apply({ kind: "text", itemId: "answer", identity: "answer", mode: "incremental", text: delta });
     const delivered = await deliveredBatch(h.replay, h.iterator);
