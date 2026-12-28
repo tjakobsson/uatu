@@ -74,8 +74,8 @@ leaves cached refs available, without claiming they are fresh.
 
 The child name is its exact local branch, including slashes, up to 64
 characters — the same ceiling the Hub's workspace registry applies to every
-display name. A longer name is refused before Git runs anything: **Create**
-stays disabled with the reason shown under the Name field. Uatu chooses its
+display name. A longer name is refused before Git runs anything:
+**Create worktree** stays disabled with the reason shown under **New branch name**. Uatu chooses its
 destination beside the main checkout:
 
 ```text
@@ -99,8 +99,8 @@ Detached HEAD, or Branch unknown.
 
 The switcher's status card reads `Working in <repository> · <branch>` for
 every checkout — a worktree shows **atlas** · probe/first-attempt exactly as
-its main checkout shows **atlas** · main — and its chip and touch button name
-the branch. Its **Other workspaces** list holds every other checkout in two lines:
+its main checkout shows **atlas** · main — and its chip and touch button show
+the workspace's name first, then the branch. Its **Other workspaces** list holds every other checkout in two lines:
 the name (the repository for a main checkout, the branch for a worktree), then
 the branch when the name is not the branch, and one state such as `Needs
 your answer`, `Working` or `Stopped`. A row that reads `Needs your answer` opens Chat on the

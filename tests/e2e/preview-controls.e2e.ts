@@ -577,6 +577,12 @@ test.describe("desktop", () => {
     await expect(rendered).toBeHidden();
     await expect.poll(async () => Math.abs(await offset(source, "## Section 4", ".uatu-cl"))).toBeLessThan(60);
     await expect(other).toHaveAccessibleName("Show Rendered, one at a time");
+    // Out of sight and back, as behind another tab: what was chosen is shown.
+    await page.locator(".preview-shell").evaluate(shell => { shell.style.display = "none"; });
+    await expect(page.locator("#preview")).not.toHaveAttribute("data-one-pane");
+    await page.locator(".preview-shell").evaluate(shell => { shell.style.display = ""; });
+    await expect(rendered).toBeHidden();
+    await expect(source).toBeVisible();
     await page.setViewportSize({ width: 1000, height: 900 });
     await expect(source).toBeVisible();
     await expect(rendered).toBeVisible();

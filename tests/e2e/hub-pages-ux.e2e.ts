@@ -7,7 +7,7 @@ import path from "node:path";
 
 import type { Locator, Page } from "@playwright/test";
 
-import { chooseMore, chooseNewWorktree, signIn, test, expect } from "./hub-fixtures";
+import { chooseMore, chooseNewWorktree, forgetHubWorkspace, registerHubFolder, signIn, test, expect } from "./hub-fixtures";
 import { captureScreenshot } from "./evidence";
 import { emulateDuoDevice } from "./duo-device";
 import { cssInsets, DUO } from "./foldable-helpers";
@@ -400,6 +400,11 @@ test("Add workspace goes straight to a typed folder, up by its whole row, and cr
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/\/s\/second-demo\//);
   } finally {
+    // The Hub outlives this test, and so would its workspaces.
+    const { workspaces } = await hubContext.request.get(`${hub.origin}/api/hub/state`).then(response => response.json()) as { workspaces: { id: string; path: string }[] };
+    for (const { id } of workspaces.filter(entry => entry.path.startsWith(root))) {
+      for (const step of ["sessions/ID/stop", "workspaces/ID/forget"]) await hubContext.request.post(`${hub.origin}/api/hub/${step.replace("ID", id)}`, { headers: { Origin: hub.origin } });
+    }
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -566,6 +571,25 @@ for (const size of [{ name: "desktop", width: 1440, height: 900 }, { name: "phon
     await expect(page.getByRole("dialog").getByRole("group", { name: "Notify me about" })).toBeVisible();
   });
 }
+
+test("a dot folder that is a workspace is offered to start, not to add", async ({ hub, hubContext }) => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "uatu-dot-")));
+  const folder = path.join(root, ".settings");
+  await mkdir(folder);
+  const page = await hubContext.newPage();
+  await page.goto(`${hub.origin}/clone`);
+  const id = await registerHubFolder(page, folder);
+  try {
+    await page.getByLabel("Folder path", { exact: true }).fill(folder);
+    await page.keyboard.press("Enter");
+    const current = page.locator("[data-current-folder]");
+    await expect(current).toContainText("This folder is a workspace");
+    await expect(current.getByRole("button", { name: /^Start and open/ })).toBeVisible();
+  } finally {
+    await forgetHubWorkspace(page, id);
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test("a list of credentials that could not be read is not called empty", async ({ hub, hubContext }) => {
   const page = await hubContext.newPage();

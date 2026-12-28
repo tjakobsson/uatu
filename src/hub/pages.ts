@@ -2059,15 +2059,20 @@ function folderAction(dir, folder) {
   return { label: "Start and open", ariaLabel: "Start and open " + name, onClick: button => startRegisteredWorkspace(workspaceById(dir.registeredId), button) };
 }
 // The folder being shown can itself be added, not only the ones in it. Its
-// parent's listing is what says whether it is a workspace or a repository; a
-// folder that listing leaves out can be added all the same, and is asked
-// about Git then. The filesystem root has no name and is not offered.
+// parent's listing is what says whether it is a workspace or a repository. A
+// folder that listing leaves out (a dot folder, an unreadable parent) is looked
+// up among the workspaces; it can be added all the same, and is asked about Git then. The filesystem root has no name and is not offered.
 async function currentFolder(listing) {
   if (!listing.parent) return null;
   const name = listing.path.split(/[\\\\/]/).filter(Boolean).pop();
   const response = await fetch("/api/hub/browse?path=" + encodeURIComponent(listing.parent)).catch(() => null);
   const around = response?.ok ? await response.json().catch(() => null) : null;
-  return around?.dirs.find(dir => dir.name === name) || { name, git: true, registeredId: null, unlisted: true };
+  const listed = around?.dirs.find(dir => dir.name === name);
+  if (listed) return listed;
+  await refreshWorkspaceState().catch(() => {});
+  const workspace = dashboardWorkspaces.find(entry => entry.path === listing.path);
+  if (workspace) return { name, git: true, registeredId: workspace.id, displayName: workspace.displayName, running: workspace.running };
+  return { name, git: true, registeredId: null, unlisted: true };
 }
 function currentFolderRow(listing, current) {
   const action = folderAction(current, listing.path);

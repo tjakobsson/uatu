@@ -452,7 +452,7 @@ export class Dock {
       }
       this.scheduleDelivery(conversationId);
     }
-    if (status === "failed") delete this.heldQueues.get(conversationId)?.stoppedAtEdit;
+    if (status === "failed" || status === "interrupted") delete this.heldQueues.get(conversationId)?.stoppedAtEdit;
     this.publishPausedChanges(conversationId);
   }
 
@@ -1316,10 +1316,11 @@ export class Dock {
   }
 
   /** Delivery that stopped at an open edit goes on once the edit is over. After
-   * a failed turn it was not the edit that stopped it: the queue waits for the
+   * a failed or interrupted turn it was not the edit that stopped it: the queue waits for the
    * user's next message, which can have come while the edit was open. */
   private resumeAfterEdit(conversationId: string): void {
-    if (this.ctx.projection(conversationId).status !== "failed" || this.heldQueues.get(conversationId)?.stoppedAtEdit) this.scheduleDelivery(conversationId);
+    const { status } = this.ctx.projection(conversationId);
+    if (status !== "failed" && status !== "interrupted" || this.heldQueues.get(conversationId)?.stoppedAtEdit) this.scheduleDelivery(conversationId);
   }
 
   async removeQueued(conversationId: string, messageId: string, requestId: string): Promise<{ removed: true }> {

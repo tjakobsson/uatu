@@ -239,6 +239,13 @@ test.describe("desktop", () => {
     await expect(panel).toHaveAttribute("data-display", "minimized");
     await expect(page.locator("#chat-input")).toHaveValue("still here");
 
+    // Entering fullscreen and minimizing choose what this window shows, too.
+    await page.getByRole("button", { name: "Enter fullscreen" }).click();
+    await expect(panel).toHaveAttribute("data-display", "fullscreen");
+    await page.getByRole("button", { name: "Minimize terminal" }).click();
+    await expect(panel).toHaveAttribute("data-display", "minimized");
+    expect(JSON.parse((await stored(page, "uatu:terminal-state"))!).displayMode).toBe("normal");
+
     await page.keyboard.press("Control+`");
     await expect(panel).toHaveAttribute("data-display", "fullscreen");
     // Room again: the panel is docked as before, and stays so for a reload.

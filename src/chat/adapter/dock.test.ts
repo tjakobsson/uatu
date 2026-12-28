@@ -2783,8 +2783,8 @@ describe("steering (opencode-v2-steering)", () => {
     }
   });
 
-  test("after a failed turn, ending an edit or removing a message sends nothing until the user's next message", async () => {
-    for (const end of ["save", "cancel", "remove", "remove another"] as const) {
+  test("after a failed turn, or one interrupted elsewhere, ending an edit or removing a message sends nothing until the user's next message", async () => {
+    for (const status of ["failed", "interrupted"] as const) for (const end of ["save", "cancel", "remove", "remove another"] as const) {
       const provider = new FakeProvider();
       provider.sessions = [fixtureSession("session")];
       const fixture = harness(provider);
@@ -2792,20 +2792,20 @@ describe("steering (opencode-v2-steering)", () => {
       const second = await fixture.prompt("session", "r2", "second");
       const third = await fixture.prompt("session", "r3", "third");
       if (end === "remove another") {
-        fixture.status("failed");
+        fixture.status(status);
         await fixture.removeQueued("session", third.messageId, "remove");
       } else {
         const { editId } = await fixture.edit(second.messageId, "e-1", { action: "begin" });
-        fixture.status("failed");
+        fixture.status(status);
         if (end === "save") await fixture.edit(second.messageId, "e-2", { action: "save", editId: editId!, text: "second please" });
         else if (end === "cancel") await fixture.edit(second.messageId, "e-2", { action: "cancel", editId: editId! });
         else await fixture.removeQueued("session", second.messageId, "remove");
       }
       await Bun.sleep(10);
-      expect(provider.prompts.map(prompt => prompt.text), end).toEqual(["first"]);
+      expect(provider.prompts.map(prompt => prompt.text), `${status}, ${end}`).toEqual(["first"]);
       await fixture.prompt("session", "r4", "go on");
       await waitUntil(() => provider.prompts.length === 2);
-      expect(provider.prompts[1]!.text, end).toBe(end === "save" ? "second please" : end === "remove" ? "third" : "second");
+      expect(provider.prompts[1]!.text, `${status}, ${end}`).toBe(end === "save" ? "second please" : end === "remove" ? "third" : "second");
     }
   });
 

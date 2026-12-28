@@ -66,6 +66,10 @@ export function leadToMatch(range: Range): void {
 export function initBothPanes(): void {
   button?.addEventListener("click", () => {
     const side = shownPane();
-    if (side) show(other(side));
+    if (!side) return;
+    show(other(side));
+    // The reader's choice, also after another tab has hidden both.
+    const pane = preview?.querySelector<HTMLElement>(`:scope > [data-split-side="${other(side)}"]`);
+    if (pane) leadWith(pane);
   });
 }

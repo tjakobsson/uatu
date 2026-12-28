@@ -2105,8 +2105,12 @@ export function setupTerminalPanel(
 
   function setDisplayMode(next: TerminalDisplayMode) {
     // Asked for the normal size where it does not fit: restoring the header
-    // shows the terminal, leaving fullscreen shows the work again.
-    if (crowdedFront) crowdedFront = effectiveDisplayMode() === "minimized" ? "terminal" : "work";
+    // shows the terminal, leaving fullscreen shows the work again. A stored
+    // normal size stays, for a window with room for both.
+    if (crowdedFront) {
+      crowdedFront = effectiveDisplayMode() === "minimized" ? "terminal" : "work";
+      if (state.displayMode === "normal") next = "normal";
+    }
     state = { ...state, displayMode: next };
     persistState();
     applyDisplayModeToDom();
