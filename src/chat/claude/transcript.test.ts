@@ -3,7 +3,22 @@ import { appendFileSync, copyFileSync, mkdtempSync, mkdirSync, renameSync, write
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { CRON_EXPIRY_MS, transcriptCrons, claudeProjectDir, foldCommandMarkup, listTranscriptSessions, parseTaskNotification, promptText, readSessionTranscript, readTranscriptSession, readTranscriptTitles, reversibleTurnText, sessionTranscriptPath } from "./transcript";
+import {
+  claudeProjectDir,
+  CRON_EXPIRY_MS,
+  foldCommandMarkup,
+  listTranscriptSessions,
+  parseTaskNotification,
+  promptText,
+  readTranscriptSession,
+  readTranscriptTitles,
+  reversibleTurnText,
+  sessionTranscriptPath,
+} from "./transcript";
+import {
+  readSessionTranscript,
+  transcriptCrons,
+} from "../../../tests/claude-transcript";
 import { normalizeTranscriptEntries } from "./normalization";
 import { compactWorkerEvidence } from "../worker-dismissal-evidence";
 import spikeWakeups from "../../../tests/fixtures/claude-sdk/spike-wakeups.json";

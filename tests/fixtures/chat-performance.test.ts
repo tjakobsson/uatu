@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { normalizeTranscriptEntries } from "../../src/chat/claude/normalization";
-import { readSessionTranscript } from "../../src/chat/claude/transcript";
+import { readSessionTranscript } from "../claude-transcript";
 import { normalizeProviderMessage } from "../../src/chat/opencode/normalization";
 import { CHAT_WORKLOAD_SIZES, chatWorkload, claudeHistoryWorkload, opencodeHistoryWorkload, workloadBytes } from "./chat-performance";
 
