@@ -46,6 +46,10 @@ The boundaries to keep in mind:
 
 Notifications travel from each workspace to Web Push through the hub, independently of the page's live stream, and wait while the user is looking at Uatu. See [docs/architecture/web-push.md](./docs/architecture/web-push.md).
 
+## Desktop layout by width
+
+What a desktop window has room for (the sidebar as a column or a drawer, Chat beside or over Preview) is decided without overwriting a stored choice. See [docs/architecture/desktop-layout.md](./docs/architecture/desktop-layout.md).
+
 ## Desktop viewport on tablets
 
 `shell/desktop-viewport.ts` owns the desktop work area's visible rectangle and safe-area overlap. See [docs/architecture/desktop-viewport.md](./docs/architecture/desktop-viewport.md).

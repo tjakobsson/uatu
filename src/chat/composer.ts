@@ -481,7 +481,7 @@ export class Composer {
       refused.delete(draft.requestId);
       if (current) current = removeAcceptedDraft(current, draft.requestId);
       else this.update(id, p => removeAcceptedDraft(p, draft.requestId));
-      this.merge(id, draft.text);
+      this.giveBack(id, draft.text);
       this.changed("restored", id);
       this.presentation.error(`${reason}. Draft restored.`, id);
     }
@@ -493,6 +493,20 @@ export class Composer {
     if (!text.trim()) return;
     const newer = this.drafts.read(id);
     this.drafts.write(id, newer.trim() ? `${text}\n${newer}` : text);
+  }
+  /** What was on its way comes back to the draft it was written in. A queued
+   * message opened for editing since has the composer: then that is the kept one. */
+  private giveBack(id: string, text: string, from: ComposerEdit | null = null, pending: PendingAttachment[] = [], unavailable: MessageAttachment[] = []): void {
+    const edit = this.editing(id);
+    if (!edit || edit.editId === from?.editId) {
+      if (pending.length) this.putAttachments(id, [...pending, ...this.pendingAttachments(id)]);
+      if (unavailable.length) this.putUnavailable(id, [...unavailable, ...this.unavailableAttachments(id)]);
+      this.merge(id, text);
+      return;
+    }
+    const newer = this.drafts.readKept(id), kept = this.keptAttachments.get(id);
+    if (text.trim()) this.drafts.writeKept(id, newer.trim() ? `${text}\n${newer}` : text);
+    if (pending.length || unavailable.length) this.keptAttachments.set(id, { pending: [...pending, ...kept?.pending ?? []], unavailable: [...unavailable, ...kept?.unavailable ?? []] });
   }
   private recordBackground(id: string, operation: string, result: AutomaticBackgroundFeedback, action: string, text: string): void {
     if (result.automaticBackground === "unknown") { void this.checkUnknown(id, operation, action, text, "automatic backgrounding"); return; }
@@ -539,11 +553,11 @@ export class Composer {
         this.presentation.note("Uploading images...");
         while (tail) { await tail.catch(() => undefined); const next = this.staging.get(id); tail = next === tail ? undefined : next; }
         if (this.disposed) return;
-        if (this.conversation.read()?.conversationId !== id) { this.merge(id, text); return; }
+        if (this.conversation.read()?.conversationId !== id) { this.giveBack(id, text, edit); return; }
       }
       // Written to change a queued message, it is not sent as one of its own
       // when that edit ended while its images were on their way.
-      if (this.editing(id)?.editId !== edit?.editId) { this.merge(id, text); this.presentation.note("Message not sent; draft kept"); return; }
+      if (this.editing(id)?.editId !== edit?.editId) { this.giveBack(id, text, edit); this.presentation.note("Message not sent; draft kept"); return; }
       if ((this.refusals.get(id) ?? 0) !== refusals) { this.merge(id, text); this.presentation.note("Message not sent; draft kept"); return; }
       if (!text.trim() && !this.pendingAttachments(id).length) { if (!this.drafts.read(id).trim() && text) this.drafts.write(id, text); return; }
       const support = this.conversation.imageSupport();
@@ -647,8 +661,7 @@ export class Composer {
       } else {
         const message = messageOf(error); this.presentation.announce(message, true);
         this.retries.set(id, { text, requestId, attachments: key, authority });
-        this.putAttachments(id, [...staged, ...this.pendingAttachments(id)]); this.putUnavailable(id, [...missing, ...this.unavailableAttachments(id)]);
-        this.update(id, p => removeAcceptedDraft(p, requestId)); this.merge(id, text);
+        this.update(id, p => removeAcceptedDraft(p, requestId)); this.giveBack(id, text, null, staged, missing);
         this.changed("restored", id);
         this.presentation.error(`${message}. Draft restored.`, id); this.presentation.note("Message not accepted; draft restored");
       }
@@ -666,7 +679,8 @@ export class Composer {
       if (this.disposed) return;
       const failure = `Side answer failed: ${messageOf(error)}. No conversation message was sent. No automatic retry was made.`;
       boundedSet(this.answers, id, { question, text: failure, failed: true }, 200);
-      this.drafts.write(id, this.drafts.read(id) || captured); this.presentation.error(failure, id);
+      if (this.editing(id) || !this.drafts.read(id)) this.giveBack(id, captured);
+      this.presentation.error(failure, id);
     } finally { this.generating.delete(id); this.changed(); }
   }
 
@@ -682,6 +696,11 @@ export class Composer {
       if ([...this.actions.get(id)?.values() ?? []].some(pending => pending.edit)) return;
       if (this.editing(id)) {
         this.presentation.error("Save or cancel the message you are editing first.", id);
+        return;
+      }
+      // Undo and its kind put another text in the composer when they are done.
+      if (this.histories.has(id)) {
+        this.presentation.error("Wait for the conversation's history to change, then edit the pending message.", id);
         return;
       }
       // One draft can be set aside. A third text, or an image still on its way
@@ -849,7 +868,7 @@ export class Composer {
   }
   async history(operation: HistoryOperation, id: string, messageId?: string): Promise<void> {
     if (this.busy || this.disposed) return;
-    if (this.editing(id)) { this.presentation.error("Save or cancel the queued message you are editing first.", id); return; }
+    if (this.editing(id) || [...this.actions.get(id)?.values() ?? []].some(pending => pending.edit)) { this.presentation.error("Save or cancel the queued message you are editing first.", id); return; }
     const label = operation[0]!.toUpperCase() + operation.slice(1);
     this.busy = true;
     this.histories.add(id);

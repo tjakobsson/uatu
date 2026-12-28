@@ -12,7 +12,7 @@ const BLOCKS = "h1, h2, h3, h4, h5, h6, p, li, dt, dd, tr, pre";
 
 type Block = { element: HTMLElement; level: number | null; text: string };
 
-/** The headings and blocks of rendered `content`. What can be folded away has no place of its own. */
+/** The headings and blocks of rendered `content`. */
 export function renderedBlocks(content: ParentNode): Block[] {
   const headings = new Map(collectHeadings(content).map(heading => [heading.element, heading]));
   return [...content.querySelectorAll<HTMLElement>(BLOCKS)].flatMap((element): Block[] => {
@@ -23,11 +23,13 @@ export function renderedBlocks(content: ParentNode): Block[] {
   });
 }
 
-/** Those of `blocks` whose line is found in `lines`, which they were rendered from. */
+/** Those of `blocks` whose line is found in `lines`, which they were rendered from.
+ *  A heading that can be folded away helps to find the others, and has no place of its own. */
 export function sourceStops(kind: DocumentMeta["kind"], lines: readonly string[], blocks: readonly Block[]): SourceStop[] {
   const stops: SourceStop[] = [];
   blockLines(kind, lines, blocks).forEach((line, index) => {
-    if (line !== null && line > (stops.at(-1)?.line ?? 0)) stops.push({ line, element: blocks[index]!.element });
+    const { element } = blocks[index]!;
+    if (line !== null && line > (stops.at(-1)?.line ?? 0) && !element.closest("details")) stops.push({ line, element });
   });
   return stops;
 }

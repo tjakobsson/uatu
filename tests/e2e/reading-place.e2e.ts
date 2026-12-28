@@ -209,8 +209,11 @@ test.describe("desktop", () => {
     await rest();
     // Markdown headings have no ids to address; AsciiDoc's have.
     await away("/long.adoc");
+    await expect(page.locator("#preview h2").first()).toBeVisible();
+    await rest();
     expect(await shellTop(page)).toBe(0);
     await scrollShell(page, 300);
+    expect(await shellTop(page)).toBe(300);
     await rest();
     await away("/long.adoc#_part_5");
     await expect.poll(async () => Math.abs(await below(page, "Part 5"))).toBeLessThan(80);

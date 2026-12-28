@@ -541,6 +541,45 @@ test("a refused save ends an edit taken over before the queue ever showed it", a
   expect(f.composer.editing()).toBeNull(); expect(f.texts.get("one")).toBe("Half done");
 });
 
+test("text that comes back while a queued message is edited joins the kept draft, not the edit", async () => {
+  const response = deferred<ReturnType<typeof acceptance>>();
+  const f = fixture({ prompt: async () => response.promise });
+  f.setProjection({ queued: [entry({ delivery: "queue", editId: "edit-1" })] });
+  f.composer.edit("On its way"); await f.composer.attach([image()]);
+  const sent = f.composer.submit();
+  await f.composer.pending("native-original", "edit");
+  expect(f.texts.get("one")).toBe("Pending");
+  response.reject(new ChatTransportError("Refused", 422)); await sent;
+  expect(f.texts.get("one")).toBe("Pending"); expect(f.composer.pendingAttachments()).toEqual([]);
+  await f.composer.cancelEdit();
+  expect(f.texts.get("one")).toBe("On its way"); expect(f.composer.pendingAttachments()).toHaveLength(1);
+});
+
+test("a steer the agent refuses while a queued message is edited waits as the kept draft", async () => {
+  const f = fixture({ prompt: async () => acceptance({ awaitingConfirmation: true }) });
+  f.setProjection({ queued: [entry({ delivery: "queue", editId: "edit-1" })] });
+  f.composer.edit("Steer this"); await f.composer.submit();
+  const { requestId } = f.projection().acceptedDrafts[0]!;
+  await f.composer.pending("native-original", "edit");
+  f.composer.observe(refusalEvent(requestId), true);
+  expect(f.texts.get("one")).toBe("Pending"); expect(f.kept.get("one")).toBe("Steer this");
+});
+
+test("history and the edit of a queued message do not overlap", async () => {
+  const undone = deferred<ReversibleHistoryResult>(), begun = deferred<QueueEditResult>();
+  const f = fixture({ undo: () => undone.promise, editQueued: () => begun.promise });
+  f.setProjection({ queued: [entry({ delivery: "queue" })] });
+  const undo = f.composer.history("undo", "one");
+  await f.composer.pending("native-original", "edit");
+  expect(f.composer.editing()).toBeNull(); expect(f.errors.at(-1)![0]).toContain("Wait for");
+  undone.resolve({ outcome: "nothing-to-undo", state: { canUndo: false, canRedo: false, staged: false, revertedMessages: [] } }); await undo;
+  const edit = f.composer.pending("native-original", "edit") as Promise<void>;
+  await f.composer.history("undo", "one");
+  expect(f.errors.at(-1)![0]).toContain("Save or cancel");
+  begun.resolve({ messageId: "native-original", editId: "edit-1", text: "Pending" }); await edit;
+  expect(f.texts.get("one")).toBe("Pending");
+});
+
 test("an edit ended elsewhere keeps the text as a draft; frames older than the edit end nothing", async () => {
   for (const [queued, kind, words] of [[[entry({ delivery: "queue", editId: "edit-2" })], "editing", "somewhere else"], [[], "removed", "no longer in the queue"]] as const) {
     const f = fixture(); f.setProjection({ queued: [entry({ delivery: "queue" })] });

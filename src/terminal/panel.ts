@@ -739,7 +739,8 @@ export function setupTerminalPanel(
     }
     if (display === "fullscreen") {
       fullscreenButton!.setAttribute("aria-label", "Exit fullscreen");
-      fullscreenButton!.setAttribute("title", "Exit fullscreen (Esc)");
+      // Filling a window too small for more, it leaves Escape to the shell.
+      fullscreenButton!.setAttribute("title", state.displayMode === "fullscreen" ? "Exit fullscreen (Esc)" : "Exit fullscreen");
     } else {
       fullscreenButton!.setAttribute("aria-label", "Enter fullscreen");
       fullscreenButton!.setAttribute("title", "Enter fullscreen");

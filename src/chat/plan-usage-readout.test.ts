@@ -302,6 +302,7 @@ describe("plan usage on demand", () => {
     let selected = "";
     Object.defineProperty(select, "value", { configurable: true, get: () => selected, set: value => { selected = String(value); } });
     const asks: string[] = [];
+    const askedAtStatus: number[] = [];
     const readAgents: string[] = [];
     let failFirst = true;
     let statusCalls = 0;
@@ -322,8 +323,7 @@ describe("plan usage on demand", () => {
       modes: async () => [],
       commands: async () => [],
       usage: async (agentId: string) => {
-        // Nobody is asked before its status has declared the capability.
-        expect(statusCalls).toBeGreaterThan(1);
+        askedAtStatus.push(statusCalls);
         asks.push(agentId);
         if (agentId === "opencode") throw new ChatTransportError("this agent does not report plan usage", 409);
         if (failFirst) { failFirst = false; throw new ChatTransportError("Chat request failed (502)", 502); }
@@ -341,6 +341,8 @@ describe("plan usage on demand", () => {
       // Both declare usage once the inventory read has started them; OpenCode's 409 is final, Claude's 502 is not.
       await waitUntil(() => asks.length === 2, () => `asks ${asks.join(",")}`);
       expect([...asks].sort()).toEqual(["claude", "opencode"]);
+      // Nobody is asked before its status has declared the capability.
+      expect(Math.min(...askedAtStatus)).toBeGreaterThan(1);
       expect(document.querySelector("#usage-pane .pane-empty")?.textContent).toBe("Shows how much of your plan’s limits you have used, once an agent here reports it.");
       // Selecting a conversation asks Claude again; OpenCode, having said
       // 409, is not asked twice.

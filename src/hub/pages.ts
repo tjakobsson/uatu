@@ -1285,6 +1285,8 @@ function renderInto(container, rows, emptyText) {
   for (const r of rows) container.appendChild(r);
 }
 let credentialCatalog = [];
+// Until a read has succeeded, an empty catalog says nothing.
+let credentialsRead = false;
 let dashboardWorkspaces = [];
 let credentialsLoaded = false;
 // The workspace the assignment form is on: the one a link here named, then
@@ -2394,6 +2396,7 @@ async function loadCloneCredentials() {
     if (!response.ok) return;
     const payload = await response.json();
     credentialCatalog = payload.credentials || [];
+    credentialsRead = true;
     updateCloneCredentials();
     updateOnboardingCredentialSelects();
   } catch (error) { showError(error.message); }
@@ -2746,7 +2749,7 @@ function updateCloneCredentials() {
   fillCredentialSelect(cloneRetainedAuth, authCapableCredentials(), "None");
   fillCredentialSelect(cloneSigning, signingCapableCredentials(), "None");
   const offered = offerWithChoices(cloneCredential, cloneRetainedAuth, cloneSigning);
-  document.getElementById("clone-no-credentials").hidden = offered || credentialCatalog.length > 0;
+  document.getElementById("clone-no-credentials").hidden = !credentialsRead || offered || credentialCatalog.length > 0;
   showSharedUidAdvisory();
   // Folded away, a credential made for this URL would be missed.
   const fitting = cloneCredential.options.length - 1;

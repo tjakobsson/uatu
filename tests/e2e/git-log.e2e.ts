@@ -72,6 +72,25 @@ test("commit preview URLs show an unavailable state when data is missing", async
   await expect(page.locator("#git-log")).toContainText("add feature doc");
 });
 
+test("a commit opens at its top, wherever the document before it was", async ({ page, request }) => {
+  await request.post("/__e2e/reset", { data: { git: true, extras: { "long.md": "# Long\n\n" + "Text.\n\n".repeat(200) } } });
+  // As from a commit with a hundred files.
+  await page.route("**/api/repositories/commit?**", route => route.fulfill({ json: { total: 100, files: Array.from({ length: 100 }, (_, index) => ({ path: index ? `gone-${index}.ts` : "long.md", lines: { added: 1, removed: 0 } })) } }));
+  await page.goto("/");
+  await showGitLogPane(page);
+  await page.locator("#git-log .commit-log a", { hasText: "add feature doc" }).click();
+  await expect(page.locator(".commit-files li")).toHaveCount(100);
+  await page.locator(".commit-files a", { hasText: "long.md" }).click();
+  await expect(page.locator("#preview h1")).toHaveText("Long");
+  const shell = page.locator(".preview-shell");
+  await shell.evaluate(element => { element.scrollTop = 1500; });
+  await page.waitForTimeout(300);
+  await page.goBack();
+  await expect(page.locator(".commit-files li")).toHaveCount(100);
+  await page.waitForTimeout(300);
+  expect(await shell.evaluate(element => element.scrollTop)).toBe(0);
+});
+
 test("Git Log rows and the commit preview show the commit's age from its commit time", async ({ page, request }, testInfo) => {
   await request.post("/__e2e/reset", { data: { git: true } });
   await page.goto("/");

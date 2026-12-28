@@ -567,6 +567,20 @@ for (const size of [{ name: "desktop", width: 1440, height: 900 }, { name: "phon
   });
 }
 
+test("a list of credentials that could not be read is not called empty", async ({ hub, hubContext }) => {
+  const page = await hubContext.newPage();
+  const answered = page.waitForResponse("**/api/hub/credentials");
+  await page.route("**/api/hub/credentials", route => route.fulfill({ status: 503, json: { error: "busy" } }));
+  await page.goto(`${hub.origin}/clone`);
+  await answered;
+  const clone = page.getByRole("region", { name: "Clone a repository", exact: true });
+  await clone.getByLabel("Git URL").fill("https://forge.example/one/two.git");
+  await expect(clone.getByRole("button", { name: "Clone", exact: true })).toBeEnabled();
+  await clone.getByText("More options").click();
+  await expect(clone.getByLabel("Folder name (optional")).toBeVisible();
+  await expect(page.locator("#clone-no-credentials")).toBeHidden();
+});
+
 test("cloning asks for a URL first, offers only credentials there are, and leads to its folder", async ({ hub, hubContext }, info) => {
   const page = await hubContext.newPage();
   const post = async (address: string, data: object) => {

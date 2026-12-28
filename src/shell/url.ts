@@ -11,6 +11,7 @@ import { renderCommitMessage } from "../preview/commit-message";
 import { syncFollowToggle } from "./follow";
 import type { RepositorySnapshot } from "../shared/types";
 import { pushCommitPreview } from "./history";
+import { previewScrollRoot } from "./preview-scroll-root";
 import { appState } from "./state";
 import { setPreviewMode, setSelectedId } from "./selection";
 import { setFollowEnabled } from "./follow";
@@ -64,6 +65,8 @@ export function activateCommitPreview(params: CommitPreviewParams, options: { pu
   }
   renderSidebar();
   renderCommitPreview(params);
+  // Not where the document before it was scrolled to.
+  previewScrollRoot().scrollTo({ top: 0, behavior: "instant" });
 }
 
 export function renderCommitPreview(params: CommitPreviewParams) {

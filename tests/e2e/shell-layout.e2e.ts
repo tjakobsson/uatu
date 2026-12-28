@@ -233,6 +233,8 @@ test.describe("desktop", () => {
 
     await page.getByRole("button", { name: "Restore terminal" }).click();
     await expect(panel).toHaveAttribute("data-display", "fullscreen");
+    // Escape is the shell's here, so the button does not promise it.
+    await expect(page.getByRole("button", { name: "Exit fullscreen" })).toHaveAttribute("title", "Exit fullscreen");
     await page.getByRole("button", { name: "Exit fullscreen" }).click();
     await expect(panel).toHaveAttribute("data-display", "minimized");
     await expect(page.locator("#chat-input")).toHaveValue("still here");
