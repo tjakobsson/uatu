@@ -7,7 +7,7 @@ import { ConversationProjection, inHistory, LruProjectionStore } from "./convers
 import { Dock, type DockContext, type DockDispatchInput } from "./dock";
 import { BackgroundTasksUnsupportedError, ChatQueueFullError, InvalidModeSelectionError, InvalidModelSelectionError, CommandAttachmentsError, CommandSteeringError, InteractionConflictError, InvalidVariantSelectionError, SendNowUnavailableError, SendNowUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerRefusedError, SteerWithdrawalUnconfirmedError, UnknownAttachmentError } from "./errors";
 import { ReversibleHistory } from "./reversible-history";
-import { OperationOutcomeUnknownError, UnsupportedVariantSelectionError, type ChatProvider, type InboxDelta, type ProviderAttachment, type ProviderHistoryPage, type SteerConfirmation } from "../provider";
+import { OperationOutcomeUnknownError, UnsupportedVariantSelectionError, type ChatProvider, type InboxDelta, type ProviderAttachment, type ProviderHistoryPage, type SteerConfirmation, type TranscriptReadIntent } from "../provider";
 import { IdempotencyReceipts } from "../receipts";
 import { ConversationReplay } from "../replay";
 import { parsePromptSlashCommand } from "../slash-commands";
@@ -134,11 +134,11 @@ function harness(provider: FakeProvider, options: HarnessOptions = {}) {
       throw mapped;
     }
   };
-  const visibleHistory = async (conversationId: string): Promise<ConversationItem[]> => {
-    let page = await provider.listMessages(conversationId, { limit: 100 });
+  const visibleHistory = async (conversationId: string, intent?: TranscriptReadIntent): Promise<ConversationItem[]> => {
+    let page = await provider.listMessages(conversationId, { limit: 100, intent });
     let items = [...(page.timeline ?? page.items)];
     while (!page.timeline && page.nextCursor) {
-      page = await provider.listMessages(conversationId, { cursor: page.nextCursor, limit: 100 });
+      page = await provider.listMessages(conversationId, { cursor: page.nextCursor, limit: 100, intent });
       items = page.timeline ? [...page.timeline] : [...page.items, ...items];
     }
     return items;
@@ -163,7 +163,7 @@ function harness(provider: FakeProvider, options: HarnessOptions = {}) {
     locateAttachments,
     reversibleHistory: {
       pausesDelivery: conversationId => reversible.pausesDelivery(conversationId),
-      reconcile: (conversationId, isCurrent) => reversible.reconcile(conversationId, isCurrent),
+      reconcile: (conversationId, isCurrent, intent) => reversible.reconcile(conversationId, isCurrent, intent),
     },
     background: {
       automaticTimeoutMs: options.automaticBackgroundTimeoutMs ?? 15_000,
@@ -186,7 +186,7 @@ function harness(provider: FakeProvider, options: HarnessOptions = {}) {
     projection,
     turnActive: conversationId => turnActive(conversationId, projection(conversationId)),
     readCoveredHistory: async () => { throw new Error("covered history is not part of this harness"); },
-    readVisibleHistory: conversationId => visibleHistory(conversationId),
+    readVisibleHistory: (conversationId, _isCurrent, intent) => visibleHistory(conversationId, intent),
     discardBufferedUpdates: () => {},
     attributeLaunchers: async () => {},
     rebuildChildAttribution: async () => {},
@@ -2556,7 +2556,13 @@ describe("steering (opencode-v2-steering)", () => {
       await fixture.undo("session", "undo-1");
       // Undo interrupted the turn: the held message waits, and so does the steer.
       expect((await queued()).every(entry => entry.paused)).toBe(true);
+      const intents: unknown[] = [];
+      const listMessages = provider.listMessages.bind(provider);
+      provider.listMessages = async (id, options) => { intents.push(options.intent); return listMessages(id, options); };
       const replacement = await fixture.prompt("session", "r-replace", "replacement");
+      // The reread after an edit-and-resend is for the person viewing it.
+      expect(intents.length).toBeGreaterThan(0);
+      expect(intents.every(intent => intent === "front")).toBe(true);
       if (declares) {
         expect(replacement).toEqual(expect.objectContaining({ pending: true, delivery: "steer" }));
         expect(provider.prompts.at(-1)).toEqual(expect.objectContaining({ text: "replacement", delivery: "steer" }));

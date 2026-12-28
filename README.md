@@ -338,14 +338,15 @@ model, mode, and command catalogs are still pending.
 
 Claude Code history is read incrementally: uatu keeps an in-memory index of
 each transcript it read (at most 128 MiB of transcript and 256 transcripts per
-workspace, least recently read dropped first) and later reads parse only what
-was appended. A replaced, shortened or rewritten transcript, a staged revert, or
-changed model attribution rebuilds the index. OpenCode history reuse stays in
-memory, with an estimated 32 MiB and eight-conversation limit; OpenCode's
-current API has no revision covering both history stores, so it shares
-concurrent reads and reconciles later reads against both stores. Older-page
-cursors survive new messages; only a change to the earlier history requires a
-fresh snapshot. No cache files are written to the workspace.
+workspace, least recently read dropped first, but never the conversation you
+opened or refreshed last) and later reads parse only what was appended. A
+replaced, shortened or rewritten transcript, a staged revert, or changed model
+attribution rebuilds the index. OpenCode history reuse stays in memory, with an
+estimated 32 MiB and eight-conversation limit; OpenCode's current API has no
+revision covering both history stores, so it shares concurrent reads and
+reconciles later reads against both stores. Older-page cursors survive new
+messages; only a change to the earlier history requires a fresh snapshot. No
+cache files are written to the workspace.
 
 Chat starts OpenCode lazily, waits for it to answer at all, then waits a
 shorter slice for it to report healthy. A cold OpenCode start on a slow

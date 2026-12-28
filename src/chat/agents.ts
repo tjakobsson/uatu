@@ -5,6 +5,7 @@ import { VISUAL_MAX_COUNT } from "./visual-types";
 import { CHAT_STATUS_REPEAT, executionLive, isReplyLive, isTextSealed, isVisualTurnLive, type ChatStatusLiveness } from "./turn-liveness";
 import { visualAdmissionIdentity, visualCaptureIdentity } from "./visual-identity";
 import { decodeReplayCursor } from "./replay";
+import type { TranscriptReadIntent } from "./provider";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
 import { NotificationFeed } from "./notification-feed";
 import type { ChatActionContext, AutomaticBackgroundFeedback } from "./types";
@@ -115,7 +116,7 @@ export interface MultiAgentWorkspaceChatService {
   activity(): Promise<ChatActivity>;
   subscribeActivity(options?: { signal?: AbortSignal }): Promise<ConversationInventorySubscription>;
   createConversation(agentId?: string): Promise<AgentConversationSnapshot>;
-  history(id: string, options?: { cursor?: string; limit?: number }): Promise<AgentConversationSnapshot>;
+  history(id: string, options?: { cursor?: string; limit?: number; intent?: TranscriptReadIntent }): Promise<AgentConversationSnapshot>;
   workerEvidence?(id: string): Promise<import("./worker-dismissal-evidence").WorkerEvidenceSnapshot>;
   // The existing transport-recovery hint is false for fresh history attachments.
   subscribe(id: string, options?: { cursor?: string; signal?: AbortSignal; reconnect?: boolean }): Promise<{
@@ -423,7 +424,7 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
     });
   }
 
-  async history(id: string, options?: { cursor?: string; limit?: number }): Promise<AgentConversationSnapshot> {
+  async history(id: string, options?: { cursor?: string; limit?: number; intent?: TranscriptReadIntent }): Promise<AgentConversationSnapshot> {
     const { agent, conversationId } = this.resolve(id);
     const page = agent.service.history(conversationId, options).then(snapshot =>
       this.enrichSnapshot(qualifyAgentSnapshot(agent.descriptor, snapshot), !options?.cursor));
@@ -670,7 +671,7 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
           historyEpoch++;
           replayNeedsVisualResync = false;
           try {
-            const current = await this.enrichSnapshot(qualifyAgentSnapshot(agent.descriptor, await agent.service.history(conversationId)));
+            const current = await this.enrichSnapshot(qualifyAgentSnapshot(agent.descriptor, await agent.service.history(conversationId, { intent: "front" })));
             seed(current);
             boundary = decodeReplayCursor(current.cursor);
           } catch {

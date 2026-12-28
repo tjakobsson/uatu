@@ -2,7 +2,7 @@
 
 ## 1. No whole-file transcript reads (phase 1)
 
-- [x] 1.1 Add `scanTranscript` (bounded chunks, size statted at open, early stop, `claude-scan-bytes` counter); rebuild the full-file `readSessionTranscript` test helper (`tests/claude-transcript.ts`) on it
+- [x] 1.1 Add `scanTranscript` (bounded chunks, size statted at open, early stop, `claude-one-pass-bytes` counter); rebuild the full-file `readSessionTranscript` test helper (`tests/claude-transcript.ts`) on it
 - [x] 1.2 `primeRevivedCrons` reads crons from the conversation's transcript index
 - [x] 1.3 Interrupted-commit recovery counts the fork's reversible turns with `scanTranscript`, stopping past the boundary
 - [x] 1.4 Log read failures other than ENOENT on both paths

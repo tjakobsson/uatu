@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { promises as fs, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { boundedSet } from "../../shared/bounded-map";
 import { countChatWork } from "../performance";
 import { nextCronFire } from "./cron";
 
@@ -52,6 +53,12 @@ function hashSuffix(input: string): string {
   return Math.abs(hash).toString(36);
 }
 
+export const TASK_NOTIFICATION_ORIGIN = "task-notification";
+/** The `commandMode` Claude Code gives a queued task notification. */
+const QUEUED_NOTIFICATION_MODE = "task-notification";
+/** The statuses a settled task's notification carries. */
+const TERMINAL_TASK_STATUSES: ReadonlySet<string> = new Set(["completed", "failed", "killed", "stopped"]);
+
 export type TranscriptEntry = {
   // `system` is admitted for the compaction boundary,
   // which the timeline marks (spec: the timeline marks where compaction
@@ -93,6 +100,11 @@ export type TranscriptEntry = {
   // behalf — a skill's preamble, a local-command caveat, an image caption.
   // Not the person's words, so never a prompt or a bubble.
   isMeta?: boolean;
+  // Set when the entry was read from a `queued_command` attachment rather
+  // than stored as a user record. Such a notification never counted as a turn,
+  // so undo keeps leaving it out; a stored user-form notice always did, and
+  // saved rewind boundaries are turn indexes that depend on that.
+  fromQueuedCommand?: true;
   // What started the turn this record opens, as newer CLIs store it:
   // "sdk" for a prompt an SDK host sent, "scheduled" for a fired wakeup
   // (spike, claude-scheduled-wakeups D8). Absent from older records.
@@ -105,7 +117,7 @@ export type TranscriptEntry = {
 /** A parsed, non-blank transcript line (see `parseTranscriptLine`). */
 export type TranscriptLine = { entry: TranscriptEntry } | { skipped: string };
 
-/** Bytes read per chunk by the scan and the transcript index. */
+/** Bytes read per chunk by the one-pass scan and the transcript index's scan (`transcript-scan.ts`). */
 export const TRANSCRIPT_CHUNK_BYTES = 8 * 1024 * 1024;
 export const NEWLINE = 0x0a;
 
@@ -124,7 +136,7 @@ export async function scanTranscript(
   visit: (line: TranscriptLine) => boolean | void,
   chunkBytes = TRANSCRIPT_CHUNK_BYTES,
 ): Promise<{ bytesRead: number }> {
-  // Not the index's chunk loop: a scan visits an unterminated last line, while the index carries it over and tracks offsets; only the chunk size is shared.
+  // Not the index's chunk loop (`scanRange`): this one visits an unterminated last line and stops early, while the index's carries that line over and tracks offsets; only the chunk size is shared.
   const handle = await fs.open(file, "r");
   let bytesRead = 0;
   try {
@@ -155,7 +167,7 @@ export async function scanTranscript(
     if (last && visit(last) === false) return { bytesRead };
     return { bytesRead };
   } finally {
-    countChatWork("claude-scan-bytes", bytesRead);
+    countChatWork("claude-one-pass-bytes", bytesRead);
     await handle.close().catch(() => undefined);
   }
 }
@@ -181,7 +193,7 @@ export function parseTranscriptLine(line: string): TranscriptLine | null {
 
 function validateEntry(value: unknown): TranscriptEntry | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
+  const { record, fromQueuedCommand } = queuedNotificationAsUser(value as Record<string, unknown>);
   const compaction = record.type === "system" && record.subtype === "compact_boundary";
   const localCommand = record.type === "system" && record.subtype === "local_command" && typeof record.content === "string";
   const turnComplete = record.type === "system" && record.subtype === "turn_duration";
@@ -219,9 +231,54 @@ function validateEntry(value: unknown): TranscriptEntry | null {
       : {}),
     ...(origin ? { origin } : {}),
     ...(record.isMeta === true ? { isMeta: true } : {}),
+    ...(fromQueuedCommand ? { fromQueuedCommand: true as const } : {}),
     ...(typeof record.turnOrigin === "string" && record.turnOrigin ? { turnOrigin: record.turnOrigin } : {}),
     ...(typeof record.error === "string" && record.error ? { error: record.error } : {}),
   };
+}
+
+/**
+ * A task notification the CLI delivers while a turn runs is stored as an
+ * `attachment` of type `queued_command`, not as the user record a settled
+ * idle session gets. It is the same notification, so it is admitted as that
+ * user record; every other attachment stays out of the timeline.
+ */
+function queuedNotificationAsUser(record: Record<string, unknown>): { record: Record<string, unknown>; fromQueuedCommand: boolean } {
+  const unchanged = { record, fromQueuedCommand: false };
+  if (record.type !== "attachment") return unchanged;
+  const attachment = record.attachment;
+  if (!attachment || typeof attachment !== "object" || Array.isArray(attachment)) return unchanged;
+  const { type, prompt: rawPrompt, commandMode, origin } = attachment as { type?: unknown; prompt?: unknown; commandMode?: unknown; origin?: unknown };
+  if (type !== "queued_command") return unchanged;
+  const prompt = queuedPromptText(rawPrompt);
+  const notification = prompt === null ? null : parseTaskNotification(prompt);
+  if (prompt === null || notification === null) return unchanged;
+  // Only a settled task is a completion. A queued notice without a terminal
+  // status is a Monitor event, not a completion; converting it would mark a
+  // live task completed, so the gate must stay.
+  if (!notification.status || !TERMINAL_TASK_STATUSES.has(notification.status)) return unchanged;
+  // A person's queued typed prompt stays theirs, whatever it pastes: the
+  // attachment's own mode or an explicit origin says so. Only where the
+  // store states neither does the envelope's shape decide.
+  if (commandMode !== undefined && commandMode !== QUEUED_NOTIFICATION_MODE) return unchanged;
+  // The store puts authorship on the attachment; an outer origin counts too.
+  for (const authored of [originKind(origin), originKind(record.origin)]) {
+    if (authored !== undefined && authored !== TASK_NOTIFICATION_ORIGIN) return unchanged;
+  }
+  return {
+    record: { ...record, type: "user", origin: { kind: TASK_NOTIFICATION_ORIGIN }, message: { role: "user", content: prompt } },
+    fromQueuedCommand: true,
+  };
+}
+
+/** A queued command's prompt: a string, or an array of content blocks whose text joins. */
+function queuedPromptText(prompt: unknown): string | null {
+  if (typeof prompt === "string") return prompt;
+  if (!Array.isArray(prompt)) return null;
+  return prompt
+    .filter((block): block is { type: "text"; text: string } => !!block && (block as { type?: unknown }).type === "text" && typeof (block as { text?: unknown }).text === "string")
+    .map(block => block.text)
+    .join("\n");
 }
 
 function originKind(value: unknown): string | undefined {
@@ -244,8 +301,6 @@ export function readsAsTaskNotification(origin: string | undefined, text: string
   if (origin === TASK_NOTIFICATION_ORIGIN) return true;
   return origin === undefined && parseTaskNotification(text) !== null;
 }
-
-export const TASK_NOTIFICATION_ORIGIN = "task-notification";
 
 /** The `turnOrigin` newer CLIs store on a fired wakeup's prompt. */
 export const WAKEUP_TURN_ORIGIN = "scheduled";
@@ -289,10 +344,11 @@ export function isReversibleTurn(line: TranscriptLine): boolean {
 /**
  * The prompt text of a mainline entry that opens a reversible turn, or null.
  * Interrupt markers are recorded as user entries but are not prompts: no
- * checkpoint is keyed to them and no draft is worth restoring.
+ * checkpoint is keyed to them and no draft is worth restoring. A notification
+ * read from a queued command never counted as a turn, and still does not.
  */
-export function reversibleTurnText(entry: { kind: string; message: Record<string, unknown> }): string | null {
-  if (entry.kind !== "user") return null;
+export function reversibleTurnText(entry: Pick<TranscriptEntry, "kind" | "message" | "fromQueuedCommand">): string | null {
+  if (entry.kind !== "user" || entry.fromQueuedCommand) return null;
   const content = entry.message.content;
   const text = typeof content === "string"
     ? content
@@ -424,16 +480,90 @@ export type TranscriptTitles = { generatedTitle?: string; customTitle?: string }
 
 // Title entries land wherever the CLI appended them — after the first turn
 // for `ai-title`, at rename time for `custom-title` — so neither the head
-// nor the tail alone can be trusted to hold them. The whole file is scanned
-// for the two markers (a byte search, parsing only the lines that carry
-// one), and the answer is cached by size and mtime so a listing pays the
-// scan once per change, not once per read.
+// nor the tail alone can be trusted to hold them. The file is scanned for the
+// two markers (a byte search, parsing only the lines that carry one). The
+// answer is cached per file with how far the scan reached: an unchanged file
+// is not read, and a file that only grew (same device and inode, larger) is
+// scanned from the last complete line on, its titles written over the cached
+// ones, so a streaming session pays for what it appended, not for its size.
+// Anything else — shrunk, replaced, rewritten at the same size — rescans.
+// So does growth whose first bytes are no longer the ones the entry was built
+// from: a rewrite in place keeps the inode, so each entry remembers a hash of
+// its file's first 4 KiB (all of it, if shorter) and growth rereads that
+// prefix (one positional read) before trusting the cache.
 const TITLE_MARKERS: Array<[Buffer, "generatedTitle" | "customTitle", string]> = [
   [Buffer.from('"type":"ai-title"'), "generatedTitle", "aiTitle"],
   [Buffer.from('"type":"custom-title"'), "customTitle", "customTitle"],
 ];
 const TITLE_SCAN_CHUNK = 1 << 16;
-const titleCache = new Map<string, { size: number; mtimeMs: number; titles: TranscriptTitles }>();
+/** What a cache remembers of a file's version: its identity and its size and mtime. */
+type FileStamp = { dev: number; ino: number; size: number; mtimeMs: number };
+const stampOf = (info: FileStamp): FileStamp => ({ dev: info.dev, ino: info.ino, size: info.size, mtimeMs: info.mtimeMs });
+const sameFile = (stamp: FileStamp, info: FileStamp): boolean => stamp.dev === info.dev && stamp.ino === info.ino;
+const unchanged = (stamp: FileStamp, info: FileStamp): boolean =>
+  sameFile(stamp, info) && stamp.size === info.size && stamp.mtimeMs === info.mtimeMs;
+/** The length and hash of the file's first bytes, so growth can tell an append from a rewrite in place. */
+type Prefix = { prefixLength: number; prefixHash: number };
+const PREFIX_BYTES = 4096;
+const prefixFields = ({ prefixLength, prefixHash }: Prefix): Prefix => ({ prefixLength, prefixHash });
+const prefixOf = (bytes: Buffer): Prefix => {
+  const head = bytes.subarray(0, PREFIX_BYTES);
+  return { prefixLength: head.length, prefixHash: Number(Bun.hash(head)) };
+};
+/** The prefix of a file nothing was read from yet (an empty file), which
+ * `prefixHolds` always accepts. A literal, not `prefixOf`, so loading this
+ * module never calls a Bun-only API (Playwright imports it under Node). */
+const EMPTY_PREFIX: Prefix = { prefixLength: 0, prefixHash: 0 };
+/** Where a transcript recorded its working directory: the exact bytes and their offset. */
+type RecordedCwdBytes = { at: number; bytes: Buffer };
+/** Whether `file` still begins with the bytes `entry` was built from and, for
+ * a directory recorded past them, still records it in the same place. */
+async function prefixHolds(file: string, entry: Prefix, recordedCwd?: RecordedCwdBytes): Promise<boolean> {
+  if (entry.prefixLength === 0) return true;
+  try {
+    const handle = await fs.open(file, "r");
+    countChatWork("claude-scan-opens", 1);
+    try {
+      const buffer = Buffer.alloc(entry.prefixLength);
+      const { bytesRead } = await handle.read(buffer, 0, entry.prefixLength, 0);
+      countChatWork("claude-scan-bytes", bytesRead);
+      if (bytesRead !== entry.prefixLength || prefixOf(buffer).prefixHash !== entry.prefixHash) return false;
+      if (!recordedCwd || recordedCwd.at + recordedCwd.bytes.length <= entry.prefixLength) return true;
+      const current = Buffer.alloc(recordedCwd.bytes.length);
+      const read = await handle.read(current, 0, current.length, recordedCwd.at);
+      countChatWork("claude-scan-bytes", read.bytesRead);
+      return read.bytesRead === current.length && current.equals(recordedCwd.bytes);
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return false;
+  }
+}
+type TitleScan = FileStamp & Prefix & {
+  /** End of the last complete line scanned; `complete` holds its titles. */
+  offset: number;
+  complete: TranscriptTitles;
+  /** `complete` with any incomplete last line's title written over it. */
+  titles: TranscriptTitles;
+};
+const titleCache = new Map<string, TitleScan>();
+
+// Both per-file scan caches hold this many files, dropping the least recently
+// used beyond it (a Map iterates in insertion order; use moves an entry to
+// the end), so a project with more transcripts keeps the active ones' offsets.
+const SCAN_CACHE_LIMIT = 4_096;
+function cacheGet<V>(cache: Map<string, V>, key: string): V | undefined {
+  const value = cache.get(key);
+  if (value !== undefined) {
+    cache.delete(key);
+    cache.set(key, value);
+  }
+  return value;
+}
+function cacheSet<V>(cache: Map<string, V>, key: string, value: V): void {
+  boundedSet(cache, key, value, SCAN_CACHE_LIMIT);
+}
 
 /** The last title each marker names within `bytes` (whole lines only), written over `titles`. */
 function scanTitleLines(bytes: Buffer, titles: TranscriptTitles): void {
@@ -456,7 +586,6 @@ function scanTitleLines(bytes: Buffer, titles: TranscriptTitles): void {
     }
   }
 }
-const TITLE_CACHE_LIMIT = 4_096;
 
 /** The session's own titles from its transcript, cached per file version. */
 export async function readTranscriptTitles(file: string): Promise<TranscriptTitles> {
@@ -466,35 +595,55 @@ export async function readTranscriptTitles(file: string): Promise<TranscriptTitl
   } catch {
     return {};
   }
-  const cached = titleCache.get(file);
-  if (cached && cached.size === info.size && cached.mtimeMs === info.mtimeMs) return cached.titles;
-  const titles: TranscriptTitles = {};
+  const cached = cacheGet(titleCache, file);
+  if (cached && unchanged(cached, info)) return cached.titles;
+  const resume = cached && sameFile(cached, info) && info.size > cached.size && await prefixHolds(file, cached) ? cached : undefined;
+  let prefix: Prefix | undefined = resume && prefixFields(resume);
+  const complete: TranscriptTitles = { ...resume?.complete };
+  let offset = resume?.offset ?? 0;
+  let titles: TranscriptTitles;
   try {
     // Chunked, never the whole file: a listing scans every candidate
     // transcript, and one can run to hundreds of megabytes. Complete lines
     // are searched as each chunk lands; the trailing partial line carries
-    // over, so a marker split across chunks is still seen whole.
+    // over, so a marker split across chunks is still seen whole. The scan
+    // stops at the size the stat found; later bytes belong to the next read.
     const handle = await fs.open(file, "r");
+    countChatWork("claude-scan-opens", 1);
     try {
       const chunk = Buffer.allocUnsafe(TITLE_SCAN_CHUNK);
-      let carry: Buffer = Buffer.alloc(0);
-      for (;;) {
-        const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
-        const eof = bytesRead === 0;
-        const buffer = eof ? carry : carry.length ? Buffer.concat([carry, chunk.subarray(0, bytesRead)]) : chunk.subarray(0, bytesRead);
-        const complete = eof ? buffer.length : buffer.lastIndexOf(0x0a) + 1;
-        scanTitleLines(buffer.subarray(0, complete), titles);
-        if (eof) break;
-        carry = Buffer.from(buffer.subarray(complete));
+      // The unfinished line as parts, joined once when its newline arrives.
+      let carryParts: Buffer[] = [];
+      let position = offset;
+      while (position < info.size) {
+        const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, info.size - position), position);
+        if (bytesRead === 0) break;
+        countChatWork("claude-scan-bytes", bytesRead);
+        if (position === 0) prefix = prefixOf(chunk.subarray(0, bytesRead));
+        position += bytesRead;
+        const read = chunk.subarray(0, bytesRead);
+        const newline = read.lastIndexOf(0x0a);
+        if (newline < 0) {
+          carryParts.push(Buffer.from(read));
+          continue;
+        }
+        const lines = carryParts.length ? Buffer.concat([...carryParts, read.subarray(0, newline + 1)]) : read.subarray(0, newline + 1);
+        scanTitleLines(lines, complete);
+        offset += lines.length;
+        carryParts = [Buffer.from(read.subarray(newline + 1))];
       }
+      const carry = Buffer.concat(carryParts);
+      // A last line without its newline counts as far as it parses; the next
+      // scan reads it again from its start.
+      titles = { ...complete };
+      scanTitleLines(carry, titles);
     } finally {
       await handle.close();
     }
   } catch {
     return {};
   }
-  if (titleCache.size >= TITLE_CACHE_LIMIT) titleCache.clear();
-  titleCache.set(file, { size: info.size, mtimeMs: info.mtimeMs, titles });
+  cacheSet(titleCache, file, { ...stampOf(info), ...(prefix ?? EMPTY_PREFIX), offset, complete, titles });
   return titles;
 }
 
@@ -539,109 +688,228 @@ export async function listTranscriptSessions(workspacePath: string, configDir: s
   let skippedFiles = 0;
   for (const name of names) {
     try {
-      const file = path.join(directory, name);
-      const info = await fs.stat(file);
-      // The head can be defeated by a single oversized first line — an
-      // image prompt's base64 easily exceeds it — and a session must not
-      // vanish from the chooser for that. Grow the window until at least
-      // one mainline entry parses (or the whole file has been read).
-      // A bounded streaming scan: sequential chunks, only the trailing
-      // partial line carried between them (as bytes, so multibyte
-      // characters split across a boundary survive). It stops as soon as
-      // the identity facts are in hand, and a file that yields no mainline
-      // entry within the scan limit — sidechain-only, corrupt — is skipped
-      // rather than read whole.
-      let wholeFileRead = false;
-      const mainline: TranscriptEntry[] = [];
-      {
-        const handle = await fs.open(file, "r");
-        try {
-          let residualParts: Buffer[] = [];
-          let residualBytes = 0;
-          let offset = 0;
-          let parsedBytes = 0;
-          let stopped = false;
-          const identityComplete = () =>
-            mainline.length > 0 && mainline.some(entry => entry.cwd)
-            && mainline.some(entry => entry.kind === "user" && promptText(entry) !== null);
-          while (
-            offset < info.size && !stopped
-            && parsedBytes < SUMMARY_PARSED_LIMIT_BYTES
-            && residualBytes < SUMMARY_RECORD_LIMIT_BYTES
-          ) {
-            const length = Math.min(SUMMARY_HEAD_BYTES, info.size - offset);
-            const chunk = Buffer.alloc(length);
-            await handle.read(chunk, 0, length, offset);
-            offset += length;
-            const atEnd = offset >= info.size;
-            // A record spanning many chunks accumulates without recopying:
-            // the concat happens once, when a delimiter finally arrives.
-            if (!atEnd && chunk.indexOf(0x0a) < 0) {
-              residualParts.push(chunk);
-              residualBytes += chunk.length;
-              continue;
-            }
-            let combined = Buffer.concat([...residualParts, chunk]);
-            residualParts = [];
-            residualBytes = 0;
-            if (!atEnd) {
-              const lastNewline = combined.lastIndexOf(0x0a);
-              residualParts = [combined.subarray(lastNewline + 1)];
-              residualBytes = residualParts[0]!.length;
-              combined = combined.subarray(0, lastNewline + 1);
-            }
-            parsedBytes += combined.length;
-            for (const line of combined.toString("utf8").split("\n")) {
-              if (!line.trim()) continue;
-              try {
-                const entry = validateEntry(JSON.parse(line));
-                if (entry && !entry.isSidechain) mainline.push(entry);
-              } catch {
-                // Unparseable lines contribute nothing to a summary.
-              }
-            }
-            if (atEnd) wholeFileRead = true;
-            // The first chunk parses in full so a small file keeps its
-            // deterministic timestamps; beyond it, stop once the identity
-            // facts are known.
-            else if (identityComplete()) stopped = true;
-          }
-        } finally {
-          await handle.close();
-        }
-      }
-      if (mainline.length === 0) {
-        skippedFiles += 1;
-        continue;
-      }
-      // The entries' recorded cwd is the confinement authority; the
-      // directory encoding is collision-prone ("/tmp/a-b" and "/tmp/a/b"
-      // encode alike), so a transcript that records no directory at all is
-      // unverifiable and is not offered.
-      const recordedCwd = mainline.find(entry => entry.cwd)?.cwd;
-      if (!recordedCwd || canonicalize(recordedCwd) !== canonicalWorkspace) {
-        skippedFiles += 1;
-        continue;
-      }
-      const firstUser = mainline.find(entry => entry.kind === "user" && promptText(entry) !== null);
-      const titles = await readTranscriptTitles(file);
-      sessions.push({
-        id: path.basename(name, ".jsonl"),
-        firstPrompt: firstUser ? promptText(firstUser) : null,
-        ...(titles.generatedTitle === undefined ? {} : { generatedTitle: titles.generatedTitle }),
-        ...(titles.customTitle === undefined ? {} : { customTitle: titles.customTitle }),
-        createdAt: mainline[0]!.timestamp,
-        // Deterministic from entries when the head covered the whole file;
-        // a file too large for that uses its mtime — recency is what the
-        // ordering needs, and reading the tail would defeat the bound.
-        updatedAt: wholeFileRead ? mainline[mainline.length - 1]!.timestamp : Math.round(info.mtimeMs),
-      });
+      const session = await summarizeTranscript(path.join(directory, name), path.basename(name, ".jsonl"), canonicalWorkspace);
+      if (session) sessions.push(session);
+      else skippedFiles += 1;
     } catch {
       skippedFiles += 1;
     }
   }
   sessions.sort((left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id));
   return { sessions, skippedFiles };
+}
+
+/**
+ * One session's summary, exactly as `listTranscriptSessions` would list it,
+ * or null where the listing would not offer it (no transcript, no mainline
+ * entry, a foreign recorded cwd). It reads that session's transcript alone,
+ * so a lookup per streamed event costs one file, not the project directory.
+ */
+export async function readTranscriptSession(workspacePath: string, sessionId: string, configDir: string = claudeConfigDir()): Promise<TranscriptSessionSummary | null> {
+  try {
+    return await summarizeTranscript(sessionTranscriptPath(workspacePath, sessionId, configDir), sessionId, canonicalize(workspacePath));
+  } catch {
+    return null;
+  }
+}
+
+/** A transcript's summary, or null when it is not offered for this workspace. Throws when unreadable. */
+async function summarizeTranscript(file: string, id: string, canonicalWorkspace: string): Promise<TranscriptSessionSummary | null> {
+  const facts = await readSummaryFacts(file);
+  if (!facts) return null;
+  // The entries' recorded cwd is the confinement authority; the directory
+  // encoding is collision-prone ("/tmp/a-b" and "/tmp/a/b" encode alike), so
+  // a transcript that records no directory at all is unverifiable and is not
+  // offered.
+  if (!facts.recordedCwd || canonicalize(facts.recordedCwd) !== canonicalWorkspace) return null;
+  const titles = await readTranscriptTitles(file);
+  return {
+    id,
+    firstPrompt: facts.firstPrompt,
+    ...(titles.generatedTitle === undefined ? {} : { generatedTitle: titles.generatedTitle }),
+    ...(titles.customTitle === undefined ? {} : { customTitle: titles.customTitle }),
+    createdAt: facts.createdAt,
+    updatedAt: facts.updatedAt,
+  };
+}
+
+type SummaryFacts = { recordedCwd: string | undefined; firstPrompt: string | null; createdAt: number; updatedAt: number };
+/** What the head scan gathered from the mainline entries it parsed. */
+type HeadFacts = { entries: number; createdAt: number; lastAt: number; recordedCwd?: string; recordedCwdBytes?: RecordedCwdBytes; firstPrompt?: string };
+type SummaryScan = FileStamp & Prefix & {
+  /** Null for a file with no mainline entry. */
+  facts: SummaryFacts | null;
+  /** The offset past which growth no longer changes the facts: the end of
+   * the head-window chunk in which the identity facts (a mainline entry, a
+   * recorded cwd, a typed prompt) were all first found, or where the scan
+   * stopped at its parsed or single-record limit without them. A scan of the
+   * same file grown past it stops at the same place with the same facts. */
+  settledAt: number | undefined;
+  /** Set when the scan read the whole file: the facts of the complete lines
+   * before `offset`, from which a scan of the same file grown continues. */
+  resume: { offset: number; head: HeadFacts } | undefined;
+  /** What growth rereads besides the prefix: the recorded directory decides
+   * confinement, and a long first record puts it past the prefix. */
+  recordedCwdBytes: RecordedCwdBytes | undefined;
+};
+// The head scan's answer per file. An unchanged file is not read. A file that
+// only grew (same device and inode) past `settledAt` keeps its facts — they
+// are its first entries — and takes its mtime as its recency, which is
+// exactly what a fresh scan would answer. One that grew while its identity is
+// still incomplete (an image-only first prompt, only CLI-authored records so
+// far) continues the scan from its last complete line rather than byte 0, so
+// a streaming session pays for what it appended. Growth first rereads the
+// entry's 4 KiB prefix, and the recorded directory where that lies past it; a
+// file that no longer holds them was rewritten in place, and scans again from
+// byte 0, like anything else.
+const summaryCache = new Map<string, SummaryScan>();
+
+async function readSummaryFacts(file: string): Promise<SummaryFacts | null> {
+  const info = await fs.stat(file);
+  const cached = cacheGet(summaryCache, file);
+  if (cached && sameFile(cached, info)) {
+    if (unchanged(cached, info)) return cached.facts;
+    const grown = info.size > cached.size && await prefixHolds(file, cached, cached.recordedCwdBytes);
+    if (grown && cached.settledAt !== undefined && info.size > cached.settledAt) {
+      const facts = cached.facts && { ...cached.facts, updatedAt: Math.round(info.mtimeMs) };
+      cacheSet(summaryCache, file, { ...cached, size: info.size, mtimeMs: info.mtimeMs, facts });
+      return facts;
+    }
+    if (grown && cached.resume) return scanSummaryHead(file, info, { ...cached.resume, prefix: prefixFields(cached) });
+  }
+  return scanSummaryHead(file, info);
+}
+
+const identityComplete = (head: HeadFacts): boolean =>
+  head.entries > 0 && Boolean(head.recordedCwd) && head.firstPrompt !== undefined;
+
+/** Folds the mainline entries among the lines of `bytes`, which start at `offset` in the file, into `head`. */
+function foldSummaryLines(head: HeadFacts, bytes: Buffer, offset: number): void {
+  const text = bytes.toString("utf8");
+  let next = 0;
+  for (const line of text.split("\n")) {
+    const lineStart = next;
+    next += line.length + 1;
+    // Admitted as every transcript reader admits a line; blank, unparseable
+    // and unrecognized lines contribute nothing to a summary.
+    const parsed = parseTranscriptLine(line);
+    if (!parsed || !("entry" in parsed)) continue;
+    const { entry } = parsed;
+    if (entry.isSidechain) continue;
+    if (head.entries === 0) head.createdAt = entry.timestamp;
+    head.entries += 1;
+    head.lastAt = entry.timestamp;
+    if (!head.recordedCwd && entry.cwd) {
+      head.recordedCwd = entry.cwd;
+      const field = `"cwd":${JSON.stringify(entry.cwd)}`;
+      const at = line.lastIndexOf(field);
+      if (at >= 0) head.recordedCwdBytes = { at: offset + Buffer.byteLength(text.slice(0, lineStart + at)), bytes: Buffer.from(field) };
+    }
+    if (head.firstPrompt === undefined && entry.kind === "user") {
+      const prompt = promptText(entry);
+      if (prompt !== null) head.firstPrompt = prompt;
+    }
+  }
+}
+
+/**
+ * Scans the head of `file` for its summary facts and caches the answer, from
+ * byte 0 or continuing an earlier whole-file scan of the same file (`from`).
+ * Either way the answer is the one a scan from byte 0 gives: the scan reads
+ * in head-window chunks that start at multiples of the window, and checks
+ * its stopping rules only at their ends, so a continued scan stops where a
+ * fresh one would.
+ */
+async function scanSummaryHead(file: string, info: FileStamp, from?: { offset: number; head: HeadFacts; prefix: Prefix }): Promise<SummaryFacts | null> {
+  // The head can be defeated by a single oversized first line — an image
+  // prompt's base64 easily exceeds it — and a session must not vanish from
+  // the chooser for that. Grow the window until at least one mainline entry
+  // parses (or the whole file has been read). A bounded streaming scan:
+  // sequential chunks, only the trailing partial line carried between them
+  // (as bytes, so multibyte characters split across a boundary survive). It
+  // stops as soon as the identity facts are in hand, and a file that yields
+  // no mainline entry within the scan limit — sidechain-only, corrupt — is
+  // skipped rather than read whole.
+  const head: HeadFacts = from ? { ...from.head } : { entries: 0, createdAt: 0, lastAt: 0 };
+  // Complete lines before `lineStart` are folded into `head`; the bytes from
+  // there to `offset` are an unfinished line.
+  let lineStart = from?.offset ?? 0;
+  let offset = lineStart;
+  let settledAt: number | undefined;
+  let prefix: Prefix | undefined = from?.prefix;
+  // The facts with the file's unterminated last line folded in, once the
+  // scan reaches the end.
+  let atEndFacts: HeadFacts | undefined;
+  const handle = await fs.open(file, "r");
+  countChatWork("claude-scan-opens", 1);
+  try {
+    let residualParts: Buffer[] = [];
+    // Mid-chunk is only where a continued scan starts; a fresh scan did not
+    // stop there, so neither does it.
+    while (
+      offset < info.size && (offset % SUMMARY_HEAD_BYTES !== 0 || (
+        settledAt === undefined
+        && lineStart < SUMMARY_PARSED_LIMIT_BYTES
+        && offset - lineStart < SUMMARY_RECORD_LIMIT_BYTES
+      ))
+    ) {
+      const chunkEnd = (Math.floor(offset / SUMMARY_HEAD_BYTES) + 1) * SUMMARY_HEAD_BYTES;
+      const length = Math.min(chunkEnd, info.size) - offset;
+      const buffer = Buffer.alloc(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, offset);
+      if (bytesRead === 0) break;
+      const chunk = buffer.subarray(0, bytesRead);
+      countChatWork("claude-scan-bytes", bytesRead);
+      if (offset === 0) prefix = prefixOf(chunk);
+      offset += bytesRead;
+      const atEnd = offset >= info.size;
+      // A record spanning many chunks accumulates without recopying: the
+      // concat happens once, when a delimiter finally arrives.
+      if (!atEnd && chunk.indexOf(0x0a) < 0) {
+        residualParts.push(chunk);
+        continue;
+      }
+      const combined = residualParts.length ? Buffer.concat([...residualParts, chunk]) : chunk;
+      const complete = combined.subarray(0, combined.lastIndexOf(0x0a) + 1);
+      const rest = combined.subarray(complete.length);
+      foldSummaryLines(head, complete, lineStart);
+      lineStart += complete.length;
+      residualParts = rest.length ? [rest] : [];
+      if (atEnd) {
+        atEndFacts = { ...head };
+        foldSummaryLines(atEndFacts, rest, lineStart);
+      }
+      // The first chunk parses in full so a small file keeps its
+      // deterministic timestamps; beyond it, stop once the identity facts are
+      // known. A file grown past this chunk's end stops here too.
+      if (identityComplete(atEndFacts ?? head)) settledAt = Math.ceil(offset / SUMMARY_HEAD_BYTES) * SUMMARY_HEAD_BYTES;
+    }
+    // Stopped by a limit short of the end: the head facts are final however
+    // the file grows, so growth past this point is served from cache.
+    if (settledAt === undefined && offset < info.size) settledAt = offset;
+  } finally {
+    await handle.close();
+  }
+  const found = atEndFacts ?? head;
+  const facts: SummaryFacts | null = found.entries === 0 ? null : {
+    recordedCwd: found.recordedCwd,
+    firstPrompt: found.firstPrompt ?? null,
+    createdAt: found.createdAt,
+    // Deterministic from entries when the head covered the whole file; a
+    // file too large for that uses its mtime — recency is what the ordering
+    // needs, and reading the tail would defeat the bound.
+    updatedAt: atEndFacts ? atEndFacts.lastAt : Math.round(info.mtimeMs),
+  };
+  // A directory written in a form whose bytes were not located cannot be
+  // checked again after growth, so growth rescans that file from byte 0.
+  const checkable = !found.recordedCwd || found.recordedCwdBytes !== undefined;
+  cacheSet(summaryCache, file, {
+    ...stampOf(info), ...(prefix ?? EMPTY_PREFIX), facts,
+    settledAt: checkable ? settledAt : undefined,
+    resume: checkable && atEndFacts ? { offset: lineStart, head } : undefined,
+    recordedCwdBytes: found.recordedCwdBytes,
+  });
+  return facts;
 }
 
 /**
@@ -707,7 +975,8 @@ export function foldCommandMarkup(text: string): string {
  * What Claude Code tells the model when a background task settles. The
  * SDK stream carries this as a `task_notification` system message, but the
  * transcript stores only the prompt it became: a user record whose text is
- * a `<task-notification>` envelope of `<task-id>`, `<tool-use-id>`,
+ * a `<task-notification>` envelope (or, when it arrived mid-turn, the same
+ * envelope as a `queued_command` attachment's prompt) of `<task-id>`, `<tool-use-id>`,
  * `<status>`, `<summary>` (and, for a monitor, an `<event>` body plus free
  * text). Nothing else about the task survives in the store, so a reopened
  * conversation reads the task's outcome from here.

@@ -10,22 +10,23 @@ import { PushQueue } from "../push-queue";
 
 import {
   BackgroundTaskUnavailableError,
+  type ChatProvider,
   InvalidQuestionAnswerError,
+  type NormalizedProviderEvent,
+  type NormalizedProviderUpdate,
+  type PendingBackgroundTask,
+  type PendingPermission,
+  type PendingQuestion,
+  type PendingScheduledWakeup,
+  type ProviderAttachment,
+  type ProviderHistoryPage,
+  type ProviderPermissionReply,
+  type ProviderSession,
   ReleaseUnavailableError,
   ReversibleHistoryTargetError,
   ScheduledWakeupUnavailableError,
+  type TranscriptReadIntent,
   UnsupportedVariantSelectionError,
-  type ChatProvider,
-  NormalizedProviderEvent,
-  NormalizedProviderUpdate,
-  PendingBackgroundTask,
-  PendingPermission,
-  PendingQuestion,
-  PendingScheduledWakeup,
-  ProviderAttachment,
-  ProviderHistoryPage,
-  ProviderPermissionReply,
-  ProviderSession,
 } from "../provider";
 import { claudeWindowAnswer, type ClaudeWindowAnswer, type WindowDiagnostic } from "./context-window";
 import { LOGIN_FAILED_NOTICE_CODE, TASK_OUTPUT_TAIL_MAX_BYTES, type ContextWindowItem, type ContextWindowMetadata, type ConversationItem, type MessageDelivery, type ScheduledWakeupItem, type AgentUsageReport, type BackgroundTaskOutput, type ChatAgent, type ChatLoginState, type ChatCommand, type ChatMode, type ChatModel, type ConversationConfiguration, type ModelSelection, type PermissionRequest, type PlanExtraUsage, type PlanModelWindow, type PlanUtilization, type PlanUtilizationWindow, type QuestionRequest, type ReversibleHistoryResult, type ReversibleHistoryState, type SessionModelTotals, type SessionTotals, type StructuredQuestion, type UsageReadMode, type UsageReadResult } from "../types";
@@ -35,7 +36,7 @@ import { claudeToolInteraction, createClaudeEventMemory, describeSessionScopedUp
 import { ClaudeNotificationLifecycle } from "./notification-lifecycle";
 import { claudeAccountState, claudeLoginState, parseClaudeAccountInfo } from "./account";
 import { TranscriptIndexes, type TranscriptView } from "./transcript-index";
-import { listTranscriptSessions, readTranscriptTitles, scanTranscript, sessionTranscriptPath, subagentTranscriptPath, claudeConfigDir, isReversibleTurn, reversibleTurnText, type ReversibleClaudeTurn, type TranscriptCron } from "./transcript";
+import { listTranscriptSessions, readTranscriptSession, readTranscriptTitles, scanTranscript, sessionTranscriptPath, subagentTranscriptPath, claudeConfigDir, isReversibleTurn, type ReversibleClaudeTurn, type TranscriptCron, type TranscriptSessionSummary } from "./transcript";
 
 /**
  * The slice of an SDK `Query` this provider drives. Narrow on purpose: tests
@@ -1310,26 +1311,35 @@ export class ClaudeProvider implements ChatProvider {
   async listSessions(): Promise<ProviderSession[]> {
     await this.restoreDurableState();
     const { sessions } = await listTranscriptSessions(this.workspacePath, this.configDir);
-    // A redirected conversation keeps its public id but lives on its fork:
-    // the summary (title, timestamps) must describe the fork's transcript,
-    // or later turns never update the chooser and a reverted first prompt
-    // stays on as the title.
     const byNative = new Map(sessions.map(session => [session.id, session]));
-    const stored = sessions.filter(session => !this.hiddenNative.has(session.id)).map(session => {
-      const summary = byNative.get(this.nativeId(session.id)) ?? session;
-      return {
-        id: session.id,
-        // A UatuCode rename wins, then Claude Code's own generated title,
-        // then the first prompt (D12).
-        title: summary.customTitle ?? summary.generatedTitle ?? deriveTitle(summary.firstPrompt),
-        directory: this.workspacePath,
-        createdAt: summary.createdAt,
-        updatedAt: summary.updatedAt,
-      };
-    });
+    const stored = sessions.filter(session => !this.hiddenNative.has(session.id))
+      .map(session => {
+        const fork = this.forkOf(session.id);
+        return this.storedSession(session.id, session, fork === undefined ? undefined : byNative.get(fork));
+      });
     const onDisk = new Set(stored.map(session => session.id));
     const fresh = [...this.pending.values()].filter(session => !onDisk.has(session.id));
     return [...fresh, ...stored];
+  }
+
+  /**
+   * A stored conversation as listed. A redirected conversation keeps its
+   * public id but lives on its fork, so the fork's summary (title,
+   * timestamps) describes it — or later turns never update the chooser and a
+   * reverted first prompt stays on as the title. Its own summary stands in
+   * only while the fork offers none (not written yet, or not offered here).
+   */
+  private storedSession(id: string, own: TranscriptSessionSummary, fork?: TranscriptSessionSummary | null): ProviderSession {
+    const summary = fork ?? own;
+    return {
+      id,
+      // A UatuCode rename wins, then Claude Code's own generated title,
+      // then the first prompt (D12).
+      title: summary.customTitle ?? summary.generatedTitle ?? deriveTitle(summary.firstPrompt),
+      directory: this.workspacePath,
+      createdAt: summary.createdAt,
+      updatedAt: summary.updatedAt,
+    };
   }
 
   async newConversationConfiguration(): Promise<ConversationConfiguration> {
@@ -1383,7 +1393,7 @@ export class ClaudeProvider implements ChatProvider {
       // The same transcript index a history page of the run reads.
       let entries: TranscriptView["entries"];
       try {
-        entries = (await this.readTranscript(id)).entries;
+        entries = (await this.readTranscript(id, "background")).entries;
       } catch {
         return null;
       }
@@ -1399,7 +1409,15 @@ export class ClaudeProvider implements ChatProvider {
     }
     const fresh = this.pending.get(id);
     if (fresh) return fresh;
-    return (await this.listSessions()).find(session => session.id === id) ?? null;
+    // What listSessions would answer for this id, reading only its own
+    // transcript (and its fork's): the adapter checks confinement this way on
+    // every streamed event, so the cost must not grow with the project
+    // directory or the transcript's size.
+    if (this.hiddenNative.has(id)) return null;
+    const own = await readTranscriptSession(this.workspacePath, id, this.configDir);
+    if (!own) return null;
+    const fork = this.forkOf(id);
+    return this.storedSession(id, own, fork === undefined ? undefined : await readTranscriptSession(this.workspacePath, fork, this.configDir));
   }
 
   async getConversationConfiguration(sessionId: string): Promise<ConversationConfiguration> {
@@ -1407,7 +1425,7 @@ export class ClaudeProvider implements ChatProvider {
     return this.configurations.get(sessionId) ?? {};
   }
 
-  async listMessages(sessionId: string, options: { cursor?: string; limit: number; timeline?: boolean }): Promise<ProviderHistoryPage> {
+  async listMessages(sessionId: string, options: { cursor?: string; limit: number; timeline?: boolean; intent?: TranscriptReadIntent }): Promise<ProviderHistoryPage> {
     await this.restoreDurableState();
     // A catalog can enrich later reads. Native history remains readable while
     // the optional probe is pending; unresolved model readouts stay unknown.
@@ -1418,7 +1436,7 @@ export class ClaudeProvider implements ChatProvider {
     }
     let reading: TranscriptView;
     try {
-      reading = await this.readTranscript(sessionId);
+      reading = await this.readTranscript(sessionId, options.intent ?? "background");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       // A live run whose transcript is not on disk yet is empty, not
@@ -1453,9 +1471,12 @@ export class ClaudeProvider implements ChatProvider {
   /**
    * The transcript index's current reading of a conversation's transcript:
    * a subagent run's own file, or the session's mainline up to any staged
-   * revert boundary. Throws ENOENT when the file does not exist.
+   * revert boundary. Throws ENOENT when the file does not exist. Only a
+   * `front` history page (listMessages tagged `intent: "front"`) makes it
+   * the transcript in front, exempt from eviction. This is the one place that
+   * rule lives.
    */
-  private readTranscript(sessionId: string): Promise<TranscriptView> {
+  private readTranscript(sessionId: string, intent: TranscriptReadIntent): Promise<TranscriptView> {
     const child = parseSubagentId(sessionId);
     if (child) {
       return this.transcripts.read(sessionId, {
@@ -1463,7 +1484,7 @@ export class ClaudeProvider implements ChatProvider {
         sidechains: true,
         attribution: JSON.stringify([...this.modelAliases]),
         resolveModel: id => this.modelAliases.get(id) ?? id,
-      }, child.parentSessionId);
+      }, child.parentSessionId, intent);
     }
     const chosen = this.live.get(sessionId)?.windowSelection ?? this.configurations.get(sessionId)?.model?.modelId;
     return this.transcripts.read(sessionId, {
@@ -1475,7 +1496,7 @@ export class ClaudeProvider implements ChatProvider {
         this.liveModels?.map(model => [model.selection.modelId, model.resolvesTo?.modelId ?? null, model.default === true]) ?? null]),
       resolveModel: id => this.attributeModel(id, sessionId),
       boundary: this.staged.get(sessionId)?.boundaryIndex,
-    });
+    }, undefined, intent);
   }
 
   async *events(signal: AbortSignal): AsyncIterable<NormalizedProviderEvent> {
@@ -2329,7 +2350,7 @@ export class ClaudeProvider implements ChatProvider {
     // without copying every turn.
     let turns: { count: number; from: (start: number) => ReversibleClaudeTurn[] } = { count: 0, from: () => [] };
     try {
-      const reading = await this.readTranscript(sessionId);
+      const reading = await this.readTranscript(sessionId, "background");
       turns = { count: reading.turnCount, from: reading.turnsFrom };
     } catch {
       // No transcript: nothing to revert.
@@ -2395,7 +2416,7 @@ export class ClaudeProvider implements ChatProvider {
     if (parseSubagentId(sessionId)) return { turns: [], state: reversibleState([], undefined) };
     let turns: ReversibleClaudeTurn[] = [];
     try {
-      turns = (await this.readTranscript(sessionId)).turns();
+      turns = (await this.readTranscript(sessionId, "background")).turns();
     } catch {
       // No transcript: nothing to revert.
     }
@@ -2598,6 +2619,12 @@ export class ClaudeProvider implements ChatProvider {
 
   private nativeId(sessionId: string): string {
     return this.activeNative.get(sessionId) ?? sessionId;
+  }
+
+  /** The fork a redirected conversation lives on, or undefined when it lives on its own transcript. */
+  private forkOf(sessionId: string): string | undefined {
+    const native = this.nativeId(sessionId);
+    return native === sessionId ? undefined : native;
   }
 
   /** One lazy read per provider; in-memory state is newer and wins. */
@@ -3290,7 +3317,7 @@ export class ClaudeProvider implements ChatProvider {
    */
   private async primeRevivedCrons(session: LiveSession): Promise<void> {
     try {
-      const { alive, created } = (await this.readTranscript(session.id)).crons(this.now());
+      const { alive, created } = (await this.readTranscript(session.id, "background")).crons(this.now());
       for (const id of created) boundedAdd(session.cronIds, id);
       // A Stop that already ran settled nothing it did not know about.
       if (session.revivedSettled) return;
@@ -3316,7 +3343,7 @@ export class ClaudeProvider implements ChatProvider {
     if (this.live.has(sessionId)) return [];
     let alive: TranscriptCron[];
     try {
-      alive = (await this.readTranscript(sessionId)).crons(this.now()).alive;
+      alive = (await this.readTranscript(sessionId, "background")).crons(this.now()).alive;
       this.unreadPausedListings.delete(sessionId);
     } catch (error) {
       const reason = transcriptErrorReason(error);

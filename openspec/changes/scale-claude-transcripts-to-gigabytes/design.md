@@ -100,7 +100,7 @@ product callers change:
   and its source names the routed file), so it uses `scanTranscript`
   (`transcript.ts`): one pass in 8 MiB chunks, lines decoded one at a time,
   bounded to the size statted at open, stopping as soon as a turn past the
-  boundary is seen. The work counter `claude-scan-bytes` records what it
+  boundary is seen. The work counter `claude-one-pass-bytes` records what it
   read.
 
 `readSessionTranscript` moved out of `src/` to `tests/claude-transcript.ts`
