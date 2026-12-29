@@ -333,13 +333,19 @@ export const CRON_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
 export class TranscriptCronFold {
   private readonly calls = new Map<string, { name: string; input: Record<string, unknown> }>();
   readonly facts: TranscriptCronFacts = { crons: new Map(), deleted: new Set(), fired: [] };
+  /** The length of the calls and prompts kept, those in `facts` twice: whoever
+   * takes the facts from another thread holds a copy. */
+  length = 0;
   private readonly prompts = new Set<string>();
 
   add(entry: TranscriptEntry): void {
     if (entry.isSidechain) return;
     const content = entry.message.content;
     if (entry.kind === "user" && !Array.isArray(content) && typeof content === "string") {
-      if (readsAsWakeupPrompt(entry, content, this.prompts)) this.facts.fired.push({ text: content, at: entry.timestamp });
+      if (readsAsWakeupPrompt(entry, content, this.prompts)) {
+        this.facts.fired.push({ text: content, at: entry.timestamp });
+        this.length += 2 * content.length;
+      }
       return;
     }
     if (!Array.isArray(content)) return;
@@ -350,6 +356,7 @@ export class TranscriptCronFold {
         if (block.name !== "CronCreate" && block.name !== "CronDelete") continue;
         const input = block.input && typeof block.input === "object" && !Array.isArray(block.input) ? block.input as Record<string, unknown> : {};
         this.calls.set(block.id, { name: block.name, input });
+        this.length += JSON.stringify(input).length;
         continue;
       }
       if (entry.kind !== "user" || block.type !== "tool_result" || typeof block.tool_use_id !== "string" || block.is_error === true) continue;
@@ -360,6 +367,7 @@ export class TranscriptCronFold {
         const cron = call.input.cron;
         if (typeof id !== "string" || !id || typeof prompt !== "string" || typeof cron !== "string") continue;
         this.facts.crons.set(id, { id, prompt, cron, recurring: call.input.recurring !== false, createdAt: entry.timestamp });
+        this.length += prompt.length;
         this.prompts.clear();
         for (const known of this.facts.crons.values()) this.prompts.add(known.prompt);
       } else if (call?.name === "CronDelete" && typeof call.input.id === "string") {

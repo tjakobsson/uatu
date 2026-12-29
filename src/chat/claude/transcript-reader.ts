@@ -53,8 +53,8 @@ export type ReadingFacts = {
   firstAt?: number;
   lastAt?: number;
   crons: TranscriptCronFacts;
-  /** Bytes of tool input the normalizer keeps for the calls' later rows. */
-  toolInputBytes: number;
+  /** Bytes of tool input and wakeup prompts the reading keeps in memory. */
+  inputBytes: number;
 };
 
 export class TranscriptReader {
@@ -109,6 +109,6 @@ export class TranscriptReader {
   renewMemory(): void { this.normalizer.renewMemory(); }
 
   facts(): ReadingFacts {
-    return { ...(this.firstAt === undefined ? {} : { firstAt: this.firstAt, lastAt: this.lastAt }), crons: this.crons.facts, toolInputBytes: this.normalizer.toolInputBytes };
+    return { ...(this.firstAt === undefined ? {} : { firstAt: this.firstAt, lastAt: this.lastAt }), crons: this.crons.facts, inputBytes: this.normalizer.toolInputBytes + this.crons.length };
   }
 }

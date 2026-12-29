@@ -550,6 +550,19 @@ test("the tool inputs the scan keeps count as held", async () => {
   expect(large.heldBytes - small.heldBytes).toBe(100_000);
 });
 
+test("a wakeup's prompt counts as held after its call is forgotten", async () => {
+  const line = (type: string, uuid: string, content: unknown, extra: object = {}) => JSON.stringify({ type, uuid, parentUuid: null, isSidechain: false,
+    timestamp: "2026-09-01T12:00:00Z", message: { role: type, content }, ...extra }) + "\n";
+  const later = Array.from({ length: 2_100 }, (_, n) => line("assistant", `a${n}`, [{ type: "tool_use", id: `t${n}`, name: "Bash", input: {} }])).join("");
+  const wakeup = (prompt: string) => transcriptFile(line("assistant", "call", [{ type: "tool_use", id: "cron", name: "CronCreate", input: { cron: "*/5 * * * *", prompt } }])
+    + line("user", "result", [{ type: "tool_result", tool_use_id: "cron", content: "created" }], { toolUseResult: { id: "c1" } }) + later);
+  const [small, large] = [new TranscriptIndex(undefined, onDisk()), new TranscriptIndex(undefined, onDisk())];
+  await small.read(source(wakeup("")));
+  await large.read(source(wakeup("x".repeat(100_000))));
+  // In the scan's state and in the facts the index holds.
+  expect(large.heldBytes - small.heldBytes).toBe(200_000);
+});
+
 test("the reversible turn count and hidden suffix come without copying every turn", async () => {
   const file = transcriptFile(row("p1", "one") + row("p2", "two") + row("p3", "three"));
   const reading = await new TranscriptIndex().read(source(file, { boundary: 1 }));
