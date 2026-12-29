@@ -16,6 +16,7 @@ The Claude Code stack: its PATH runtime configuration, sessions, history, models
 - `transcript-scan-check.ts` — the debug boot check that the scan worker runs a scan.
 - `transcript-scan-worker.ts` — the scan worker's entrypoint.
 - `transcript-scan.ts` — the shared worker that reads and parses transcript bytes off the main thread, with an in-thread fallback.
+- `transcript-view.ts` — what a read shows of an index's timeline: the staged revert boundary and model attribution, applied without rereading.
 - `transcript-warnings.ts` — what the console says when a transcript cannot be read.
 - `transcript.ts` — the native-transcript reader.
 - `uatu-tools.ts` — One in-process MCP server per Uatu tool group and conversation.
