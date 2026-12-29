@@ -11,7 +11,7 @@ import { ConversationInventoryBroadcaster, type ConversationInventorySubscriptio
 import { AgentLoginRequiredError, ReversibleHistoryTargetError } from "../../src/chat/provider";
 import type { WorkspaceChatService } from "../../src/chat/service";
 import { ConversationNotFoundError } from "../../src/chat/workspace";
-import { isLiveConversationStatus, type AgentUsageReport, type ChatAccountChange, type ChatLoginState, type BackgroundTaskOutput, type UsageReadMode, type UsageReadResult } from "../../src/chat/types";
+import { isLiveConversationStatus, type ChatActionContext, type AgentUsageReport, type ChatAccountChange, type ChatLoginState, type BackgroundTaskOutput, type UsageReadMode, type UsageReadResult } from "../../src/chat/types";
 import type {
   ChatActivity,
   ChatCapability,
@@ -422,7 +422,15 @@ export class FakeE2EChatService implements WorkspaceChatService {
     return this.attachmentStore.resolve(id);
   }
 
-  async prompt(id: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[], delivery?: MessageDelivery): Promise<{
+  // The admission hook (D7 render attribution) runs once per new request,
+  // never for a receipt's replay, and is undone when the prompt is refused.
+  async prompt(id: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[], delivery?: MessageDelivery, context?: ChatActionContext) {
+    const undoAdmission = this.receipts.has(`prompt:${id}:${requestId}`) ? undefined : context?.admit?.();
+    try { return await this.admitPrompt(id, requestId, text, model, mode, variant, attachments, delivery); }
+    catch (error) { undoAdmission?.(); throw error; }
+  }
+
+  private async admitPrompt(id: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[], delivery?: MessageDelivery): Promise<{
     messageId: string;
     pending: boolean;
     delivery: MessageDelivery;
@@ -1013,6 +1021,11 @@ export class FakeE2EChatService implements WorkspaceChatService {
       inventoryTransportInterrupted: this.inventoryTransportInterrupted,
       pendingInventorySubscriptions: this.pendingInventorySubscriptions.size,
     };
+  }
+
+  /** The render tools' page for this conversation changed (D7). */
+  publishRenderPage(id: string, path: string | null): void {
+    this.replay.get(id)?.publish({ type: "render.page", path });
   }
 
   /** Retire an item, as an agent does when a standing it reported ends. */

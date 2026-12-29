@@ -1,4 +1,4 @@
-## Hub 16 / Workspace 39 (pull request worktrees and compare base)
+## Hub 17 / Workspace 41 (pull request worktrees and compare base)
 
 Compatibility: breaking (Hub schema); additive (accepted requests, workspace)
 
@@ -10,10 +10,10 @@ Compatibility: breaking (Hub schema); additive (accepted requests, workspace)
 - `CreateWorktreeRequest.mode` gains `pull-request`, the request gains `pullRequest`, and `WorktreeOperationResult` gains `pullRequestHead`. Both schemas are closed, so the revision increments even though every existing request remains valid.
 - `RepositorySnapshot.base.mode` can be `pull-request`: the checked-out branch's open pull request supplies the `base` compare target, measured from GitHub's base commit when it is local, else from the local remote-tracking base branch.
 - `RepositorySnapshot.base` gains `pullRequest: { number, ref, state }`, where `ref` names `<remote>/<baseRefName>` and `state` is `exact`, `stale` or `missing`. `mode` is `pull-request` for `exact` and `stale`; `missing` keeps the default resolution's mode. A merged or closed pull request supplies no base.
-- `RepositorySnapshot.base` is an open object, so the workspace revision stays 39.
+- `RepositorySnapshot.base` is an open object, so the workspace revision stays 41.
 
 ### Migration
 
-Hub clients that generate request and result types from OpenAPI must regenerate against Hub revision 16. Strict validators for revision 15 reject the new mode, the `pullRequest` request field and the `pullRequestHead` result field. Existing `new-branch`, `existing-local` and `remote-tracking` requests are unchanged. To check out a pull request from a fork, send `{ mode: "pull-request", pullRequest: { number, remote } }` and expect branch `pr/<number>`. A same-repository pull request can still use `fetch` and then `remote-tracking` on its head branch, which keeps it pushable. Older Hubs refuse the new mode as `invalid-input`.
+Hub clients that generate request and result types from OpenAPI must regenerate against Hub revision 17. Strict validators for revision 16 reject the new mode, the `pullRequest` request field and the `pullRequestHead` result field. Existing `new-branch`, `existing-local` and `remote-tracking` requests are unchanged. To check out a pull request from a fork, send `{ mode: "pull-request", pullRequest: { number, remote } }` and expect branch `pr/<number>`. A same-repository pull request can still use `fetch` and then `remote-tracking` on its head branch, which keeps it pushable. Older Hubs refuse the new mode as `invalid-input`.
 
 Workspace clients need no migration. Those that branch on `base.mode` should treat an unknown mode like the default resolution and may label `pull-request` from `base.pullRequest`.

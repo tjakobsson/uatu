@@ -21,8 +21,12 @@ export function withPresentationInstructions(content: string | undefined, file: 
   return JSON.stringify({ ...record, instructions: [...(instructions as string[] | undefined ?? []), file] });
 }
 
-/** Materialized from bundled text for the separate CLI process, never in user config. */
-export async function preparePresentationGuidanceFile(env: NodeJS.ProcessEnv): Promise<string> {
+/**
+ * Materialized from bundled text for the separate CLI process, never in user
+ * config. `additional` joins after the presentation hints (the Uatu tool
+ * groups' guidance).
+ */
+export async function preparePresentationGuidanceFile(env: NodeJS.ProcessEnv, additional?: string): Promise<string> {
   const stateHome = env.XDG_STATE_HOME || path.join(env.HOME || os.homedir(), ".local", "state");
   const directory = path.resolve(stateHome, "uatu", "chat-presentation");
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
@@ -33,7 +37,7 @@ export async function preparePresentationGuidanceFile(env: NodeJS.ProcessEnv): P
   const file = path.join(owned, "instructions.md");
   try {
     await fs.writeFile(path.join(owned, "owner.json"), JSON.stringify({ kind: "uatu-chat-presentation", version: 1, pid: process.pid }), { mode: 0o600, flag: "wx" });
-    await fs.writeFile(file, CHAT_PRESENTATION_GUIDANCE, { mode: 0o600, flag: "wx" });
+    await fs.writeFile(file, additional ? `${CHAT_PRESENTATION_GUIDANCE}\n\n${additional}` : CHAT_PRESENTATION_GUIDANCE, { mode: 0o600, flag: "wx" });
     return file;
   } catch (error) {
     await fs.rm(owned, { recursive: true, force: true });

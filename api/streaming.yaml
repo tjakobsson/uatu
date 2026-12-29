@@ -109,6 +109,34 @@ channels:
           There is no upstream or replay cursor. Attachment emits a fresh data
           invalidation without requiring ready; personal health signals describe
           private persistence, not workspace or child-session liveness.
+      render:
+        domain: workspace
+        dataSchema: RenderNotice
+        cursor: none
+        description: >-
+          A render request from one of the workspace's agents for the
+          caller's open pages to carry out. The Hub delivers each request
+          only to streams of the Hub user it belongs to, the user who sent
+          the conversation its latest message, whichever conversation the
+          page shows. There is no cursor: one still waiting for a claim when
+          the Hub's upstream opens or reopens is sent again, and a page that
+          subscribes while the upstream is open also receives its user's
+          requests from the last 15 seconds (the claim timeout) that are
+          still unclaimed, even ones already delivered elsewhere. Pages
+          dedupe by requestId; a request already claimed refuses a second
+          claim.
+          A page claims a request with POST
+          /s/{workspaceId}/api/render/{requestId}/claim, an internal route of
+          the web client shipped in the same build; the first claim wins and
+          the Hub forwards claims and results only for the request's user. A
+          request carrying claimId is for the page holding that claim; one
+          without it replaces the conversation's render page.
+          A RenderPageNotice says the user's render pages changed for one
+          conversation (a page opened, moved, ended, or was taken over by
+          another user's page); a page that shows the viewing indicator
+          without the conversation's own stream reads
+          /s/{workspaceId}/api/render/pages again. It is delivered to that
+          user's streams attached at the time and never replayed.
     signals:
       ready: >-
         For an upstream-backed subscription, it is attached to a live upstream
@@ -223,8 +251,8 @@ schemas:
     required: [ws, topic, cursor, event]
     properties:
       ws: { type: string, minLength: 1, description: "The workspace the event belongs to. For the activity topic, the workspace the summary describes, which may be any workspace the caller may access." }
-      topic: { enum: [document, inventory, conversation, activity, worktrees, personal] }
-      key: { type: string, description: "The subscription key. The watch context for document and the conversation id for conversation. Absent for inventory, activity, and worktrees." }
+      topic: { enum: [document, inventory, conversation, activity, worktrees, personal, render] }
+      key: { type: string, description: "The subscription key. The watch context for document and the conversation id for conversation. Absent for inventory, activity, worktrees, personal, and render." }
       cursor: { type: string, description: "The subscription's cursor. It advances only on data events." }
       event: { $ref: '#/schemas/LiveEvent' }
     additionalProperties: false
@@ -241,6 +269,29 @@ schemas:
       type: { const: worktree.inventory }
     additionalProperties: false
     description: A content-free invalidation of the worktree inventory. Read the inventory again.
+  RenderNotice:
+    oneOf:
+      - $ref: '#/schemas/RenderRequestNotice'
+      - $ref: '#/schemas/RenderPageNotice'
+  RenderPageNotice:
+    type: object
+    required: [type, conversationId]
+    properties:
+      type: { const: render.page }
+      conversationId: { type: string, minLength: 1, maxLength: 1024, description: The agent-qualified conversation whose render page changed. }
+    additionalProperties: false
+    description: The caller's render pages changed for one conversation. It names no path or user; read the render pages again.
+  RenderRequestNotice:
+    type: object
+    required: [type, requestId, conversationId, op, args]
+    properties:
+      type: { const: render.request }
+      requestId: { type: string, minLength: 1, maxLength: 512, description: Opaque id addressing the claim and result routes. }
+      conversationId: { type: string, minLength: 1, maxLength: 1024, description: The agent-qualified conversation whose agent asked. }
+      op: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$", description: "The render operation, such as open, screenshot, snapshot, click, fill, press or scroll." }
+      args: { type: object, description: The operation's arguments. }
+      claimId: { type: string, minLength: 1, maxLength: 512, description: "Present when the request is for the conversation's existing render page: only the page holding this claim id may claim it. Absent when the request opens a new render page, which any of the user's pages may claim." }
+    additionalProperties: false
   PersonalStateInvalidation:
     type: object
     required: [category]

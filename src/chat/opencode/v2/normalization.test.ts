@@ -5,6 +5,7 @@ import type { ShellExited } from "@opencode/client";
 
 import { normalizeProviderEvent as normalizeV1 } from "../v1/normalization";
 import { createOpenCodeV2Memory, createOpenCodeV2Normalizer, formFieldToQuestion, normalizeStoredMessage, prepareStoredMessage, storedAccounting, storedExecutionLiveness, type OpenCodeV2Memory } from "./normalization";
+import { ListPrices, priceTable } from "./list-prices";
 import { parseConversationItem } from "../../validation";
 import { contextReadout } from "../../context-readout";
 import type { NormalizedProviderEvent, NormalizedProviderUpdate } from "../../provider";
@@ -92,6 +93,48 @@ test("private native shell identity hashes fixed Info fields and keeps its envel
   const partial = normalize.prepare({ ...envelope, data: { info: { ...info, file: undefined, time: { started: "19" }, pid: "123" } } }).evidence.shellBirth!;
   expect(partial.identity?.started).toBeUndefined(); expect(partial.identity?.file).toBeUndefined(); expect(partial.identity?.pid).toBeUndefined();
   expect(partial.proof).toEqual(full.proof);
+});
+
+test("where OpenCode's settings disable the catalog, a zero step whose start was missed keeps its zero and asks for no reread (#591)", () => {
+  const end = { id: "end", type: "session.step.ended", created: 2, data: { sessionID: "s", assistantMessageID: "missed", finish: "stop", tokens: { input: 10, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }, cost: 0 } };
+  const normalize = createOpenCodeV2Normalizer(process.cwd());
+  // A catalog that can load could price it once its model is known: the cost is unknown, and history is wanted.
+  const wanted = normalize(end, createOpenCodeV2Memory({ prices: new ListPrices(async () => ({ table: priceTable({}) })) }));
+  expect(wanted.priceUnknown).toBe(true);
+  expect(wanted.assistantUsage!.usage).not.toHaveProperty("costUsd");
+  // Nothing can ever price it here, so no history read would change it.
+  const disabled = normalize(end, createOpenCodeV2Memory({ prices: new ListPrices(undefined) }));
+  expect(disabled.priceUnknown).toBeUndefined();
+  expect(disabled.assistantUsage!.usage.costUsd).toBe(0);
+});
+
+test("usage OpenCode reports as zero is priced at list prices, live and stored, where the catalog has the exact model (#591)", async () => {
+  const table = priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } });
+  const prices = new ListPrices(async () => ({ table }));
+  prices.warm();
+  await prices.settled();
+  const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
+  const listed = (1_000 * 2 + 120 * 10) / 1e6;
+  const normalize = createOpenCodeV2Normalizer(process.cwd());
+  const memory = createOpenCodeV2Memory({ prices });
+  const step = (id: string, model: string, cost: number) => {
+    normalize({ id: `start-${id}`, type: "session.step.started", created: 1, data: { sessionID: "child", assistantMessageID: id, started: 1, model: { providerID: "openai", id: model } } }, memory);
+    return normalize({ id: `end-${id}`, type: "session.step.ended", created: 2, data: { sessionID: "child", assistantMessageID: id, finish: "stop", tokens, cost } }, memory);
+  };
+  const carrier = (event: NormalizedProviderEvent) => event.updates.flatMap(update => update.kind === "upsert" && update.item.id.startsWith("usage:") ? [update.item as AssistantMessageItem] : [])[0];
+  const live = step("a", "listed", 0);
+  expect(carrier(live)?.usage?.costUsd).toBeCloseTo(listed, 12);
+  expect(live.assistantUsage?.usage.costUsd).toBeCloseTo(listed, 12);
+  expect(carrier(step("b", "listed", 0.5))?.usage?.costUsd).toBe(0.5);
+  expect(carrier(step("c", "unlisted", 0))?.usage?.costUsd).toBe(0);
+  // Without a price list, OpenCode's figure stands.
+  expect(carrier(normalize({ id: "end-d", type: "session.step.ended", created: 2, data: { sessionID: "child", assistantMessageID: "a", finish: "stop", tokens, cost: 0 } }))?.usage?.costUsd).toBe(0);
+
+  const stored = { id: "s", type: "assistant", time: { created: 4 }, model: { providerID: "openai", id: "listed" }, content: [], tokens, cost: 0 };
+  expect(storedAccounting(stored, prices)?.usage?.costUsd).toBeCloseTo(listed, 12);
+  expect(storedAccounting(stored)?.usage?.costUsd).toBe(0);
+  const history = normalizeStoredMessage(stored, true, undefined, undefined, undefined, prices).find(item => item.id === "usage:s") as AssistantMessageItem | undefined;
+  expect(history?.usage?.costUsd).toBeCloseTo(listed, 12);
 });
 
 test("only assistant execution metadata reports effort, live and stored, not parent/user selection", () => {
@@ -1204,4 +1247,28 @@ test("OpenCode 2.x normalization conforms to the liveness contract", () => {
   expect(facts.tokens).toBeGreaterThan(0);
   expect([...facts.authorities]).toEqual(["authoritative"]);
   expect(livenessConformance([...history, ...live]).mixed).toEqual([]);
+});
+
+describe("2.x tool-result images", () => {
+  const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  test("a client MCP image result in a live tool success becomes the row's image, never text", () => {
+    const normalize = createOpenCodeV2Normalizer(WORKSPACE), memory = createOpenCodeV2Memory();
+    const at = (type: string, data: Record<string, unknown>) => normalize({ type, created: 30, location: { directory: WORKSPACE }, data: { sessionID: "ses_parent", ...data } }, memory);
+    at("session.tool.input.started", { id: "call_shot", name: "uatu-render_render_screenshot" });
+    at("session.tool.called", { id: "call_shot", input: {} });
+    const result = at("session.tool.success", { id: "call_shot", assistantMessageID: "msg", executed: true, content: [{ type: "text", text: "Captured" }, { type: "file", mime: "image/png", uri: `data:image/png;base64,${PNG}` }] });
+    const row = upserts(result).find(item => item.type === "tool")!;
+    expect(row).toMatchObject({ id: "tool:call_shot", output: "Captured", images: [{ mimeType: "image/png", data: PNG }] });
+    expect(JSON.stringify((row as { output?: string }).output)).not.toContain(PNG);
+    expect(parseConversationItem(JSON.parse(JSON.stringify(row)))).toMatchObject({ images: [{ mimeType: "image/png" }] });
+  });
+
+  test("a stored tool part whose image names no bytes is marked not retained", () => {
+    const items = normalizeStoredMessage({ id: "msg", type: "assistant", time: { created: 10 }, content: [
+      { type: "tool", id: "call_shot", name: "uatu-render_render_screenshot", time: { created: 10, completed: 11 }, state: { status: "completed", input: {}, content: [{ type: "text", text: "Captured" }, { type: "file", mime: "image/png", uri: "file:///tmp/shot.png" }] } },
+    ] });
+    const row = items.find(item => item.type === "tool")!;
+    expect(row).toMatchObject({ output: "Captured", imagesOmitted: true });
+    expect(row).not.toHaveProperty("images");
+  });
 });

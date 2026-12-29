@@ -8,15 +8,17 @@ import { collectFileFacts } from "../document/file-facts";
 import { type DocumentMetadata, sanitizeMetadata } from "../document/metadata";
 import { languageForName } from "../document/languages";
 import { renderAsciidocToHtml } from "../render/asciidoc";
-import { decodeHtmlEntities, renderCodeAsHtml, renderMarkdownToHtml } from "../render/markdown";
+import { renderCodeAsHtml, renderMarkdownToHtml } from "../render/markdown";
 import { findDocument, type FileFacts, type RootGroup, type ViewMode } from "../shared/types";
 
 export type RenderedDocument = {
   id: string;
   title: string;
   path: string;
+  // Empty for a rendered HTML document, which carries `frameUrl` instead:
+  // its page runs in a sandboxed frame, never inline in the preview.
   html: string;
-  kind: "markdown" | "asciidoc" | "text";
+  kind: "markdown" | "asciidoc" | "html" | "text";
   // The rendering applied for this response. "rendered" runs Markdown /
   // AsciiDoc through their full pipelines; "source" returns the file's
   // verbatim text in a `<pre class="uatu-source-pre"><code>` block. Text /
@@ -30,10 +32,16 @@ export type RenderedDocument = {
   // the client gates display on view mode. Absent only if collection failed
   // outright (stat error).
   fileFacts?: FileFacts;
+  // Rendered HTML only: the token-route URL of the page (see
+  // server/html-view.ts), in workspace-only mode with scripts enabled.
+  frameUrl?: string;
 };
 
 export type RenderDocumentOptions = {
   view?: ViewMode;
+  // Mints the frame URL for a rendered HTML document. Without it an HTML
+  // document falls back to source, as text does.
+  frameUrl?: (documentId: string) => string;
 };
 
 // The HTTP status `/api/document` answers a `renderDocument` failure with.
@@ -103,7 +111,7 @@ export async function renderDocument(
     relativePath: document.relativePath,
     kind: document.kind,
     source,
-  }, options.view ?? "rendered");
+  }, options.view, { frameUrl: options.frameUrl });
   const fileFacts = await fileFactsPromise;
   return { ...rendered, ...(fileFacts ? { fileFacts } : {}) };
 }
@@ -115,28 +123,46 @@ export type DocumentSource = {
   id: string;
   name: string;
   relativePath: string;
-  kind: "markdown" | "asciidoc" | "text";
+  kind: RenderedDocument["kind"];
   source: string;
 };
 
-// `sourceLines`: rendered Markdown and AsciiDoc blocks carry the source line
-// they start on (`data-source-line`), for the pull request file view's
-// thread markers.
-export async function renderDocumentSource(input: DocumentSource, requestedView: ViewMode = "rendered", options: { sourceLines?: boolean } = {}): Promise<RenderedDocument> {
-  // Text / source files have no separate rendered representation, so a
-  // request for "rendered" still produces source rendering. Markdown and
-  // AsciiDoc honor the requested view.
+export async function renderDocumentSource(
+  input: DocumentSource,
+  requestedView: ViewMode = "rendered",
+  options: {
+    // Only the workspace can mint frames. HTML blobs in a pull request
+    // always use the source path, even if the request asks for Rendered.
+    frameUrl?: RenderDocumentOptions["frameUrl"];
+    // Add `data-source-line` to rendered blocks for review thread markers.
+    sourceLines?: boolean;
+  } = {},
+): Promise<RenderedDocument> {
+  const rendersHtmlFrame = input.kind === "html" && options.frameUrl !== undefined;
   const effectiveView: ViewMode =
-    input.kind === "markdown" || input.kind === "asciidoc"
+    input.kind === "markdown" || input.kind === "asciidoc" || rendersHtmlFrame
       ? requestedView
       : "source";
+
+  if (input.kind === "html" && effectiveView === "rendered" && options.frameUrl) {
+    return {
+      id: input.id,
+      path: input.relativePath,
+      title: input.name,
+      html: "",
+      kind: "html",
+      view: "rendered",
+      language: null,
+      frameUrl: options.frameUrl(input.id),
+    };
+  }
 
   let html: string;
   let metadata: DocumentMetadata | undefined;
   let language: string | null;
   let title: string;
 
-  if (effectiveView === "source" || input.kind === "text") {
+  if (effectiveView === "source" || input.kind === "text" || input.kind === "html") {
     // Whole-file source rendering: `<pre class="uatu-source-pre"><code>...`,
     // syntax-highlighted by file kind. Markdown / AsciiDoc files highlight
     // as their own markup languages (see file-languages.ts).
@@ -144,18 +170,15 @@ export async function renderDocumentSource(input: DocumentSource, requestedView:
     html = renderCodeAsHtml(input.source, language ?? undefined);
     metadata = undefined;
     title = input.name;
-  } else if (input.kind === "markdown") {
-    const rendered = renderMarkdownToHtml(input.source, { sourceLines: options.sourceLines });
-    html = rendered.html;
-    metadata = sanitizeMetadata(rendered.metadata);
-    language = null;
-    title = extractTitle(html, input.name);
   } else {
-    const rendered = await renderAsciidocToHtml(input.source, { sourceLines: options.sourceLines });
+    const renderOptions = { sourceLines: options.sourceLines };
+    const rendered = input.kind === "markdown"
+      ? renderMarkdownToHtml(input.source, renderOptions)
+      : await renderAsciidocToHtml(input.source, renderOptions);
     html = rendered.html;
     metadata = sanitizeMetadata(rendered.metadata);
     language = null;
-    title = extractTitle(html, input.name);
+    title = rendered.heading || input.name.replace(/\.(md|markdown|adoc|asciidoc)$/i, "");
   }
 
   return {
@@ -168,25 +191,4 @@ export async function renderDocumentSource(input: DocumentSource, requestedView:
     language,
     ...(metadata ? { metadata } : {}),
   };
-}
-
-// Pull the title from the FIRST `<h1>` in the rendered HTML rather than from
-// the raw Markdown source. Two reasons:
-//   1) The previous source-side regex was unaware of fenced code blocks, so a
-//      `# Lockfiles` comment inside a fenced ` ```gitignore ` block would win
-//      over the actual document heading.
-//   2) Working off rendered HTML lets us pick up GitHub-style centered hero
-//      headings (`<h1 align="center">…</h1>`), which Markdown source regex
-//      can't see.
-// The HTML is already sanitized — `<h1>` survives, `<script>`/etc. don't.
-function extractTitle(html: string, fallbackName: string): string {
-  const match = html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i);
-  if (match?.[1]) {
-    const text = decodeHtmlEntities(match[1].replace(/<[^>]+>/g, "")).trim();
-    if (text) {
-      return text;
-    }
-  }
-
-  return fallbackName.replace(/\.(md|markdown|adoc|asciidoc)$/i, "");
 }

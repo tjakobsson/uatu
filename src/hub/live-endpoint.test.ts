@@ -135,6 +135,30 @@ test("personal invalidations are endpoint-private, no-cursor, coalesced and deta
   } finally { endpoint.endAll(); await a.cancel(); await b.cancel(); }
 });
 
+test("render requests reach only the stream user's pages", async () => {
+  const child = fakeSource();
+  setLiveUpstreamDiagnostics(() => undefined);
+  const broker = new LiveBroker(child.source, { lingerMs: 30 });
+  const endpoint = new LiveEndpoint({ broker, resolveWorkspace: id => id });
+  const open = (user: string) => readLive(async signal => endpoint.openStream(new Request('http://test/api/hub/live?ws=ws&subs=[{"topic":"render"}]', { signal }), { user, sessionId: user }));
+  const alice = await open("alice"), bob = await open("bob");
+  try {
+    await alice.waitFor(() => child.byPath("/api/render/events").length === 1, "render upstream");
+    const upstream = child.byPath("/api/render/events")[0]!;
+    upstream.push(": open\n\n");
+    await alice.waitFor(r => r.envelopes.some(e => e.event.kind === "ready"), "ready");
+    await bob.waitFor(r => r.envelopes.some(e => e.event.kind === "ready"), "ready");
+    upstream.push(`event: render\ndata: ${JSON.stringify({ type: "render.request", requestId: "r1", conversationId: "opencode:a", user: "alice", op: "open", args: {} })}\n\n`);
+    await alice.waitFor(r => r.envelopes.some(e => e.event.kind === "data"), "alice's request");
+    expect(dataOf(alice.envelopes.find(e => e.event.kind === "data")!)).toEqual({ type: "render.request", requestId: "r1", conversationId: "opencode:a", op: "open", args: {} });
+    // Bob's own later request is the first data his page sees.
+    upstream.push(`event: render\ndata: ${JSON.stringify({ type: "render.request", requestId: "r2", conversationId: "opencode:a", user: "bob", op: "open", args: {} })}\n\n`);
+    await bob.waitFor(r => r.envelopes.some(e => e.event.kind === "data"), "bob's request");
+    expect(bob.envelopes.filter(e => e.event.kind === "data").map(e => (dataOf(e) as { requestId: string }).requestId)).toEqual(["r2"]);
+    expect(alice.envelopes.filter(e => e.event.kind === "data")).toHaveLength(1);
+  } finally { endpoint.endAll(); await alice.cancel(); await bob.cancel(); broker.dispose(); setLiveUpstreamDiagnostics(null); }
+});
+
 // ---------------------------------------------------------------------------
 // In-process: the endpoint over a broker with a controllable source.
 

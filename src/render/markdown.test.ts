@@ -9,9 +9,17 @@ import {
   highlightCodeBlocks,
   markdownSanitizeSchema,
   renderCodeAsHtml,
-  renderMarkdownToHtml,
+  renderMarkdownToHtml as renderTraced,
   SYNTAX_HIGHLIGHT_BYTES_LIMIT,
 } from "./markdown";
+
+// The existing expectations describe the visible markup; source-line tracing
+// adds only `data-uatu-lines`, which has its own tests below.
+const LINES_ATTRIBUTE = / data-uatu-lines=(?:"\d+-\d+"|\d+-\d+)/g;
+function renderMarkdownToHtml(source: string): ReturnType<typeof renderTraced> {
+  const rendered = renderTraced(source);
+  return { ...rendered, html: rendered.html.replaceAll(LINES_ATTRIBUTE, "") };
+}
 
 describe("renderMarkdownToHtml", () => {
   test("renders common GFM features", () => {
@@ -383,7 +391,7 @@ describe("renderCodeAsHtml", () => {
 });
 
 describe("renderMarkdownToHtml with sourceLines", () => {
-  const lines = (html: string) => [...html.matchAll(/<(\w+) data-source-line="(\d+)"/g)].map(match => `${match[1]}:${match[2]}`);
+  const lines = (html: string) => [...html.matchAll(/<(\w+)[^>]* data-source-line="(\d+)"/g)].map(match => `${match[1]}:${match[2]}`);
 
   test("marks each top-level block with the source line it starts on, after frontmatter", () => {
     const source = [
@@ -398,17 +406,22 @@ describe("renderMarkdownToHtml with sourceLines", () => {
       "Setext", "------", "", // 23-25
       "***", // 26
     ].join("\n");
-    const { html } = renderMarkdownToHtml(source, { sourceLines: true });
+    const { html } = renderTraced(source, { sourceLines: true });
     expect(lines(html)).toEqual(["h1:4", "p:6", "ul:9", "table:14", "pre:18", "blockquote:21", "h2:23", "hr:26"]);
     // Code blocks are still highlighted with their line.
-    expect(html).toContain('<pre data-source-line="18" data-uatu-markdown-code><code class="hljs language-ts">');
-    // Nested blocks carry none.
-    expect(html).not.toMatch(/<li data-source-line/);
+    expect(html).toContain('<pre data-uatu-lines="18-20" data-source-line="18" data-uatu-markdown-code><code class="hljs language-ts">');
+    // Nested blocks carry a range, but no PR marker.
+    expect(html).toContain('<li data-uatu-lines="9-9">one</li>');
   });
 
   test("a paragraph after link definitions starts on its own line", () => {
-    const { html } = renderMarkdownToHtml("[a]: https://example.com\nText after it.\n", { sourceLines: true });
+    const { html } = renderTraced("[a]: https://example.com\nText after it.\n", { sourceLines: true });
     expect(lines(html)).toEqual(["p:2"]);
+  });
+
+  test("Mermaid fences carry both the source range and the PR thread marker before hydration", () => {
+    const { html } = renderTraced("# Diagram\n\n```mermaid\ngraph TD\n```\n", { sourceLines: true });
+    expect(html).toContain('<pre data-uatu-lines="3-5" data-source-line="3"><code class="language-mermaid">graph TD');
   });
 
   test("an author's data-source-line and marker-shaped comments are dropped, and sanitizing still holds", () => {
@@ -422,12 +435,12 @@ describe("renderMarkdownToHtml with sourceLines", () => {
       "",
       '<img src=x onerror="alert(1)">',
     ].join("\n");
-    const { html } = renderMarkdownToHtml(source, { sourceLines: true });
+    const { html } = renderTraced(source, { sourceLines: true });
     expect(html).not.toContain('data-source-line="99"');
     expect(html).not.toContain('data-source-line="7"');
-    expect(html).toContain('<p data-source-line="1">raw</p>');
+    expect(html).toContain('<p data-uatu-lines="1-1" data-source-line="1">raw</p>');
     // The comment is a raw HTML block of its own; the div starts line 4.
-    expect(html).toContain('<div data-source-line="4">block</div>');
+    expect(html).toContain('<div data-uatu-lines="4-4" data-source-line="4">block</div>');
     expect(html).not.toContain("<script");
     expect(html).not.toContain("onerror");
     expect(html).not.toContain("onclick");
@@ -436,8 +449,60 @@ describe("renderMarkdownToHtml with sourceLines", () => {
 
   test("without the option nothing changes, and an author's attribute never passes", () => {
     const source = '# Title\n\n<p data-source-line="3">raw</p>\n';
-    const { html } = renderMarkdownToHtml(source);
+    const { html } = renderTraced(source);
     expect(html).not.toContain("data-source-line");
-    expect(html).toBe(renderMarkdownToHtml(source, {}).html);
+    expect(html).toBe(renderTraced(source, {}).html);
+  });
+});
+
+describe("source line tracing", () => {
+  const lines = (source: string): string[] =>
+    [...renderTraced(source).html.matchAll(/<(\w+)[^>]* data-uatu-lines="(\d+-\d+)"/g)].map(m => `${m[1]}:${m[2]}`);
+
+  test("paragraphs and headings carry their 1-based inclusive range", () => {
+    expect(lines("# Title\n\nfirst\nsecond\n\nSetext\n===\n")).toEqual(["h1:1-1", "p:3-4", "h1:6-7"]);
+  });
+
+  test("frontmatter lines count toward positions", () => {
+    expect(lines("---\ntitle: x\n---\n\nBody\n")).toEqual(["p:5-5"]);
+  });
+
+  test("lists and list items trace each item, nested and loose", () => {
+    expect(lines("- a\n- b\n  - c\n")).toEqual(["ul:1-3", "li:1-1", "li:2-3", "ul:3-3", "li:3-3"]);
+    expect(lines("1. x\n\n   y\n\n2. z\n")).toEqual(["ol:1-5", "li:1-3", "p:1-1", "p:3-3", "li:5-5", "p:5-5"]);
+  });
+
+  test("blockquotes, thematic breaks and tables", () => {
+    expect(lines("> q\n> r\n\n---\n\n| a | b |\n|---|---|\n| 1 | 2 |\n")).toEqual([
+      "blockquote:1-2",
+      "p:1-2",
+      "hr:4-4",
+      "table:6-8",
+    ]);
+  });
+
+  test("fenced and indented code blocks keep the code marker and trace the pre", () => {
+    const fenced = renderTraced("text\n\n```js\nx\n```\n").html;
+    expect(fenced).toContain('<pre data-uatu-lines="3-5" data-uatu-markdown-code><code class="hljs language-js">');
+    expect(renderTraced("    indented\n").html).toContain('<pre data-uatu-lines="1-1" data-uatu-markdown-code>');
+  });
+
+  test("raw HTML blocks are traced", () => {
+    expect(lines("<div>\nhi\n</div>\n")).toEqual(["div:1-3"]);
+  });
+
+  test("tracing changes nothing but the attribute", () => {
+    const source = "# T\n\n- a\n- b\n\n> q\n\n```\nc\n```\n\n| a |\n|---|\n| 1 |\n";
+    expect(renderTraced(source).html.replaceAll(LINES_ATTRIBUTE, "")).toBe(
+      "<h1>T</h1>\n<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n<blockquote>\n<p>q</p>\n</blockquote>\n" +
+        '<pre data-uatu-markdown-code><code class="hljs">c\n</code></pre>\n' +
+        "<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>1</td>\n</tr>\n</tbody>\n</table>\n",
+    );
+  });
+
+  test("the sanitizer accepts only a well-formed range", () => {
+    const html = renderTraced('x <span data-uatu-lines="9-9 z">a</span> <span data-uatu-lines="5-6">b</span>\n').html;
+    expect(html).not.toContain("9-9");
+    expect(html).toContain('<span data-uatu-lines="5-6">b</span>');
   });
 });

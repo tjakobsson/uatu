@@ -415,7 +415,10 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await revealTreeRow(page, "feature.md");
     await treeRow(page, "feature.md").click();
     await expect(page.locator("#preview-path")).toHaveText("feature.md");
-    await page.locator("#view-diff").click();
+    // A phone-width pane picks its view from the View menu, as a phone does.
+    await expect(page.locator("html")).toHaveAttribute("data-split-preview", "narrow");
+    await page.locator("#view-menu-button").click();
+    await page.locator(".view-menu").getByRole("menuitemradio", { name: "Diff" }).click();
     await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
     // The diff's lines are in a shadow root under Preview.
     const lines = page.locator("#preview diffs-container [data-line]");
@@ -2407,9 +2410,14 @@ test.describe("Preview alone with Source and Rendered both open", () => {
     await openLong(page);
     await page.locator("#touch-tab-chat").click();
     await expect(page.locator("html")).toHaveAttribute("data-split", "side");
-    // Wrap is chosen in Source view and holds for the Source pane.
-    await page.locator("#view-source").click();
-    await page.locator("#wrap-toggle").click();
+    // Wrap is chosen in Source view and holds for the Source pane. A
+    // phone-width pane has both in its View menu, as a phone does.
+    await expect(page.locator("html")).toHaveAttribute("data-split-preview", "narrow");
+    const viewMenu = page.locator(".view-menu");
+    await page.locator("#view-menu-button").click();
+    await viewMenu.getByRole("menuitemradio", { name: "Source" }).click();
+    await page.locator("#view-menu-button").click();
+    await viewMenu.getByRole("menuitemcheckbox", { name: "Wrap long lines" }).click();
     await expect(page.locator("#wrap-toggle")).toHaveAttribute("aria-pressed", "true");
     await page.locator(".uatu-layout-toolbar [data-layout-value='split-h']").click();
     await expect(page.locator("#preview.is-split-h")).toBeVisible();

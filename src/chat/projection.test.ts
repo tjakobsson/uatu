@@ -355,6 +355,22 @@ describe("refreshing a held conversation from a fresh first page", () => {
   });
 });
 
+describe("render page", () => {
+  test("comes from the snapshot and follows render.page events", () => {
+    const initial = projectionFromSnapshot({ ...snapshot(), renderPage: "site/index.html" });
+    expect(initial.renderPage).toBe("site/index.html");
+    expect(projectionFromSnapshot(snapshot()).renderPage).toBeNull();
+    const cleared = applyChatEvent(initial, { generation: "g1", sequence: 5, conversationId: "c1", type: "render.page", path: null });
+    expect(cleared.outcome).toBe("applied");
+    expect(cleared.projection.renderPage).toBeNull();
+    const reopened = applyChatEvent(cleared.projection, { generation: "g1", sequence: 6, conversationId: "c1", type: "render.page", path: "b.md" });
+    expect(reopened.projection.renderPage).toBe("b.md");
+    // Unrelated events keep it.
+    const kept = applyChatEvent(reopened.projection, { generation: "g1", sequence: 7, conversationId: "c1", type: "conversation.status", status: "idle" });
+    expect(kept.projection.renderPage).toBe("b.md");
+  });
+});
+
 describe("loaded-range catch-up from the stream", () => {
   const cursorAt = (s: number) => Buffer.from(JSON.stringify({ v: 1, g: "g1", s })).toString("base64url");
   const message = (id: string, markdown: string, createdAt: number) => ({ id, type: "assistant_message" as const, createdAt, markdown });

@@ -13,6 +13,7 @@ import { mintSessionToken } from "../../src/session-contract/token";
 import { MultiAgentChatService, addressableItemIdFields, mapAddressableItemIds, parseQualifiedConversationId, qualifyAgentEvent, qualifyAgentSnapshot, qualifyAgentSummary, qualifyConversationId } from "../../src/chat/agents";
 import { LazyChatService, type AgentRuntime } from "../../src/chat/service";
 import { createOpenCodeV2Provider } from "../../src/chat/opencode/v2/provider";
+import { ListPrices, priceTable } from "../../src/chat/opencode/v2/list-prices";
 import { VisualStore } from "../../src/chat/visual-store";
 import { CLAUDE_PERMISSION_SCOPE_NOTE } from "../../src/chat/claude/provider";
 import { OPENCODE_PERMISSION_SCOPE_NOTE } from "../../src/chat/opencode/v1/provider";
@@ -68,12 +69,17 @@ import {
   buildRoutes,
   SERVE_IDLE_TIMEOUT_SECONDS,
 } from "../../src/server/routes";
+import { createHtmlViewTokenTable } from "../../src/server/html-view-tokens";
 import { terminalBackendAvailable } from "../../src/terminal/backend";
 import { createTerminalServer } from "../../src/terminal/server";
 import { LiveBroker, type LiveSessionChange, type LiveUpstreamSource } from "../../src/hub/live-broker";
 import { LiveEndpoint } from "../../src/hub/live-endpoint";
 import { LIVE_STREAM_PATH } from "../../src/shared/live-protocol";
 import { FakeE2EChatService, type ReversibleFileFixture, type UsageReadOutcome } from "./chat-service";
+import { invokeUatuTool } from "../../src/chat/uatu-tools/registry";
+import { RenderRequests } from "../../src/chat/uatu-tools/render-requests";
+import { createRenderToolGroup } from "../../src/chat/uatu-tools/render-tools";
+import { resolveRenderPath } from "../../src/server/render-paths";
 import { startOpenCodeV2Fake } from "./opencode-v2-fake";
 import { e2eTerminalShell } from "./terminal-shell";
 import type { ChatAgentDescriptor, ChatCapability, ChatCommand, ChatEvent, ChatModel, ConversationConfiguration, ConversationItem, ConversationSnapshot, ConversationStatus, ConversationSummary, AgentUsageReport } from "../../src/chat/types";
@@ -226,6 +232,11 @@ const singleAgentRouter = fakeRouters[0]!;
 // `{ action: "opencode", op }`. Built on first selection and retired on
 // reset, so every test starts with a fresh adapter over an empty server.
 const openCodeV2Fake = startOpenCodeV2Fake({ directory: E2E_WORKSPACE_ROOT });
+// A fake list-price catalog, never the network: only OpenAI's "Subscription
+// Fixture" has a price, so a zero-cost step on it is priced and any other
+// stays unpriced. (Only the openai provider is ever list-priced.)
+const openCodeV2ListPrices = new ListPrices(async () => ({ table: priceTable({ openai: { id: "openai", models: { subscription: { id: "Subscription Fixture", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) }));
+openCodeV2ListPrices.warm();
 let openCodeV2Router: MultiAgentChatService | null = null;
 // The current OpenCode 2.x adapter's projections, for the resync and state controls.
 let openCodeV2Projections: LruProjectionStore | null = null;
@@ -238,7 +249,7 @@ function openCodeV2Stack(backgroundPreview = true): MultiAgentChatService {
     restart: async () => ready,
     dispose: async () => undefined,
     createProvider: () => {
-      const provider = createOpenCodeV2Provider({ endpoint: openCodeV2Fake.url, password: openCodeV2Fake.password, directory: E2E_WORKSPACE_ROOT });
+      const provider = createOpenCodeV2Provider({ endpoint: openCodeV2Fake.url, password: openCodeV2Fake.password, directory: E2E_WORKSPACE_ROOT, listPrices: openCodeV2ListPrices });
       // Only the negative capability test hides the production declarations.
       if (!backgroundPreview) {
         const describe = provider.describe.bind(provider);
@@ -389,6 +400,8 @@ async function handleE2EReset(request: Request): Promise<Response> {
     // github.com/acme/docs, which the transport fake answers with the same
     // pull requests as acme/widgets (with `github: "transport"`).
     secondRepository?: boolean | "github";
+    // Sort docs-site before the workspace instead of after it.
+    secondRepositoryFirst?: boolean;
   } = {};
   try {
     const text = await request.text();
@@ -456,8 +469,10 @@ async function handleE2EReset(request: Request): Promise<Response> {
   const previousWorkspaceRoot = activeWorkspaceRoot;
   activeWorkspaceRoot = E2E_WORKSPACE_ROOT;
   await resetE2EWorkspace();
-  if (body.nonGit) {
-    activeWorkspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "uatu-e2e-non-git-"));
+  // Two repositories: put both under the same temp directory so their
+  // path order depends only on the chosen prefixes, not the host paths.
+  if (body.nonGit || (body.git && body.secondRepository)) {
+    activeWorkspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), body.secondRepository ? "uatu-e2e-primary-" : "uatu-e2e-non-git-"));
     await fs.cp(E2E_WORKSPACE_ROOT, activeWorkspaceRoot, { recursive: true });
     // The copy stamps every file "now", losing the README's lead.
     await promoteRootReadme(activeWorkspaceRoot);
@@ -490,7 +505,7 @@ async function handleE2EReset(request: Request): Promise<Response> {
   if (body.git) {
     await initE2EGitRepository();
   }
-  if (body.git && body.secondRepository) secondRepositoryRoot = await initSecondRepository();
+  if (body.git && body.secondRepository) secondRepositoryRoot = await initSecondRepository(body.secondRepositoryFirst);
   if (secondRepositoryRoot && body.secondRepository === "github") await safeGit(secondRepositoryRoot, ["remote", "add", "origin", "git@github.com:acme/docs.git"]);
   if (body.github === "transport") {
     await safeGit(activeWorkspaceRoot, ["remote", "add", "origin", "git@github.com:acme/widgets.git"]);
@@ -587,6 +602,7 @@ async function handleE2EChat(request: Request): Promise<Response> {
     usedModel?: string;
     usedEffort?: string;
     costUsd?: number;
+    providerId?: string;
     shellId?: string;
     shellPhase?: "exit" | "capture" | "captureBeforeRemove";
     background?: boolean;
@@ -653,7 +669,7 @@ async function handleE2EChat(request: Request): Promise<Response> {
         if (body.childId && body.idleOutcome) { openCodeV2Fake.settleWorkerWithoutReport(body.childId, body.idleOutcome, body.text ?? "Native child finished."); return Response.json({ ok: true }); }
         break;
       case "workerReport":
-        if (body.childId) { openCodeV2Fake.workerReport(body.childId, body.usedModel ?? "Fixture Model", body.usedEffort, body.costUsd); return Response.json({ ok: true }); }
+        if (body.childId) { openCodeV2Fake.workerReport(body.childId, body.usedModel ?? "Fixture Model", body.usedEffort, body.costUsd, body.providerId); return Response.json({ ok: true }); }
         break;
       case "disconnect":
         openCodeV2Fake.disconnect(); return Response.json({ ok: true });
@@ -1008,7 +1024,7 @@ const GITHUB_GIT_CONFIG = ["-c", "commit.gpgsign=false", "-c", "user.name=GitHub
 // and commits files on the branch first (their paths may then be `files`);
 // `threadPath` moves #42's line threads (a current one, an old-side one and
 // an outdated one) to that file.
-type OwnPullRequestBody = { files?: string[]; base?: "exact" | "stale" | "missing"; commit?: Record<string, string>; threadPath?: string };
+type OwnPullRequestBody = { files?: string[]; base?: "exact" | "stale" | "missing"; commit?: Record<string, string>; rename?: { from: string; to: string }; threadPath?: string };
 async function makeOwnPullRequest(body: OwnPullRequestBody): Promise<Response> {
   const fake = e2eGithubTransport;
   if (!fake) return Response.json({ error: "reset with github: \"transport\" first" }, { status: 409 });
@@ -1023,8 +1039,9 @@ async function makeOwnPullRequest(body: OwnPullRequestBody): Promise<Response> {
   e2eGithubRemotes.push(bare);
   await git(os.tmpdir(), ["clone", "--quiet", "--bare", root, bare]);
   await git(root, ["checkout", "--quiet", "-b", "feature/login"]);
-  if (body.commit) {
-    for (const [relativePath, contents] of Object.entries(body.commit)) {
+  if (body.commit || body.rename) {
+    if (body.rename) await git(root, ["mv", "--", body.rename.from, body.rename.to]);
+    for (const [relativePath, contents] of Object.entries(body.commit ?? {})) {
       await fs.writeFile(path.join(root, relativePath), contents, "utf8");
       await git(root, ["add", "--", relativePath]);
     }
@@ -1049,11 +1066,12 @@ async function makeOwnPullRequest(body: OwnPullRequestBody): Promise<Response> {
   fake.pushHead(42, head);
   const files = [];
   for (const file of body.files ?? []) {
-    const diff = await git(root, ["diff", "--no-ext-diff", `${main}...HEAD`, "--", file]);
-    const patch = diff.slice(Math.max(0, diff.indexOf("@@")));
+    const previous = body.rename?.to === file ? body.rename.from : undefined;
+    const diff = await git(root, ["diff", "--no-ext-diff", `${main}...HEAD`, "--", file, ...(previous ? [previous] : [])]);
+    const patch = diff.includes("@@") ? diff.slice(diff.indexOf("@@")) : "";
     const additions = patch.split("\n").filter(line => line.startsWith("+")).length;
     const deletions = patch.split("\n").filter(line => line.startsWith("-")).length;
-    files.push({ filename: file, status: diff.includes("new file mode") ? "added" : "modified", additions, deletions, changes: additions + deletions, patch });
+    files.push({ filename: file, status: previous ? "renamed" : diff.includes("new file mode") ? "added" : "modified", previous_filename: previous, additions, deletions, changes: additions + deletions, patch });
   }
   fake.setFiles(42, files);
   if (body.threadPath) {
@@ -1090,6 +1108,34 @@ async function pushOwnPullRequestHead(body: { files?: Record<string, string> }):
   fake.pushHead(42, head);
   return Response.json({ ok: true, head });
 }
+
+// The HTML view token table runs on a clock tests can move forward
+// (`POST /__e2e/html-view-clock {advanceMs}`), so a test can expire every
+// minted token without waiting an hour. Only ever moves forward.
+let htmlViewClockOffsetMs = 0;
+const htmlViewTokens = createHtmlViewTokenTable({ now: () => Date.now() + htmlViewClockOffsetMs });
+
+// Render requests and the render tools (add-html-view-and-agent-render D7).
+// Scripted calls come from `POST /__e2e/render-tool {tool, args,
+// conversationId}`, standing in for an agent. Prompts reaching this harness
+// directly are unsigned, so it acts as the live stream's one user ("e2e");
+// under a Hub the prompting user comes from the signed policy as in
+// production. The claim timeout is short (UATU_E2E_RENDER_CLAIM_TIMEOUT_MS)
+// so no-tab and lost-page paths answer within a test's patience.
+const renderRequests = new RenderRequests({
+  ...(E2E_HUB_CHILD ? {} : { localUser: "e2e" }),
+  claimTimeoutMs: Number(process.env.UATU_E2E_RENDER_CLAIM_TIMEOUT_MS ?? 4_000),
+  publishPage: (conversationId, path) => chatService.publishRenderPage(conversationId, path),
+});
+const renderTools = createRenderToolGroup({ requests: renderRequests, resolvePath: input => resolveRenderPath(watchSession, input) });
+
+async function handleE2ERenderTool(request: Request): Promise<Response> {
+  const body = await request.json() as { tool?: string; args?: unknown; conversationId?: string };
+  const tool = renderTools.tools.find(candidate => candidate.name === body.tool);
+  if (!tool) return Response.json({ error: "unknown render tool" }, { status: 400 });
+  return Response.json(await invokeUatuTool(tool, body.args ?? {}, { conversationId: body.conversationId }));
+}
+
 let server: ReturnType<typeof Bun.serve>;
 let boundary: MediaHttpBoundary<ReturnType<typeof Bun.serve>> | undefined;
 let workspaceRoutes!: ReturnType<typeof buildRoutes>;
@@ -1156,6 +1202,8 @@ const inner = Bun.serve({
       // Read per request: a reset may switch the fake on or off. Never the
       // real `gh` transport (github-guard.test.ts checks this file).
       get github() { return e2eGithub; },
+      htmlViewTokens,
+      renderRequests,
     })),
   },
   fetch: async (request, srv) => {
@@ -1191,6 +1239,12 @@ const inner = Bun.serve({
         return Response.json({ ok: true });
       }
       return Response.json({ pending: terminalSessionsDelay?.pending ?? false });
+    }
+    if (pathname === "/__e2e/render-tool" && request.method === "POST") return handleE2ERenderTool(request);
+    if (pathname === "/__e2e/html-view-clock" && request.method === "POST") {
+      const body = (await request.json()) as { advanceMs?: number };
+      if (typeof body.advanceMs === "number" && body.advanceMs > 0) htmlViewClockOffsetMs += body.advanceMs;
+      return Response.json({ ok: true });
     }
     if (pathname === "/__e2e/terminal-close-delay" && request.method === "GET") {
       return Response.json({ pending: terminalClosesHeld });
@@ -1297,6 +1351,7 @@ let shuttingDown = false;
 const shutdown = async () => {
   if (shuttingDown) return;
   shuttingDown = true;
+  renderRequests.dispose();
   liveEndpoint.endAll();
   liveBroker.dispose();
   for (const router of fakeRouters) await router.dispose().catch(() => undefined);
@@ -1360,8 +1415,8 @@ async function createSession(options: { resetWorkspace: boolean }) {
 }
 
 // `docs-site`: a one-commit repository on `main` with no remote.
-async function initSecondRepository(): Promise<string> {
-  const root = path.join(await fs.mkdtemp(path.join(os.tmpdir(), "uatu-e2e-second-")), "docs-site");
+async function initSecondRepository(first = false): Promise<string> {
+  const root = path.join(await fs.mkdtemp(path.join(os.tmpdir(), first ? "uatu-e2e-first-" : "uatu-e2e-second-")), "docs-site");
   await fs.mkdir(root, { recursive: true });
   await fs.writeFile(path.join(root, "GUIDE.md"), "# Docs site\n\nThe second repository.\n", "utf8");
   await safeGit(root, ["init", "--initial-branch=main"]);

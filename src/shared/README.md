@@ -4,6 +4,7 @@ Cross-cutting helpers.
 
 ## Modules
 
+- `chat-limits.ts` — Prompt byte limit shared by the prompt route and review panel.
 - `corner-allowance.ts` — the top allowance under a rounded corner no inset covers, self-contained so the Hub's pages embed its source.
 - `document-updates.ts` — versioned snapshots/patches and the keyed reducer used by Hub and browser.
 - `git-fetch-failure.ts` — what a failed `git fetch` said, for Hub and child.
@@ -13,6 +14,9 @@ Cross-cutting helpers.
 - `license-check.ts` — license check.
 - `link-click.ts` — whether a link click carries a modifier, shared by inline zoom and the preview's anchors.
 - `page-scroller.ts` — which element scrolls the page: the body in an installed app in touch mode, the document's scroller anywhere else.
+- `render-viewport.ts` — Viewport choices and bounds for `render_open`.
+- `render-wrapper-url.ts` — Wrapper URL rules for the token route, bridge and performer.
+- `review-comments.ts` — Comment shape and limits shared by the Hub and review panel.
 - `revision-url.ts` — adds and removes the revision in a watched file's URL, for the preview's images, SVG loader and media-zoom identity.
 - `srcset.ts` — a srcset's candidates by the HTML parsing rules, shared by the preview's pick and `render/`'s sanitizer.
 - `tree-order.ts` — the Files pane's path order, shared by the pull request scope and Files changed.

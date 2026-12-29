@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test";
 import type { StatePayload } from "../../src/shared/types";
 import type { DocumentPatch, DocumentSnapshot, DocumentUpdate } from "../../src/shared/document-updates";
 import { expect, test, showGitLogPane } from "./fixtures";
+import { chooseView, expectView } from "./view-helpers";
 import { openTreeFile, revealTreeRow, treeRow, waitForTreeIdle } from "./tree-helpers";
 
 // Drive real shell/tree reducers with complete, ordered snapshots. File reads
@@ -79,7 +80,7 @@ test.describe("repository preview updates", () => {
       await expect(page.locator("#preview-path")).toHaveText("README.md");
       const state: DocumentSnapshot = await request.get("/api/state").then(r => r.json());
       await deliver(page, state);
-      await page.locator("#view-diff").click();
+      await chooseView(page, "diff");
       await expect(page.locator(".uatu-diff-state")).toContainText("before-commit");
       await page.locator("#follow-toggle").focus();
       baseRef = "after-commit";
@@ -112,7 +113,7 @@ test.describe("repository preview updates", () => {
     root.docs.push(attributes as never);
     state.revision++;
     await deliver(page, state);
-    await page.locator("#view-diff").click();
+    await chooseView(page, "diff");
     await expect(page.locator(".uatu-diff-state")).toContainText("before-attributes");
     baseRef = "after-attributes";
     // Reconnecting after a missed .gitattributes edit delivers a snapshot,
@@ -132,17 +133,17 @@ test.describe("repository preview updates", () => {
     await expect(page.locator("#preview-path")).toHaveText("README.md");
     const state: DocumentSnapshot = await request.get("/api/state").then(r => r.json());
     await deliver(page, state);
-    await page.locator("#view-diff").click();
+    await chooseView(page, "diff");
     await expect(page.locator(".uatu-diff-state")).toContainText("cached-before-commit");
-    await page.locator("#view-rendered").click();
-    await expect(page.locator("#view-rendered")).toHaveAttribute("aria-checked", "true");
+    await chooseView(page, "rendered");
+    await expectView(page, "rendered");
     const content = await page.locator("#preview").textContent();
     const reads = documentReads;
     baseRef = "fresh-after-commit";
     await deliver(page, repositoryPatch(state));
     await expect(page.locator("#preview")).toHaveText(content!);
     expect(documentReads).toBe(reads);
-    await page.locator("#view-diff").click();
+    await chooseView(page, "diff");
     await expect(page.locator(".uatu-diff-state")).toContainText("fresh-after-commit");
   });
 
@@ -163,7 +164,7 @@ test.describe("repository preview updates", () => {
       await expect(page.locator("#preview-path")).toHaveText("README.md");
       const state: DocumentSnapshot = await request.get("/api/state").then(r => r.json());
       await deliver(page, state);
-      await page.locator("#view-diff").click();
+      await chooseView(page, "diff");
       await expect.poll(() => held).toBe(true);
       await deliver(page, repositoryPatch(state));
       await expect(page.locator(".uatu-diff-state")).toContainText("current-repository");
@@ -172,8 +173,8 @@ test.describe("repository preview updates", () => {
       await finished;
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await expect(page.locator(".uatu-diff-state")).toContainText("current-repository");
-      await page.locator("#view-rendered").click();
-      await page.locator("#view-diff").click();
+      await chooseView(page, "rendered");
+      await chooseView(page, "diff");
       await expect(page.locator(".uatu-diff-state")).toContainText("current-repository");
     } finally { release(); }
   });
@@ -496,7 +497,7 @@ for (const touch of [false, true]) {
           await files(page, touch);
           await openTreeFile(page, "guides/setup.md");
           await expect(page.locator("#preview-path")).toHaveText("guides/setup.md");
-          if (mode === "source") await page.locator("#view-source").click();
+          if (mode === "source") await chooseView(page, "source");
           const state: StatePayload = await request.get("/api/state").then(r => r.json());
           let release!: () => void;
           const gate = new Promise<void>(resolve => { release = resolve; });
@@ -513,7 +514,7 @@ for (const touch of [false, true]) {
             finished();
           });
           try {
-            if (mode === "diff") await page.locator("#view-diff").click();
+            if (mode === "diff") await chooseView(page, "diff");
             else {
               state.changedId = state.roots.flatMap(root => root.docs).find(doc => doc.relativePath === "guides/setup.md")!.id;
               await deliver(page, state);
@@ -583,7 +584,7 @@ for (const touch of [false, true]) {
         await route.fulfill({ json: { kind: "unchanged", baseRef: first ? "OLD" : "NEW" } });
         if (first) finished();
       });
-      await page.locator("#view-diff").click();
+      await chooseView(page, "diff");
       await waiting;
       state.changedId = state.roots.flatMap(r => r.docs).find(d => d.relativePath === "a-selected.txt")!.id;
       await deliver(page, state);

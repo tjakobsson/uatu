@@ -40,7 +40,7 @@ describe("renderDocument", () => {
     const roots = await scanRoots([{ kind: "dir", absolutePath: tempDirectory }]);
     const rendered = await renderDocument(roots, filePath);
     expect(rendered.title).toBe("Hello");
-    expect(rendered.html).toContain("<p>world</p>");
+    expect(rendered.html).toMatch(/<p(?: data-uatu-lines="\d+-\d+")?>world<\/p>/);
   });
 
   test("renders a non-markdown text document as syntax-highlighted code", async () => {
@@ -70,7 +70,7 @@ describe("renderDocument", () => {
     expect(rendered.language).toBeNull();
     expect(rendered.title).toBe("Hello");
     expect(rendered.html).toContain("admonitionblock");
-    expect(rendered.html).toContain("<p>world</p>");
+    expect(rendered.html).toMatch(/<p(?: data-uatu-lines="\d+-\d+")?>world<\/p>/);
   });
 
   test("emits markdown kind and null language for a Markdown document", async () => {
@@ -113,6 +113,40 @@ describe("renderDocument", () => {
     const roots = await scanRoots([{ kind: "dir", absolutePath: tempDirectory }]);
     const rendered = await renderDocument(roots, filePath);
     expect(rendered.title).toBe("uatu");
+  });
+
+  test("title extraction reads the first heading's text, not its attributes or markup", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "uatu-title-text-"));
+    tempDirectories.push(directory);
+    const file = path.join(directory, "README.md");
+    await writeFile(file, `<div>
+<h1 align="center"> A <a href="intro" title="1 > 0">link</a> &amp; <code>&lt;T&gt;</code> </h1>
+</div>
+
+# Later heading
+`);
+    const roots = await scanRoots([{ kind: "dir", absolutePath: directory }]);
+    expect((await renderDocument(roots, file)).title).toBe("A link & <T>");
+  });
+
+  test("title extraction decodes entities once and falls back for an empty first heading", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "uatu-title-entities-"));
+    tempDirectories.push(directory);
+    const file = path.join(directory, "Guide.md");
+    await writeFile(file, "# Writing `&amp;` in **HTML**\n");
+    const roots = await scanRoots([{ kind: "dir", absolutePath: directory }]);
+    expect((await renderDocument(roots, file)).title).toBe("Writing &amp; in HTML");
+    await writeFile(file, "<h1>   </h1>\n\n# Later heading\n");
+    expect((await renderDocument(roots, file)).title).toBe("Guide");
+  });
+
+  test("an AsciiDoc title uses the rendered heading's plain text", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "uatu-title-adoc-"));
+    tempDirectories.push(directory);
+    const file = path.join(directory, "Guide.adoc");
+    await writeFile(file, "= A *bold* title & text\n\nBody\n");
+    const roots = await scanRoots([{ kind: "dir", absolutePath: directory }]);
+    expect((await renderDocument(roots, file)).title).toBe("A bold title & text");
   });
 
   test("title extraction prefers a Markdown `# Heading` over later content", async () => {
@@ -188,7 +222,7 @@ describe("renderDocument", () => {
     const rendered = await renderDocument(roots, filePath, { view: "rendered" });
     expect(rendered.kind).toBe("markdown");
     expect(rendered.view).toBe("rendered");
-    expect(rendered.html).toContain("<p>world</p>");
+    expect(rendered.html).toMatch(/<p(?: data-uatu-lines="\d+-\d+")?>world<\/p>/);
     expect(rendered.html).not.toContain("uatu-source-pre");
   });
 
@@ -205,6 +239,37 @@ describe("renderDocument", () => {
     expect(rendered.kind).toBe("text");
     expect(rendered.view).toBe("source");
     expect(rendered.html).toContain('<pre class="uatu-source-pre">');
+  });
+
+  test("an HTML document's rendered view is a frame URL, never inline HTML; Source stays on the code path", async () => {
+    const tempDirectory = await mkdtemp(path.join(os.tmpdir(), "uatu-render-html-"));
+    tempDirectories.push(tempDirectory);
+    const filePath = path.join(tempDirectory, "index.html");
+    await writeFile(filePath, "<!doctype html><title>T</title><script>alert(1)</script><h1>Page</h1>\n");
+    const roots = await scanRoots([{ kind: "dir", absolutePath: tempDirectory }]);
+    const minted: string[] = [];
+    const frameUrl = (id: string) => { minted.push(id); return "/html-view/token/w/0/index.html"; };
+
+    const rendered = await renderDocument(roots, filePath, { view: "rendered", frameUrl });
+    expect(rendered).toMatchObject({ kind: "html", view: "rendered", frameUrl: "/html-view/token/w/0/index.html", html: "", title: "index.html", language: null });
+    expect(rendered.fileFacts).toMatchObject({ lines: 1 });
+    expect(minted).toEqual([filePath]);
+
+    for (const view of ["source", "diff"] as const) {
+      const other = await renderDocument(roots, filePath, { view, frameUrl });
+      expect(other.kind).toBe("html");
+      expect(other.view).toBe(view);
+      expect(other.frameUrl).toBeUndefined();
+      expect(other.language).toBe("html");
+      expect(other.html).toContain('<pre class="uatu-source-pre">');
+      expect(other.html).not.toContain("<script>");
+    }
+    expect(minted).toHaveLength(1);
+
+    // Without a minter there is no frame to point at: source, as for text.
+    const fallback = await renderDocument(roots, filePath, { view: "rendered" });
+    expect(fallback.view).toBe("source");
+    expect(fallback.frameUrl).toBeUndefined();
   });
 
   test("payloads carry fileFacts for both rendered and source views", async () => {

@@ -296,7 +296,21 @@ export class Dock {
    */
   accept(conversationId: string, requestId: string, context: ChatActionContext | undefined, operationReceipt: string | undefined, prepare: () => Promise<DockSubmission>): Promise<PromptAcceptance> {
     return this.steerActionReceipt(this.actionReceiptKey("prompt", conversationId, requestId, context, operationReceipt), () =>
-      this.ctx.admit(conversationId, async () => this.submit(conversationId, requestId, await prepare(), context)));
+      this.ctx.admit(conversationId, async () => {
+        const submission = await prepare();
+        // Admitted: whatever runs next can start the agent, whose tool calls
+        // must already see who sent this message (add-html-view-and-agent-render
+        // D7). Inside the receipt, so a cached replay never runs the hook
+        // again. An unknown outcome may still have reached the agent; only a
+        // definite refusal undoes it.
+        const undoAdmission = context?.admit?.();
+        try {
+          return await this.submit(conversationId, requestId, submission, context);
+        } catch (error) {
+          if (!(error instanceof OperationOutcomeUnknownError)) undoAdmission?.();
+          throw error;
+        }
+      }));
   }
 
   // The admission decision table (opencode-v2-steering D6, add-antigravity-chat D9).

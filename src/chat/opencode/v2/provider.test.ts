@@ -9,6 +9,7 @@ import type { FormCancelled, FormCreated, FormReplied, PermissionAsked, Permissi
 
 import { InvalidQuestionAnswerError, ReversibleHistoryTargetError } from "../../provider";
 import { createOpenCodeV2Provider, formAnswerFromChoices, type OpenCodeV2Provider } from "./provider";
+import { ListPrices, priceTable } from "./list-prices";
 import { ChatAdapter } from "../../adapter";
 import { SteerAlreadyDeliveredError, SteerWithdrawalUnconfirmedError } from "../../adapter/errors";
 import { LruProjectionStore, type ConversationProjection } from "../../adapter/conversation-projection";
@@ -28,6 +29,9 @@ import type { AssistantMessageItem, ChatEvent, ConversationSnapshot } from "../.
 import { CHAT_TEXT_SEAL, executionLive, type ChatTextSeal } from "../../turn-liveness";
 import { eventPump } from "../../../../tests/e2e/opencode-v2-provider-harness";
 import { OPENCODE_AGENT } from "../descriptor";
+import type { ClientMcpOptions } from "@opencode/client/mcp";
+import { z } from "zod";
+import { UatuToolRegistry } from "../../uatu-tools/registry";
 
 // The stored records of a real 2.0.13 session: user, assistant (read tool),
 // assistant (text), idle, user — see normalization.test.ts for provenance.
@@ -74,9 +78,9 @@ function fakeOpenCode(routes: Record<string, Handler>) {
     // list routes answer their own shapes, which it returns whole.
     return Response.json(ENVELOPED.some(pattern => pattern.test(`${request.method} ${url.pathname}`)) ? { data: result } : result);
   }) as typeof globalThis.fetch;
-  const provider = (directory = WORKSPACE, options: { commandAdmissionMs?: number; reloadSettleMs?: number } = {}) => createOpenCodeV2Provider({ endpoint: "http://opencode.test", password: "pw", directory, fetch, ...options }) as OpenCodeV2Provider;
+  const provider = (directory = WORKSPACE, options: { commandAdmissionMs?: number; reloadSettleMs?: number; listPrices?: ListPrices } = {}) => createOpenCodeV2Provider({ endpoint: "http://opencode.test", password: "pw", directory, fetch, ...options }) as OpenCodeV2Provider;
   const requests = (method: string, pathname: string) => calls.filter(call => call.method === method && call.path === pathname);
-  return { calls, provider, requests };
+  return { calls, provider, requests, fetch };
 }
 
 function session(id: string, overrides: Record<string, unknown> = {}) {
@@ -8595,6 +8599,50 @@ describe("OpenCode 2.x provider: identity and catalogs", () => {
     expect(provider().describe().permissionScopeNote).toContain("until OpenCode restarts");
   });
 
+  test("with Uatu tool groups: one client MCP connection per group with the server's auth, the capability declared, and calls attributed only to this workspace's sessions", async () => {
+    const server = fakeOpenCode({
+      "GET /api/session/:id": ({ path: route }) => {
+        const id = route.split("/").at(-1)!;
+        if (id === "ses_known") return session(id);
+        if (id === "ses_child") return session(id, { parentID: "ses_known" });
+        if (id === "ses_grandchild") return session(id, { parentID: "ses_child" });
+        if (id === "ses_orphan") return session(id, { parentID: "ses_gone" });
+        if (id === "ses_foreign") return session(id, { location: { directory: "/foreign" } });
+        return notFound(id);
+      },
+    });
+    const registry = new UatuToolRegistry();
+    const calls: string[] = [];
+    const roots: string[] = [];
+    registry.register({ name: "fixture", safe: true, guidance: "Echoes words.", tools: [{ name: "echo", description: "Echoes a word.", input: z.object({ word: z.string() }), handler: (args: { word: string }, context) => { calls.push(`${context.conversationId}:${args.word}`); roots.push(context.rootConversationId); return { content: [{ type: "text", text: args.word }] }; } }] });
+    const connections: ClientMcpOptions[] = [];
+    let closed = 0;
+    const provider = createOpenCodeV2Provider({ endpoint: "http://opencode.test", password: "pw", directory: WORKSPACE, fetch: server.fetch, uatuTools: registry, connectClientMcp: options => { connections.push(options); return { close: async () => { closed += 1; } }; } }) as OpenCodeV2Provider;
+    expect(connections.map(connection => [connection.name, connection.headers, connection.directory, connection.url])).toEqual([
+      ["uatu-fixture", { authorization: AUTH }, WORKSPACE, "http://opencode.test"],
+    ]);
+    expect(provider.describe().capabilities).toContain("uatu-tools");
+    const echo = connections[0]!.tools.find(tool => tool.name === "echo")!;
+    expect(echo.inputSchema).toMatchObject({ type: "object", properties: { word: { type: "string" } } });
+    expect(await echo.handler({ word: "hi" }, { sessionID: "ses_known" })).toEqual({ content: [{ type: "text", text: "hi" }] });
+    for (const sessionID of ["ses_unknown", "ses_foreign", undefined]) {
+      expect(await echo.handler({ word: "no" }, { sessionID })).toMatchObject({ isError: true });
+    }
+    expect(calls).toEqual(["opencode:ses_known:hi"]);
+    // A subagent's child session is its own conversation, run for the
+    // top-level conversation its parent chain leads to.
+    for (const sessionID of ["ses_child", "ses_grandchild", "ses_orphan"]) await echo.handler({ word: "sub" }, { sessionID });
+    expect(calls.slice(1)).toEqual(["opencode:ses_child:sub", "opencode:ses_grandchild:sub", "opencode:ses_orphan:sub"]);
+    expect(roots).toEqual(["opencode:ses_known", "opencode:ses_known", "opencode:ses_known", "opencode:ses_orphan"]);
+    await provider.dispose();
+    expect(closed).toBe(1);
+  });
+
+  test("without Uatu tool groups no connection is made and the capability is absent", async () => {
+    const { provider } = fakeOpenCode({});
+    expect(provider().describe().capabilities).not.toContain("uatu-tools");
+  });
+
   test("every catalog call is scoped to the workspace directory and authenticated", async () => {
     const server = fakeOpenCode({
       "GET /api/command": () => scoped([{ name: "review", description: "review changes" }, { name: "bad name" }, { name: "review" }]),
@@ -13037,6 +13085,83 @@ describe("OpenCode 2.x provider: permissions and forms", () => {
     expect(server.requests("GET", "/api/mcp")).toHaveLength(1);
   });
 
+  // The uatu-agent-tools requirement "Uatu tools do not widen other
+  // permissions": a safe group's tool on Uatu's own connection is answered
+  // "once" with no card; a same-named tool a user's server could supply, and
+  // any other tool, asks as before.
+  function uatuToolsServer(configured: string[], pending: unknown[] = []) {
+    const encoder = new TextEncoder();
+    let push: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const frame = (event: Record<string, unknown>) => push?.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+    const server = fakeOpenCode({
+      "GET /api/event": () => new Response(new ReadableStream<Uint8Array>({ start(controller) { push = controller; controller.enqueue(encoder.encode(`data: ${JSON.stringify({ id: "evt_0", type: "server.connected", data: {} })}\n\n`)); } }), { status: 200, headers: { "content-type": "text/event-stream" } }),
+      "GET /api/mcp": () => scoped(configured.map(name => ({ name, status: { status: "connected" } }))),
+      "GET /api/permission/request": () => scoped(pending),
+      "POST /api/session/:id/permission/:request/reply": () => undefined,
+    });
+    const registry = new UatuToolRegistry();
+    registry.register({ name: "fixture", safe: true, guidance: "Echoes words.", tools: [{ name: "echo", description: "Echoes a word.", input: z.object({ word: z.string() }), handler: () => ({ content: [] }) }] });
+    // The socket the client would open, attached at once.
+    class OpenSocket extends EventTarget { constructor() { super(); queueMicrotask(() => this.dispatchEvent(new Event("open"))); } }
+    const provider = createOpenCodeV2Provider({
+      endpoint: "http://opencode.test", password: "pw", directory: WORKSPACE, fetch: server.fetch, uatuTools: registry,
+      connectClientMcp: options => { new (options.WebSocket as unknown as new () => EventTarget)(); return { close: async () => undefined }; },
+      uatuToolsWebSocket: OpenSocket as unknown as typeof WebSocket,
+      onUatuToolsDiagnostic: () => undefined,
+    }) as OpenCodeV2Provider;
+    return { server, provider, frame };
+  }
+  const askFrame = (id: string, created: number, action: string) => ({ id: `evt_${id}`, created, type: "permission.asked", location: { directory: WORKSPACE }, data: { id, sessionID: "ses_1", action, resources: ["*"], save: ["*"], metadata: {}, source: { type: "tool", messageID: "msg_a", id: `call_${id}` } } });
+  const repliedFrame = (id: string, created: number) => ({ id: `evt_r_${id}`, created, type: "permission.replied", location: { directory: WORKSPACE }, data: { sessionID: "ses_1", requestID: id, reply: "once" } });
+
+  async function streamedPermissions(provider: OpenCodeV2Provider, drive: () => void, until: (seen: Array<Record<string, unknown>>) => boolean) {
+    const controller = new AbortController();
+    const seen: Array<Record<string, unknown>> = [];
+    const pump = (async () => {
+      for await (const event of provider.events(controller.signal)) for (const update of event.updates) if (update.kind === "upsert" && update.item.type === "permission") seen.push(update.item as unknown as Record<string, unknown>);
+    })();
+    await Bun.sleep(10);
+    drive();
+    for (let i = 0; i < 400 && !until(seen); i++) await Bun.sleep(5);
+    controller.abort();
+    await pump;
+    return seen;
+  }
+
+  test("an ask for a safe Uatu tool on Uatu's own connection is answered once and shows no card; other asks keep theirs", async () => {
+    const { server, provider, frame } = uatuToolsServer(["tracker"]);
+    const seen = await streamedPermissions(provider, () => {
+      frame(askFrame("per_uatu", 1, "uatu-fixture_echo"));
+      frame(repliedFrame("per_uatu", 2));
+      frame(askFrame("per_mcp", 3, "tracker_create_issue"));
+      frame(askFrame("per_other", 4, "uatu-fixture_other"));
+    }, items => items.length >= 2);
+    expect(seen.map(item => [item.requestId, item.status])).toEqual([["per_mcp", "pending"], ["per_other", "pending"]]);
+    expect(server.requests("POST", "/api/session/ses_1/permission/per_uatu/reply").map(call => call.body)).toEqual([{ decision: "once" }]);
+    expect(server.calls.filter(call => call.method === "POST" && call.path.endsWith("/reply"))).toHaveLength(1);
+    await provider.dispose();
+  });
+
+  test("a Uatu tool name a user-configured MCP server could own keeps its card and gets no answer", async () => {
+    const { server, provider, frame } = uatuToolsServer(["uatu-fixture"]);
+    const seen = await streamedPermissions(provider, () => frame(askFrame("per_user", 1, "uatu-fixture_echo")), items => items.length >= 1);
+    expect(seen.map(item => [item.requestId, item.status, item.mcp])).toEqual([["per_user", "pending", { server: "uatu-fixture", tool: "echo" }]]);
+    expect(server.calls.filter(call => call.method === "POST" && call.path.endsWith("/reply"))).toEqual([]);
+    await provider.dispose();
+  });
+
+  test("a pending Uatu tool ask found on reconnect is answered once and not listed", async () => {
+    const pending = [
+      { id: "per_uatu", sessionID: "ses_1", action: "uatu-fixture_echo", resources: ["*"], save: ["*"], metadata: {} },
+      { id: "per_bash", sessionID: "ses_1", action: "bash", resources: ["ls"], save: ["ls *"], metadata: {} },
+    ];
+    const { server, provider } = uatuToolsServer([], pending);
+    await Bun.sleep(5); // the client's socket opens
+    expect((await provider.listPermissions()).map(entry => entry.requestId)).toEqual(["per_bash"]);
+    expect(server.requests("POST", "/api/session/ses_1/permission/per_uatu/reply").map(call => call.body)).toEqual([{ decision: "once" }]);
+    await provider.dispose();
+  });
+
   test("a permission reply is one decision on the request's own route", async () => {
     const server = fakeOpenCode({ "POST /api/session/:id/permission/:request/reply": () => undefined });
     await server.provider().replyPermission("ses_1", "per_1", "always");
@@ -13303,3 +13428,230 @@ test("history positions fingerprint the worker rows the history fold yields: rem
   expect(full.items.map(item => item.id)).not.toContain(taskId);
   await expect(read({ cursor: latest.nextCursor, limit: 1 })).rejects.toBeInstanceOf(HistoryChangedError);
 });
+
+test("an event reported while a catalog is being announced does not wait for the stream (#591)", async () => {
+  const prices = new ListPrices(async () => ({ table: priceTable({}) }));
+  const server = fakeOpenCode({
+    "GET /api/event": ({ signal }) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));
+      signal.addEventListener("abort", () => controller.close(), { once: true });
+    } }), { headers: { "content-type": "text/event-stream" } }),
+  });
+  const provider = server.provider(WORKSPACE, { listPrices: prices });
+  const controller = new AbortController();
+  const events = provider.events(controller.signal)[Symbol.asyncIterator]();
+  try {
+    expect((await events.next()).value.eventType).toBe("server.connected");
+    prices.warm();
+    expect((await events.next()).value.pricesChanged).toBe(true);
+    // The consumer still holds the announcement, and the stream stays quiet.
+    (provider as unknown as { inject(event: import("../../provider").NormalizedProviderEvent): void }).inject({ eventType: "session.command.refused", outcome: "handled", updates: [] });
+    expect((await events.next()).value.eventType).toBe("session.command.refused");
+  } finally { controller.abort(); await events.return?.(); await provider.dispose(); }
+});
+
+test("a catalog that becomes usable is announced once per burst, and each read prices from the catalog it holds (#591)", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const prices = new ListPrices(async () => {
+    await gate;
+    return { table: priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+  });
+  const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
+  const listed = (1_000 * 2 + 120 * 10) / 1e6;
+  const model = { providerID: "openai", id: "listed" };
+  const stored = [
+    { id: "msg_read", type: "assistant", time: { created: 10, completed: 11 }, model, agent: "build", content: [], tokens, cost: 0 },
+    { id: "msg_paid", type: "assistant", time: { created: 12, completed: 13 }, model, agent: "build", content: [], tokens, cost: 0.5 },
+    { id: "msg_unlisted", type: "assistant", time: { created: 14, completed: 15 }, model: { providerID: "openai", id: "unlisted" }, content: [], tokens, cost: 0 },
+  ];
+  let wire!: ReadableStreamDefaultController<Uint8Array>;
+  const frame = (type: string, data: Record<string, unknown>) => wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type, data, location: { directory: WORKSPACE }, created: 30 })}\n\n`));
+  const server = fakeOpenCode({
+    "GET /api/event": ({ signal }) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      wire = controller;
+      controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));
+      signal.addEventListener("abort", () => controller.close(), { once: true });
+    } }), { headers: { "content-type": "text/event-stream" } }),
+    "GET /api/session/ses_spend": () => session("ses_spend"),
+    "GET /api/session/ses_spend/message": () => ({ data: stored, cursor: {} }),
+  });
+  const provider = server.provider(WORKSPACE, { listPrices: prices });
+  const controller = new AbortController();
+  const events: import("../../provider").NormalizedProviderEvent[] = [];
+  let seen: (() => void) | undefined;
+  const pump = (async () => { for await (const event of provider.events(controller.signal)) { events.push(event); seen?.(); } })();
+  const until = async (check: () => boolean) => { while (!check()) await new Promise<void>(resolve => { seen = resolve; }); };
+  const usage = (page: Awaited<ReturnType<typeof provider.listMessages>>, id: string) => (page.items.find(item => item.id === `usage:${id}`) as AssistantMessageItem).usage;
+  const announced = () => events.filter(event => event.pricesChanged).length;
+  try {
+    await until(() => events.some(event => event.eventType === "server.connected"));
+    // Read before the catalog: OpenCode's zero stands for now.
+    expect(usage(await provider.listMessages("ses_spend", { limit: 100 }), "msg_read")?.costUsd).toBe(0);
+    release();
+    await prices.settled();
+    await until(() => announced() === 1);
+    expect(events.find(event => event.pricesChanged)).toMatchObject({ eventType: "uatu.list-prices", outcome: "handled", updates: [] });
+    expect(events.find(event => event.pricesChanged)?.conversationId).toBeUndefined();
+    // Several catalogs before the stream next runs make one announcement.
+    const listeners = (prices as unknown as { listeners: Set<() => void> }).listeners;
+    for (const listener of [...listeners, ...listeners]) listener();
+    await until(() => announced() === 2);
+    frame("session.step.started", { sessionID: "ses_spend", assistantMessageID: "msg_after", started: 20, model });
+    await until(() => events.some(event => event.eventType === "session.step.started"));
+    expect(announced()).toBe(2);
+    // The next read prices its zero; a real cost and an unlisted model stand.
+    const page = await provider.listMessages("ses_spend", { limit: 100 });
+    expect(usage(page, "msg_read")?.costUsd).toBeCloseTo(listed, 12);
+    expect(usage(page, "msg_read")?.costEstimated).toBe(true);
+    expect(usage(page, "msg_paid")).toMatchObject({ costUsd: 0.5 });
+    expect(usage(page, "msg_paid")?.costEstimated).toBeUndefined();
+    expect(usage(page, "msg_unlisted")?.costUsd).toBe(0);
+  } finally { controller.abort(); await pump; await provider.dispose(); }
+}, 10_000);
+
+test("a step that ends on a stream that never saw it start takes its model from history, or leaves its cost unknown and asks for a reread (#591)", async () => {
+  const prices = new ListPrices(async () => ({ table: priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) }));
+  prices.warm();
+  await prices.settled();
+  const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
+  const listed = (1_000 * 2 + 120 * 10) / 1e6;
+  const model = { providerID: "openai", id: "listed" };
+  // Running when this stream attached: stored with its model, not yet completed.
+  const stored = [{ id: "msg_running", type: "assistant", time: { created: 10 }, model, agent: "build", content: [], tokens, cost: 0 },
+    // The same, from a record that states no creation time.
+    { id: "msg_undated", type: "assistant", time: {}, model, agent: "build", content: [], tokens, cost: 0 }];
+  let wire!: ReadableStreamDefaultController<Uint8Array>;
+  const frame = (type: string, data: Record<string, unknown>) => wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type, data, location: { directory: WORKSPACE }, created: 30 })}\n\n`));
+  const server = fakeOpenCode({
+    "GET /api/event": ({ signal }) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      wire = controller;
+      controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));
+      signal.addEventListener("abort", () => controller.close(), { once: true });
+    } }), { headers: { "content-type": "text/event-stream" } }),
+    "GET /api/session/ses_spend": () => session("ses_spend"),
+    "GET /api/session/ses_spend/message": () => ({ data: stored, cursor: {} }),
+  });
+  const provider = server.provider(WORKSPACE, { listPrices: prices });
+  const controller = new AbortController();
+  const events: import("../../provider").NormalizedProviderEvent[] = [];
+  let seen: (() => void) | undefined;
+  const pump = (async () => { for await (const event of provider.events(controller.signal)) { events.push(event); seen?.(); } })();
+  const until = async (check: () => boolean) => { while (!check()) await new Promise<void>(resolve => { seen = resolve; }); };
+  const ended = (id: string) => events.find(event => event.assistantUsage?.messageId === id);
+  try {
+    await until(() => events.some(event => event.eventType === "server.connected"));
+    await provider.listMessages("ses_spend", { limit: 100 });
+    frame("session.step.ended", { sessionID: "ses_spend", assistantMessageID: "msg_running", finish: "stop", tokens, cost: 0 });
+    frame("session.step.ended", { sessionID: "ses_spend", assistantMessageID: "msg_unseen", finish: "stop", tokens, cost: 0 });
+    await until(() => ended("msg_running") !== undefined && ended("msg_unseen") !== undefined);
+    // History named the running step's model: its zero is priced.
+    expect(ended("msg_running")!.assistantUsage!.usage.costUsd).toBeCloseTo(listed, 12);
+    expect(ended("msg_running")!.assistantUsage!.usage.costEstimated).toBe(true);
+    expect(ended("msg_running")!.priceUnknown).toBeUndefined();
+    // Nothing named the other's model: its cost is unknown, not zero, and its history is wanted.
+    expect(ended("msg_unseen")!.assistantUsage!.usage).not.toHaveProperty("costUsd");
+    expect(ended("msg_unseen")!.priceUnknown).toBe(true);
+    // A start time history does not state is unknown, not the epoch: the carrier takes the event's own time.
+    frame("session.step.ended", { sessionID: "ses_spend", assistantMessageID: "msg_undated", finish: "stop", tokens, cost: 0 });
+    await until(() => ended("msg_undated") !== undefined);
+    expect(ended("msg_undated")!.assistantUsage!.usage.costEstimated).toBe(true);
+    const carried = (id: string) => ended(id)!.updates.flatMap(update => update.kind === "upsert" && update.item.id === `usage:${id}` ? [update.item.createdAt] : []);
+    expect(carried("msg_running")).toEqual([10]);
+    expect(carried("msg_undated")).toEqual([30]);
+    // A real cost needs no model and is reported as it is.
+    frame("session.step.ended", { sessionID: "ses_spend", assistantMessageID: "msg_paid", finish: "stop", tokens, cost: 0.5 });
+    await until(() => ended("msg_paid") !== undefined);
+    expect(ended("msg_paid")!.assistantUsage!.usage.costUsd).toBe(0.5);
+    expect(ended("msg_paid")!.priceUnknown).toBeUndefined();
+  } finally { controller.abort(); await pump; await provider.dispose(); }
+}, 10_000);
+
+test("an estimate recovered from history survives a live zero for the same step, and a step history had not shown is priced by a reread (#591)", async () => {
+  const prices = new ListPrices(async () => ({ table: priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) }));
+  prices.warm();
+  await prices.settled();
+  const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
+  const listed = (1_000 * 2 + 120 * 10) / 1e6;
+  const model = { providerID: "openai", id: "listed" };
+  const stored: Record<string, unknown>[] = [{ id: "msg_running", type: "assistant", time: { created: 10 }, model, agent: "build", content: [], tokens, cost: 0 }];
+  let wire!: ReadableStreamDefaultController<Uint8Array>;
+  const frame = (type: string, data: Record<string, unknown>) => wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type, data, location: { directory: WORKSPACE }, created: 30 })}\n\n`));
+  const server = fakeOpenCode({
+    "GET /api/event": ({ signal }) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      wire = controller;
+      controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));
+      signal.addEventListener("abort", () => controller.close(), { once: true });
+    } }), { headers: { "content-type": "text/event-stream" } }),
+    "GET /api/session": () => ({ data: [], cursor: {} }),
+    "GET /api/session/ses_spend": () => session("ses_spend"),
+    "GET /api/session/ses_spend/message": () => ({ data: stored, cursor: {} }),
+    "GET /api/session/:id/inbox": () => ({ data: [] }), "GET /api/session/active": () => ({}),
+    "GET /api/permission/request": () => scoped([]), "GET /api/form": () => scoped([]),
+  });
+  const provider = server.provider(WORKSPACE, { listPrices: prices });
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: WORKSPACE, coalesceWindowMs: 0 });
+  const carrier = (id: string) => projections.open("ses_spend").get(`usage:${id}`) as AssistantMessageItem | undefined;
+  const until = async (check: () => boolean) => { for (let tries = 0; !check(); tries++) { if (tries > 500) throw new Error("timed out"); await new Promise(resolve => setTimeout(resolve, 10)); } };
+  try {
+    await adapter.history("ses_spend");
+    expect(carrier("msg_running")?.usage).toMatchObject({ costEstimated: true });
+    expect(carrier("msg_running")?.usage?.costUsd).toBeCloseTo(listed, 12);
+    // The running step ends with OpenCode's zero, on a stream that never saw it start.
+    frame("session.step.ended", { sessionID: "ses_spend", assistantMessageID: "msg_running", finish: "stop", tokens, cost: 0 });
+    // A step history has not shown yet ends the same way; the store now holds it.
+    stored.push({ id: "msg_unseen", type: "assistant", time: { created: 20, completed: 21 }, model, agent: "build", content: [], tokens, cost: 0 });
+    frame("session.step.ended", { sessionID: "ses_spend", assistantMessageID: "msg_unseen", finish: "stop", tokens, cost: 0 });
+    await until(() => carrier("msg_unseen")?.usage?.costEstimated === true);
+    expect(carrier("msg_unseen")?.usage?.costUsd).toBeCloseTo(listed, 12);
+    expect(carrier("msg_running")?.usage).toMatchObject({ costEstimated: true });
+    expect(carrier("msg_running")?.usage?.costUsd).toBeCloseTo(listed, 12);
+  } finally { await adapter.dispose(); await provider.dispose(); }
+}, 10_000);
+
+test("an unknown-price step's own update lands before its recovery reread, so the reread's price stands (#591)", async () => {
+  const prices = new ListPrices(async () => ({ table: priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) }));
+  prices.warm();
+  await prices.settled();
+  const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
+  const listed = (1_000 * 2 + 120 * 10) / 1e6;
+  const model = { providerID: "openai", id: "listed" };
+  const stored: Record<string, unknown>[] = [];
+  let carrierShown = (): boolean => false;
+  let holdReads = false;
+  let wire!: ReadableStreamDefaultController<Uint8Array>;
+  const frame = (type: string, data: Record<string, unknown>) => wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type, data, location: { directory: WORKSPACE }, created: 30 })}\n\n`));
+  const server = fakeOpenCode({
+    "GET /api/event": ({ signal }) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      wire = controller;
+      controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));
+      signal.addEventListener("abort", () => controller.close(), { once: true });
+    } }), { headers: { "content-type": "text/event-stream" } }),
+    "GET /api/session": () => ({ data: [], cursor: {} }),
+    "GET /api/session/ses_spend": () => session("ses_spend"),
+    // A reread that is still in flight when the live step's batch flushes.
+    "GET /api/session/ses_spend/message": async () => {
+      while (holdReads && !carrierShown()) await new Promise(resolve => setTimeout(resolve, 5));
+      return { data: stored, cursor: {} };
+    },
+    "GET /api/session/:id/inbox": () => ({ data: [] }), "GET /api/session/active": () => ({}),
+    "GET /api/permission/request": () => scoped([]), "GET /api/form": () => scoped([]),
+  });
+  const provider = server.provider(WORKSPACE, { listPrices: prices });
+  // The default coalescing window: the live step's update waits in it.
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: WORKSPACE, coalesceWindowMs: 50 });
+  const carrier = () => projections.open("ses_spend").get("usage:msg_unseen") as AssistantMessageItem | undefined;
+  carrierShown = () => carrier() !== undefined;
+  const until = async (check: () => boolean) => { for (let tries = 0; !check(); tries++) { if (tries > 500) throw new Error("timed out"); await new Promise(resolve => setTimeout(resolve, 10)); } };
+  try {
+    await adapter.history("ses_spend");
+    // A step this stream never saw start ends with OpenCode's zero; the store already holds it.
+    stored.push({ id: "msg_unseen", type: "assistant", time: { created: 20, completed: 21 }, model, agent: "build", content: [], tokens, cost: 0 });
+    holdReads = true;
+    frame("session.step.ended", { sessionID: "ses_spend", assistantMessageID: "msg_unseen", finish: "stop", tokens, cost: 0 });
+    await until(() => carrier()?.usage?.costEstimated === true);
+    expect(carrier()?.usage?.costUsd).toBeCloseTo(listed, 12);
+  } finally { await adapter.dispose(); await provider.dispose(); }
+}, 10_000);

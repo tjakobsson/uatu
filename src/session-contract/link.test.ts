@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { testSessionLink } from "../../tests/contracts/session-link";
 import { CHILD_POLICY_HEADER } from "./policy";
+import { decodeHubUser, encodeHubUser, HUB_USER_HEADER } from "./headers";
 
 const request = { method: "POST", pathname: "/s/project/api/chat/conversations/opencode%3Aparent/prompts", body: '{"text":"steer"}' };
 const policy = { principal: "alice", revision: 2, autoBackgroundOnSteer: true };
@@ -46,15 +47,28 @@ describe("session link addressing", () => {
       origin: "https://hub.example",
       [CHILD_POLICY_HEADER]: "forged",
       "X-Uatu-Hub-Principal": "forged",
+      "X-Uatu-Hub-Public-Host": "forged.example",
       "x-normal": "preserved",
     } }));
     expect(Object.fromEntries(headers)).toEqual({
       host: "127.0.0.1:4711",
+      "x-uatu-hub-public-host": "hub.example",
       "accept-encoding": "identity",
       origin: "http://127.0.0.1:4711",
       "x-normal": "preserved",
     });
     expect(link.forwardHeaders(new Request("https://hub.example/s/project/")).get("origin")).toBe("http://127.0.0.1:4711");
+  });
+
+  test("the Hub user is stamped only from the Hub's own login, encoded, and a caller's copy never crosses", () => {
+    const { link } = testSessionLink({ port: 4711 });
+    const forged = new Request("https://hub.example/s/project/api/render/r1/claim", { method: "POST", headers: { [HUB_USER_HEADER]: "mallory" } });
+    expect(link.forwardHeaders(forged).has(HUB_USER_HEADER)).toBe(false);
+    const stamped = link.forwardHeaders(forged, { user: "Ada Lovelace/ø" });
+    expect(stamped.get(HUB_USER_HEADER)).toBe(encodeHubUser("Ada Lovelace/ø"));
+    expect(decodeHubUser(stamped.get(HUB_USER_HEADER))).toBe("Ada Lovelace/ø");
+    expect(decodeHubUser(null)).toBeNull();
+    expect(decodeHubUser("%E0%A4%A")).toBeNull();
   });
 });
 

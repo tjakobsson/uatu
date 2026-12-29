@@ -313,6 +313,10 @@ describe("chat domain validation", () => {
     expect(parseConversationSnapshot(snapshot)).toBeDefined();
     // Absent means empty; a producer without a queue concept stays parseable.
     expect(parseConversationSnapshot({ ...snapshot, queued: undefined })).toBeDefined();
+    // The render page the agent is viewing: a non-empty path when present.
+    expect(parseConversationSnapshot({ ...snapshot, renderPage: "site/index.html" })).toBeDefined();
+    expect(() => parseConversationSnapshot({ ...snapshot, renderPage: "" })).toThrow();
+    expect(() => parseConversationSnapshot({ ...snapshot, renderPage: null })).toThrow();
   });
 
   test("snapshot page frontiers are optional, public and closed", () => {
@@ -470,6 +474,13 @@ describe("chat domain validation", () => {
     // present on the subagent mirror as well as the message's own record.
     expect(parseConversationItem({ ...items[1], usage: { ...usage, costUsd: 0.0123 } })).toBeDefined();
     expect(parseConversationItem({ ...items[3], model: "anthropic/claude-sonnet", usage: { input: 5, costUsd: 0 } })).toBeDefined();
+    // A list-price estimate says so (#591); the marker is `true` or absent.
+    expect(parseConversationItem({ ...items[1], usage: { input: 5, costUsd: 0.01, costEstimated: true } })).toBeDefined();
+    // Present only as `true`: `false` would read as a change against the same usage without it.
+    for (const costEstimated of ["yes", false]) {
+      expect(() => parseConversationItem({ ...items[1], usage: { input: 5, costUsd: 0.01, costEstimated } })).toThrow(/costEstimated/);
+      expect(() => parseConversationItem({ id: "worker", type: "background_task", taskId: "worker", description: "Worker", status: "running", createdAt: 0, workerSession: { effort: null, costUsd: 0.01, costEstimated } })).toThrow(/costEstimated/);
+    }
     expect(() => parseConversationItem({ ...items[1], usage: { costUsd: -0.01 } })).toThrow(/non-negative/);
     expect(() => parseConversationItem({ ...items[1], usage: { costUsd: "0.01" } })).toThrow(/non-negative/);
     expect(() => parseConversationItem({ ...items[1], usage: { input: "12000" } })).toThrow(/non-negative/);
@@ -663,4 +674,13 @@ describe("chat domain validation", () => {
 test("an agent declaration accepts immediate-steering and a name this client does not know", () => {
   const agent = { id: "antigravity", name: "Antigravity", capabilities: ["immediate-steering", "send-now", "a-future-capability"] };
   expect(parseChatAgent(agent) as unknown).toEqual(agent);
+});
+
+test("render.page carries a path or null and nothing else", () => {
+  const base = { type: "render.page", conversationId: "opencode:a", generation: "g", sequence: 1 };
+  expect(parseChatEvent({ ...base, path: "site/index.html" })).toBeDefined();
+  expect(parseChatEvent({ ...base, path: null })).toBeDefined();
+  expect(() => parseChatEvent({ ...base, path: "" })).toThrow();
+  expect(() => parseChatEvent(base)).toThrow();
+  expect(() => parseChatEvent({ ...base, path: null, extra: 1 })).toThrow();
 });

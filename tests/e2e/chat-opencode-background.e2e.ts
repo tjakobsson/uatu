@@ -270,10 +270,19 @@ for (const width of [320, 390, 1280]) for (const colorScheme of ["light", "dark"
       await expect(row.locator(".chat-worker-cost")).toHaveAttribute("aria-label", "Subagent session cost not reported");
       await control(request, { op: "workerReport", childId: worker.childId, usedModel: "Fixture Model", usedEffort: "high", costUsd: 0 });
       await expect(row.locator(".chat-worker-effort")).toHaveText("high");
-      await expect(row.locator(".chat-worker-cost")).toHaveText("$0.00");
+      // OpenCode's zero is an unpriced model, not free: a dash, labeled as such.
+      await expect(row.locator(".chat-worker-cost")).toHaveText("—");
+      await expect(row.locator(".chat-worker-cost")).toHaveAttribute("aria-label", "No price reported for the subagent session's model");
+      // A zero on a model the (fake) list-price catalog prices is that list price:
+      // 1,200 input at $2 and 120 output and reasoning at $10 per million tokens.
+      await control(request, { op: "workerReport", childId: worker.childId, usedModel: "Subscription Fixture", providerId: "openai", usedEffort: "high", costUsd: 0 });
+      // A list-price figure reads as an estimate, not money spent.
+      await expect(row.locator(".chat-worker-cost")).toHaveText("≈ $0.0036");
+      await expect(row.locator(".chat-worker-cost")).toHaveAttribute("aria-label", "Cumulative subagent session cost: 0.0036 USD, list-price estimate");
       await control(request, { op: "workerReport", childId: worker.childId, usedModel: "Fixture Model", usedEffort: "medium", costUsd: 0.0012 });
       await expect(row.locator(".chat-worker-effort")).toHaveText("medium");
-      await expect(row.locator(".chat-worker-cost")).toHaveText("$0.0012");
+      // OpenCode's own $0.0012 plus the list-priced $0.0036 step, as the receipt counts them: still an estimate.
+      await expect(row.locator(".chat-worker-cost")).toHaveText("≈ $0.0048");
       await expect(row.locator(".chat-worker-tokens")).not.toHaveText("—");
       const bounds = await row.evaluate(node => {
         const parts = [node, ...node.querySelectorAll(".chat-worker-inspect, .chat-worker-model, .chat-worker-tokens, .chat-worker-cost, .chat-task-stop")];
@@ -1345,12 +1354,8 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`worker cont
     await control(request, { op: "settleWorker", childId: worker.childId, text: "Touch fixture complete" });
     await expect(page.locator("#chat-drilldown-task")).toContainText("finished");
     await captureScreenshot(page, testInfo, `audit-background-${engine}-touch-${theme}-settled`);
-    // The unchanged generic usage probe asks this no-usage-capability fixture
-    // once and receives its documented unsupported response. No other page,
-    // console or chat-network error is accepted.
-    expect(errors.sort()).toEqual([
-      "409 /api/chat/usage",
-      "Failed to load resource: the server responded with a status of 409 (Conflict)",
-    ].sort());
+    // This fixture declares no usage capability once started, so the usage
+    // probe never asks it: no page, console or chat-network error at all.
+    expect(errors).toEqual([]);
   });
 });

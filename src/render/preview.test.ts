@@ -37,6 +37,11 @@ describe("replaceMermaidCodeBlocks", () => {
     const html = '<pre data-source-line="12"><code class="language-mermaid">graph TD</code></pre>';
     expect(replaceMermaidCodeBlocks(html)).toBe('<div class="mermaid" data-source-line="12">graph TD</div>');
   });
+
+  test("keeps both the source range and PR thread marker on the diagram", () => {
+    const html = '<pre data-uatu-lines="12-14" data-source-line="12"><code class="language-mermaid">graph TD</code></pre>';
+    expect(replaceMermaidCodeBlocks(html)).toBe('<div class="mermaid" data-uatu-lines="12-14" data-source-line="12">graph TD</div>');
+  });
 });
 
 describe("rendered diagram normalization", () => {

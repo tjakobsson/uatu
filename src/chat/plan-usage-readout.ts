@@ -8,11 +8,12 @@
 import { appState } from "../shell/state";
 import { boundedSet } from "../shared/bounded-map";
 import type { ChatContext } from "./chat-context";
-import { formatUsd, latestPlanReport, latestRateLimit, planChip, planHasRows, planName, planReadoutRows, rateLimitBadgeLabel, sessionTotalsTitle, standingClearedSentence, standingSentence, usageAsOf, usagePill, usagePillLabel, usageStale, type RateLimitStanding } from "./composer-status";
+import { latestPlanReport, latestRateLimit, planChip, planHasRows, planName, planReadoutRows, rateLimitBadgeLabel, sessionTotalsTitle, standingClearedSentence, standingSentence, usageAsOf, usagePill, usagePillLabel, usageStale, type RateLimitStanding } from "./composer-status";
 import { resolveSessionTotals, type ConversationTotals } from "./conversation-totals";
 import { buildReceiptRows, buildReceiptTotal, parseReceiptView, receiptHeading, type ReceiptView } from "./receipt-view";
 import type { ChatModel, ContextReportItem, ConversationItem } from "./types";
 import { buildPlanRowNodes, currentUsageReport, initUsagePaneControls, noteUsageReport, onUsageChange, readStatusText, readUsageNow, refreshUsageIfStale, revealUsagePane, usageReadState, usageReadable } from "./usage-pane";
+import { ESTIMATE_LABEL, formatCost } from "./usage";
 
 export interface PlanUsageContext extends ChatContext {
   /** The reader's remembered itemization of the cost receipt, if any. */
@@ -124,10 +125,11 @@ export function createPlanUsageReadout(context: PlanUsageContext): { sync(): voi
     const title = sessionTotalsTitle(session, items);
     if (planSessionTitle) planSessionTitle.textContent = title;
     planSession.setAttribute("aria-label", title);
-    const parts = [formatUsd(session.costUsd)];
+    const parts = [formatCost(session.costUsd, session.costEstimated)];
     if (session.apiDurationMs > 0) parts.push(`${formatApiTime(session.apiDurationMs)} of API time`);
     if (session.linesAdded > 0 || session.linesRemoved > 0) parts.push(`+${session.linesAdded} −${session.linesRemoved} lines`);
     planSessionCost.textContent = parts.join(" · ");
+    planSessionCost.title = session.costEstimated ? ESTIMATE_LABEL : "";
     const view = receiptView(session);
     if (planSessionViews) {
       planSessionViews.hidden = !session.receipt;
@@ -241,7 +243,8 @@ export function createPlanUsageReadout(context: PlanUsageContext): { sync(): voi
     // desktop the chip's words, touch the indicator's ("Plan usage: Fable
     // 83%"); either adds a standing with its reset where its words omit it.
     const standingName = standing && chip.kind !== "rate-limit" ? ` · ${rateLimitBadgeLabel(standing)}` : "";
-    const desktopLabel = chip.kind === "rate-limit" ? chip.text : `${chip.kind === "plan" ? "Plan usage" : "Conversation cost"}: ${chip.text}${standingName}`;
+    const estimateName = chip.kind === "cost" && totals?.costEstimated ? ` · ${ESTIMATE_LABEL.toLowerCase()}` : "";
+    const desktopLabel = chip.kind === "rate-limit" ? chip.text : `${chip.kind === "plan" ? "Plan usage" : "Conversation cost"}: ${chip.text}${estimateName}${standingName}`;
     const pill = usagePill(summary, standing, chip.level);
     planUsageSummary.dataset.labelDesktop = desktopLabel;
     planUsageSummary.dataset.labelTouch = pill ? usagePillLabel(pill, summary, standing) : desktopLabel;
@@ -262,7 +265,7 @@ export function createPlanUsageReadout(context: PlanUsageContext): { sync(): voi
     // Folded totals are a fresh object per fold, so they are keyed by what
     // they say: a restated carrier that moved the cost repaints, one that
     // did not is a no-op.
-    const totalsKey = totals ? JSON.stringify([totals.costUsd, totals.models, totals.receipt?.lines]) : undefined;
+    const totalsKey = totals ? JSON.stringify([totals.costUsd, totals.costEstimated, totals.models, totals.receipt?.lines]) : undefined;
     if (report === paintedPlanReport && totalsKey === paintedTotalsKey && sameStanding) return;
     paintedPlanReport = report;
     paintedTotalsKey = totalsKey;
@@ -280,7 +283,7 @@ export function createPlanUsageReadout(context: PlanUsageContext): { sync(): voi
       ? `${name ?? "Plan usage"} · open for every window and its reset`
       : standing
         ? "Open for what the login reported and when it resets"
-        : "This login reports no plan limits · open for this conversation's cost and per-model usage";
+        : "This login reports no plan limits · open for this conversation's cost and per-model usage" + (totals?.costEstimated ? " · " + ESTIMATE_LABEL.toLowerCase() : "");
     planUsageSummary.title = planSummaryBaseTitle;
     paintPlanRows();
     paintPlanSession(totals, projection?.items ?? []);

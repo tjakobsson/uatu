@@ -12,6 +12,7 @@ import {
   normalizeMetadata,
 } from "../document/metadata";
 import { markExternalAnchors } from "./external-links";
+import { firstHeadingText } from "./heading-text";
 import { escapeHtml, highlightCodeBlocks, sanitizeSrcsets, SYNTAX_HIGHLIGHT_BYTES_LIMIT } from "./markdown";
 
 // `[mermaid]` is the canonical Asciidoctor Diagram block style for declaring a
@@ -175,6 +176,10 @@ const sanitizeSchema: Schema = (() => {
     ...defaultSchema,
     attributes: {
       ...baseAttributes,
+      // Source-line tracing (see `traceSourceLines`): `start-end` on any
+      // element. No per-tag rule names this property, so the first-match
+      // rule above does not shadow it.
+      "*": [...(baseAttributes["*"] ?? []), ["dataUatuLines", /^\d+-\d+$/]],
       div: withClass(baseAttributes.div),
       pre: withClass(baseAttributes.pre),
       code: withClass(baseAttributes.code),
@@ -211,8 +216,76 @@ const sanitizeSchema: Schema = (() => {
   };
 })();
 
+// Source-line tracing. Asciidoctor's HTML converter drops unknown block
+// attributes but renders a block's roles as classes on its wrapper element, so
+// each traced block gets the role `uatu-lines-START-END` (1-based, inclusive)
+// before conversion, and `moveTraceRoles` turns that class into the
+// `data-uatu-lines` property before sanitizing. A block starts at its source
+// location; it ends before the next sibling's start (or at its parent's end).
+const TRACE_ROLE = /^uatu-lines-(\d+)-(\d+)$/;
+const UNTRACED_CONTEXTS = new Set(["preamble", "list_item", "document"]);
+
+type TracedBlock = {
+  getContext(): string;
+  getBlocks(): TracedBlock[];
+  getSourceLocation(): { getLineNumber(): number } | undefined;
+  addRole(role: string): unknown;
+};
+
+function traceSourceLines(doc: Document, source: string): void {
+  const lines = source.split(/\r\n|\r|\n/);
+  const isFiller = (line: string | undefined, attributeLines: boolean): boolean =>
+    line === undefined
+    || !/\S/.test(line)
+    || (attributeLines && (/^\[.*\]\s*$/.test(line) || /^\.[^\s.]/.test(line)));
+  const trimEnd = (start: number, end: number, attributeLines: boolean): number => {
+    let line = Math.min(end, lines.length);
+    while (line > start && isFiller(lines[line - 1], attributeLines)) line -= 1;
+    return line;
+  };
+  const walk = (blocks: TracedBlock[], parentEnd: number): void => {
+    const starts = blocks.map(block => block.getSourceLocation()?.getLineNumber());
+    // The start of the nearest later sibling that has one, found from the end
+    // in one pass: a long section has thousands of siblings.
+    const nextStarts: Array<number | undefined> = [];
+    for (let index = blocks.length - 1, next: number | undefined; index >= 0; index -= 1) {
+      nextStarts[index] = next;
+      next = starts[index] ?? next;
+    }
+    blocks.forEach((block, index) => {
+      const start = starts[index];
+      if (start === undefined) return;
+      const next = nextStarts[index];
+      const end = next === undefined ? trimEnd(start, parentEnd, false) : trimEnd(start, next - 1, true);
+      const context = block.getContext();
+      if (!UNTRACED_CONTEXTS.has(context)) block.addRole(`uatu-lines-${start}-${Math.max(start, end)}`);
+      // Descriptions lists and tables nest rows, not blocks, in `getBlocks()`.
+      if (context !== "dlist" && context !== "table") walk(block.getBlocks(), Math.max(start, end));
+    });
+  };
+  walk((doc as unknown as TracedBlock).getBlocks(), trimEnd(1, lines.length, false));
+}
+
+function moveTraceRoles(node: { children?: unknown[] }): void {
+  for (const child of (node.children ?? []) as Array<{ type: string; properties?: Record<string, unknown>; children?: unknown[] }>) {
+    if (child.type !== "element") continue;
+    const className = child.properties?.className;
+    if (Array.isArray(className)) {
+      const role = className.map(String).find(name => TRACE_ROLE.test(name));
+      if (role) {
+        const [, start, end] = TRACE_ROLE.exec(role)!;
+        child.properties!.className = className.filter(name => String(name) !== role);
+        if ((child.properties!.className as unknown[]).length === 0) delete child.properties!.className;
+        child.properties!.dataUatuLines = `${start}-${end}`;
+      }
+    }
+    moveTraceRoles(child);
+  }
+}
+
 export type RenderedAsciidoc = {
   html: string;
+  heading: string | undefined;
   metadata: DocumentMetadata | undefined;
 };
 
@@ -222,6 +295,7 @@ export async function renderAsciidocToHtml(source: string, options: { sourceLine
   if (source.length >= SYNTAX_HIGHLIGHT_BYTES_LIMIT) {
     return {
       html: `<pre><code class="hljs">${escapeHtml(source)}</code></pre>`,
+      heading: undefined,
       metadata: undefined,
     };
   }
@@ -241,8 +315,9 @@ export async function renderAsciidocToHtml(source: string, options: { sourceLine
     standalone: false,
     attributes: { showtitle: true, relfilesuffix: ".adoc", toclevels: 5 },
     extension_registry: mermaidExtensionRegistry,
-    ...(options.sourceLines ? { sourcemap: true } : {}),
+    sourcemap: true,
   });
+  traceSourceLines(doc, source);
   // A per-render nonce, so an author's own roles can't pose as lines.
   const marker = options.sourceLines ? `uatu-source-line-${crypto.randomUUID()}-` : null;
   if (marker) {
@@ -256,12 +331,14 @@ export async function renderAsciidocToHtml(source: string, options: { sourceLine
   const html = typeof rawHtml === "string" ? rawHtml : "";
   const normalized = normalizeAsciidoctorListings(html);
   const tree = fromHtml(normalized, { fragment: true });
+  moveTraceRoles(tree);
   const safe = sanitize(tree, sanitizeSchema);
   sanitizeSrcsets(safe);
   addSourceLines(safe, marker);
   markExternalAnchors(safe);
   return {
     html: highlightCodeBlocks(rewriteInPageAnchors(toHtml(safe))),
+    heading: firstHeadingText(safe),
     metadata: extractAsciidocMetadata(doc),
   };
 }
