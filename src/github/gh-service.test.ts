@@ -4,7 +4,7 @@
 // detail sections, and every write with its server-side re-checks.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -20,7 +20,7 @@ const roots: string[] = [];
 afterAll(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
 
 async function repository(options: { remotes?: Record<string, string>; branch?: string; upstream?: { remote: string; merge: string } } = {}): Promise<string> {
-  const root = mkdtempSync(path.join(os.tmpdir(), "uatu-gh-service-"));
+  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "uatu-gh-service-")));
   roots.push(root);
   const git = (...args: string[]) => safeGit(root, args);
   await git("init", "--initial-branch=main");
@@ -231,7 +231,7 @@ describe("detail", () => {
     expect(detail.summary.number).toBe(42);
   });
 
-  test("files are read once per head commit", async () => {
+  test("files are read once per comparison and refreshed after a push", async () => {
     const { fake, service } = harness(await repository());
     await service.pullRequest("repo", 42);
     await service.pullRequest("repo", 42);
@@ -239,6 +239,50 @@ describe("detail", () => {
     fake.pushHead(42, "9".repeat(40));
     await service.pullRequest("repo", 42);
     expect(fake.operations().filter(name => name === "UatuPullRequestFiles")).toHaveLength(2);
+  });
+
+  test("a retarget and a base advance refresh paths and patches without a push", async () => {
+    const { fake, service } = harness(await repository({ branch: "feature/login" }));
+    await service.summary("repo");
+    const original = await service.pullRequest("repo", 42);
+    fake.setBase(42, "release", original.summary.baseRefOid);
+    fake.setFiles(42, [{ filename: "release.md", status: "modified", patch: "@@ -1 +1 @@\n-old\n+release" }]);
+    await service.refresh("repo");
+    expect(service.reviewContext("repo")?.paths).toBeNull();
+    const retargeted = await service.pullRequest("repo", 42);
+    expect(retargeted.summary.headRefOid).toBe(original.summary.headRefOid);
+    expect(retargeted.files.map(file => file.path)).toEqual(["release.md"]);
+    expect(retargeted.files[0]?.patch).toContain("+release");
+    expect(service.reviewContext("repo")?.paths).toEqual(new Set(["release.md"]));
+
+    fake.setBase(42, "release", "a".repeat(40));
+    fake.setFiles(42, [{ filename: "release.md", status: "modified", patch: "@@ -1 +1 @@\n-new\n+release" }]);
+    expect((await service.pullRequest("repo", 42)).files[0]?.patch).toContain("-new");
+  });
+
+  test("late files from the previous base cannot replace a newer comparison", async () => {
+    const { fake, service } = harness(await repository({ branch: "feature/login" }));
+    await service.summary("repo");
+    const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const request = fake.request.bind(fake);
+    fake.request = async input => {
+      const answer = await request(input);
+      if (input.operation === "UatuPullRequestFiles") {
+        fake.request = request;
+        entered.resolve();
+        await release.promise;
+      }
+      return answer;
+    };
+    const previous = service.pullRequest("repo", 42);
+    await entered.promise;
+    fake.setBase(42, "release", "a".repeat(40));
+    fake.setFiles(42, [{ filename: "release.md", status: "added" }]);
+    await service.pullRequest("repo", 42);
+    release.resolve();
+    await previous;
+    expect((await service.pullRequestCommits("repo", 42)).baseOid).toBe("a".repeat(40));
+    expect(service.reviewContext("repo")?.paths).toEqual(new Set(["release.md"]));
   });
 
   test("an unknown pull request is a 404 naming it, marked missing", async () => {
@@ -327,6 +371,26 @@ describe("detail", () => {
 
 describe("writes (design D9)", () => {
   const head = "4242424242424242424242424242424242424242";
+
+  test("a retarget removes an old path from the write check even before a detail refresh", async () => {
+    const { fake, service } = harness(await repository());
+    await service.pullRequest("repo", 42);
+    fake.setBase(42, "release", "a".repeat(40));
+    fake.setFiles(42, [{ filename: "release.md", status: "added" }]);
+    await expect(service.addReviewThread("repo", 42, { headOid: head, path: "src/login.ts", line: 1, side: "RIGHT", body: "x" }))
+      .rejects.toMatchObject({ httpStatus: 422, message: "src/login.ts is not part of this pull request." });
+    expect(fake.operations()).not.toContain("UatuAddReview");
+  });
+
+  test("a stale base cannot receive a comment even when the head, path and line still match", async () => {
+    const { fake, service } = harness(await repository());
+    const original = await service.pullRequest("repo", 42);
+    fake.setBase(42, "release", "e".repeat(40));
+    await expect(service.addReviewThread("repo", 42, {
+      headOid: head, baseOid: original.summary.baseRefOid, path: "src/login.ts", line: 13, side: "RIGHT", body: "old diff",
+    })).rejects.toMatchObject({ httpStatus: 409 });
+    expect(fake.operations()).not.toContain("UatuAddReview");
+  });
 
   test("a conversation comment posts and answers fresh detail", async () => {
     const { fake, service } = harness(await repository());

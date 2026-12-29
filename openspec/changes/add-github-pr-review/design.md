@@ -67,7 +67,7 @@ Invocation rules:
 - Every request names its host with `--hostname`.
 - **All variables and write bodies go as JSON on stdin (`--input -`).** `gh api -F key=@value` reads a local file when a value starts with `@`, so a comment body of `@/etc/passwd` could otherwise publish a local file. `-F`/`-f` are never used for user-supplied text.
 - `--include` is used where the classifier needs response status and rate-limit headers.
-- Version floor: the Hub's existing `gh` 2.0 floor (`provider-runtime.ts`), raised only if a flag used here needs newer. The floor is checked once per session with `gh --version`.
+- Version floor: the Hub's existing `gh` 2.0 floor (`src/shared/provider-cli-version.ts`), raised only if a flag used here needs newer. The floor is checked once per session with `gh --version`.
 
 The transport is an interface, `GitHubTransport.request({ host, method, path | graphql, variables, body }) → { status, headers, json }`, implemented by `gh.ts`. Tests substitute it (D15).
 
@@ -162,7 +162,7 @@ Detail is two GraphQL reads plus REST `pulls/{n}/files`:
 
 - Conversation, with the summary fields and merge readiness.
 - Threads, with the viewer's pending review.
-- Changed files from REST: patches only, at most 3,000 files and 4 MB of patches, cached per head commit.
+- Changed files from REST: patches only, at most 3,000 files and 4 MB of patches, cached per pull request, head commit, base commit and base branch.
 
 `PullRequestFile` now carries GitHub's `patch` (with file headers) or, from the fake, both sides. Files changed renders whichever it gets, and a file with neither says GitHub sends no diff for it.
 
@@ -238,7 +238,7 @@ git -c fetch.fsckObjects=true fetch --no-tags <remote> +refs/pull/<n>/head:refs/
 A changed file opens at the pull request's head in the document preview's own Rendered / Source / Diff chooser (`?pr=<n>&path=<path>[&rev=base]`), as a third state of the `pull-request` preview mode. Diff is Files changed limited to that file (`mountFilesChanged(…, { only })`), so threads, the composer and the pending review are the same; Rendered and Source show a threads bar with Show in Diff, and Source marks thread lines (exact: a current RIGHT-side thread's line is a head line), and the reviewer's pending comments that start a thread the same way; a marked line opens its thread in Diff from a click or the keyboard. On Base nothing is marked and the bar names the threads as the head's. On touch the bar folds to one row (the chooser, the threads' count, File details, and a Base badge in the count's place, one tap back to the head, while the base is shown) so the file starts high; so does a desktop preview narrower than 760px (Chat open beside it). A wide desktop shows the bar whole but keeps the layout chooser (Single / Side by side / Stacked, rarely wanted here) behind File details too. On desktop the header has one arrangement on every tab and mode: the title on its own line, then a controls row with the tabs at its start and, from its end, ↗, the review button, Jump to file or ‹ n of m ›, then Copy and Outline, so what comes and goes never moves the rest. In the file view's Diff on a desktop, Unified / Split joins the one file's header instead of taking a row, so the code starts high. Commenting stays in Diff (D8 is unchanged). Files changed has no per-file Rendered switch: Mermaid, the outline, Find, split layout and the `<base href>` are built for one mounted preview, so each header gets View file instead.
 
 - **Contents come from Git**, not the contents API: exact bytes at `headRefOid`, offline after one fetch, no API budget, any size within uatu's caps, forks through `refs/pull/<n>/head`. The seam (`GithubService.fetchPullRequestHead`, `pullRequestBlob`, `pullRequestTree`) answers bytes; the real service reads them with `git cat-file --batch` and `git ls-tree -r -z -l` on the local head (no checkout, filters or textconv), `cat-file -e <oid>^{commit}` deciding present or not fetched. The in-memory fake answers a changed file's `new` / `old` text and the seed's `headTree`.
-- **One render pipeline.** `renderDocument` splits into a pure `renderDocumentSource({ id, name, relativePath, kind, source }, view)` and its filesystem wrapper; the file route feeds it blob text (classified with `classifyBytes`, the in-memory `sniffBinary`), so sanitizing, highlighting and titles are the document preview's. Payloads are cached per (repository, commit, path, view), about 200, never invalidated because the key is a commit.
+- **One render pipeline.** `renderDocument` splits into a pure `renderDocumentSource({ id, name, relativePath, kind, source }, view)` and its filesystem wrapper; the file route feeds it blob text (classified with `classifyBytes`, the in-memory `sniffBinary`), so sanitizing, highlighting and titles are the document preview's. Only the workspace can mint a rendered HTML frame. HTML from a pull request is source-only, with Diff for changed files. Payloads are cached per (repository, pull request, side, commit, path, view). Base reads use `previousPath` for a rename; navigation keeps the head path.
 - **The blob route** serves only the pull request's current head or base commit for a known repository key (a short hash of the repository id), with `nosniff`, `Content-Security-Policy: sandbox; default-src 'none'`, an immutable private cache lifetime and never `text/html`; the exposure deny list applies. A rendered link that resolves under it opens that path's file view (`src/preview/anchors.ts`).
 - **The mount** takes a context (`MountContext`): a pull request file skips the workspace's image revisions and selection guard; the view guards its own loads. The view chooser, layout and Wrap reach the file view through a small host registry (`src/preview/view-host.ts`).
 - **All files** lists the head's tree in the Files pane's PR scope with only the exposure deny list applied.
@@ -399,7 +399,7 @@ The child renders each Markdown body (`body`, never GitHub's `bodyHTML`) with `r
 ### D16. Contract and revisions
 
 - `RepositorySnapshot.github` would have been an addition to a closed public schema (a `WORKSPACE_API_REVISION` bump); D5's decision keeps the summary off the snapshot, so no workspace revision changed.
-- The `pull-request` mode on `CreateWorktreeRequest` (and `pullRequestHead` on its result) is a Hub API change: `HUB_API_REVISION` 15 → 16, done with task 4.3.
+- The `pull-request` mode on `CreateWorktreeRequest` (and `pullRequestHead` on its result) is a Hub API change: `HUB_API_REVISION` 16 → 17, done with task 4.3.
 - The Hub change goes into `api/openapi.yaml`, `api/contract.json`, `x-uatu-revisions` and `api/CHANGELOG.md` under Unreleased, with examples, and must pass `bun run api:validate`.
 - `BUNDLED_WEB_REVISION` is unchanged: nothing existing is reshaped.
 - The `pull-request` compare-base mode and `CompareBase.pullRequest` (D7) land on the open `RepositorySnapshot.base` object, so no revision changes; `api/CHANGELOG.md` notes them in their own additive entry.

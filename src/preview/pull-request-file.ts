@@ -117,7 +117,7 @@ export function showPullRequestFile(context: FileViewContext, target: FileTarget
   state = {
     context,
     target,
-    detail: detail ?? previous?.detail ?? null,
+    detail: detail ?? (previous?.context.repositoryId === context.repositoryId && previous.context.number === context.number ? previous.detail : null),
     generation: (previous?.generation ?? 0) + 1,
     shownKey: null,
     shownNode: null,
@@ -138,9 +138,22 @@ export function showPullRequestFile(context: FileViewContext, target: FileTarget
 // The detail moved on (a write, a refresh): the bar's threads, the diff, and
 // whether the head moved past what is shown.
 export function updatePullRequestFile(detail: PullRequestDetail): void {
-  if (!state) return;
+  if (!state || detail.summary.number !== state.context.number) return;
   const before = state.detail;
+  const previousFile = changedFile(state);
   state.detail = detail;
+  // A refresh can remove the open path from Files changed, or give it a
+  // different base path. Recompute the chooser and invalidate any old read.
+  const file = changedFile(state);
+  if (before && (previousFile?.status !== file?.status || previousFile?.previousPath !== file?.previousPath)) {
+    state.diff?.update(detail);
+    state.payload = state.other = null;
+    state.local = null;
+    state.readAt = state.notice = null;
+    showMessage(state, "Reading the file…");
+    void render(state, { force: true });
+    return;
+  }
   if (state.readAt && detail.summary.headRefOid !== state.readAt) {
     state.notice = `#${detail.summary.number} has new commits since this file was read.`;
   }
@@ -226,8 +239,15 @@ function effectiveRev(current: State): PullRequestRevision {
   return effectiveRevision(changedFile(current)?.status ?? null, current.target.rev);
 }
 
+// Navigation and review threads use the head path. The file's kind, blob
+// and relative links must use its actual name at the selected revision.
+function revisionPath(current: State): string {
+  if (effectiveRev(current) === "base") return changedFile(current)?.previousPath ?? current.target.path;
+  return current.target.path;
+}
+
 function effectiveMode(current: State): ViewMode | null {
-  return effectiveViewMode(fileViewModes(kindOfPath(current.target.path), changedFile(current) !== null), appState.viewMode);
+  return effectiveViewMode(fileViewModes(kindOfPath(revisionPath(current)), changedFile(current) !== null), appState.viewMode);
 }
 
 // --- rendering ------------------------------------------------------------
@@ -244,7 +264,8 @@ async function render(current: State, options: { force?: boolean } = {}): Promis
 async function renderNow(current: State, options: { force?: boolean }): Promise<void> {
   const generation = ++current.generation;
   const isCurrent = () => state === current && current.generation === generation && appState.previewMode.kind === "pull-request";
-  const kind = kindOfPath(current.target.path);
+  const path = revisionPath(current);
+  const kind = kindOfPath(path);
   const changed = changedFile(current);
   const mode = effectiveMode(current);
   const rev = effectiveRev(current);
@@ -262,6 +283,8 @@ async function renderNow(current: State, options: { force?: boolean }): Promise<
 
   if (mode === "diff") {
     if (!current.detail) { showMessage(current, "Reading the pull request…"); return; }
+    // Unlike a rendered document, a mounted diff follows each new detail.
+    current.readAt = current.notice = null;
     current.payload = null;
     current.other = null;
     mountLayoutToolbar(false);
@@ -285,15 +308,15 @@ async function renderNow(current: State, options: { force?: boolean }): Promise<
   current.diff = null;
   const target = { repository: current.context.repositoryId, number: current.context.number };
   const headOid = rev === "base" ? current.detail?.summary.baseRefOid : current.detail?.summary.headRefOid;
-  const read = (view: "rendered" | "source") => readPayload(target, current.target.path, rev, view, headOid);
-  const cachedFirst = headOid && mode ? payloads.get(payloadKey(target.number, rev, headOid, current.target.path, mode === "source" ? "source" : "rendered")) : undefined;
+  const read = (view: "rendered" | "source") => readPayload(target, path, rev, view, headOid);
+  const cachedFirst = headOid && mode ? payloads.get(payloadKey(target, rev, headOid, path, mode === "source" ? "source" : "rendered")) : undefined;
   if (!cachedFirst && current.shownKey?.split("\n")[0] !== current.target.path) showMessage(current, "Reading the file…");
   try {
     if (kind === "image") {
       // Images: the blob route serves them; the file route names the commit.
-      const revision = await imageRevision(target, current.target.path, rev);
+      const revision = await imageRevision(target, path, rev);
       if (!isCurrent()) return;
-      mountImage(current, revision);
+      mountImage(current, revision, path);
       current.shownKey = key;
       return;
     }
@@ -306,7 +329,8 @@ async function renderNow(current: State, options: { force?: boolean }): Promise<
     current.payload = primary;
     current.other = split ? other : null;
     current.readAt = rev === "head" ? primary.revision.oid : current.detail?.summary.headRefOid ?? null;
-    setBase(primary.revision, current.target.path);
+    if (current.readAt === current.detail?.summary.headRefOid) current.notice = null;
+    setBase(primary.revision, path);
     setPreviewType(primary);
     previewElement.classList.remove("empty");
     if (split && other) {
@@ -317,7 +341,8 @@ async function renderNow(current: State, options: { force?: boolean }): Promise<
       await renderSinglePayload(primary, isCurrent, PULL_REQUEST_FILE_MOUNT);
     }
     if (!isCurrent()) return;
-    syncViewToggle({ kind: primary.kind }, { diff: changed !== null });
+    // PR HTML is source-only, unlike a local workspace's HTML preview.
+    syncViewToggle({ kind }, { diff: changed !== null });
     current.shownKey = key;
     current.shownNode = previewElement.firstElementChild;
     markThreads(current);
@@ -334,14 +359,15 @@ async function renderNow(current: State, options: { force?: boolean }): Promise<
   }
 }
 
-const payloadKey = (number: number, rev: PullRequestRevision, oid: string, path: string, view: string) => `${number}\n${rev}\n${oid}\n${path}\n${view}`;
+const payloadKey = (target: { repository: string; number: number }, rev: PullRequestRevision, oid: string, path: string, view: string) =>
+  JSON.stringify([target.repository, target.number, rev, oid, path, view]);
 
 async function readPayload(target: { repository: string; number: number }, path: string, rev: PullRequestRevision, view: "rendered" | "source", oid: string | undefined): Promise<Payload> {
-  const key = oid ? payloadKey(target.number, rev, oid, path, view) : null;
+  const key = oid ? payloadKey(target, rev, oid, path, view) : null;
   const cached = key ? payloads.get(key) : undefined;
   if (cached) return cached;
   const payload = await githubApi.pullRequestFile(target, { path, rev, view });
-  payloads.set(payloadKey(target.number, rev, payload.revision.oid, path, view), payload);
+  payloads.set(payloadKey(target, rev, payload.revision.oid, path, view), payload);
   if (payloads.size > PAYLOAD_CACHE_LIMIT) payloads.delete(payloads.keys().next().value!);
   return payload;
 }
@@ -364,13 +390,13 @@ function setBase(revision: PullRequestFileRevision, path: string): void {
   previewBaseElement.href = new URL(appUrl(`/${revision.blobBase}${encoded}`), window.location.origin).toString();
 }
 
-function mountImage(current: State, revision: PullRequestFileRevision): void {
-  setBase(revision, current.target.path);
+function mountImage(current: State, revision: PullRequestFileRevision, path: string): void {
+  setBase(revision, path);
   clearPreviewType();
   mountLayoutToolbar(false);
   refreshOutline(null);
   previewElement.classList.remove("empty", "is-split", "is-split-h", "is-split-v");
-  const name = current.target.path.split("/").at(-1) ?? current.target.path;
+  const name = path.split("/").at(-1) ?? path;
   mountPreviewMedia(() => {
     previewElement.replaceChildren(preparePreviewHtml(`<div class="image-preview"><img alt="${escapeHtmlAttribute(current.target.path)}" src="./${escapeHtmlAttribute(encodeURIComponent(name))}"></div>`));
     return previewElement;
@@ -536,8 +562,10 @@ function onBarClick(event: Event): void {
     return;
   }
   if (target.closest("[data-pr-file-reload]")) {
-    state.notice = null;
-    void pullRequestStore.loadDetail(state.context.number, state.context.repositoryId, { fresh: true }).then(() => { if (state) void render(state, { force: true }); }, () => undefined);
+    const current = state;
+    void pullRequestStore.loadDetail(current.context.number, current.context.repositoryId, { fresh: true }).then(() => {
+      if (state === current) void render(current, { force: true });
+    }, () => undefined);
     return;
   }
   const open = target.closest<HTMLButtonElement>("[data-pr-file-open-local]");

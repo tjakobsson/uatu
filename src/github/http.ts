@@ -173,6 +173,7 @@ export function githubRouteHandlers(
     comment: write((service, body) => service.addComment(repositoryParam(body.repository), numberParam(body.number), bodyText(body.body))),
     createThread: write((service, body) => service.addReviewThread(repositoryParam(body.repository), numberParam(body.number), {
       headOid: stringParam(body.headOid, "headOid"),
+      ...(body.baseOid !== undefined ? { baseOid: stringParam(body.baseOid, "baseOid") } : {}),
       path: stringParam(body.path, "path"),
       line: numberParam(body.line),
       side: sideParam(body.side),
@@ -226,7 +227,7 @@ export function githubRouteHandlers(
       if ("state" in blob && blob.state === "not-fetched") throw new FileRefused(409, "not-fetched", `#${number}'s head isn't fetched yet.`);
       const revisionOf = (oid: string): PullRequestFileRevision => ({ number, rev, oid, blobBase: `api/github/pr-blob/${keyOf(repositoryId)}/${number}/${oid}/` });
       if ("state" in blob) throw new FileRefused(413, "too-large", `${filePath} is too large to show here.`, revisionOf(blob.oid));
-      const cacheKey = `${repositoryId}\n${blob.oid}\n${filePath}\n${view}`;
+      const cacheKey = JSON.stringify([repositoryId, number, rev, blob.oid, filePath, view]);
       const cached = fileCache.get(cacheKey);
       if (cached) {
         remember(cacheKey, cached);
@@ -247,7 +248,7 @@ export function githubRouteHandlers(
         relativePath: filePath,
         kind: lfsPointer || kind === "binary" ? "text" : kind,
         source,
-      }, view, { sourceLines: true });
+      }, kind === "html" ? "source" : view, { sourceLines: true });
       const payload: FilePayload = {
         ...rendered,
         mock: service.mock,
@@ -283,6 +284,8 @@ export function githubRouteHandlers(
         const blob = await service.pullRequestBlob(repositoryId, number, { path: filePath, rev });
         const plain = { ...NO_STORE, "content-type": "text/plain; charset=utf-8" };
         if ("state" in blob) return new Response(blob.state === "not-fetched" ? "Not fetched" : "Too large", { status: blob.state === "not-fetched" ? 409 : 413, headers: plain });
+        // A refresh can change what "head" or "base" means between reads.
+        if (blob.oid !== oid) throw new GithubError(404, "not found");
         // An image stored in Git LFS is only its pointer here.
         if (parseLfsPointer(blob.bytes)) return new Response("Stored in Git LFS", { status: 415, headers: plain });
         const extension = path.posix.extname(filePath).toLowerCase();

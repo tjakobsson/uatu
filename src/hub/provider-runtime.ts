@@ -1,9 +1,10 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 
+import { providerCliVersionSupported, type Provider } from "../shared/provider-cli-version";
 import type { PublicToolReadinessDto, TokenCredentialRecord } from "./credential-types";
 
-export type Provider = "github" | "gitlab";
+export type { Provider } from "../shared/provider-cli-version";
 
 export type ProviderRuntime = {
   provider: Provider;
@@ -16,25 +17,6 @@ export type ProviderCliSupport = {
   status: "supported" | "missing" | "unsupported";
   version: string | null;
 };
-
-// The GitHub floor is also the session's pull request backend's floor
-// (src/github/gh.ts checks it once per session): every `gh api` flag it uses
-// (`--hostname`, `--include`, `--input -`, `--method`, `-H`) predates 2.0.
-const MINIMUM_VERSION: Record<Provider, [number, number]> = {
-  github: [2, 0],
-  gitlab: [1, 22],
-};
-
-function parseVersion(value: string | null): [number, number] | undefined {
-  const match = value?.match(/(?:^|\s)v?(\d+)\.(\d+)(?:\.\d+)?(?:\s|$)/);
-  return match ? [Number(match[1]), Number(match[2])] : undefined;
-}
-
-export function providerCliVersionSupported(provider: Provider, value: string | null): boolean {
-  const version = parseVersion(value);
-  const minimum = MINIMUM_VERSION[provider];
-  return version !== undefined && (version[0] > minimum[0] || (version[0] === minimum[0] && version[1] >= minimum[1]));
-}
 
 export function providerCliSupport(provider: Provider, readiness: PublicToolReadinessDto | undefined): ProviderCliSupport {
   if (!readiness?.path) return { provider, status: "missing", version: null };

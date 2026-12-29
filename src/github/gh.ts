@@ -24,7 +24,7 @@
 //   never forwarded to a client.
 
 import { GitHubFailure, type GitHubResponse } from "./classify";
-import { providerCliVersionSupported } from "../hub/provider-runtime";
+import { providerCliVersionSupported } from "../shared/provider-cli-version";
 
 export type GitHubRequest =
   | {

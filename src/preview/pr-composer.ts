@@ -23,7 +23,7 @@ import { bodyLengthCheck } from "../shared/github-contract";
 import { escapeHtml } from "../shared/html";
 import type { PullRequestDetail } from "../shared/github-contract";
 import { draftAlreadySent, matchingComments, prDrafts, sendThenClearDraft, type DraftLocation } from "./pr-drafts";
-import { caretAtEnd, confirmDiscardDraft, submitShortcutLabel } from "./review-dialogs";
+import { caretAtEnd, confirmDiscardDraft, currentRepository, submitShortcutLabel } from "./review-dialogs";
 
 export type ComposerOptions = {
   placeholder: string;
@@ -161,7 +161,7 @@ export function createComposer(options: ComposerOptions): Composer {
     sync();
   });
   const run = async () => {
-    if (submit.disabled) return;
+    if (submit.disabled || !element.isConnected || (draft && !currentRepository(draft.target.repositoryId))) return;
     busy = true;
     error = null;
     sync();
@@ -172,8 +172,8 @@ export function createComposer(options: ComposerOptions): Composer {
     if (draft && options.sentAgainst) prDrafts.markSending(draft.target, draft.location, body, matchingComments(draft.location, body, options.sentAgainst()));
     try {
       await sendThenClearDraft(() => options.send(body), () => {
-        if (draft) prDrafts.clear(draft.target, draft.location);
-        textarea.value = "";
+        if (draft && prDrafts.isSending(draft.target, draft.location, body)) prDrafts.clear(draft.target, draft.location);
+        if (textarea.value === body) textarea.value = "";
         sent = true;
         // Sent: back to an empty Write tab, so nothing reads as unsent.
         showWrite();
@@ -181,7 +181,7 @@ export function createComposer(options: ComposerOptions): Composer {
     } catch (failure) {
       error = errorMessage(failure);
       // Not sent: the draft stays, without the attempt's mark.
-      if (draft) prDrafts.set(draft.target, draft.location, textarea.value);
+      if (draft && prDrafts.isSending(draft.target, draft.location, body)) prDrafts.set(draft.target, draft.location, body);
     } finally {
       busy = false;
       sync();
@@ -197,6 +197,7 @@ export function createComposer(options: ComposerOptions): Composer {
       textarea.focus();
       return false;
     }
+    if (!element.isConnected) return false;
     if (draft) prDrafts.clear(draft.target, draft.location);
     return true;
   };

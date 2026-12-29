@@ -301,9 +301,11 @@ for (const [orientation, device] of [["portrait", PORTRAIT], ["landscape", LANDS
         const box = button.getBoundingClientRect();
         const x = box.left + box.width / 2;
         const y = box.top + box.height / 2;
-        return { height: box.height, hits: [[x, y - 21], [x, y + 21], [x - 20, y], [x + 16, y], [x, y]].map(([px, py]) => button.contains(document.elementFromPoint(px!, py!))) };
+        const label = button.querySelector("span")!.getBoundingClientRect();
+        return { height: label.height, hits: [[x, y - 21], [x, y + 21], [x - 21, y], [x + 21, y], [x, y]].map(([px, py]) => button.contains(document.elementFromPoint(px!, py!))) };
       });
       expect(reach.height).toBeLessThanOrEqual(24);
+      await expectTouchTarget(pill, "Pending review");
       expect(reach.hits).toEqual([true, true, true, true, true]);
       for (const action of await page.locator("#pull-request-pane .pr-pane-actions > *").all()) {
         const inside = await action.evaluate(element => {

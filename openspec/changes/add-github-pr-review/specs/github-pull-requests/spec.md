@@ -526,6 +526,19 @@ Choosing **View here** for a pull request SHALL make it what Files and Preview s
 ### Requirement: A pull request's file opens at its head in the preview
 The pull request view SHALL have a file view (`?pr=<n>&path=<path>[&rev=base]`) showing one file in the document Rendered / Source / Diff chooser and preference. Rendered and Source SHALL show the file at the pull request's head, read from Git and rendered by the document pipeline, never the checkout's file. Diff SHALL be that file's review diff, the only place to comment. A head that isn't local SHALL be fetched only after the reviewer agrees.
 
+#### Scenario: A refresh replaces a comparison while a line comment is open
+- **WHEN** the head or base commit changes while a reviewer has a line draft in Files changed or the file's Diff
+- **THEN** the view shows the new comparison, keeps the old draft for copying and does not attach it to the new comparison, even if the same line number still exists
+- **AND** a new line comment names the commits of the diff the reviewer saw; an intervening change detected by the session refuses the write
+
+#### Scenario: Base of a renamed file
+- **WHEN** a pull request moves `old/guide.md` to `new/guide.md` and the reviewer chooses Base
+- **THEN** the file and its relative links resolve under `old/` at the base commit while the selection and URL keep `new/guide.md`
+
+#### Scenario: HTML in a pull request
+- **WHEN** the reviewer opens an HTML file in a pull request
+- **THEN** the preview offers Source and, for a changed file, Diff, never a rendered page or an executable frame
+
 #### Scenario: Reading a changed document rendered
 - **WHEN** the reviewer opens `docs/terminal.md` of #639 in Rendered
 - **THEN** the preview shows it rendered at #639's head with the document preview's machinery: the metadata card, Mermaid diagrams, the outline, Find, text size, and Side by side / Stacked (in File details, ⋯)

@@ -134,7 +134,11 @@ type Context = { root: string; facts: RepositoryGitFacts; base: RemoteRepository
 
 // A pull request's commits as last read (summary or detail), for the file
 // view and anchoring without asking GitHub again.
-type KnownCommits = { headOid: string; baseOid: string; baseRefName: string; state: string };
+type KnownCommits = PullRequestCommits & { filesKey: string; state: string; readId: number };
+
+function filesKey(number: number, comparison: Pick<PullRequestSummary, "headRefOid" | "baseRefOid" | "baseRefName">): string {
+  return JSON.stringify([number, comparison.headRefOid, comparison.baseRefOid, comparison.baseRefName]);
+}
 
 type RepositoryState = {
   key: string | null;
@@ -169,6 +173,7 @@ const FILES_CACHE_LIMIT = 20;
 
 export class GhGithubService implements GithubService {
   readonly mock = false;
+  private readId = 0;
   private readonly states = new Map<string, RepositoryState>();
   // host → when its rate limit lifts.
   private readonly hostLimits = new Map<string, number>();
@@ -220,6 +225,7 @@ export class GhGithubService implements GithubService {
   }
 
   private async querySummary(state: RepositoryState, context: Context): Promise<GithubSummary> {
+    const readId = ++this.readId;
     const { base } = context;
     const repository = { host: base.host, owner: base.owner, name: base.name };
     const variables = { owner: base.owner, name: base.name };
@@ -254,7 +260,7 @@ export class GhGithubService implements GithubService {
       state.failures = 0;
       state.nextAttemptAt = 0;
       state.lastGood = { at, key: context.key, ...(pullRequest ? { pullRequest } : {}) };
-      if (pullRequest) this.noteCommits(state, pullRequest);
+      if (pullRequest) this.noteCommits(state, pullRequest, readId);
       this.setBase(context, pullRequest);
       state.summary = {
         status: pullRequest ? "ready" : "no-pull-request",
@@ -351,6 +357,7 @@ export class GhGithubService implements GithubService {
   }
 
   private async readDetail(state: RepositoryState, context: Context, number: number): Promise<PullRequestDetail> {
+    const readId = ++this.readId;
     const { base } = context;
     const variables = { owner: base.owner, name: base.name, number };
     const notes = new ParseNotes();
@@ -381,15 +388,15 @@ export class GhGithubService implements GithubService {
       if (failure.kind === "rate-limited") throw failure;
       unavailable.push("threads");
     }
+    const key = filesKey(number, conversation.parsed.summary);
     let files: { files: PullRequestFile[]; truncated: boolean } = { files: [], truncated: false };
     try {
-      files = await this.filesAt(context, number, conversation.parsed.summary.headRefOid, conversation.parsed.summary.changedFiles, state);
+      files = state.files.get(key) ?? await this.readFiles(context, number, conversation.parsed.summary.changedFiles);
     } catch (error) {
       const failure = this.asFailure(error, "files");
       if (failure.kind === "rate-limited") throw failure;
       unavailable.push("files");
     }
-    state.viewer = conversation.viewer;
     const timeline = conversation.timeline.map(item => item.kind === "review" ? { ...item, threadIds: threads.threadsByReview.get(item.id) ?? [] } : item);
     const detail: PullRequestDetail = {
       mock: false,
@@ -405,17 +412,21 @@ export class GhGithubService implements GithubService {
       mergeReadiness: conversation.readiness,
       omitted: { timeline: conversation.omitted, threads: threads.truncated, files: files.truncated, unavailable },
     };
-    state.details.set(number, detail);
-    this.noteCommits(state, detail.summary);
+    // A newer refresh may have observed a retarget while REST pages were in flight.
+    if (this.noteCommits(state, detail.summary, readId)) {
+      state.viewer = conversation.viewer;
+      state.details.set(number, detail);
+    }
+    // A concurrent summary for the same comparison still needs these paths.
+    if (!unavailable.includes("files") && state.commits.get(number)?.filesKey === key && !state.files.has(key)) {
+      state.files.set(key, files);
+      if (state.files.size > FILES_CACHE_LIMIT) state.files.delete(state.files.keys().next().value!);
+    }
     if (notes.notes.length) this.log(`parsed #${number} with notes: ${notes.notes.slice(0, 10).join("; ")}`);
     return detail;
   }
 
-  // Changed files at one head commit: read once per push.
-  private async filesAt(context: Context, number: number, headOid: string, changedFiles: number, state: RepositoryState): Promise<{ files: PullRequestFile[]; truncated: boolean }> {
-    const key = `${number}@${headOid}`;
-    const cached = state.files.get(key);
-    if (cached) return cached;
+  private async readFiles(context: Context, number: number, changedFiles: number): Promise<{ files: PullRequestFile[]; truncated: boolean }> {
     const { base } = context;
     const files: PullRequestFile[] = [];
     let budget = PATCH_BYTES_LIMIT;
@@ -430,10 +441,7 @@ export class GhGithubService implements GithubService {
       if (page === FILES_PAGE_LIMIT) truncated = true;
     }
     if (changedFiles > files.length) truncated = true;
-    const value = { files, truncated };
-    state.files.set(key, value);
-    if (state.files.size > FILES_CACHE_LIMIT) state.files.delete(state.files.keys().next().value!);
-    return value;
+    return { files, truncated };
   }
 
   // --- list ------------------------------------------------------------------
@@ -492,11 +500,15 @@ export class GhGithubService implements GithubService {
   }
 
   addReviewThread(repositoryId: string, number: number, input: NewThreadInput): Promise<PullRequestDetail> {
-    return this.write(repositoryId, number, {}, async (pre, context, state) => {
+    return this.write(repositoryId, number, {}, async (pre, context) => {
       const body = checkedBody(input.body);
-      if (input.headOid !== pre.headRefOid) throw new GithubError(409, "The pull request changed since this diff was loaded. Reload it before commenting.");
+      if (input.headOid !== pre.headRefOid || (input.baseOid !== undefined && input.baseOid !== pre.baseRefOid)) {
+        throw new GithubError(409, "The pull request changed since this diff was loaded. Reload it before commenting.");
+      }
       if (!Number.isInteger(input.line) || input.line < 1) throw new GithubError(422, `Line ${input.line} is outside ${input.path}.`);
-      const files = await this.filesAt(context, number, pre.headRefOid, 0, state);
+      // Reuse the potentially paginated list only for the exact comparison
+      // GitHub just confirmed, never for a previous target of this head.
+      const files = this.state(repositoryId).files.get(filesKey(number, pre)) ?? await this.readFiles(context, number, 0);
       if (!files.truncated && !files.files.some(file => file.path === input.path)) throw new GithubError(422, `${input.path} is not part of this pull request.`);
       if (input.fromCheckout) {
         // The document Diff view showed the checkout: it must still be the
@@ -658,7 +670,7 @@ export class GhGithubService implements GithubService {
     if (!state || !pullRequest || pullRequest.state !== "OPEN") return null;
     const known = state.commits.get(pullRequest.number);
     const headOid = known?.headOid ?? pullRequest.headRefOid;
-    const files = state.files.get(`${pullRequest.number}@${headOid}`);
+    const files = known && state.files.get(known.filesKey);
     return {
       number: pullRequest.number,
       headOid,
@@ -672,7 +684,7 @@ export class GhGithubService implements GithubService {
     repositoryId: string,
     number: number,
     options: { anyState?: boolean },
-    run: (pre: WritePrecondition, context: Context, state: RepositoryState) => Promise<void>,
+    run: (pre: WritePrecondition, context: Context) => Promise<void>,
   ): Promise<PullRequestDetail> {
     if (this.options.mode !== "full") throw new GithubError(403, READ_ONLY_REASON);
     // Taken before anything is awaited, so overlapping writes can't both pass.
@@ -688,7 +700,7 @@ export class GhGithubService implements GithubService {
       const pre = parseWritePrecondition(answer.data, new ParseNotes());
       if (!pre) throw new GithubError(404, `There's no pull request #${number} in ${context.base.owner}/${context.base.name}.`, "missing");
       if (pre.state !== "OPEN" && !options.anyState) throw new GithubError(422, `Pull request #${number} is ${pre.state.toLowerCase()}.`);
-      await run(pre, context, state);
+      await run(pre, context);
       // The write changed what every cached answer says.
       state.list = null;
       state.queriedAt = 0;
@@ -703,8 +715,10 @@ export class GhGithubService implements GithubService {
     }
   }
 
-  private noteCommits(state: RepositoryState, pullRequest: PullRequestSummary): void {
-    state.commits.set(pullRequest.number, { headOid: pullRequest.headRefOid, baseOid: pullRequest.baseRefOid, baseRefName: pullRequest.baseRefName, state: pullRequest.state });
+  private noteCommits(state: RepositoryState, pullRequest: PullRequestSummary, readId: number): boolean {
+    if ((state.commits.get(pullRequest.number)?.readId ?? 0) > readId) return false;
+    state.commits.set(pullRequest.number, { headOid: pullRequest.headRefOid, baseOid: pullRequest.baseRefOid, filesKey: filesKey(pullRequest.number, pullRequest), state: pullRequest.state, readId });
+    return true;
   }
 
   // The base of the checked-out branch's open pull request (D7), or none.
@@ -716,11 +730,11 @@ export class GhGithubService implements GithubService {
   }
 
   // A pull request's commits from memory, else from a detail read.
-  private async commitsOf(repositoryId: string, number: number): Promise<KnownCommits> {
+  private async commitsOf(repositoryId: string, number: number): Promise<PullRequestCommits> {
     const known = this.state(repositoryId).commits.get(number);
     if (known) return known;
     const detail = await this.pullRequest(repositoryId, number);
-    return { headOid: detail.summary.headRefOid, baseOid: detail.summary.baseRefOid, baseRefName: detail.summary.baseRefName, state: detail.summary.state };
+    return this.state(repositoryId).commits.get(number) ?? { headOid: detail.summary.headRefOid, baseOid: detail.summary.baseRefOid };
   }
 
   private rootOf(repositoryId: string): string {

@@ -9,7 +9,7 @@ import {
   type ReadinessResult,
 } from "./credential-types";
 import { CredentialToolOverrideStore } from "./credential-store";
-import { providerCliVersionSupported } from "./provider-runtime";
+import { providerCliVersionSupported } from "../shared/provider-cli-version";
 
 const MAX_PATH_ENTRIES = 128;
 const MAX_PATH_LENGTH = 32_768;

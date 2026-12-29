@@ -13,8 +13,8 @@ import { appState } from "./state";
 // changed, and `file=<path>` scrolls to one file there, `thread=<id>` to one
 // review thread (focused). `path=<path>` opens the pull request file view on
 // that file at the head (`rev=base`: at the base). The repository (its
-// root path) is left out when it is the workspace's pull request repository,
-// as it is for every pull request the pane shows; `repository=<id>` URLs
+// root path) is left out only for the workspace's first Git repository,
+// even if the pane detected a PR elsewhere; `repository=<id>` URLs
 // keep working. Switching Conversation / Files changed / a file pushes an
 // entry too, so Back returns to the other tab before it leaves the pull
 // request.

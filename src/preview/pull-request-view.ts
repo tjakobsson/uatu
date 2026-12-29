@@ -82,7 +82,8 @@ import { filePathHtml } from "./diff-review-lines";
 import { openSwitcher } from "../shell/switcher";
 import { onUiModeChange } from "../shell/ui-mode";
 import { revealPreviewSurface } from "../shell/tab-bar";
-import { ADD_LINE_COMMENTS_EVENT, closePullRequestDialogsOutside, showToast } from "./review-dialogs";
+import { ADD_LINE_COMMENTS_EVENT, applyReviewWrite, closePullRequestDialogsOutside, currentRepository, showToast } from "./review-dialogs";
+import { sameDiff } from "./pr-drafts";
 import { openFileJumpDialog } from "./diff-review";
 import { inTreeOrder } from "../shared/tree-order";
 import { applyViewMode } from "./view-mode";
@@ -142,7 +143,7 @@ let mounted: Mounted | null = null;
 const isLive = (view: Mounted) => view.tab === "file" ? pullRequestFileShowing() : view.root.isConnected;
 // Add line comments asked for this pull request: Files changed opens its
 // first composer once mounted.
-let addLinesFor: number | null = null;
+let addLinesFor: { repositoryId: string; number: number } | null = null;
 
 // The review bars and file headers pin under the preview's sticky header
 // (--pr-sticky-top). On a phone in portrait only the header's tabs row stays
@@ -211,15 +212,16 @@ window.addEventListener("resize", syncStickyTop);
 // Nothing is written until a comment is added.
 document.addEventListener(ADD_LINE_COMMENTS_EVENT, event => {
   const target = (event as CustomEvent<{ repositoryId: string; number: number }>).detail;
-  addLinesFor = target.number;
+  if (!currentRepository(target.repositoryId)) return;
+  addLinesFor = target;
   revealPreviewSurface();
-  if (mounted?.number === target.number && isLive(mounted) && appState.previewMode.kind === "pull-request") showTab("files");
+  if (mounted?.repositoryId === target.repositoryId && mounted.number === target.number && isLive(mounted) && appState.previewMode.kind === "pull-request") showTab("files");
   else activatePullRequestPreview({ repositoryId: target.repositoryId, number: target.number, tab: "files" }, { pushHistory: true });
   if (mounted?.number === target.number) addPendingLines(mounted);
 });
 
 function addPendingLines(view: Mounted): void {
-  if (addLinesFor !== view.number || view.tab !== "files" || !view.files) return;
+  if (addLinesFor?.repositoryId !== view.repositoryId || addLinesFor.number !== view.number || view.tab !== "files" || !view.files) return;
   addLinesFor = null;
   view.files.addLineComments();
 }
@@ -286,8 +288,8 @@ tabControl?.addEventListener("keydown", event => {
 
 // The submit dialog's pending-comment links ask the view to show a line.
 document.addEventListener("uatu:pull-request-reveal", event => {
-  const detail = (event as CustomEvent<{ number: number; path?: string; threadId?: string; pendingId?: string }>).detail;
-  if (!mounted || mounted.number !== detail.number) return;
+  const detail = (event as CustomEvent<{ repositoryId: string; number: number; path?: string; threadId?: string; pendingId?: string }>).detail;
+  if (!mounted || mounted.repositoryId !== detail.repositoryId || mounted.number !== detail.number) return;
   showTab("files", { anchor: detail.threadId ? { thread: detail.threadId } : detail.path ? { file: detail.path } : undefined });
   mounted.files?.reveal({ path: detail.path, threadId: detail.threadId, pendingId: detail.pendingId });
 });
@@ -296,18 +298,22 @@ document.addEventListener("uatu:pull-request-reveal", event => {
 // (the Pull request pane's).
 function shownNumbers(): number[] {
   const shown: number[] = [];
-  if (appState.previewMode.kind === "pull-request") shown.push(appState.previewMode.number);
+  if (appState.previewMode.kind === "pull-request" && currentRepository(appState.previewMode.repositoryId)) shown.push(appState.previewMode.number);
   const current = pullRequestStore.currentNumber();
   if (current !== null && !shown.includes(current)) shown.push(current);
   return shown;
 }
 
 let lastShown: number[] = [];
+let lastRepository: string | null = null;
 
 // Runs on every store change and view mount: what is on screen changed?
 function syncShown(): void {
   const shown = shownNumbers();
-  if (shown.length === 0) return;
+  if (lastRepository !== pullRequestStore.state.repositoryId) {
+    lastRepository = pullRequestStore.state.repositoryId;
+    lastShown = [];
+  }
   closePullRequestDialogsOutside(shown);
   const left = lastShown.filter(number => !shown.includes(number));
   lastShown = shown;
@@ -321,7 +327,7 @@ function syncShown(): void {
 pullRequestStore.subscribe(() => {
   syncShown();
   if (!mounted) return;
-  if (!isLive(mounted) || appState.previewMode.kind !== "pull-request") {
+  if (!isLive(mounted) || appState.previewMode.kind !== "pull-request" || !currentRepository(mounted.repositoryId)) {
     pullRequestStore.watch("view", null);
     if (mounted.tab === "file") closePullRequestFile();
     mounted = null;
@@ -339,7 +345,7 @@ pullRequestStore.subscribe(() => {
   const summary = pullRequestStore.state.summary?.pullRequest;
   // The summary moved past the detail we show: re-read it (design D5).
   if (detail && summary && summary.number === mounted.number && !mounted.loading
-    && (summary.updatedAt !== detail.summary.updatedAt || summary.headRefOid !== detail.summary.headRefOid
+    && (summary.updatedAt !== detail.summary.updatedAt || !sameDiff(summary, detail.summary)
       || summary.reviewDecision !== detail.summary.reviewDecision || summary.checks.pending !== detail.summary.checks.pending)) {
     void load(mounted, { fresh: true });
     return;
@@ -438,7 +444,7 @@ export function renderPullRequestPreview(mode: Mode, options: PullRequestRenderO
   setHeaderDetail(null);
   renderHeaderReview(mounted);
   syncTabs(mounted);
-  const cached = pullRequestStore.detail(mode.number);
+  const cached = currentRepository(mode.repositoryId) ? pullRequestStore.detail(mode.number) : null;
   if (cached) present(mounted, cached);
   if (fileTarget) openFile(fileTarget, { fromUrl: true });
   revealAnchor(mounted, anchorOf(options));
@@ -473,14 +479,23 @@ document.addEventListener("uatu:pull-request-anchor", event => {
 // `fresh`: asked because something changed after any read under way began
 // (a newer summary, Retry); arrival shares the pane's read.
 async function load(view: Mounted, options: { fresh?: boolean } = {}): Promise<void> {
+  const started = pullRequestStore.state.summary?.pullRequest;
   view.loading = true;
   try {
     const detail = await pullRequestStore.loadDetail(view.number, view.repositoryId, options);
     view.loading = false;
-    if (mounted === view) present(view, detail);
+    if (mounted !== view || !currentRepository(view.repositoryId)) return;
+    // The subscriber skips duplicate reads while loading. Catch a revision
+    // first announced during this read, even when updatedAt didn't change.
+    const branch = pullRequestStore.state.summary?.pullRequest;
+    if (branch?.number === view.number && branch !== started && !sameDiff(branch, detail.summary)) {
+      void load(view, { fresh: true });
+      return;
+    }
+    if (view.detail !== detail && pullRequestStore.detail(view.number) === detail) present(view, detail);
   } catch (error) {
     view.loading = false;
-    if (mounted === view && !view.detail) renderUnavailable(view, error);
+    if (mounted === view && currentRepository(view.repositoryId) && !view.detail) renderUnavailable(view, error);
   }
 }
 
@@ -848,8 +863,9 @@ function mountConversation(view: Mounted, detail: PullRequestDetail): void {
     sentAgainst: () => view.detail ?? detail,
     blockedReason: sendBlockedReason(pullRequestStore.state.summary, detail.summary),
     send: async body => {
+      const before = view.detail ?? detail;
       const next = await githubApi.comment({ repository: view.repositoryId, number: view.number }, body);
-      return () => pullRequestStore.applyDetail(next);
+      return () => { applyReviewWrite(view.repositoryId, before, next); };
     },
   });
   panel.querySelector<HTMLElement>("[data-pr-composer]")!.append(composer.element);

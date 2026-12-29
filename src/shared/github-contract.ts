@@ -360,12 +360,10 @@ export function pullRequestLocalBranch(pr: { number: number; headRefName: string
   return pr.isCrossRepository ? `pr/${pr.number}` : pr.headRefName;
 }
 
-// The workspace's pull request repository: its first Git repository, unless
-// the page chose another of its Git repositories (`chosen`: the switcher's
-// repository selector, or a pull request URL naming one). The pull request
-// URL (`?pr=<n>`) leaves the first one out; it names any other. The session
-// answers `GET /api/github/pull-requests` without a repository by the same
-// rule, so another workspace's switcher can ask for its list by workspace.
+// The stable default for the checkout, short `?pr=<n>` URLs and the session's
+// repository-less list route is the first Git repository. The pane may
+// discover a branch PR elsewhere (PullRequestStore); its links must then
+// name that repository. A URL or the switcher can explicitly choose one.
 export function pullRequestRepository<T extends { id: string; metadata: { status: string } }>(repositories: readonly T[], chosen: string | null = null): T | null {
   const git = repositories.filter(candidate => candidate.metadata.status === "git");
   return (chosen === null ? undefined : git.find(candidate => candidate.id === chosen)) ?? git[0] ?? null;

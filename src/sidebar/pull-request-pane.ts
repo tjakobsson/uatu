@@ -95,6 +95,7 @@ let resetGeneration = 0;
 // What the pane showed last: a change scrolls it back to its top.
 let shownKey = "";
 let retryWas: string | null = null;
+let paneRepositoryId: string | null = null;
 // The summary PR's detail is read once per summary change, for the review
 // counters, the Files pane badges and the dialogs.
 let detailKey = "";
@@ -404,6 +405,16 @@ function positionDetails(): void {
 
 function renderPaneContent(): void {
   const state = pullRequestStore.state;
+  // Two repositories can have the same PR number and even identical
+  // summary facts. Neither the detail request nor its badges carry over.
+  if (state.repositoryId !== paneRepositoryId) {
+    paneRepositoryId = state.repositoryId;
+    detailKey = "";
+    scopedRequested = null;
+    shownKey = "";
+    setMetaError(null);
+    ensureTreeView().setReviewMarks(new Map(), "");
+  }
   setPaneAvailable("pull-request", state.enabled === true && state.repositoryId !== null);
   refreshButton.setAttribute("aria-disabled", String(state.loading));
   refreshButton.classList.toggle("is-spinning", state.loading);
@@ -721,7 +732,11 @@ function syncDetail(): void {
   // starts after the change.
   const fresh = detailKey === "scenario" || detailKey.startsWith(`${pr.number}\n`);
   detailKey = key;
-  pullRequestStore.loadDetail(pr.number, undefined, { fresh }).then(() => setMetaError(null), error => setMetaError(errorMessage(error)));
+  const repositoryId = pullRequestStore.state.repositoryId;
+  const finish = (message: string | null) => {
+    if (repositoryId === paneRepositoryId && key === detailKey) setMetaError(message);
+  };
+  pullRequestStore.loadDetail(pr.number, repositoryId, { fresh }).then(() => finish(null), error => finish(errorMessage(error)));
 }
 
 function syncScopedDetail(): void {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { createDraftStore, draftAlreadySent, draftKey, matchingComments, sendThenClearDraft } from "./pr-drafts";
+import { createDraftStore, draftAlreadySent, draftKey, lineDraftLocation, matchingComments, sameDiff, sendThenClearDraft } from "./pr-drafts";
 
 function memoryStorage() {
   const map = new Map<string, string>();
@@ -16,6 +16,40 @@ function memoryStorage() {
 const PR = { repositoryId: "repo", number: 642 };
 
 describe("pull request drafts", () => {
+  test("a line has separate drafts by head and base, including text from before revisions were saved", () => {
+    const storage = memoryStorage();
+    storage.setItem('pr-draft:["repo",642,"inline","a.md","RIGHT",3]', JSON.stringify({ text: "legacy", at: 1 }));
+    const drafts = createDraftStore(() => storage);
+    const line = { path: "a.md", line: 3, side: "RIGHT" as const };
+    const revision = { headRefOid: "head", baseRefOid: "base" };
+    const old = lineDraftLocation(line, revision);
+    const head = lineDraftLocation(line, { ...revision, headRefOid: "new" });
+    const base = lineDraftLocation(line, { ...revision, baseRefOid: "new" });
+    expect(drafts.get(PR, old)).toBeNull();
+    drafts.markSending(PR, old, "sending", []);
+    drafts.set(PR, head, "new head");
+    drafts.set(PR, base, "new base");
+    const restored = createDraftStore(() => storage);
+    const entries = restored.list(PR, "inline");
+    expect(entries).toHaveLength(4);
+    expect(entries.filter(({ location }) => location.kind === "inline" && sameDiff(location.revision, revision))
+      .map(entry => entry.draft.text)).toEqual(["sending"]);
+    restored.clear(PR, old);
+    expect(restored.text(PR, head)).toBe("new head");
+    expect(restored.text(PR, base)).toBe("new base");
+    expect(restored.text(PR, { kind: "inline", ...line })).toBe("legacy");
+  });
+
+  test("a late response does not own text typed after the send began", () => {
+    const storage = memoryStorage();
+    const drafts = createDraftStore(() => storage);
+    const location = { kind: "conversation" } as const;
+    drafts.markSending(PR, location, "comment", []);
+    expect(drafts.isSending(PR, location, "comment")).toBe(true);
+    drafts.set(PR, location, "comment");
+    expect(drafts.isSending(PR, location, "comment")).toBe(false);
+  });
+
   test("keeps text per pull request and location", () => {
     const storage = memoryStorage();
     const drafts = createDraftStore(() => storage);

@@ -204,17 +204,30 @@ export class PullRequestStore {
     this.emit();
   }
 
-  // Called with the repository snapshots on every sidebar render. Fetches
-  // only when the active repository, its branch or its HEAD changed.
+  private candidates(): RepositorySnapshot[] {
+    const git = this.snapshots.filter(repository => repository.metadata.status === "git");
+    const chosen = git.find(repository => repository.id === this.chosenRepositoryId);
+    return chosen ? [chosen] : git;
+  }
+
+  // Until a URL or the switcher pins a repository, another branch may be
+  // the only one with a PR. Track those branches and HEADs too, but not
+  // file edits or a change to the comparison base caused by detection.
   syncRepositories(repositories: readonly RepositorySnapshot[]): void {
     this.snapshots = repositories;
-    const repository = pullRequestRepository(repositories, this.chosenRepositoryId);
-    const key = repository ? `${repository.id}\n${repository.metadata.branch ?? ""}\n${repository.metadata.commitShort ?? ""}` : "";
-    if (!repository) this.askServed();
+    const candidates = this.candidates();
+    const key = candidates.map(({ id, metadata }) => JSON.stringify([id, metadata.branch, metadata.commitShort])).join("\n");
+    if (!candidates.length) this.askServed();
     if (key === this.repositoryKey) return;
+    this.repositoryKey = key;
+    this.setRepository(pullRequestRepository(candidates, this.state.repositoryId));
+    this.listenForReturn();
+    void this.refresh(false);
+  }
+
+  private setRepository(repository: RepositorySnapshot | null): void {
     const previousRepositoryId = this.state.repositoryId;
     const repositoryChanged = (repository?.id ?? null) !== previousRepositoryId;
-    this.repositoryKey = key;
     // Another branch's own pull request is unknown until GitHub says.
     if (repositoryChanged || (repository?.metadata.branch ?? null) !== this.state.branch) this.knownBranchNumber = undefined;
     this.state = { ...this.state, repositoryId: repository?.id ?? null, branch: repository?.metadata.branch ?? null };
@@ -224,12 +237,14 @@ export class PullRequestStore {
       this.detailStamps.clear();
       this.detailFailures.clear();
       this.knownPending.clear();
-      // The first snapshot keeps a pick the URL made during boot.
-      if (previousRepositoryId !== null) this.selected = null;
-      this.state = { ...this.state, summary: null, enabled: null, error: null };
+      this.listedPending.clear();
+      // The first snapshot keeps a URL's pick only for the named repository.
+      if (previousRepositoryId !== null || (this.chosenRepositoryId !== null && repository?.id !== this.chosenRepositoryId)) {
+        this.selected = null;
+        this.watched.clear();
+      }
+      this.state = { ...this.state, summary: null, enabled: null, loading: false, error: null, retry: null };
     }
-    this.listenForReturn();
-    void this.refresh(false);
   }
 
   // A session without a Git repository has no summary to say GitHub is off,
@@ -319,10 +334,13 @@ export class PullRequestStore {
   // pull requests on screen, with its outcome kept for the notices to say.
   async retry(): Promise<void> {
     if (this.state.retry?.status === "running") return;
+    const repositoryId = this.state.repositoryId;
     this.state = { ...this.state, retry: { status: "running" } };
     this.emit();
     await this.refresh(true);
+    if (repositoryId !== this.state.repositoryId) return;
     await this.reloadWatched();
+    if (repositoryId !== this.state.repositoryId) return;
     const recovered = !this.state.summary?.stale && !this.state.error;
     this.state = { ...this.state, retry: { status: "done", at: Date.now(), recovered } };
     this.emit();
@@ -330,21 +348,44 @@ export class PullRequestStore {
 
   async refresh(manual: boolean): Promise<void> {
     const repositoryId = this.state.repositoryId;
+    const generation = ++this.generation;
     if (!repositoryId) {
       this.emit();
       return;
     }
     this.lastRefreshAt = Date.now();
-    const generation = ++this.generation;
     this.state = { ...this.state, loading: true };
     this.emit();
-    try {
-      const summary = manual ? await githubApi.refresh(repositoryId) : await githubApi.summary(repositoryId);
+    // Try the current repository first. Don't publish intermediate answers:
+    // pane links, detail reads and writes must all refer to the same owner.
+    const others = this.candidates().map(repo => repo.id).filter(id => id !== repositoryId);
+    let best: { id: string; summary: GithubSummary } | null = null;
+    let error: unknown;
+    for (const id of [repositoryId, ...others]) {
+      let summary: GithubSummary | GithubOff;
+      try {
+        summary = manual && id === repositoryId ? await githubApi.refresh(id) : await githubApi.summary(id);
+      } catch (failure) {
+        if (generation !== this.generation) return;
+        if (id === repositoryId) error = failure;
+        continue;
+      }
       if (generation !== this.generation) return;
-      if (isGithubOff(summary)) this.state = { ...this.state, enabled: false, loading: false, error: null };
-      else this.applySummary(summary);
-    } catch (error) {
-      if (generation !== this.generation) return;
+      if (isGithubOff(summary)) {
+        this.state = { ...this.state, enabled: false, loading: false, error: null };
+        this.emit();
+        return;
+      }
+      if (summary.repository) this.githubNames.set(id, `${summary.repository.owner}/${summary.repository.name}`);
+      else if (summary.status === "not-github") this.githubNames.delete(id);
+      // Without a PR, prefer a GitHub repository that can still offer Browse.
+      if (!best || summary.pullRequest || (best.summary.status === "not-github" && summary.status !== "not-github")) best = { id, summary };
+      if (summary.pullRequest) break;
+    }
+    if (best) {
+      if (best.id !== repositoryId) this.setRepository(pullRequestRepository(this.snapshots, best.id));
+      this.applySummary(best.summary);
+    } else {
       const notEnabled = error instanceof GithubRequestError && error.status === 404;
       this.state = {
         ...this.state,
@@ -364,7 +405,6 @@ export class PullRequestStore {
     if (summary.pullRequest && this.selected === summary.pullRequest.number) this.selected = null;
     if (summary.pullRequest || summary.status === "no-pull-request") this.knownBranchNumber = summary.pullRequest?.number ?? null;
     if (summary.pullRequest) this.knownPending.set(summary.pullRequest.number, summary.pullRequest.viewerPendingComments);
-    if (summary.repository && this.state.repositoryId) this.githubNames.set(this.state.repositoryId, `${summary.repository.owner}/${summary.repository.name}`);
     const retry = retryAfterSummary(this.state.retry, this.state.summary?.status ?? null, summary.status);
     // A repository that isn't on GitHub has no pull request surfaces, as
     // when the session serves none.
@@ -410,7 +450,7 @@ export class PullRequestStore {
     if (!repositoryId) throw new GithubRequestError(404, "No repository is loaded yet.");
     const started = ++this.detailClock;
     // Asking again: the next answer replaces the last failure.
-    this.detailFailures.delete(number);
+    if (this.holds(repositoryId)) this.detailFailures.delete(number);
     let detail: PullRequestDetail;
     try {
       detail = await githubApi.pullRequest({ repository: repositoryId, number });
@@ -442,10 +482,9 @@ export class PullRequestStore {
 
   // A write answered with fresh detail: keep it, and refresh the summary when
   // it is the summary's pull request (pending count, reviewers, state).
-  // `repositoryId`: the repository it was read for, when the caller knows it;
-  // an answer for another than the active one is not kept.
-  applyDetail(detail: PullRequestDetail, repositoryId?: string): void {
-    if (repositoryId !== undefined && !this.holds(repositoryId)) return;
+  // The caller must pass the repository captured before starting the write.
+  applyDetail(detail: PullRequestDetail, repositoryId: string): void {
+    if (this.state.repositoryId !== repositoryId) return;
     this.details.set(detail.summary.number, detail);
     this.detailStamps.set(detail.summary.number, ++this.detailClock);
     this.knownPending.set(detail.summary.number, detail.pendingReview?.comments.length ?? 0);

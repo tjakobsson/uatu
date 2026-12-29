@@ -14,6 +14,7 @@ Cross-cutting helpers.
 - `license-check.ts` — license check.
 - `link-click.ts` — whether a link click carries a modifier, shared by inline zoom and the preview's anchors.
 - `page-scroller.ts` — which element scrolls the page: the body in an installed app in touch mode, the document's scroller anywhere else.
+- `provider-cli-version.ts` — CLI version floors shared by the Hub and session.
 - `render-viewport.ts` — Viewport choices and bounds for `render_open`.
 - `render-wrapper-url.ts` — Wrapper URL rules for the token route, bridge and performer.
 - `review-comments.ts` — Comment shape and limits shared by the Hub and review panel.

@@ -7,9 +7,22 @@
 import type { DiffSide, PullRequestDetail } from "../shared/github-contract";
 import { presentationSessionStorage } from "../shell/presentation-storage";
 
+type DiffRevision = Pick<PullRequestDetail["summary"], "headRefOid" | "baseRefOid">;
+// Older versions saved only a line number. Keep those drafts available
+// for copying, but never treat an unknown revision as the current one.
+type LineDraft = { kind: "inline"; path: string; side: DiffSide; line: number; revision?: DiffRevision };
+
+export function sameDiff(a: DiffRevision | undefined, b: DiffRevision): boolean {
+  return !!a && a.headRefOid === b.headRefOid && a.baseRefOid === b.baseRefOid;
+}
+
+export function lineDraftLocation(line: Pick<LineDraft, "path" | "side" | "line">, { headRefOid, baseRefOid }: DiffRevision): LineDraft {
+  return { kind: "inline", ...line, revision: { headRefOid, baseRefOid } };
+}
+
 export type DraftLocation =
   | { kind: "conversation" }
-  | { kind: "inline"; path: string; side: DiffSide; line: number }
+  | LineDraft
   | { kind: "reply"; threadId: string }
   // Finish review: the summary. The verdict is chosen afresh each time.
   | { kind: "review" }
@@ -31,8 +44,12 @@ function locationParts(location: DraftLocation): (string | number)[] {
     case "conversation":
     case "review":
       return [location.kind];
-    case "inline":
-      return [location.kind, location.path, location.side, location.line];
+    case "inline": {
+      // Reusing the same path/line must not restore, overwrite or clear a
+      // draft from another comparison, even when a write is still in flight.
+      const { revision } = location;
+      return [location.kind, location.path, location.side, location.line, ...(revision ? [revision.headRefOid, revision.baseRefOid] : [])];
+    }
     case "reply":
       return [location.kind, location.threadId];
     case "edit":
@@ -50,7 +67,9 @@ function parseLocation(parts: unknown[]): DraftLocation | null {
   if (kind === "reply" && typeof rest[0] === "string") return { kind, threadId: rest[0] };
   if (kind === "edit" && typeof rest[0] === "string") return { kind, commentId: rest[0] };
   if (kind === "inline" && typeof rest[0] === "string" && (rest[1] === "LEFT" || rest[1] === "RIGHT") && typeof rest[2] === "number") {
-    return { kind, path: rest[0], side: rest[1], line: rest[2] };
+    const line: LineDraft = { kind, path: rest[0], side: rest[1], line: rest[2] };
+    if (typeof rest[3] === "string" && typeof rest[4] === "string") line.revision = { headRefOid: rest[3], baseRefOid: rest[4] };
+    return line;
   }
   return null;
 }
@@ -97,6 +116,12 @@ export function createDraftStore(storage: () => DraftStorage | null, now: () => 
       } catch {
         // Unavailable: without the mark the draft is kept, never lost.
       }
+    },
+    // A replacement composer or more typing may already own the saved
+    // text by the time the earlier attempt settles.
+    isSending(target: DraftTarget, location: DraftLocation, text: string): boolean {
+      const saved = read(draftKey(target, location));
+      return saved?.text === text && saved.sending !== undefined;
     },
     clear(target: DraftTarget, location: DraftLocation): void {
       try { storage()?.removeItem(draftKey(target, location)); } catch { /* unavailable */ }

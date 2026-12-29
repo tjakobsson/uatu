@@ -351,7 +351,9 @@ function toggleSwitcher(opener: HTMLElement): void {
 
 // Whether the switcher is offered at all: in a Hub, or with GitHub data.
 function offered(): boolean {
-  return hub !== null || pullRequestStore.state.enabled === true;
+  // Keep the way back to GitHub after choosing a local-only repository.
+  return hub !== null || pullRequestStore.state.enabled === true ||
+    (pullRequestStore.state.summary?.status === "not-github" && pullRequestStore.repositories().some(repo => repo.github));
 }
 
 // Where the page works: the Hub's checkout, else the session's own (the
@@ -884,8 +886,8 @@ function paintActive(): void {
 // deleted or removed), focus goes where the dialog starts it.
 // A menu toggle re-rendered while focused (its label changed while another
 // repository is read) hands focus to its replacement. An open dialog keeps
-// rendering when it stops being offered outside a Hub (another repository,
-// not on GitHub, was chosen): its repository selector is the way back.
+// rendering while another repository's status is unknown: its repository
+// selector is the way back.
 function renderPanel(): void {
   const panel = $<HTMLElement>("#hub-menu");
   if (!panel || (!offered() && panel.hidden)) return;
@@ -1898,7 +1900,8 @@ function chooseRepository(repositoryId: string): void {
   if (changed && viewingNumber() !== null) showBranch("none");
   state.expanded = false;
   state.lookups.clear();
-  if (changed) pullRequestStore.chooseRepository(repositoryId);
+  // Choosing the automatically detected repository also pins it.
+  pullRequestStore.chooseRepository(repositoryId);
   closeMenu(true);
 }
 

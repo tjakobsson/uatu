@@ -10,7 +10,7 @@
 // service over the transport fake (tests/fixtures/github-fake.ts) with local
 // bare remotes. Nothing reaches GitHub.
 
-import type { Page } from "@playwright/test";
+import type { APIRequestContext, Page } from "@playwright/test";
 
 import { captureScreenshot } from "./evidence";
 import { expect, test } from "./fixtures";
@@ -41,6 +41,29 @@ const conversation = (page: Page) => page.locator("#pr-panel-conversation");
 const banner = (page: Page) => page.locator("#preview [data-pr-banner]");
 const param = (page: Page, name: string) => new URL(page.url()).searchParams.get(name);
 const paneNumber = (page: Page) => page.locator("#pull-request-pane-meta .pr-pane-number");
+
+// Exercise the real path-sorted snapshots in both orders. The checkout
+// (and a short ?pr= URL) is always the first one; only widgets detects #42.
+async function twoRepositories(page: Page, request: APIRequestContext, docsFirst: boolean, docsOnGithub: boolean) {
+  await ownPullRequest(page, request, {}, { secondRepository: docsOnGithub ? "github" : true, secondRepositoryFirst: docsFirst });
+  const docs = await repositoryId(page, docsFirst ? 0 : 1);
+  expect(docs).toMatch(/\/docs-site$/);
+  const widgets = await repositoryId(page, docsFirst ? 1 : 0);
+  const checkout = docsFirst ? "docs, main" : "widgets, feature/login";
+  const working = docsFirst ? /Working in\s*docs\s*·\s*main/ : /Working in\s*widgets\s*·\s*feature\/login/;
+  return { docs, widgets, checkout, working };
+}
+
+async function openReadOnlyPullRequest(page: Page, request: APIRequestContext): Promise<void> {
+  const reset = await request.post("/__e2e/reset", { data: { git: true, github: "transport", githubMode: "read" } });
+  expect(reset.ok()).toBe(true);
+  await signIn(page, request);
+  // The shell can load before the first Git snapshot. Wait for the
+  // repository, then for both the detail and the read-only summary.
+  await repositoryId(page);
+  await openPullRequest(page, "pr=42");
+  await expect(paneNumber(page)).toHaveText("#42");
+}
 
 // The pane's header with a repository beside the number: the name whole,
 // the number and every shown header action inside the header and taking its
@@ -264,9 +287,7 @@ test.describe("desktop", () => {
   });
 
   test("a read-only session (UATU_GITHUB=read) says writes are off, without the pause sign, and every Review button is described by why", async ({ page, request }) => {
-    await request.post("/__e2e/reset", { data: { git: true, github: "transport", githubMode: "read" } });
-    await signIn(page, request);
-    await page.goto("/?pr=42");
+    await openReadOnlyPullRequest(page, request);
     const header = page.locator("#pr-view-review").locator("[data-review-open], [data-review-finish]");
     await expect(header).toBeVisible();
     await expect(header.locator(".pr-header-paused")).toHaveCount(0);
@@ -288,10 +309,7 @@ test.describe("desktop", () => {
   });
 
   test("a read-only session that is rate-limited says how old its data is, never that sending is paused: writes are off", async ({ page, request }) => {
-    await request.post("/__e2e/reset", { data: { git: true, github: "transport", githubMode: "read" } });
-    await signIn(page, request);
-    await page.goto("/?pr=42");
-    await expect(page.locator("#preview-title")).not.toBeEmpty();
+    await openReadOnlyPullRequest(page, request);
     await openPullRequestPane(page);
     const paneReview = pane(page).locator('.pr-pane-actions [data-pr-action="review"]');
     await expect(paneReview).toBeVisible();
@@ -642,14 +660,13 @@ test.describe("desktop", () => {
     await expect(refresh).toBeFocused();
   });
 
-  // Two Git repositories in one workspace, on the real service: the
-  // workspace's repository is acme/widgets with #42 as its branch's pull
-  // request; the second, docs-site, has no GitHub remote.
-  test("two repositories: the pane names the repository beside the number and follows the chosen one, a URL naming the other says it isn't on GitHub, and focus stays in the switcher", async ({ page, request }) => {
-    await ownPullRequest(page, request, {}, { secondRepository: true });
+  for (const docsFirst of [false, true]) test(`two repositories (${docsFirst ? "local first" : "GitHub first"}): the pane finds the only pull request, respects the selector and URL, and keeps switcher focus`, async ({ page, request }) => {
+    const { docs, widgets } = await twoRepositories(page, request, docsFirst, false);
     // With two repositories the number alone is ambiguous: `acme/widgets #42`.
     await expect(page.locator('[data-pane-id="pull-request"] > .pane-header')).toContainText("Pull request acme/widgets #42");
     await expect(paneNumber(page)).toHaveAccessibleName("acme/widgets #42");
+    const link = new URL((await paneNumber(page).getAttribute("href"))!, page.url());
+    expect(link.searchParams.get("repository")).toBe(docsFirst ? widgets : null);
     await expectHeaderWhole(page);
     await expect(page.locator("#change-overview")).toContainText("docs-site");
 
@@ -659,10 +676,11 @@ test.describe("desktop", () => {
     await toggle.click();
     const choices = page.locator('[data-switcher-menu="repository"] [role=menuitemradio]');
     await expect(choices).toHaveCount(2);
-    await expect(choices.first()).toHaveAttribute("aria-checked", "true");
-    await expect(choices.first()).toContainText("acme/widgets");
-    await expect(choices.last()).toHaveText("docs-site");
-    await choices.last().click();
+    const widgetsChoice = choices.filter({ hasText: "acme/widgets" });
+    const docsChoice = choices.filter({ hasText: "docs-site" });
+    await expect(widgetsChoice).toHaveAttribute("aria-checked", "true");
+    await expect(docsChoice).toHaveText("docs-site");
+    await docsChoice.click();
     // docs-site isn't on GitHub: the selector stays, the way back, and focus
     // stays on it while the other repository is read.
     await expect(page.locator("#switcher-pr-notes")).toHaveText("docs-site isn't on GitHub.");
@@ -670,8 +688,13 @@ test.describe("desktop", () => {
     await expect(toggle).toBeFocused();
     // A repository that isn't on GitHub adds no Pull request pane.
     await expect(page.locator('[data-pane-id="pull-request"]')).toBeHidden();
+    // The switcher remains available even after closing the dialog.
+    await page.keyboard.press("Escape");
+    await page.locator("#hub-toggle").click();
+    await expect(toggle).toHaveAccessibleName("Repository: docs-site. Choose another");
+    await toggle.focus();
     await page.keyboard.press("Enter");
-    await choices.first().click();
+    await widgetsChoice.click();
     await expect(toggle).toHaveAccessibleName("Repository: acme/widgets. Choose another");
     await expect(page.locator('#switcher-pull-requests [data-pr-row="42"]')).toBeVisible();
     await expect(toggle).toBeFocused();
@@ -680,45 +703,45 @@ test.describe("desktop", () => {
     await expect(page.locator('[data-pane-id="pull-request"] > .pane-header')).toContainText("Pull request acme/widgets #42");
 
     // The other repository's pull request URL says why there is nothing.
-    await page.goto(`/?repository=${encodeURIComponent(await repositoryId(page, 1))}&pr=42`);
+    await page.goto(`/?repository=${encodeURIComponent(docs)}&pr=42`);
     await expect(page.locator("#preview-path")).toHaveText("#42 · unavailable");
     await expect(page.locator("#preview")).toContainText("This repository isn't on GitHub.");
-    // And the workspace's own repository's URL shows #42 again.
-    await page.goto(`/?repository=${encodeURIComponent(await repositoryId(page, 0))}&pr=42`);
+    // The pane's actual URL (short only when widgets is first) restores #42.
+    await page.goto(link.href);
     await expect(page.locator("#preview-path")).toHaveText("#42 · acme/widgets");
   });
 
   // Both repositories on GitHub: docs-site is acme/docs, which the transport
   // fake answers with the same pull requests.
-  test("two repositories on GitHub: the other's pull request is named with its repository in the pane and the Viewing line, and Working in stays on the checkout", async ({ page, request }, testInfo) => {
-    await ownPullRequest(page, request, {}, { secondRepository: "github" });
+  for (const docsFirst of [false, true]) test(`two repositories on GitHub (${docsFirst ? "docs first" : "widgets first"}): the pane and Viewing line follow the choice, Working in stays on the checkout`, async ({ page, request }, testInfo) => {
+    const { docs, checkout, working } = await twoRepositories(page, request, docsFirst, true);
     await expect(paneNumber(page)).toHaveText("acme/widgets #42");
     const chip = page.locator("#hub-toggle");
-    await expect(chip).toHaveAccessibleName("Switch. Working in widgets, feature/login.");
+    await expect(chip).toHaveAccessibleName(`Switch. Working in ${checkout}.`);
 
     await page.locator("#pull-request-browse").click();
     const toggle = page.locator('[data-switcher-menu-toggle="repository"]');
     await toggle.click();
-    await page.locator('[data-switcher-menu="repository"] [role=menuitemradio]').last().click();
+    await page.locator('[data-switcher-menu="repository"] [role=menuitemradio]').filter({ hasText: "docs-site" }).click();
     await expect(toggle).toHaveAccessibleName("Repository: acme/docs. Choose another");
     await expect(page.locator("#switcher-pull-requests-heading")).toContainText("acme/docs");
-    // The picked repository is not where you work.
-    await expect(page.locator("#switcher-status")).toHaveText(/^\s*Working in\s*widgets\s*·\s*feature\/login\s*$/);
+    await expect(page.locator("#switcher-status")).toHaveText(working);
     // Outside a Hub a row views the pull request here.
     await page.locator('#switcher-pull-requests [data-pr-row="42"]').click();
     await expect(page.locator("#hub-menu")).toBeHidden();
     await expect.poll(() => param(page, "pr")).toBe("42");
+    expect(param(page, "repository")).toBe(docsFirst ? null : docs);
     await expect(page.locator("#preview-path")).toHaveText("#42 · acme/docs");
     await expect(paneNumber(page)).toHaveText("acme/docs #42");
     await expectHeaderWhole(page);
-    await expect(chip).toHaveAccessibleName("Switch. Working in widgets, feature/login. Viewing pull request 42.");
+    await expect(chip).toHaveAccessibleName(`Switch. Working in ${checkout}. Viewing pull request 42.`);
 
     await chip.click();
     const viewing = page.locator("#switcher-status .switcher-status-viewing");
-    await expect(page.locator("#switcher-status .switcher-status-row").first()).toHaveText(/Working in\s*widgets\s*·\s*feature\/login/);
-    await expect(viewing).toContainText(/Viewing\s*acme\/docs\s*#42/);
-    await expect(viewing).toContainText("Not checked out · terminal stays on feature/login");
-    await captureScreenshot(page, testInfo, "pr-read-two-repositories");
+    await expect(page.locator("#switcher-status .switcher-status-row").first()).toHaveText(working);
+    await expect(viewing).toContainText(docsFirst ? /Viewing\s*#42/ : /Viewing\s*acme\/docs\s*#42/);
+    await expect(viewing).toContainText(`Not checked out · terminal stays on ${docsFirst ? "main" : "feature/login"}`);
+    await captureScreenshot(page, testInfo, docsFirst ? "pr-read-two-repositories-docs-first" : "pr-read-two-repositories");
   });
 
   test("outside a Hub the switcher holds the status card and Pull requests: the first three, Show all, the marks, and a row views the pull request here", async ({ page, request }) => {
@@ -809,8 +832,8 @@ test.describe("touch", () => {
     await expect.poll(() => param(page, "tab")).toBe("files");
   });
 
-  test("two repositories on a phone: the pane's header names the repository beside the number, whole, and Working in stays on the checkout", async ({ page, request }, testInfo) => {
-    await ownPullRequest(page, request, {}, { secondRepository: "github" });
+  for (const docsFirst of [false, true]) test(`two repositories on a phone (${docsFirst ? "docs first" : "widgets first"}): the header names the repository beside the number, Working in stays on the checkout`, async ({ page, request }, testInfo) => {
+    const { checkout, working } = await twoRepositories(page, request, docsFirst, true);
     await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
     await openPullRequestPane(page);
     await expect(paneNumber(page)).toHaveText("acme/widgets #42");
@@ -821,17 +844,17 @@ test.describe("touch", () => {
     await page.locator("#pull-request-browse").click();
     const toggle = page.locator('[data-switcher-menu-toggle="repository"]');
     await toggle.click();
-    await page.locator('[data-switcher-menu="repository"] [role=menuitemradio]').last().click();
+    await page.locator('[data-switcher-menu="repository"] [role=menuitemradio]').filter({ hasText: "docs-site" }).click();
     await expect(toggle).toHaveAccessibleName("Repository: acme/docs. Choose another");
-    await expect(page.locator("#switcher-status")).toHaveText(/^\s*Working in\s*widgets\s*·\s*feature\/login\s*$/);
+    await expect(page.locator("#switcher-status")).toHaveText(working);
     await page.locator('#switcher-pull-requests [data-pr-row="42"]').click();
     await expect(page.locator("#hub-menu")).toBeHidden();
     await expect.poll(() => param(page, "pr")).toBe("42");
-    await expect(page.locator("#switcher-button")).toHaveAccessibleName("Switch. Working in widgets, feature/login. Viewing pull request 42.");
+    await expect(page.locator("#switcher-button")).toHaveAccessibleName(`Switch. Working in ${checkout}. Viewing pull request 42.`);
     await openPullRequestPane(page);
     await expect(paneNumber(page)).toHaveText("acme/docs #42");
     await expectHeaderWhole(page);
-    await captureScreenshot(page, testInfo, "pr-read-touch-two-repositories");
+    await captureScreenshot(page, testInfo, docsFirst ? "pr-read-touch-two-repositories-docs-first" : "pr-read-touch-two-repositories");
   });
 
   test("no credential and rate-limited on a phone: the pane and the view say so", async ({ page, request }) => {

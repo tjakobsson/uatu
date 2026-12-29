@@ -200,7 +200,7 @@ export class FakeGithubService implements GithubService {
 
   async addReviewThread(repositoryId: string, number: number, input: NewThreadInput): Promise<PullRequestDetail> {
     const record = await this.writable(repositoryId, number);
-    if (input.headOid !== record.seed.headRefOid) {
+    if (input.headOid !== record.seed.headRefOid || (input.baseOid !== undefined && input.baseOid !== record.seed.baseRefOid)) {
       throw new GithubError(409, "The pull request changed since this diff was loaded. Reload it before commenting.");
     }
     const file = record.files.find(candidate => candidate.path === input.path);

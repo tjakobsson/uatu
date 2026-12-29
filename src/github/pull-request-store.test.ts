@@ -114,9 +114,9 @@ describe("PullRequestStore selection", () => {
     store.state = { ...store.state, branch: "feat/view-pr" };
     store.select(642);
     expect(store.scopedNumber()).toBe(642);
-    store.applyDetail({ summary: { number: 642, headRefName: "feat/view-pr", isCrossRepository: false } } as PullRequestDetail);
+    store.applyDetail({ summary: { number: 642, headRefName: "feat/view-pr", isCrossRepository: false } } as PullRequestDetail, "repo");
     expect(store.scopedNumber()).toBeNull();
-    store.applyDetail({ summary: { number: 627, headRefName: "feat/view-pr", isCrossRepository: true } } as PullRequestDetail);
+    store.applyDetail({ summary: { number: 627, headRefName: "feat/view-pr", isCrossRepository: true } } as PullRequestDetail, "repo");
     store.select(627);
     expect(store.scopedNumber()).toBe(627);
   });
@@ -150,8 +150,8 @@ describe("PullRequestStore pending reviews elsewhere", () => {
   test("lists the viewer's pending reviews on other pull requests, from details and the open list", () => {
     const store = new PullRequestStore();
     withBranchPullRequest(store, 642);
-    store.applyDetail(detail(639, 1));
-    store.applyDetail(detail(627, 0));
+    store.applyDetail(detail(639, 1), "repo");
+    store.applyDetail(detail(627, 0), "repo");
     store.applyList({ mock: true, repository: { host: "github.com", owner: "o", name: "r" }, viewer: "me", pullRequests: [
       { number: 618, viewerPendingComments: 2 }, { number: 639, viewerPendingComments: 0 },
     ] } as never);
@@ -265,7 +265,7 @@ describe("pull request URLs", () => {
     expect(pullRequestPreviewParams(new URLSearchParams(""), repo)).toBeNull();
     expect(pullRequestPreviewParams(new URLSearchParams("pr=642"), null)).toBeNull();
   });
-  test("the pull request repository is the first Git one", () => {
+  test("the default for a short URL is the first Git repository", () => {
     const repositories = [{ id: "a", metadata: { status: "non-git" } }, { id: "b", metadata: { status: "git" } }, { id: "c", metadata: { status: "git" } }];
     expect(pullRequestRepository(repositories)?.id).toBe("b");
     expect(pullRequestRepository([])).toBeNull();
@@ -282,6 +282,102 @@ describe("PullRequestStore repository choice", () => {
   const snapshot = (id: string, label: string, branch: string, status = "git") =>
     ({ id, label, metadata: { status, branch, commitShort: "abc1234" } }) as unknown as import("../shared/types").RepositorySnapshot;
   const summary = (owner: string, name: string): GithubSummary => ({ status: "no-pull-request", mock: true, repository: { host: "github.com", owner, name }, viewer: "v", checkedAt: 0, stale: false });
+  const ready: GithubSummary = { ...summary("octo-org", "uatu"), status: "ready", pullRequest: { number: 42, viewerPendingComments: 0 } as PullRequestSummary };
+  const docs = snapshot("/docs", "docs", "main");
+  const uatu = snapshot("/uatu", "uatu", "feat/login");
+
+  function settled(store: PullRequestStore): Promise<void> {
+    if (!store.state.loading) return Promise.resolve();
+    return new Promise(resolve => {
+      const stop = store.subscribe(() => {
+        if (store.state.loading) return;
+        stop();
+        resolve();
+      });
+    });
+  }
+
+  for (const status of ["not-github", "no-pull-request"] as const) {
+    test(`the only detected PR wins in either order alongside ${status}, until a repository is chosen`, async () => {
+      const { githubApi } = await import("./client");
+      const original = githubApi.summary;
+      const other = status === "not-github" ? { ...summary("octo-org", "docs"), status, repository: null } : summary("octo-org", "docs");
+      const asked: string[] = [];
+      githubApi.summary = async id => { asked.push(id); return id === "/uatu" ? ready : other; };
+      try {
+        for (const repositories of [[docs, uatu], [uatu, docs]]) {
+          const store = new PullRequestStore();
+          asked.length = 0;
+          store.syncRepositories(repositories);
+          await settled(store);
+          expect(store.state).toMatchObject({ repositoryId: "/uatu", branch: "feat/login", enabled: true });
+          expect(store.currentNumber()).toBe(42);
+          expect(store.workingRepository()?.id).toBe(repositories[0]!.id);
+          expect(store.otherRepositoryChosen()).toBe(repositories[0] === docs);
+          store.syncRepositories([...repositories]);
+          expect(asked).toEqual(repositories[0] === docs ? ["/docs", "/uatu"] : ["/uatu"]);
+          store.applyList({ repository: ready.repository, pullRequests: [{ number: 7, viewerPendingComments: 2 }] } as never);
+          store.chooseRepository("/docs");
+          await settled(store);
+          await store.refresh(false);
+          expect(store.state).toMatchObject({ repositoryId: "/docs", branch: "main", enabled: status !== "not-github" });
+          expect(store.currentNumber()).toBeNull();
+          expect(store.pendingCount(7)).toBe(0);
+          expect(asked.slice(-2)).toEqual(["/docs", "/docs"]);
+        }
+      } finally {
+        githubApi.summary = original;
+      }
+    });
+  }
+
+  test("a branch change in another repository restarts discovery; an explicit choice beats its late result", async () => {
+    const { githubApi } = await import("./client");
+    const original = githubApi.summary;
+    const started = Promise.withResolvers<void>();
+    const late = Promise.withResolvers<GithubSummary>();
+    let pending = false;
+    githubApi.summary = id => {
+      if (id === "/uatu" && pending) { started.resolve(); return late.promise; }
+      return Promise.resolve(summary("octo-org", id.slice(1)));
+    };
+    try {
+      const store = new PullRequestStore();
+      store.syncRepositories([docs, snapshot("/uatu", "uatu", "main")]);
+      await settled(store);
+      expect(store.state.repositoryId).toBe("/docs");
+      pending = true;
+      store.syncRepositories([docs, uatu]);
+      await started.promise;
+      store.chooseRepository("/docs");
+      store.select(7);
+      await settled(store);
+      late.resolve(ready);
+      await late.promise;
+      expect(store.state.repositoryId).toBe("/docs");
+      expect(store.scopedNumber()).toBe(7);
+      expect(store.branchNumber()).toBeNull();
+    } finally {
+      githubApi.summary = original;
+    }
+  });
+
+  test("without a detected PR, Browse stays available even if a local-only repository comes first", async () => {
+    const { githubApi } = await import("./client");
+    const original = githubApi.summary;
+    githubApi.summary = async id => id === "/docs"
+      ? { ...summary("octo-org", "docs"), status: "not-github", repository: null }
+      : summary("octo-org", "uatu");
+    try {
+      const store = new PullRequestStore();
+      store.syncRepositories([docs, uatu]);
+      await settled(store);
+      expect(store.state).toMatchObject({ repositoryId: "/uatu", enabled: true, summary: { status: "no-pull-request" } });
+      expect(store.workingRepository()?.id).toBe("/docs");
+    } finally {
+      githubApi.summary = original;
+    }
+  });
 
   test("lists the Git repositories, chooses another, and names each by GitHub once known", async () => {
     const { githubApi } = await import("./client");
@@ -294,20 +390,20 @@ describe("PullRequestStore repository choice", () => {
     try {
       const store = new PullRequestStore();
       store.syncRepositories([snapshot("/uatu", "uatu", "main"), snapshot("/notes", "notes", "", "non-git"), snapshot("/docs", "docs", "feat/search")]);
-      await Bun.sleep(1);
+      await settled(store);
       expect(store.state.repositoryId).toBe("/uatu");
-      expect(store.repositories()).toEqual([{ id: "/uatu", label: "uatu", github: "octo-org/uatu" }, { id: "/docs", label: "docs", github: null }]);
+      expect(store.repositories()).toEqual([{ id: "/uatu", label: "uatu", github: "octo-org/uatu" }, { id: "/docs", label: "docs", github: "octo-org/docs" }]);
       expect(store.otherRepositoryChosen()).toBe(false);
 
       store.select(7);
       store.chooseRepository("/docs");
-      await Bun.sleep(1);
+      await settled(store);
       // Another repository: its branch, its summary, and no pick carried over.
       expect(store.state).toMatchObject({ repositoryId: "/docs", branch: "feat/search" });
       expect(store.scopedNumber()).toBeNull();
       expect(store.otherRepositoryChosen()).toBe(true);
       expect(store.githubName("/docs")).toBe("octo-org/docs");
-      expect(asked).toEqual(["/uatu", "/docs"]);
+      expect(asked).toEqual(["/uatu", "/docs", "/docs"]);
 
       // An id that names none of them changes nothing.
       store.chooseRepository("/gone");
@@ -463,7 +559,7 @@ describe("PullRequestStore repository choice", () => {
     try {
       // A read under way when the reviewer's own write answers.
       const before = reads.store.loadDetail(7);
-      reads.store.applyDetail({ summary: { number: 7, title: "written" } } as unknown as PullRequestDetail);
+      reads.store.applyDetail({ summary: { number: 7, title: "written" } } as unknown as PullRequestDetail, "/uatu");
       reads.answer(1);
       // Its caller gets the newer detail; the store keeps it.
       expect((await before).summary.title).toBe("written");
@@ -522,15 +618,17 @@ describe("PullRequestStore repository choice", () => {
   test("a choice made before the snapshots arrive (a pull request URL at boot) applies when they do", async () => {
     const { githubApi } = await import("./client");
     const original = githubApi.summary;
-    githubApi.summary = async () => summary("octo-org", "docs");
+    const asked: string[] = [];
+    githubApi.summary = async id => { asked.push(id); return id === "/uatu" ? ready : summary("octo-org", "docs"); };
     try {
       const store = new PullRequestStore();
       store.chooseRepository("/docs");
       store.select(12);
       store.syncRepositories([snapshot("/uatu", "uatu", "main"), snapshot("/docs", "docs", "feat/search")]);
-      await Bun.sleep(1);
+      await settled(store);
       expect(store.state.repositoryId).toBe("/docs");
       expect(store.scopedNumber()).toBe(12);
+      expect(asked).toEqual(["/docs"]);
     } finally {
       githubApi.summary = original;
     }

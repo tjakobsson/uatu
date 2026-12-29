@@ -145,6 +145,11 @@ repository and prunes merged and closed pull requests' refs first. Without
 a Git credential that can fetch, the card says so and offers **Open on
 GitHub ↗**.
 
+For a renamed file, **Base** reads its earlier name and directory while
+the file tree and URL keep its new path. HTML files open as **Source**,
+with **Diff** available for changed files. Unlike local HTML previews,
+pull request files never run as pages.
+
 For the branch's own pull request, the file view's facts line compares the
 pull request head's file with yours. It says **Same as your checkout** with
 **Open in workspace**, or how yours differs: `local edits`, or `checkout at
@@ -159,9 +164,10 @@ full order.
 ## Comments and reviews
 
 Line comments are written in **Files changed**, or in a file view's Diff.
-Files changed shows GitHub's own diff of the pull request, so a comment there
-always lands on the line GitHub shows. Rendered and Source show the file's
-threads without a composer:
+If the head or base changes, the diff refreshes. Line drafts from the
+earlier diff stay available to copy, but won't be sent automatically or
+attached to a new line. Check the new diff and select the line again.
+Rendered and Source show the file's threads without a composer:
 
 - The bar above the file counts its threads and offers **Show in Diff**.
 - Source marks each line that holds a thread; a click on the line, or Enter

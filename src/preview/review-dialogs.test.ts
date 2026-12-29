@@ -1,7 +1,37 @@
 import { describe, expect, test } from "bun:test";
 
-import type { PullRequestDetail } from "../shared/github-contract";
-import { caretAtEnd, createLeftAsDrafts, reviewActionLabel, reviewDialogStart, reviewSubmitReason, submitReviewLabel, submitShortcutLabel, summaryGuidance, unsentReviewDrafts } from "./review-dialogs";
+import type { GithubSummary, PullRequestDetail, PullRequestSummary } from "../shared/github-contract";
+import { pullRequestStore } from "../github/pull-request-store";
+import { applyReviewWrite, caretAtEnd, checkLineRevision, createLeftAsDrafts, reviewActionLabel, reviewDialogStart, reviewSubmitReason, submitReviewLabel, submitShortcutLabel, summaryGuidance, unsentReviewDrafts } from "./review-dialogs";
+
+test("the summary alone blocks writes against the previous base while its new diff is loading", () => {
+  const state = pullRequestStore.state;
+  const before = { number: 42, headRefOid: "head", baseRefOid: "old" } as PullRequestSummary;
+  const now = { ...before, baseRefOid: "new" };
+  try {
+    pullRequestStore.state = { ...state, summary: { pullRequest: now } as GithubSummary };
+    expect(() => checkLineRevision(before)).toThrow("diff changed");
+    expect(() => checkLineRevision(now)).not.toThrow();
+    expect(() => checkLineRevision({ ...before, number: 43 })).not.toThrow();
+  } finally {
+    pullRequestStore.state = state;
+  }
+});
+
+test("a write completed after changing repositories cannot replace the same-numbered pull request", () => {
+  const state = pullRequestStore.state;
+  const number = 42;
+  const held = pullRequestStore.detail(number);
+  try {
+    pullRequestStore.state = { ...state, repositoryId: "second" };
+    const old = { summary: { number, title: "first repository" } } as PullRequestDetail;
+    expect(applyReviewWrite("first", old, old)).toBe(false);
+    expect(pullRequestStore.detail(number)).toBe(held);
+    expect(pullRequestStore.state.summary).toBe(state.summary);
+  } finally {
+    pullRequestStore.state = state;
+  }
+});
 
 describe("submitShortcutLabel", () => {
   test("names the platform's submit shortcut", () => {
@@ -84,7 +114,9 @@ describe("opening Finish review", () => {
 });
 
 describe("unsent drafts at Finish review", () => {
+  const revision = { headRefOid: "head", baseRefOid: "base" };
   const detail = {
+    summary: revision,
     viewer: "me",
     timeline: [],
     files: [{ path: "a.md" }],
@@ -92,24 +124,33 @@ describe("unsent drafts at Finish review", () => {
     pendingReview: { comments: [{ id: "c1", path: "a.md", line: 2, side: "RIGHT", body: "sent already", threadId: null }] },
   } as unknown as PullRequestDetail;
   const draft = (text: string) => ({ text, at: 1 });
+  test("never offers to send a line draft from an old head, old base or unknown legacy revision", () => {
+    const line = { kind: "inline", path: "a.md", side: "RIGHT", line: 14 } as const;
+    expect(unsentReviewDrafts([
+      { location: line, draft: draft("legacy") },
+      { location: { ...line, revision: { ...revision, headRefOid: "old" } }, draft: draft("old head") },
+      { location: { ...line, revision: { ...revision, baseRefOid: "old" } }, draft: draft("old base") },
+      { location: { ...line, revision }, draft: draft("current") },
+    ], detail).map(item => item.text)).toEqual(["current"]);
+  });
   test("names line comments and replies not yet in the review", () => {
     const unsent = unsentReviewDrafts([
-      { location: { kind: "inline", path: "a.md", side: "RIGHT", line: 14 }, draft: draft("look here") },
+      { location: { kind: "inline", path: "a.md", side: "RIGHT", line: 14, revision }, draft: draft("look here") },
       { location: { kind: "reply", threadId: "t1" }, draft: draft("agreed") },
     ], detail);
     expect(unsent.map(entry => entry.where)).toEqual(["a.md:14 (new)", "reply on a.md:4 (new)"]);
   });
   test("skips blank drafts, ones GitHub already holds, and places gone from the pull request", () => {
     expect(unsentReviewDrafts([
-      { location: { kind: "inline", path: "a.md", side: "RIGHT", line: 14 }, draft: draft("  ") },
-      { location: { kind: "inline", path: "a.md", side: "RIGHT", line: 2 }, draft: { ...draft("sent already"), sending: [] } },
-      { location: { kind: "inline", path: "gone.md", side: "RIGHT", line: 1 }, draft: draft("x") },
+      { location: { kind: "inline", path: "a.md", side: "RIGHT", line: 14, revision }, draft: draft("  ") },
+      { location: { kind: "inline", path: "a.md", side: "RIGHT", line: 2, revision }, draft: { ...draft("sent already"), sending: [] } },
+      { location: { kind: "inline", path: "gone.md", side: "RIGHT", line: 1, revision }, draft: draft("x") },
       { location: { kind: "reply", threadId: "gone" }, draft: draft("x") },
       { location: { kind: "conversation" }, draft: draft("not a review comment") },
     ], detail)).toEqual([]);
   });
   test("keeps the same words typed again on a line that already has them", () => {
-    const repeat = unsentReviewDrafts([{ location: { kind: "inline", path: "a.md", side: "RIGHT", line: 2 }, draft: draft("sent already") }], detail);
+    const repeat = unsentReviewDrafts([{ location: { kind: "inline", path: "a.md", side: "RIGHT", line: 2, revision }, draft: draft("sent already") }], detail);
     expect(repeat.map(entry => entry.where)).toEqual(["a.md:2 (new)"]);
   });
   test("a draft left out stays left out until its text changes", () => {

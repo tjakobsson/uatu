@@ -45,6 +45,8 @@ export const WRITE_PRECONDITION = {
       id
       state
       headRefOid
+      baseRefOid
+      baseRefName
       author { login }
       pendingReviews: reviews(states: PENDING, first: 1) {
         nodes { id commit { oid } comments(first: 100) { totalCount nodes { id } } }
@@ -59,6 +61,8 @@ export type WritePrecondition = {
   id: string;
   state: PullRequestState;
   headRefOid: string;
+  baseRefOid: string;
+  baseRefName: string;
   author: string;
   pending: { id: string; commitOid: string; commentIds: string[]; commentCount: number } | null;
 };
@@ -74,6 +78,8 @@ export function parseWritePrecondition(data: unknown, notes = new ParseNotes()):
     id: required(str(node.id) || null, "pull request id", operation),
     state: pullRequestState(node.state, notes),
     headRefOid: required(str(node.headRefOid) || null, "head commit", operation),
+    baseRefOid: required(str(node.baseRefOid) || null, "base commit", operation),
+    baseRefName: required(str(node.baseRefName) || null, "base branch", operation),
     author: login(node.author),
     pending: pending
       ? {

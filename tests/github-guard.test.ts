@@ -18,6 +18,12 @@ function sources(directory: string): string[] {
 }
 
 describe("GitHub boundaries", () => {
+  test("the session's GitHub backend does not import the Hub", () => {
+    const importers = sources("src/github")
+      .filter(file => /from "\.\.\/(?:\.\.\/)*hub\//.test(readFileSync(path.join(root, file), "utf8")));
+    expect(importers).toEqual([]);
+  });
+
   test("the e2e server never constructs the real gh transport", () => {
     const server = readFileSync(path.join(root, "tests/e2e/server.ts"), "utf8");
     // The real service may run there, but only over the transport-level fake.

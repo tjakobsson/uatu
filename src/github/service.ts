@@ -52,7 +52,7 @@ export { GithubError } from "./error";
 // `fromCheckout`: the comment comes from the document Diff view, which shows
 // the local checkout; the server then also re-checks the anchoring rule (D8:
 // HEAD at the pull request's head, a clean file, the exact base).
-export type NewThreadInput = { headOid: string; path: string; line: number; side: DiffSide; body: string; fromCheckout?: boolean };
+export type NewThreadInput = { headOid: string; baseOid?: string; path: string; line: number; side: DiffSide; body: string; fromCheckout?: boolean };
 // `shown`: the pending review the dialog showed (ShownPendingReview); the
 // write is refused when GitHub's differs.
 export type SubmitReviewInput = { event: ReviewEvent; body: string; shown: ShownPendingReview };

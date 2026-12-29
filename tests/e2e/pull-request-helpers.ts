@@ -15,6 +15,7 @@ export type OwnPullRequestOptions = {
   files?: string[];
   // Files written and committed on the branch before it becomes #42's head.
   commit?: Record<string, string>;
+  rename?: { from: string; to: string };
   // Moves #42's line threads (a current one, an old-side one and an
   // outdated one) to this file.
   threadPath?: string;
@@ -61,8 +62,15 @@ export async function chooseScenario(page: Page, scenario: string): Promise<void
 
 // The session's one Git repository's id, as `?repository=` names it.
 export async function repositoryId(page: Page, index = 0): Promise<string> {
-  const state = await page.request.get("/api/state").then(answer => answer.json()) as { repositories: { id: string; rootPath: string }[] };
-  return state.repositories[index]!.id;
+  // The shell can be ready before Git has published the first snapshot.
+  let id: string | undefined;
+  await expect.poll(async () => {
+    const response = await page.request.get("/api/state");
+    const state = await response.json() as { repositories: { id: string }[] };
+    id = state.repositories[index]?.id;
+    return id;
+  }, { message: `Git repository ${index} is available` }).toBeTruthy();
+  return id!;
 }
 
 // A write through the session's own API from the page (so it carries the

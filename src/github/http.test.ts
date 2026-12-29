@@ -138,6 +138,29 @@ describe("githubRouteHandlers", () => {
     expect((await handlers.pullRequestFile(new Request("http://127.0.0.1/api/github/pull-request/file?repository=r&number=639&path=docs/terminal-links.adoc&rev=base"))).status).toBe(404);
   });
 
+  test("PR HTML is source only, and the blob URL serves plain text only at the requested commit", async () => {
+    const service = new FakeGithubService();
+    const oid = "a".repeat(40);
+    const source = "<script>alert(1)</script>";
+    const bytes = new TextEncoder().encode(source);
+    service.pullRequestCommits = async () => ({ headOid: oid, baseOid: "b".repeat(40) });
+    service.pullRequestBlob = async () => ({ oid, bytes });
+    const handlers = githubRouteHandlers(() => service, allow);
+    const file = await handlers.pullRequestFile(new Request("http://uatu.test/api/github/pull-request/file?repository=r&number=42&path=index.html"));
+    const payload = await file.json();
+    expect(payload).toMatchObject({ kind: "html", view: "source" });
+    expect(payload.frameUrl).toBeUndefined();
+    expect(payload.html).toContain("uatu-source-pre");
+    expect(payload.html).not.toContain("<script>");
+    const blob = () => handlers.pullRequestBlob(new Request(`http://uatu.test/${payload.revision.blobBase}index.html`));
+    const response = await blob();
+    expect(response.headers.get("content-type")).toContain("text/plain");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(await response.text()).toBe(source);
+    service.pullRequestBlob = async () => ({ oid: "c".repeat(40), bytes });
+    expect((await blob()).status).toBe(404);
+  });
+
   test("the file route refuses unsafe paths, binaries and missing files", async () => {
     const handlers = githubRouteHandlers(() => new FakeGithubService(), allow);
     const status = async (query: string) => (await handlers.pullRequestFile(new Request(`http://127.0.0.1/api/github/pull-request/file?repository=r&number=639&${query}`))).status;

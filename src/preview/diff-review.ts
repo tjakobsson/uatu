@@ -63,8 +63,8 @@ import { tabBarBottomInset } from "../shell/tab-bar";
 import { onUiModeChange } from "../shell/ui-mode";
 import type { DiffStyle } from "../shared/types";
 import { createComposer, type Composer } from "./pr-composer";
-import { draftAlreadySent, matchingComments, prDrafts } from "./pr-drafts";
-import { confirmDiscardPendingComment, confirmDiscardReview, discardReviewLabel, openSubmitReviewDialog, reviewActionLabel, reviewDiscardedMessage, showToast, trackDialogFooter } from "./review-dialogs";
+import { draftAlreadySent, lineDraftLocation, matchingComments, prDrafts, sameDiff } from "./pr-drafts";
+import { applyReviewWrite, checkLineRevision, confirmDiscardPendingComment, confirmDiscardReview, currentRepository, discardReviewLabel, openSubmitReviewDialog, reviewActionLabel, reviewDiscardedMessage, showToast, trackDialogFooter } from "./review-dialogs";
 import { anchorLabel, filePathHtml, filterJumpPaths, firstCommentLine, inlineComposerPrompt, lineOptionText, moveLineIndex } from "./diff-review-lines";
 import { inTreeOrder } from "../shared/tree-order";
 import { presentationLocalStorage } from "../shell/presentation-storage";
@@ -273,24 +273,45 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
   let generation = 0;
   let observer: IntersectionObserver | null = null;
   let observerRoot: Element | null = null;
-  const target = () => ({ repository: repositoryId, number: detail.summary.number });
+  const target = { repository: repositoryId, number: initial.summary.number };
+  const active = () => host.isConnected && currentRepository(repositoryId);
   let diffStyle: DiffStyle = appState.diffStyle;
   let narrow = false;
   const blockedReason = () => sendBlockedReason(pullRequestStore.state.summary, detail.summary);
 
   // Drafts left by an earlier page: reopen them where they were, except
   // those GitHub already holds (the page went away after sending them).
-  const unsent = (kind: "inline" | "reply" | "edit") => prDrafts.list(draftTarget, kind).filter(entry => {
+  const unsent = (kind: "reply" | "edit") => prDrafts.list(draftTarget, kind).filter(entry => {
     if (!draftAlreadySent(entry.location, entry.draft, initial)) return true;
     prDrafts.clear(draftTarget, entry.location);
     return false;
   });
-  for (const entry of unsent("inline")) {
-    const location = entry.location;
-    if (location.kind !== "inline" || !initial.files.some(file => file.path === location.path)) continue;
-    const position = { path: location.path, side: location.side, line: location.line };
-    composers.set(composerKey(position), position);
-    unrenderedText.set(composerKey(position), entry.draft.text);
+  function restoreLineDrafts() {
+    const drafts: { location: ComposerTarget; text: string }[] = [];
+    for (const { location, draft } of prDrafts.list(draftTarget, "inline")) {
+      if (location.kind !== "inline" || (options.only !== undefined && location.path !== options.only)) continue;
+      if (!sameDiff(location.revision, detail.summary)) {
+        drafts.push({ location, text: draft.text });
+        continue;
+      }
+      if (draftAlreadySent(location, draft, detail)) {
+        prDrafts.clear(draftTarget, location);
+        continue;
+      }
+      if (!detail.files.some(file => file.path === location.path)) continue;
+      const position = { path: location.path, side: location.side, line: location.line };
+      composers.set(composerKey(position), position);
+      unrenderedText.set(composerKey(position), draft.text);
+    }
+    // Never re-anchor old text automatically, even if a line with the
+    // same number exists. A removed file's drafts are still in Files changed.
+    const recovery = host.querySelector<HTMLElement>("[data-older-drafts]")!;
+    recovery.hidden = drafts.length === 0;
+    recovery.innerHTML = drafts.length ? `<details class="gh-notice gh-notice-warn">
+      <summary>${plural(drafts.length, "line draft", "line drafts")} from an earlier diff</summary>
+      <p>These drafts won’t be sent. To reuse one, check the new diff and copy the text into a new comment.</p>
+      ${drafts.map(({ location, text }) => `<label>${escapeHtml(anchorLabel(location))}<textarea class="gh-input" readonly>${escapeHtml(text)}</textarea></label>`).join("")}
+    </details>` : "";
   }
   for (const entry of unsent("reply")) {
     if (entry.location.kind === "reply" && initial.threads.some(thread => thread.id === (entry.location as { threadId: string }).threadId)) {
@@ -311,7 +332,9 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       </div>
     </div>
     <div class="pr-omitted-slot" data-pr-files-omitted></div>
+    <div data-older-drafts hidden></div>
     <div class="pr-files" data-pr-files></div>`;
+  restoreLineDrafts();
   const bar = host.querySelector<HTMLElement>("[data-pr-review-bar]")!;
   const filesElement = host.querySelector<HTMLElement>("[data-pr-files]")!;
   // Unified / Split. In the file view's Diff on a desktop it sits in the one
@@ -347,8 +370,9 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
 
   const pendingComments = () => detail.pendingReview?.comments ?? [];
   const write = async (run: () => Promise<PullRequestDetail>) => {
+    const before = detail;
     const next = await run();
-    pullRequestStore.applyDetail(next);
+    return applyReviewWrite(repositoryId, before, next) && active();
   };
   // The one review button, in the preview header's tabs row; else the bar.
   const focusBar = () => {
@@ -495,6 +519,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     openFileJumpDialog(detail, opener, {
       current: currentSection()?.dataset.filePath ?? null,
       onPick: picked => {
+        if (!active()) return;
         view.reveal({ path: picked });
         // The URL follows (pull-request-view.ts), so a reload lands here too.
         document.dispatchEvent(new CustomEvent("uatu:pull-request-anchor", { detail: { number: detail.summary.number, file: picked } }));
@@ -633,9 +658,10 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
         focusLater(`[data-thread-id="${CSS.escape(thread.id)}"] [data-thread-reply-open]`);
       },
       send: async body => {
-        const next = await githubApi.reply(target(), thread.id, body);
+        const before = detail;
+        const next = await githubApi.reply(target, thread.id, body);
         return () => {
-          pullRequestStore.applyDetail(next);
+          if (!applyReviewWrite(repositoryId, before, next) || replyBoxes.get(thread.id) !== reply || reply?.value()) return;
           closeReply(thread.id);
           focusLater(`[data-thread-id="${CSS.escape(thread.id)}"] [data-thread-reply-open]`);
         };
@@ -724,10 +750,10 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
         refreshAnnotations();
       });
       slot.querySelector("[data-pending-discard]")?.addEventListener("click", async () => {
-        if (!(await confirmDiscardPendingComment(`your reply on ${where}`, detail.summary.number))) return;
-        await write(() => githubApi.deletePendingComment(target(), reply.id)).then(
-          () => focusLater(`[data-thread-id="${CSS.escape(thread.id)}"] [data-thread-reply-open]`),
-          error => alertError(error));
+        if (!(await confirmDiscardPendingComment(`your reply on ${where}`, detail.summary.number)) || !active()) return;
+        await write(() => githubApi.deletePendingComment(target, reply.id)).then(
+          applied => { if (applied) focusLater(`[data-thread-id="${CSS.escape(thread.id)}"] [data-thread-reply-open]`); },
+          error => { if (active()) alertError(error); });
       });
     }
     element.querySelector("[data-thread-show]")?.addEventListener("click", () => {
@@ -741,6 +767,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       focusLater(`[data-thread-id="${CSS.escape(thread.id)}"] [data-thread-show]`);
     });
     element.querySelector<HTMLButtonElement>("[data-thread-resolve]")?.addEventListener("click", event => {
+      if (!active()) return;
       const resolved = (event.currentTarget as HTMLButtonElement).dataset.threadResolve === "true";
       if (resolved) {
         expandedResolved.delete(thread.id);
@@ -765,11 +792,12 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       resolving.set(thread.id, resolved);
       refreshAnnotations();
       focusResolve();
-      void write(() => githubApi.resolve(target(), thread.id, resolved))
+      void write(() => githubApi.resolve(target, thread.id, resolved))
         .then(() => { resolving.delete(thread.id); }, error => {
           resolving.delete(thread.id);
           forgetJustResolved(thread.id);
           refreshAnnotations();
+          if (!active()) return;
           focusResolve();
           alertError(error);
         });
@@ -810,10 +838,11 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       refreshAnnotations();
     });
     element.querySelector("[data-pending-discard]")?.addEventListener("click", async () => {
-      if (!(await confirmDiscardPendingComment(where, detail.summary.number))) return;
-      await write(() => githubApi.deletePendingComment(target(), comment.id)).then(() => {
+      if (!(await confirmDiscardPendingComment(where, detail.summary.number)) || !active()) return;
+      await write(() => githubApi.deletePendingComment(target, comment.id)).then(applied => {
+        if (!applied) return;
         if (!handles.get(comment.path)?.focusLine({ side: fromSide(comment.side), lineNumber: comment.line })) focusBar();
-      }, error => alertError(error));
+      }, error => { if (active()) alertError(error); });
     });
     return element;
   }
@@ -845,11 +874,15 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       rows: 3,
       onCancel: close,
       send: async body => {
-        const next = await githubApi.editPendingComment(target(), comment.id, body);
+        const before = detail;
+        const next = await githubApi.editPendingComment(target, comment.id, body);
         return () => {
-          openEdits.delete(comment.id);
-          editBoxes.delete(comment.id);
-          pullRequestStore.applyDetail(next);
+          const own = editBoxes.get(comment.id) === box && box?.value() === "";
+          if (own) {
+            openEdits.delete(comment.id);
+            editBoxes.delete(comment.id);
+          }
+          if (!applyReviewWrite(repositoryId, before, next) || !own) return;
           focusLater(`[data-pending-id="${CSS.escape(comment.id)}"] [data-pending-edit]`);
         };
       },
@@ -869,6 +902,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     select.setAttribute("aria-label", "Line to comment on");
     fillLinePicker(select, file.path, position);
     select.addEventListener("change", () => {
+      if (!select.isConnected || !active()) return;
       const [side, line] = select.value.split(":");
       const next: ComposerTarget = { path: file.path, side: side as DiffSide, line: Number(line) };
       const key = composerKey(position);
@@ -881,8 +915,8 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       }
       // The text moves with the composer.
       const text = composerBoxes.get(key)?.box.value() ?? "";
-      prDrafts.clear(draftTarget, { kind: "inline", ...position });
-      prDrafts.set(draftTarget, { kind: "inline", ...next }, text);
+      prDrafts.clear(draftTarget, lineDraftLocation(position, detail.summary));
+      prDrafts.set(draftTarget, lineDraftLocation(next, detail.summary), text);
       composers.delete(key);
       composerBoxes.delete(key);
       composers.set(nextKey, next);
@@ -940,6 +974,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     wrapper.className = "pr-inline-composer";
     const focus = composerFocus?.key === key ? composerFocus.kind : null;
     if (focus) composerFocus = null;
+    const revision = detail.summary;
     const box = createComposer({
       heading: lineHeading(file, position),
       shortcutAction: "adds to review",
@@ -951,7 +986,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
         const count = pendingComments().length;
         return count === 0 ? "Starts your review. Nothing is published until you finish it." : `Your review has ${plural(count, "pending comment", "pending comments")}.`;
       },
-      draft: { target: draftTarget, location: { kind: "inline", ...position } },
+      draft: { target: draftTarget, location: lineDraftLocation(position, revision) },
       sentAgainst: () => detail,
       blockedReason: blockedReason(),
       autofocus: focus === "text",
@@ -964,11 +999,16 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       // The draft goes the moment GitHub has the comment (sendThenClearDraft),
       // before the page updates: a reload can't bring it back as unsent.
       send: async body => {
-        const next = await githubApi.createThread(target(), { headOid: detail.summary.headRefOid, path: file.path, line: position.line, side: position.side, body, ...(options.fromCheckout ? { fromCheckout: true } : {}) });
+        const before = detail;
+        checkLineRevision(revision);
+        const next = await githubApi.createThread(target, { headOid: revision.headRefOid, baseOid: revision.baseRefOid, path: file.path, line: position.line, side: position.side, body, ...(options.fromCheckout ? { fromCheckout: true } : {}) });
         return () => {
-          composers.delete(key);
-          composerBoxes.delete(key);
-          pullRequestStore.applyDetail(next);
+          const own = composerBoxes.get(key)?.box === box && box.value() === "";
+          if (own) {
+            composers.delete(key);
+            composerBoxes.delete(key);
+          }
+          if (!applyReviewWrite(repositoryId, before, next) || !own || !sameDiff(revision, next.summary)) return;
           // Focus the comment just added (the newest pending one on that line).
           const added = next.pendingReview?.comments.filter(comment => comment.path === file.path && comment.line === position.line && comment.side === position.side && !comment.threadId).at(-1);
           if (added) focusLater(`[data-pending-id="${CSS.escape(added.id)}"]`);
@@ -996,7 +1036,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       return;
     }
     for (const [other, position] of composers) {
-      const location = { kind: "inline" as const, ...position };
+      const location = lineDraftLocation(position, detail.summary);
       if ((composerBoxes.get(other)?.box.value() ?? prDrafts.text(draftTarget, location)).trim() !== "") continue;
       composers.delete(other);
       composerBoxes.delete(other);
@@ -1050,6 +1090,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
   // control (by selector) once the new ones are in place.
   function focusLater(selector: string, frames = 10) {
     requestAnimationFrame(() => {
+      if (!active()) return;
       const element = host.querySelector<HTMLElement>(selector);
       if (element) element.focus();
       else if (frames > 0) focusLater(selector, frames - 1);
@@ -1335,7 +1376,9 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
         annotations: () => annotationsFor(file).annotations,
         renderAnnotation: annotation => (current() ? renderAnnotation(file, annotation) : undefined),
         current,
-        onStartComment: position => void startComment({ path: file.path, side: toSide(position.side), line: position.lineNumber }),
+        onStartComment: position => {
+          if (current()) startComment({ path: file.path, side: toSide(position.side), line: position.lineNumber });
+        },
         rowTap: touchMode,
       },
     });
@@ -1487,7 +1530,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
   // composer closes.
   function dropTakenComposers() {
     for (const [key, position] of composers) {
-      const location = { kind: "inline" as const, ...position };
+      const location = lineDraftLocation(position, detail.summary);
       const text = composerBoxes.get(key)?.box.value() ?? unrenderedText.get(key) ?? "";
       if (text.trim() !== "" && prDrafts.text(draftTarget, location) === "" && matchingComments(location, text, detail).length > 0) {
         composers.delete(key);
@@ -1516,12 +1559,23 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
 
   const view: FilesChangedView = {
     update(next) {
-      if (next.summary.number !== detail.summary.number) loadedLarge.clear();
+      if (next.summary.number !== target.number || !currentRepository(repositoryId)) return;
+      const changed = !sameDiff(detail.summary, next.summary);
       detail = next;
+      if (changed) {
+        loadedLarge.clear();
+        for (const key of composers.keys()) unrenderedText.delete(key);
+        composers.clear();
+        composerBoxes.clear();
+        composerOpeners.clear();
+        composerFocus = null;
+        restoreLineDrafts();
+      }
       dropTakenComposers();
       renderBar();
       renderSummary();
-      refreshAnnotations();
+      if (changed) renderFiles();
+      else refreshAnnotations();
     },
     syncAvailability() {
       renderBar();
@@ -1787,17 +1841,18 @@ export function renderReviewBar(bar: HTMLElement, detail: PullRequestDetail, rep
   // plain focus() scrolls to where it would sit unpinned.
   const focusFinish = () => (bar.querySelector<HTMLElement>("[data-review-finish]") ?? bar.querySelector<HTMLElement>("[data-review-open]"))?.focus({ preventScroll: true });
   bar.querySelector("[data-review-discard]")?.addEventListener("click", async () => {
-    if (!(await confirmDiscardReview(count, pr.number))) return;
+    if (!(await confirmDiscardReview(count, pr.number)) || !bar.isConnected || !currentRepository(repositoryId)) return;
     // The bar's pending review, as counted; a changed one is refused, and
     // the bar is read again so it shows GitHub's.
     await githubApi.discardReview(target, shownPendingReview(detail.pendingReview)).then(next => {
-      pullRequestStore.applyDetail(next);
+      if (!applyReviewWrite(repositoryId, detail, next) || !bar.isConnected) return;
       showToast(reviewDiscardedMessage(pr.number, count));
       // The bar may have moved (touch: the header copy goes with the review).
       if (bar.contains(document.activeElement)) return;
       if (!bar.hidden) focusFinish();
       if (!bar.contains(document.activeElement)) options.fallbackFocus?.()?.focus({ preventScroll: true });
     }, error => {
+      if (!bar.isConnected || !currentRepository(repositoryId)) return;
       alertError(error);
       if (error instanceof GithubRequestError && error.state === PENDING_CHANGED_STATE) void pullRequestStore.loadDetail(pr.number, repositoryId, { fresh: true }).catch(() => undefined);
     });

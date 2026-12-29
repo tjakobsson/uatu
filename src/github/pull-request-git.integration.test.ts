@@ -6,6 +6,7 @@
 // `url.<bare>.insteadOf`. No network, no `gh`.
 
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { realpathSync } from "node:fs";
 import path from "node:path";
 
 import { checkoutFingerprint, createPullRequestRemote, writeFileIn, type PullRequestRemote } from "../../tests/fixtures/pull-request-remote";
@@ -18,7 +19,7 @@ import type { RootGroup } from "../shared/types";
 import { checkoutReview, documentDiffReview } from "./anchoring";
 import { GitHubApi } from "./api";
 import { GhGithubService } from "./gh-service";
-import { githubRouteHandlers } from "./http";
+import { githubRouteHandlers, repositoryKey } from "./http";
 
 setDefaultTimeout(30_000);
 
@@ -32,6 +33,8 @@ let main = "";
 
 beforeEach(async () => {
   remote = await createPullRequestRemote();
+  // Match Git's canonical worktree root on macOS (/var → /private/var).
+  remote.checkout = realpathSync(remote.checkout);
   main = await remote.git(remote.checkout, "rev-parse", "HEAD");
   fake = new FakeGitHub();
   service = new GhGithubService({
@@ -74,6 +77,22 @@ async function checkOutFortyTwo(head: string): Promise<void> {
 const text = (blob: Awaited<ReturnType<GhGithubService["pullRequestBlob"]>>) => ("bytes" in blob ? new TextDecoder().decode(blob.bytes) : blob);
 
 describe("reading a pull request's files from Git (task 9.4)", () => {
+  test("the same commit on two pull requests and both sides keeps each file's own metadata", async () => {
+    const oid = await publishFortyTwo();
+    await service.fetchPullRequestHead(remote.checkout, 42);
+    fake.pushHead(57, oid);
+    fake.setBase(57, "release", oid);
+    const handlers = githubRouteHandlers(() => service, () => null);
+    for (const [number, rev] of [[42, "head"], [57, "head"], [57, "base"], [42, "head"]] as const) {
+      const query = new URLSearchParams({ repository: remote.checkout, number: String(number), path: "docs/guide.md", rev });
+      const response = await handlers.pullRequestFile(new Request(`http://uatu.test/api/github/pull-request/file?${query}`));
+      expect(await response.json()).toMatchObject({
+        id: `pr:${number}@${oid}:docs/guide.md`,
+        revision: { number, rev, oid, blobBase: `api/github/pr-blob/${repositoryKey(remote.checkout)}/${number}/${oid}/` },
+      });
+    }
+  });
+
   test("a head that isn't local reads as not fetched until the narrow fetch, which writes only the private ref", async () => {
     const head = await publishFortyTwo();
     expect(await service.pullRequestBlob(remote.checkout, 42, { path: "docs/guide.md", rev: "head" })).toEqual({ state: "not-fetched" });

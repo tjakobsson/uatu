@@ -22,9 +22,40 @@ import { bodyLengthCheck, PENDING_CHANGED_STATE, shownPendingReview, type Pendin
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
 import { detectIsMac } from "../terminal/clipboard";
 import { anchorLabel, filePathHtml, lineExcerpt } from "./diff-review-lines";
-import { draftAlreadySent, draftKey, matchingComments, prDrafts, type Draft, type DraftLocation } from "./pr-drafts";
+import { draftAlreadySent, draftKey, matchingComments, prDrafts, sameDiff, type Draft, type DraftLocation } from "./pr-drafts";
 
 type Target = { repositoryId: string; number: number };
+
+export function currentRepository(repositoryId: string): boolean {
+  const active = pullRequestStore.state.repositoryId;
+  return active === null || active === repositoryId;
+}
+
+// The summary can announce a new head or base while the old line is
+// still visible. Don't start a write we already know is stale.
+export function checkLineRevision(pr: PullRequestDetail["summary"]): void {
+  const branch = pullRequestStore.state.summary?.pullRequest;
+  const held = pullRequestStore.detail(pr.number);
+  if ((branch?.number === pr.number && !sameDiff(pr, branch)) || (held && !sameDiff(pr, held.summary))) {
+    throw new Error("The diff changed. Check the refreshed line before commenting.");
+  }
+}
+
+// A response can arrive after switching repositories (PR numbers repeat),
+// or after a refresh already showed another revision. In the latter case
+// re-read the result rather than rolling the diff back.
+export function applyReviewWrite(repositoryId: string, before: PullRequestDetail, next: PullRequestDetail): boolean {
+  if (pullRequestStore.state.repositoryId !== repositoryId) return false;
+  const held = pullRequestStore.detail(before.summary.number);
+  const branch = pullRequestStore.state.summary?.pullRequest;
+  const moved = (pr: PullRequestDetail["summary"]) => !sameDiff(pr, before.summary) && !sameDiff(pr, next.summary);
+  if ((held && moved(held.summary)) || (branch?.number === before.summary.number && moved(branch))) {
+    void pullRequestStore.loadDetail(before.summary.number, repositoryId, { fresh: true }).catch(() => undefined);
+    return false;
+  }
+  pullRequestStore.applyDetail(next, repositoryId);
+  return true;
+}
 
 type DialogOptions = {
   // Where focus goes on close when the element that opened the dialog is
@@ -41,7 +72,7 @@ type OpenOptions = DialogOptions & {
   guard?: () => Promise<boolean>;
 };
 
-type OpenDialog = { number: number; label: string; dialog: HTMLDialogElement };
+type OpenDialog = { repositoryId: string | null; number: number; label: string; dialog: HTMLDialogElement };
 const openDialogs = new Set<OpenDialog>();
 
 const touchMode = () => document.documentElement.dataset.uiMode === "touch";
@@ -69,13 +100,15 @@ function openDialog(label: string, options: OpenOptions = {}): { dialog: HTMLDia
   dialog.setAttribute("aria-label", label);
   dialog.innerHTML = `<div class="gh-dialog-body"></div>`;
   document.body.append(dialog);
-  const entry = options.number === undefined ? null : { number: options.number, label, dialog };
+  const repositoryId = pullRequestStore.state.repositoryId;
+  const entry = options.number === undefined ? null : { repositoryId, number: options.number, label, dialog };
   if (entry) openDialogs.add(entry);
   // closeTo: the action's own focus target replaces the opener.
   let focusOnClose: (() => void) | null = null;
   dialog.addEventListener("close", () => {
     if (entry) openDialogs.delete(entry);
     dialog.remove();
+    if (repositoryId && !currentRepository(repositoryId)) return;
     if (focusOnClose) { focusOnClose(); return; }
     // A nested confirmation hands focus back to the dialog under it. An
     // opener that is gone or now disabled gives way to the fallback.
@@ -148,13 +181,15 @@ export function trackDialogFooter(dialog: HTMLDialogElement): void {
 // within reach. Drafts are kept, so nothing typed is lost.
 export function closePullRequestDialogsOutside(shown: readonly number[]): void {
   for (const entry of [...openDialogs]) {
-    if (shown.includes(entry.number) || !entry.dialog.open) continue;
+    if (!entry.dialog.open || (shown.includes(entry.number) && (!entry.repositoryId || currentRepository(entry.repositoryId)))) continue;
     openDialogs.delete(entry);
     // The workspace moved on: a verdict chosen for that pull request goes.
-    for (const key of keptChoices.keys()) if (key.endsWith(`#${entry.number}`)) keptChoices.delete(key);
+    keptChoices.delete(`${entry.repositoryId}#${entry.number}`);
     entry.dialog.close();
     const now = shown[0];
-    showToast(`Closed “${entry.label}”${now !== undefined ? `: the workspace now shows #${now}` : ""}. What you typed is kept as a draft.`);
+    const why = entry.repositoryId && !currentRepository(entry.repositoryId) ? ": the repository changed"
+      : now !== undefined ? `: the workspace now shows #${now}` : "";
+    showToast(`Closed “${entry.label}”${why}. What you typed is kept as a draft.`);
   }
 }
 
@@ -199,10 +234,8 @@ function failureHtml(title: string, error: unknown): string {
     <div class="gh-dialog-footer"><span></span><span class="gh-dialog-actions"><button type="button" class="gh-button" data-dialog-cancel>Close</button></span></div>`;
 }
 
-async function readDetail(target: Target): Promise<PullRequestDetail> {
-  const detail = await githubApi.pullRequest({ repository: target.repositoryId, number: target.number });
-  pullRequestStore.applyDetail(detail, target.repositoryId);
-  return detail;
+function readDetail(target: Target): Promise<PullRequestDetail> {
+  return pullRequestStore.loadDetail(target.number, target.repositoryId, { fresh: true });
 }
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
@@ -375,11 +408,12 @@ const keptChoices = new Map<string, ReviewEvent>();
 export type UnsentReviewDraft = { location: Extract<DraftLocation, { kind: "inline" } | { kind: "reply" }>; text: string; where: string };
 export function unsentReviewDrafts(
   drafts: readonly { location: DraftLocation; draft: Draft }[],
-  detail: Pick<PullRequestDetail, "viewer" | "pendingReview" | "timeline" | "files" | "threads">,
+  detail: Pick<PullRequestDetail, "viewer" | "pendingReview" | "timeline" | "files" | "threads" | "summary">,
 ): UnsentReviewDraft[] {
   return drafts.flatMap(({ location, draft }): UnsentReviewDraft[] => {
     if (draft.text.trim() === "" || draftAlreadySent(location, draft, detail)) return [];
     if (location.kind === "inline") {
+      if (!sameDiff(location.revision, detail.summary)) return [];
       if (!detail.files.some(file => file.path === location.path)) return [];
       return [{ location, text: draft.text, where: anchorLabel(location) }];
     }
@@ -465,6 +499,7 @@ export function summaryGuidance(choice: ReviewEvent | null, pendingComments: num
 }
 
 export function openSubmitReviewDialog(target: Target, options: DialogOptions = {}): void {
+  if (!currentRepository(target.repositoryId)) return;
   const draftTarget = { repositoryId: target.repositoryId, number: target.number };
   // The open edit of a pending comment, if any; its text is a draft too, so
   // neither a re-render nor the dialog closing loses it.
@@ -486,6 +521,7 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
       return true;
     },
   });
+  const active = () => dialog.open && currentRepository(target.repositoryId);
   // Its head (the number and title) stays pinned while it scrolls, and on a
   // short screen the verdicts come right under it (styles.css).
   dialog.classList.add("gh-review-dialog");
@@ -537,7 +573,9 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
       keptChoices.delete(choiceKey);
     }
     if (editing && !comments.some(comment => comment.id === editing)) stopEdit();
-    const unsent = closed ? [] : unsentReviewDrafts([...prDrafts.list(draftTarget, "inline"), ...prDrafts.list(draftTarget, "reply")], detail);
+    const lines = prDrafts.list(draftTarget, "inline");
+    const older = lines.some(({ location }) => location.kind === "inline" && !sameDiff(location.revision, pr));
+    const unsent = closed ? [] : unsentReviewDrafts([...lines, ...prDrafts.list(draftTarget, "reply")], detail);
     const undecided = unsent.filter(draft => !leftAsDrafts.has(draftTarget, draft));
     const one = undecided.length === 1;
     const unsentHtml = undecided.length > 0
@@ -558,6 +596,7 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
         <p class="gh-dialog-sub" title="${escapeHtmlAttribute(pr.title)}">${escapeHtml(pr.title)} — ${branchesHtml(pr)} ${mockNotice(detail.mock)}</p>
       </div>
       ${paused ? `<p class="gh-notice gh-notice-warn gh-review-paused" data-review-paused>${pausedTitle ? `<strong>${escapeHtml(pausedTitle)}</strong> ` : ""}${escapeHtml(paused)} ${comments.length ? `${comments.length === 1 ? "Your pending comment stays as it is" : `Your ${comments.length} pending comments stay as they are`}, visible only to you${sendingPaused ? ", until you can finish" : ""}.` : "Your summary is kept as a draft."}</p>` : ""}
+      ${older ? `<p class="gh-dialog-note pr-muted">Line drafts from an earlier diff won’t be sent. You can copy their text in Files changed.</p>` : ""}
       ${unsentHtml}
       <div class="gh-dialog-label-row"><label class="gh-dialog-label" for="gh-review-summary">Summary <span class="gh-dialog-label-need" data-summary-need></span></label><span class="pr-composer-hint">Markdown · ${escapeHtml(submitShortcutLabel())} to submit</span></div>
       <textarea id="gh-review-summary" class="gh-input" rows="3">${escapeHtml(summary)}</textarea>
@@ -675,7 +714,7 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
         event.preventDefault();
         requestClose();
         // Once the dialog has gone (an unsaved edit may keep it open).
-        const reveal = () => document.dispatchEvent(new CustomEvent("uatu:pull-request-reveal", { detail: { number: pr.number, path: comment.path, threadId: comment.threadId, pendingId: comment.threadId ? undefined : comment.id } }));
+        const reveal = () => document.dispatchEvent(new CustomEvent("uatu:pull-request-reveal", { detail: { repositoryId: target.repositoryId, number: pr.number, path: comment.path, threadId: comment.threadId, pendingId: comment.threadId ? undefined : comment.id } }));
         if (!dialog.open) reveal();
         else dialog.addEventListener("close", reveal, { once: true });
       });
@@ -710,8 +749,8 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
         button.disabled = true;
         try {
           const next = await githubApi.editPendingComment({ repository: target.repositoryId, number: pr.number }, id, text);
+          if (!applyReviewWrite(target.repositoryId, detail, next) || !active()) return;
           stopEdit();
-          pullRequestStore.applyDetail(next);
           render(next, "list");
         } catch (error) {
           button.disabled = false;
@@ -719,10 +758,10 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
         }
       });
       row.querySelector("[data-pending-discard]")?.addEventListener("click", async () => {
-        if (!(await confirmDiscardPendingComment(anchorLabel(comment), pr.number))) return;
+        if (!(await confirmDiscardPendingComment(anchorLabel(comment), pr.number)) || !active()) return;
         try {
           const next = await githubApi.deletePendingComment({ repository: target.repositoryId, number: pr.number }, id);
-          pullRequestStore.applyDetail(next);
+          if (!applyReviewWrite(target.repositoryId, detail, next) || !active()) return;
           if (editing === id) stopEdit();
           render(next, "list");
         } catch (error) { showError(errorLine, error); }
@@ -734,11 +773,11 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
       closeTo(() => document.dispatchEvent(new CustomEvent(ADD_LINE_COMMENTS_EVENT, { detail: { repositoryId: target.repositoryId, number: pr.number } })));
     });
     body.querySelector("[data-review-discard]")?.addEventListener("click", async () => {
-      if (!(await confirmDiscardReview(comments.length, pr.number))) return;
+      if (!(await confirmDiscardReview(comments.length, pr.number)) || !active()) return;
       try {
         const next = await githubApi.discardReview({ repository: target.repositoryId, number: pr.number }, shownPendingReview(detail.pendingReview));
+        if (!applyReviewWrite(target.repositoryId, detail, next) || !active()) return;
         stopEdit();
-        pullRequestStore.applyDetail(next);
         render(next, "summary");
         showToast(reviewDiscardedMessage(pr.number, comments.length));
       } catch (error) { showError(errorLine, error, reload); }
@@ -756,18 +795,22 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
       try {
         // One at a time, each draft dropped the moment GitHub has it.
         for (const draft of undecided) {
+          if (!active() || !sameDiff(pr, latest.summary)) break;
           const location = draft.location;
+          if (location.kind === "inline") checkLineRevision(pr);
           // Marked first, as a composer's send is: a reload mid-way drops it.
           prDrafts.markSending(draftTarget, location, draft.text, matchingComments(location, draft.text, latest));
           latest = location.kind === "inline"
-            ? await githubApi.createThread(where, { headOid: latest.summary.headRefOid, path: location.path, line: location.line, side: location.side, body: draft.text })
+            ? await githubApi.createThread(where, { headOid: pr.headRefOid, baseOid: pr.baseRefOid, path: location.path, line: location.line, side: location.side, body: draft.text })
             : await githubApi.reply(where, location.threadId, draft.text);
-          prDrafts.clear(draftTarget, location);
+          if (prDrafts.isSending(draftTarget, location, draft.text)) prDrafts.clear(draftTarget, location);
         }
-        pullRequestStore.applyDetail(latest);
+        if (latest !== detail && !applyReviewWrite(target.repositoryId, detail, latest)) return;
+        if (!active()) return;
         render(latest, "unsent");
       } catch (error) {
-        if (latest !== detail) pullRequestStore.applyDetail(latest);
+        if (latest !== detail && !applyReviewWrite(target.repositoryId, detail, latest)) return;
+        if (!active() || shown?.detail !== detail) return;
         render(latest, "unsent");
         showError(body.querySelector<HTMLElement>(".gh-dialog-error")!, error);
       }
@@ -777,12 +820,15 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
       if (!choice || editing) return;
       submit.disabled = true;
       submit.textContent = "Submitting…";
+      const submittedChoice = choice;
+      const submittedSummary = summary;
       try {
-        const next = await githubApi.submitReview({ repository: target.repositoryId, number: pr.number }, choice, summary, shownPendingReview(detail.pendingReview));
-        prDrafts.clear(draftTarget, { kind: "review" });
-        keptChoices.delete(choiceKey);
-        pullRequestStore.applyDetail(next);
-        const verdict = REVIEW_CHOICES.find(item => item.event === choice)!.label;
+        const next = await githubApi.submitReview({ repository: target.repositoryId, number: pr.number }, submittedChoice, submittedSummary, shownPendingReview(detail.pendingReview));
+        if (prDrafts.text(draftTarget, { kind: "review" }) === submittedSummary) prDrafts.clear(draftTarget, { kind: "review" });
+        if (keptChoices.get(choiceKey) === submittedChoice) keptChoices.delete(choiceKey);
+        applyReviewWrite(target.repositoryId, detail, next);
+        if (!active()) return;
+        const verdict = REVIEW_CHOICES.find(item => item.event === submittedChoice)!.label;
         // Every entry point (the pane, the review bar, the tabs row) and
         // every device: the outcome is announced, and focus
         // goes back where the dialog came from, or its stable fallback (the
@@ -854,7 +900,13 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
   };
   const submitting = () => body.querySelector("[data-review-submit]")?.textContent === "Submitting…";
   const unsubscribe = pullRequestStore.subscribe(() => {
-    if (!dialog.open || !shown || shown.pause === pauseState() || submitting()) return;
+    if (!active() || !shown || submitting()) return;
+    const latest = pullRequestStore.detail(target.number);
+    if (latest && !sameDiff(latest.summary, shown.detail.summary)) {
+      rerender(latest);
+      return;
+    }
+    if (shown.pause === pauseState()) return;
     rerender(shown.detail);
     if (pauseState() !== "open") return;
     // Only while nothing else was shown meanwhile (an edit saved, a comment

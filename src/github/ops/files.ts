@@ -3,8 +3,8 @@
 // 3,000 files, 100 per page, and omits `patch` for binary or very large
 // diffs. uatu reads at most FILES_PAGE_LIMIT pages, keeps patches up to
 // PATCH_BYTES_LIMIT in total, and says when either cap cut the list
-// (`truncated`). The answer is cached per head commit by the service, so it
-// is read once per push, not per view.
+// (`truncated`). The service caches a comparison by pull request, head and
+// base; retargeting the base doesn't have to move the head.
 //
 // Statuses beyond added/removed/modified (renamed, copied, changed,
 // unchanged) read as modified, with `previousPath` for a rename or copy.

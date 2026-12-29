@@ -20,6 +20,7 @@ import {
   pinnedFileHeadersAt,
   previewScrollHeight,
   pushPullRequestHead,
+  repositoryId,
   reviewButton,
   reviewDialog,
   signIn,
@@ -297,6 +298,7 @@ test("rate-limited: the view keeps the last answer with its time, and sending wa
 
 test("a merged pull request's readiness says so, with no merge link (the real service)", async ({ page, request }) => {
   await request.post("/__e2e/reset", { data: { git: true, github: "transport" } });
+  await repositoryId(page);
   await page.goto("/?pr=57");
   await expect(page.locator("#pr-panel-conversation .gh-state-merged").first()).toBeVisible();
   const box = page.locator("#pr-panel-conversation [data-pr-merge-box]");

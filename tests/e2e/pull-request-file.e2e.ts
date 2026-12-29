@@ -354,7 +354,11 @@ test.describe("desktop", () => {
     expect(seen[0]!.titleOneLine).toBe(true);
     expect(seen[0]!.tabsTop).toBeGreaterThan(seen[0]!.titleTop);
     expect(Math.abs(seen[0]!.reviewTop - seen[0]!.tabsTop)).toBeLessThan(8);
-    for (const each of seen) expect(each).toEqual(seen[0]);
+    // Fractional font metrics can put the same row a rounded pixel apart.
+    for (const { tabsTop, ...rest } of seen) {
+      expect({ ...rest, tabsTop: seen[0]!.tabsTop }).toEqual(seen[0]);
+      expect(Math.abs(tabsTop - seen[0]!.tabsTop)).toBeLessThanOrEqual(1);
+    }
     for (const each of files) expect(each).toEqual(files[0]);
 
     // Chat open beside a narrow preview: one controls row still, ↗ on it.
@@ -632,6 +636,33 @@ test.describe("the branch's own pull request", () => {
     await standardBeforeEach(page, request);
   });
 
+  test("a renamed file reads its old path on Base but keeps the head path in navigation", async ({ page, request }) => {
+    await ownPullRequest(page, request, { files: ["renamed.md"], rename: { from: "README.md", to: "renamed.md" } });
+    await openFile(page, "pr=42&path=renamed.md");
+    await chooseMode(page, "rendered");
+    await expect(page.locator("#preview h1").first()).toHaveText("Uatu");
+    await page.locator('[data-pr-file-rev="base"]').click();
+    await expect(facts(page)).toContainText("(main, the base)");
+    await expect(page.locator("#preview h1").first()).toHaveText("Uatu");
+    expect(param(page, "path")).toBe("renamed.md");
+    await page.reload();
+    await expect(page.locator("#preview h1").first()).toHaveText("Uatu");
+    await page.locator('[data-pr-file-rev="head"]').click();
+    await expect(facts(page)).toContainText("(PR head)");
+    await expect(page.locator("#preview h1").first()).toHaveText("Uatu");
+  });
+
+  test("PR HTML is readable as source and diff, never a rendered page", async ({ page, request }) => {
+    await ownPullRequest(page, request, { files: ["sample.html"], commit: { "sample.html": "<h1>PR HTML</h1>\n<script>window.fromPR = true</script>\n" } });
+    await openFile(page, "pr=42&path=sample.html");
+    await expect(page.locator("#preview pre.uatu-source-pre")).toContainText("<h1>PR HTML</h1>");
+    await expect(page.locator("#view-source")).toHaveAttribute("aria-checked", "true");
+    await expect(page.locator("#view-rendered")).toBeHidden();
+    await expect(page.locator("#preview iframe, #preview h1, #preview script")).toHaveCount(0);
+    await chooseMode(page, "diff");
+    await expect(page.locator("#preview diffs-container").first()).toBeVisible();
+  });
+
   test("Same as your checkout, then the new-commits notice when GitHub's head moves; Reload asks to fetch it", async ({ page, request }, testInfo) => {
     await ownPullRequest(page, request);
     await openFile(page, "pr=42&path=feature.md");
@@ -665,6 +696,11 @@ test.describe("the branch's own pull request", () => {
     await ownPullRequest(page, request);
     // Local edits on the PR head.
     await fs.writeFile(workspacePath("feature.md"), "# Feature\n\nCommitted branch change.\n\nA local edit.\n", "utf8");
+    // Wait for the session's source reader, not just the filesystem write.
+    await expect.poll(async () => {
+      const response = await request.get("/api/document", { params: { id: await fs.realpath(workspacePath("feature.md")), view: "source" } });
+      return response.ok() ? (await response.json()).html : "";
+    }).toContain("A local edit.");
     await openFile(page, "pr=42&path=feature.md");
     await chooseMode(page, "rendered");
     await expect(facts(page)).toContainText("Your checkout differs (local edits); showing the PR head.");
@@ -697,6 +733,8 @@ test.describe("touch", () => {
     await expect(page.locator("#touch-tab-preview")).toHaveAttribute("aria-selected", "true");
     await expect(facts(page)).toContainText(`at ${HEAD} (PR head)`);
     await expect(page.locator("#pr-file-nav [data-pr-file-count]")).toBeVisible();
+    await expect(page.locator("#view-rendered")).toBeVisible();
+    await expect(page.locator("#view-menu-button")).toBeHidden();
 
     const misses = await page.evaluate(() => {
       const selectors = ["#pr-file-nav button", "#view-control .view-segment:not([hidden])", "[data-pr-file-rev]", "[data-pr-file-show-threads]"];
