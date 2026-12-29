@@ -289,6 +289,71 @@ test.describe("chat image attachments", () => {
     await expect(delivered.locator(".chat-message-attachment-thumb")).toHaveCount(1);
   });
 
+  for (const outcome of ["applied but unanswered", "refused", "refused with identical content", "unanswered after takeover"] as const) {
+    test(`queued image Save: ${outcome} keeps only unsaved work`, async ({ page, browser, baseURL }) => {
+      const applied = outcome === "applied but unanswered", identical = outcome === "refused with identical content";
+      const id = await newConversation(page);
+      await send(page, "Start the work");
+      if (identical) await attachViaPicker(page, "edit.png");
+      await send(page, "Pending");
+      await openChatPending(page);
+      const held = page.locator("#chat-queue .is-held").first(), input = page.locator("#chat-input");
+      await held.locator("[data-queue-edit]").click();
+      await expect(input).toHaveValue("Pending");
+      if (!identical) await attachViaPicker(page, "edit.png");
+      const other = await browser.newPage({ baseURL });
+      try {
+        await other.goto(`/?t=${encodeURIComponent(token)}`);
+        await openChatPanel(other);
+        await other.locator("#chat-conversation-select").selectOption(id);
+        await openChatPending(other);
+        const elsewhere = other.locator("#chat-queue .is-held").first();
+        await expect(elsewhere).toContainText("On another screen");
+        const save = await holdRoute(page, "**/queue/*/edit", async route => {
+          if (outcome.startsWith("refused")) return route.continue();
+          if (applied) {
+            expect((await route.fetch()).ok()).toBe(true);
+            await expect(held).toContainText("edit.png");
+          }
+          await route.fulfill({ status: 502, json: { error: "Response lost" } });
+        });
+        await page.locator("#chat-send").click();
+        await save.held();
+        const error = page.locator("#chat-composer-error"), images = page.locator("#chat-attachments .chat-attachment");
+        if (applied) {
+          await input.fill("Newer draft");
+          await attachViaPicker(page, "newer.png");
+          save.release();
+          await expect(error).toContainText("not saved yet");
+          await expect(elsewhere).toContainText("edit.png");
+          // A later queue frame confirms the saved payload.
+          await send(other, "Another message");
+          await expect(page.locator("#chat-send")).not.toHaveText("Save");
+          await expect(input).toHaveValue("Newer draft");
+          await expect(images).toHaveCount(1);
+          await expect(images).toContainText("newer.png");
+          await expect(error).toBeHidden();
+        } else {
+          await elsewhere.locator("[data-queue-edit]").click();
+          await other.getByRole("button", { name: "Cancel edit" }).click();
+          await expect(held).not.toContainText("Being edited");
+          const response = page.waitForResponse("**/queue/*/edit");
+          save.release();
+          if (outcome === "unanswered after takeover") {
+            expect((await response).status()).toBe(502);
+            await expect(error).toContainText("not saved yet");
+            await send(other, "Another message");
+          } else expect((await response).status()).toBe(409);
+          await expect(page.locator("#chat-send")).not.toHaveText("Save");
+          await expect(input).toHaveValue("Pending");
+          await expect(images).toContainText("edit.png");
+          await expect(error).toContainText(outcome.startsWith("refused") ? "not saved" : "ended somewhere else");
+          if (!identical) await expect(held).not.toContainText("edit.png");
+        }
+      } finally { await other.close(); }
+    });
+  }
+
   test("typing a third draft while Edit starts leaves the message and its image queued", async ({ page }) => {
     const id = await newConversation(page);
     await send(page, "Start the work");

@@ -11,6 +11,39 @@ import { CHAT_ATTACHMENT_MAX_BYTES, CHAT_ATTACHMENT_MIME_TYPES, CHAT_ATTACHMENTS
 import type { AutomaticBackgroundFeedback, ChatCapability, ChatCommand, ChatEvent, ConversationConfiguration, ConversationSnapshot, ConversationStatus, MessageAttachment, MessageDelivery, ModelSelection, QueuedMessage, ReversibleHistoryResult } from "./types";
 
 export type PendingAttachment = MessageAttachment & { id: string; previewUrl: string };
+type PendingSave = {
+  text: string;
+  attachments: readonly PendingAttachment[];
+  requestId: string;
+  original?: QueuedMessage;
+  running: boolean;
+  refusal?: string;
+};
+
+function sameImages(sent: readonly PendingAttachment[], actual: readonly MessageAttachment[] = []): boolean {
+  return sent.length === actual.length && sent.every(({ id, name, mimeType }, i) =>
+    actual[i]?.id === id && actual[i].name === name && actual[i].mimeType === mimeType);
+}
+
+function confirmsSave(save: PendingSave, current: ChatProjection, entry?: QueuedMessage): boolean {
+  const matches = (candidate: Pick<QueuedMessage, "text" | "attachments">) =>
+    candidate.text === save.text && sameImages(save.attachments, candidate.attachments);
+  if (entry) return !entry.editId && matches(entry);
+  // Delivery keeps the prompt request; a steer can also change its dock id.
+  const original = save.original;
+  if (!original) return false;
+  const { requestId, submissionId } = original;
+  if (requestId && current.items.some(item => item.type === "user_message" && item.requestId === requestId && matches(item))) return true;
+  return current.queued.some(candidate => {
+    if (candidate.delivery !== "steer" || candidate.editId || !matches(candidate)) return false;
+    if (submissionId) return candidate.submissionId === submissionId;
+    if (requestId) return candidate.requestId === requestId;
+    // Legacy projections lack both identities. An unchanged message
+    // returning to the inbox would be indistinguishable from Cancel.
+    return !candidate.submissionId && !candidate.requestId && !matches(original);
+  });
+}
+
 export type PendingAction = "remove" | "edit" | "queue" | "steer" | "send-now" | "discard";
 export type HistoryOperation = "undo" | "redo" | "revert" | "restore";
 export type PendingQueueAction = { terminal?: boolean; edit?: true };
@@ -127,9 +160,9 @@ export class Composer {
   // Edits whose attachments this page holds: begun here, or read back from
   // the queue after a reload, which keeps only the text.
   private readonly loadedEdits = new Set<string>();
-  // The save on its way or last left unanswered, by conversation: pressing
-  // Save again repeats it, and a queue that shows its content settles it.
-  private readonly saves = new Map<string, { text: string; attachments: string; requestId: string; running: boolean }>();
+  // Only an unanswered Save can be retried under the same request or
+  // settled by the queue. A definite refusal survives the following refresh.
+  private readonly saves = new Map<string, PendingSave>();
   private readonly unknown = new Map<string, ChatProjection["acceptedDrafts"]>();
   // Steer refusals seen for drafts not yet settled, by conversation and
   // request, with the agent's reason: a refusal can arrive before the
@@ -281,36 +314,39 @@ export class Composer {
       return;
     }
     if (this.unseenEdits.has(edit.editId)) return;
-    if (save && (entry ? !entry.editId && entry.text === save.text : current.items.some(item => item.type === "user_message" && item.text === save.text)
-      // A saved steer went back to the agent, under a new id.
-      || current.queued.some(candidate => candidate.delivery === "steer" && !candidate.editId && candidate.text === save.text))) {
-      this.endEdit(id, this.written(id) === save.text, save.attachments);
+    if (save && !save.refusal && confirmsSave(save, current, entry)) {
+      // The failed response put the captured prompt ahead of any newer work.
+      // Undo only the intact prefixes from merge, never a rewritten draft.
+      const { text, quotes } = splitQuotedPrompt(save.text);
+      const draft = this.drafts.read(id), currentQuotes = this.drafts.readQuotes(id);
+      if (text.trim() && (draft === text || draft.startsWith(`${text}\n`))) this.drafts.write(id, draft.slice(text.length + 1));
+      if (quotes.length && quotes.every((quote, i) => currentQuotes[i] === quote)) this.drafts.writeQuotes(id, currentQuotes.slice(quotes.length));
+      this.endEdit(id, save);
       this.presentation.error(null, id);
       return;
     }
     this.drafts.writeEdit(id, null);
     this.saves.delete(id);
     this.changed("projection", id);
-    this.presentation.error(entry?.editId ? "This message is now being edited somewhere else. Your text stays here as a draft."
+    this.presentation.error(save?.refusal ?? (entry?.editId ? "This message is now being edited somewhere else. Your text stays here as a draft."
       : entry ? "The edit was ended somewhere else. Your text stays here as a draft."
-      : "The message you were editing is no longer in the queue. Your text stays here as a draft.", id);
+      : "The message you were editing is no longer in the queue. Your text stays here as a draft."), id);
   }
   /** The edited content leaves the composer, and a kept draft has it again.
    * Images attached after a save took its own (`saved`) are part of that draft. */
-  private endEdit(id: string, clear = true, saved?: string): void {
+  private endEdit(id: string, saved?: PendingSave): void {
     const edit = this.editing(id);
     if (edit) { this.unseenEdits.delete(edit.editId); this.loadedEdits.delete(edit.editId); }
     this.drafts.writeEdit(id, null);
     this.saves.delete(id);
-    if (clear) {
-      this.drafts.write(id, ""); this.drafts.writeQuotes(id, []);
-      const sent = saved?.split("\n");
-      const newer = this.pendingAttachments(id).filter(entry => sent && !sent.includes(entry.id));
-      for (const entry of this.pendingAttachments(id)) if (!newer.includes(entry)) this.release(entry.previewUrl);
-      this.putAttachments(id, []); this.putUnavailable(id, []);
-      this.returnKeptDraft(id);
-      if (newer.length) this.putAttachments(id, [...this.pendingAttachments(id), ...newer]);
-    }
+    const draft = saved ? this.written(id) : "";
+    this.drafts.write(id, ""); this.drafts.writeQuotes(id, []);
+    const newer = this.pendingAttachments(id).filter(entry => saved && !saved.attachments.includes(entry));
+    for (const entry of this.pendingAttachments(id)) if (!newer.includes(entry)) this.release(entry.previewUrl);
+    this.putAttachments(id, []); this.putUnavailable(id, []);
+    this.returnKeptDraft(id);
+    if (newer.length) this.putAttachments(id, [...this.pendingAttachments(id), ...newer]);
+    if (draft) this.merge(id, draft);
     this.changed("restored", id);
   }
   /** Release just this server hold, without touching either local draft. */
@@ -352,10 +388,11 @@ export class Composer {
     }
   }
   private async saveEdit(id: string, edit: ComposerEdit, text: string): Promise<void> {
-    const staged = this.pendingAttachments(id).map(({ id, name, mimeType }) => ({ id, name, mimeType }));
-    const attachments = staged.map(entry => entry.id).join("\n"), last = this.saves.get(id);
-    const save = last?.text === text && last.attachments === attachments ? last : { text, attachments, requestId: this.resources.id(), running: true };
-    save.running = true;
+    const attachments = this.pendingAttachments(id), last = this.saves.get(id);
+    const staged = attachments.map(({ id, name, mimeType }) => ({ id, name, mimeType }));
+    const requestId = last?.text === text && !last.refusal && sameImages(last.attachments, attachments) ? last.requestId : this.resources.id();
+    const original = this.conversation.read()?.queued.find(entry => entry.id === edit.messageId);
+    const save: PendingSave = { text, attachments, requestId, original, running: true };
     this.saves.set(id, save);
     this.presentation.note("Saving...");
     try {
@@ -363,20 +400,18 @@ export class Composer {
       if (this.disposed) return;
       this.update(id, p => ({ ...p, queued: p.queued.map(entry => entry.id === edit.messageId && entry.editId === edit.editId ? { ...entry, editId: undefined, text, attachments: staged.length ? staged : undefined } : entry) }));
       this.presentation.error(null, id); this.presentation.note(null);
-      // What was typed while the save was on its way is a draft of its own.
-      const newer = this.written(id);
-      this.endEdit(id, true, attachments);
-      if (newer) this.merge(id, newer);
+      this.endEdit(id, save);
     } catch (error) {
       if (this.disposed) return;
       save.running = false;
       this.merge(id, text);
       const message = `${messageOf(error)}. Your changes are not saved yet.`;
+      if (error instanceof ChatTransportError && error.status === 409) save.refusal = message;
       this.presentation.error(message, id); this.presentation.note(null); this.presentation.announce(message, true);
       this.changed("restored", id);
       // A refusal can mean the edit is over; the queue as it stands says so.
       // That read is newer than the edit's begin, seen in a queue frame or not.
-      if (error instanceof ChatTransportError && error.status === 409) { this.unseenEdits.delete(edit.editId); await this.conversation.refresh(id); }
+      if (save.refusal) { this.unseenEdits.delete(edit.editId); await this.conversation.refresh(id); }
     }
   }
   /** Whether another draft waits behind the one being written. */
