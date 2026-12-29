@@ -55,6 +55,7 @@ import {
   start5sSamplingTick,
   writeSnapshotAtomic,
 } from "./debug/metrics";
+import { BUILD } from "./shared/version";
 import { setGitMetricsSink } from "./document/git-base-ref";
 import { parseWatchdogArgs, runWatchdog } from "./watchdog/main";
 import { consumeChildPolicyDescriptor } from "./session-contract/bootstrap";
@@ -265,6 +266,10 @@ async function runWatch(options: WatchOptions, childPolicy: ReturnType<typeof re
       hostname: "127.0.0.1",
       port: 0,
       idleTimeout: SERVE_IDLE_TIMEOUT_SECONDS,
+      // A run from source rebuilds the page when src/ changes, so a reload
+      // shows the edit. Bun 1.5 no longer does that unless asked. With
+      // NODE_ENV=production it serves the chunked bundle the binary ships.
+      development: !BUILD.release && process.env.NODE_ENV !== "production",
       routes: {
         // The HTMLBundle MUST appear as a literal at this call site so
         // Bun's bundler can analyze the route table during `bun build

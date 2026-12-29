@@ -45,6 +45,7 @@ describe("client-freshness — served headers", () => {
     server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
+      development: true,
       routes: {
         [INTERNAL_SHELL_PATH]: index,
         "/": { GET: () => spaShellResponse(server) },
@@ -80,7 +81,7 @@ describe("client-freshness — served headers", () => {
     const refs = extractRefs(await shell.text()).filter(ref =>
       ref.startsWith(`${BUNDLE_ASSET_PREFIX}/`),
     );
-    // Under `bun test` the HTMLBundle is served in development mode.
+    // This server serves the HTMLBundle in development mode.
     expect(refs.some(ref => ref.includes("/_bun/") && ref.endsWith(".css"))).toBe(true);
     expect(refs.some(ref => ref.includes("/_bun/") && ref.endsWith(".js"))).toBe(true);
     for (const ref of refs) {
