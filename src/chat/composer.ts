@@ -313,23 +313,30 @@ export class Composer {
     }
     this.changed("restored", id);
   }
+  /** Release just this server hold, without touching either local draft. */
+  private async releaseEdit(id: string, edit: ComposerEdit): Promise<void> {
+    const requestId = this.resources.id();
+    try {
+      await this.repeatUnanswered(() => this.transport.editQueued(id, edit.messageId, requestId, { action: "cancel", editId: edit.editId }));
+    } catch (error) {
+      // Refused: the edit had already ended, which is what Cancel asks for.
+      if (!(error instanceof ChatTransportError && error.status === 409)) throw error;
+    }
+    if (this.disposed) return;
+    this.update(id, p => ({ ...p, queued: p.queued.map(entry => entry.id === edit.messageId && entry.editId === edit.editId ? { ...entry, editId: undefined } : entry) }));
+  }
   /** Leaves the pending message as it was, free to be delivered again. */
   async cancelEdit(id = this.conversation.selected()): Promise<void> {
     const edit = this.editing(id);
     if (!id || !edit || this.busy || this.disposed) return;
     this.busy = true; this.changed();
     try {
-      await this.repeatUnanswered(() => this.transport.editQueued(id, edit.messageId, this.resources.id(), { action: "cancel", editId: edit.editId }));
+      await this.releaseEdit(id, edit);
     } catch (error) {
-      if (this.disposed) return;
-      // Refused: the edit had already ended, which is what Cancel asks for.
-      if (!(error instanceof ChatTransportError && error.status === 409)) {
-        this.presentation.error(`${messageOf(error)}. The message is still being edited.`, id);
-        return;
-      }
+      if (!this.disposed) this.presentation.error(`${messageOf(error)}. The message is still being edited.`, id);
+      return;
     } finally { this.busy = false; this.changed(); }
     if (this.disposed) return;
-    this.update(id, p => ({ ...p, queued: p.queued.map(entry => entry.id === edit.messageId && entry.editId === edit.editId ? { ...entry, editId: undefined } : entry) }));
     this.presentation.error(null, id); this.presentation.note(null);
     // An image still on its way belonged to the edit, not to the draft that returns.
     if (this.staging.has(id)) this.generations.set(id, (this.generations.get(id) ?? 0) + 1);
@@ -753,6 +760,11 @@ export class Composer {
     } finally { this.generating.delete(id); this.changed(); }
   }
 
+  private editBlocked(id: string): string | undefined {
+    if (this.staging.has(id)) return "Wait for the images to upload, then edit the pending message.";
+    if (!this.blank(id) && this.hasKeptDraft(id)) return "Send or clear the message you are writing first. Another draft is already kept.";
+  }
+
   /** Confirmation questions are synchronous, preserving native dialog activation.
    * A direct action acquires its lock synchronously and settles asynchronously. */
   pending(messageId: string, action: PendingAction): ComposerConfirmation | Promise<void> | undefined {
@@ -774,9 +786,9 @@ export class Composer {
       }
       // One draft can be set aside. A third text, or an image still on its way
       // into the draft, has nowhere of its own to go.
-      if (this.staging.has(id) || !this.blank(id) && this.hasKeptDraft(id)) {
-        this.presentation.error(this.staging.has(id) ? "Wait for the images to upload, then edit the pending message."
-          : "Send or clear the message you are writing first. Another draft is already kept.", id);
+      const blocked = this.editBlocked(id);
+      if (blocked) {
+        this.presentation.error(blocked, id);
         return;
       }
     }
@@ -846,6 +858,18 @@ export class Composer {
       if (action === "edit") {
         if (this.withdrawals.get(id)?.has(messageId)) throw new ChatTransportError("Withdrawal is still unconfirmed", 409, STEER_WITHDRAWAL_UNCONFIRMED_CODE);
         if ("editId" in result && result.editId) {
+          // Typing or attaching while begin was in flight can use the last draft slot.
+          const blocked = this.editBlocked(id);
+          if (blocked) {
+            try {
+              await this.releaseEdit(id, { messageId: result.messageId, editId: result.editId });
+            } catch (error) {
+              if (!this.disposed) this.presentation.error(`${blocked} Could not confirm cancellation of the edit: ${messageOf(error)}`, id);
+              return false;
+            }
+            if (!this.disposed) this.presentation.error(blocked, id);
+            return false;
+          }
           this.unseenEdits.add(result.editId); this.loadedEdits.add(result.editId);
           this.drafts.writeEdit(id, { messageId: result.messageId, editId: result.editId, ...(result.model ? { model: result.model } : {}) });
           this.loadPending(id, { text: result.text ?? entry.text, attachments: result.attachments });

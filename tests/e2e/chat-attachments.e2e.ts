@@ -289,6 +289,56 @@ test.describe("chat image attachments", () => {
     await expect(delivered.locator(".chat-message-attachment-thumb")).toHaveCount(1);
   });
 
+  test("typing a third draft while Edit starts leaves the message and its image queued", async ({ page }) => {
+    const id = await newConversation(page);
+    await send(page, "Start the work");
+    await attachViaPicker(page, "queued.png");
+    await send(page, "Queued text");
+    const held = page.locator("#chat-queue .is-held");
+    await expect(held).toHaveCount(1);
+    await page.addInitScript(id => {
+      const key = Object.keys(localStorage).find(key => key.endsWith(":uatu:chat-presentation"))!;
+      const state = JSON.parse(localStorage.getItem(key)!);
+      state.keptDrafts[id] = "Kept text";
+      localStorage.setItem(key, JSON.stringify(state));
+    }, id);
+    await page.reload();
+    await openChatPanel(page);
+    const swap = page.locator("#chat-kept-draft-swap"), input = page.locator("#chat-input");
+    await expect(swap).toBeVisible();
+    await expect(input).toHaveValue("");
+    const begin = await holdRoute(page, "**/queue/*/edit");
+    await openChatPending(page);
+    await held.locator("[data-queue-edit]").click();
+    await begin.held();
+    await input.fill("New text");
+    await attachViaPicker(page, "new.png");
+    const images = page.locator("#chat-attachments .chat-attachment");
+    await expect(images).toHaveCount(1);
+    begin.release();
+    await expect(page.locator("#chat-composer-error")).toContainText("Send or clear");
+    await expect(held).toContainText("Queued text");
+    await expect(held).not.toContainText("Being edited");
+    await expect(input).toHaveValue("New text");
+    await expect(images).toHaveCount(1);
+    await expect(images).toContainText(["new.png"]);
+    await swap.click();
+    await expect(input).toHaveValue("Kept text");
+    await expect(images).toHaveCount(0);
+    await swap.click();
+    await expect(input).toHaveValue("New text");
+    await images.locator(".chat-attachment-remove").click();
+    await input.clear();
+    await openChatPending(page);
+    await held.locator("[data-queue-edit]").click();
+    await expect(input).toHaveValue("Queued text");
+    await expect(images).toHaveCount(1);
+    await expect(images).toContainText(["queued.png"]);
+    await page.getByRole("button", { name: "Cancel edit" }).click();
+    await expect(input).toHaveValue("Kept text");
+    await expect(images).toHaveCount(0);
+  });
+
   test("a queued message under edit takes images by the model it was sent with, also after a reload", async ({ page, request }) => {
     await control(request, { action: "models", models: [
       { selection: { providerId: "openai", modelId: "seeing" }, provider: "OpenAI", name: "Seeing", contextLimit: 100000, imageInput: true },
