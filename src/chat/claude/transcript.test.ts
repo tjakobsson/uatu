@@ -20,6 +20,7 @@ import {
   transcriptCrons,
 } from "../../../tests/claude-transcript";
 import { normalizeTranscriptEntries } from "./normalization";
+import { parseConversationItem } from "../validation";
 import { compactWorkerEvidence } from "../worker-dismissal-evidence";
 import spikeWakeups from "../../../tests/fixtures/claude-sdk/spike-wakeups.json";
 import spikeRevival from "../../../tests/fixtures/claude-sdk/spike-cron-revival.json";
@@ -223,6 +224,8 @@ describe("reading one transcript", () => {
       expect.not.objectContaining({ withinTurn: true }),
       expect.objectContaining({ id: "message:typed", withinTurn: true, text: "also check the docs", attachments: [{ name: "attachment-1.png", mimeType: "image/png" }] }),
     ]);
+    // The browser's own parser accepts every row of the page.
+    for (const item of normalizeTranscriptEntries(entries).items) parseConversationItem(JSON.parse(JSON.stringify(item)));
     // Saved rewind boundaries are turn indexes, so counting this prompt now would move them.
     expect(entries.map(entry => reversibleTurnText(entry))).toEqual(["go", null, null]);
   });

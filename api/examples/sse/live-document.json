@@ -8,7 +8,7 @@
     "event": {
       "kind": "data",
       "data": {
-        "workspaceApiRevision": 41,
+        "workspaceApiRevision": 42,
         "kind": "snapshot",
         "epoch": "example-session",
         "revision": 4,

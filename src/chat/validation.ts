@@ -487,11 +487,13 @@ export function parseConversationItem(value: unknown): ConversationItem {
         "text",
         "type",
         "wakeupId",
+        "withinTurn",
       ], type);
       expectString(record.text, "user message text");
       expectOptionalIdentity(record.requestId, "user message request id");
       if (record.origin !== undefined) expectOneOf(record.origin, ["wakeup"], "user message origin");
       expectOptionalIdentity(record.wakeupId, "user message wakeup id");
+      if (record.withinTurn !== undefined && record.withinTurn !== true) throw new Error("invalid user message within-turn mark");
       if (record.attachments !== undefined) parseMessageAttachments(record.attachments, "user message attachment");
       break;
     case "assistant_message":
