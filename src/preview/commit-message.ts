@@ -7,8 +7,7 @@
 import { previewSettled } from "./busy";
 import { appUrl } from "../shared/app-url";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
-import { isPreviewableFile, type CommitFiles, type RepositorySnapshot } from "../shared/types";
-import { rootOffset } from "./diff-input-key";
+import { isPreviewableFile, type WatchedCommitFiles, type RepositorySnapshot } from "../shared/types";
 import { clearPreviewType, setPreviewHeading } from "./header";
 import { releasePreviewZoom } from "./media-zoom";
 import { hideViewToggle } from "./view-mode";
@@ -77,20 +76,20 @@ function commitBody({ message }: Pick<Commit, "message">): string {
 // A commit never changes, and its page is drawn again with every repository
 // update: what was read once is drawn at once. A few commits are enough.
 const KEPT_COMMITS = 20;
-const readCommits = new Map<string, CommitFiles>();
+const readCommits = new Map<string, WatchedCommitFiles>();
 
-async function readCommitFiles(key: string, repository: RepositorySnapshot, commit: Commit): Promise<CommitFiles> {
+async function readCommitFiles(key: string, repository: RepositorySnapshot, commit: Commit): Promise<WatchedCommitFiles> {
   const query = new URLSearchParams({ repository: repository.id, commit: commit.sha });
   const response = await fetch(contextualAppUrl(appUrl(`/api/repositories/commit?${query}`)));
   if (!response.ok) throw new Error(`status ${response.status}`);
-  const changed = await response.json() as CommitFiles;
+  const changed = await response.json() as WatchedCommitFiles;
   readCommits.set(key, changed);
   if (readCommits.size > KEPT_COMMITS) readCommits.delete(readCommits.keys().next().value!);
   return changed;
 }
 
 async function showCommitFiles(host: HTMLElement, repository: RepositorySnapshot, commit: Commit): Promise<void> {
-  const key = `${repository.id}\n${commit.sha}`;
+  const key = JSON.stringify([repository.id, commit.sha, repository.watchedRootIds]);
   const kept = readCommits.get(key);
   if (kept) {
     host.innerHTML = commitFilesHtml(repository, kept);
@@ -104,38 +103,22 @@ async function showCommitFiles(host: HTMLElement, repository: RepositorySnapshot
   }
 }
 
-// Git uses the real path. For a renamed symlink, prefer the longest matching
-// directory suffix before falling back to the whole path, as for diff entries.
-function* watchedPaths(directory: string, offset: string | null, path: string) {
-  if (offset) {
-    if (path.startsWith(`${offset}/`)) yield `${directory}/${path.slice(offset.length + 1)}`;
-    return;
-  }
-  if (offset === null) {
-    for (let slash = path.lastIndexOf("/"); slash > 0; slash = path.lastIndexOf("/", slash - 1)) {
-      if (directory.endsWith(`/${path.slice(0, slash)}`)) yield `${directory}/${path.slice(slash + 1)}`;
-    }
-  }
-  yield `${directory}/${path}`;
-}
-
-function commitDocumentLookup(repository: RepositorySnapshot) {
+function commitDocumentLookup(repository: RepositorySnapshot, prefixes: Record<string, string>) {
   const watched = appState.roots
     .filter(root => repository.watchedRootIds.includes(root.id))
-    .map(({ id, path }) => ({ id, directory: path.replace(/\/$/, ""), offset: rootOffset(repository, path) }));
+    .map(({ id, path }) => ({ id, directory: path.replace(/\/$/, ""), prefix: prefixes[id] }));
   return (path: string) => {
-    for (const { id, directory, offset } of watched) {
-      for (const candidate of watchedPaths(directory, offset, path)) {
-        const doc = findDocumentById(candidate);
-        if (doc?.rootId === id) return doc;
-      }
+    for (const { id, directory, prefix } of watched) {
+      if (prefix === undefined || !path.startsWith(prefix)) continue;
+      const doc = findDocumentById(`${directory}/${path.slice(prefix.length)}`);
+      if (doc?.rootId === id) return doc;
     }
   };
 }
 
-function commitFilesHtml(repository: RepositorySnapshot, { files, total }: CommitFiles): string {
+function commitFilesHtml(repository: RepositorySnapshot, { files, total, rootPrefixes }: WatchedCommitFiles): string {
   if (total === 0) return `<p class="commit-files-note">No changed files</p>`;
-  const documentFor = commitDocumentLookup(repository);
+  const documentFor = commitDocumentLookup(repository, rootPrefixes);
   const rows = files.map(({ path, lines }) => {
     // Only a file that still exists opens; the preview's link handler takes it there.
     const doc = documentFor(path);

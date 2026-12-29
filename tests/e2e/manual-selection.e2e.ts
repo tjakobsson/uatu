@@ -195,28 +195,32 @@ test.describe("repository preview updates", () => {
     await expect(page.locator("#preview h1")).toHaveText("Feature");
   });
 
-  test("a symlinked subfolder's commit link prefers the file there over a nested namesake", async ({ page, request }) => {
+  for (const target of ["repository", "subfolder"] as const) test(`a symlink to the ${target} disambiguates a commit file and its nested namesake`, async ({ page, request }) => {
     await page.goto("/README.md");
     await expect(page.locator("#preview-path")).toHaveText("README.md");
     const state: DocumentSnapshot = await request.get("/api/state").then(r => r.json());
     const root = state.roots[0]!;
     const file = root.docs.find(doc => doc.relativePath === "feature.md")!;
-    // The watched folder is itself the first component of the Git path.
-    // There is also a second file under a subfolder with that same name.
-    const path = `${root.path.split("/").at(-1)}/feature.md`;
+    // The same spelling can mean either the whole repository or its
+    // subfolder. Only the server knows which directory the link targets.
+    const folder = root.path.split("/").at(-1)!;
+    const path = `${folder}/feature.md`;
     root.docs.push({ ...file, id: `${root.path}/${path}`, relativePath: path });
     state.revision++;
     await deliver(page, state);
     state.repositories[0]!.rootPath = "/physical/real-repository";
     await deliver(page, repositoryPatch(state));
-    await page.route("**/api/repositories/commit?*", route => route.fulfill({ json: { files: [{ path, lines: null }], total: 1 } }));
+    const rootPrefixes = { [root.id]: target === "repository" ? "" : `${folder}/` };
+    await page.route("**/api/repositories/commit?*", route => route.fulfill({ json: { files: [{ path, lines: null }], total: 1, rootPrefixes } }));
     await showGitLogPane(page);
     await page.locator("#git-log .commit-log a", { hasText: "add feature doc" }).click();
     const link = page.locator(".commit-files a");
     await expect(link).toHaveText(path);
-    await expect(link).toHaveAttribute("href", "/feature.md");
-    await link.click();
-    await expect(page.locator("#preview h1")).toHaveText("Feature");
+    await expect(link).toHaveAttribute("href", target === "repository" ? `/${path}` : "/feature.md");
+    if (target === "subfolder") {
+      await link.click();
+      await expect(page.locator("#preview h1")).toHaveText("Feature");
+    }
   });
 
   test("repository patches re-resolve a commit removed from and restored to the log", async ({ page, request }) => {

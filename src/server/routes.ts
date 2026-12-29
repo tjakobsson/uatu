@@ -28,7 +28,7 @@ import { ConversationNotFoundError } from "../chat/workspace";
 import { StreamLifecycleMetrics, type StreamOutcome } from "../debug/stream-metrics";
 import { getDocumentDiff } from "../document/diff";
 import { collectFileFacts } from "../document/file-facts";
-import { collectCommitFiles } from "../document/git-data";
+import { collectCommitFiles, commitRootPrefixes } from "../document/git-data";
 import {
   authProbeResponse,
   constantTimeEqual,
@@ -504,9 +504,12 @@ export function buildRoutes(deps: BuildRoutesDeps): Serve.Routes<unknown, string
         const repository = getSession().getRepositories(context).find(candidate => candidate.id === searchParams.get("repository"));
         const commit = repository?.commitLog.find(candidate => candidate.sha === searchParams.get("commit"));
         if (!repository || !commit) return Response.json({ error: "commit not found" }, { status: 404 });
-        const files = await collectCommitFiles(repository.rootPath, commit.sha);
+        const [files, rootPrefixes] = await Promise.all([
+          collectCommitFiles(repository.rootPath, commit.sha),
+          commitRootPrefixes(repository, getSession().getStaticFilePolicy().entries),
+        ]);
         return files
-          ? Response.json(files, { headers: { "cache-control": "no-store" } })
+          ? Response.json({ ...files, rootPrefixes }, { headers: { "cache-control": "no-store" } })
           : Response.json({ error: "commit files could not be read" }, { status: 500 });
       },
     },

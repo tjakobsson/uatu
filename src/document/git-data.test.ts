@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promis
 import os from "node:os";
 import path from "node:path";
 
-import { collectCommitFiles, collectConfigWarnings, collectRepositorySnapshots, collectRepositorySnapshotsByTarget, parseCommitFiles, parseDiffPath, safeGit, setGitMetricsSink } from "./git-data";
+import { collectCommitFiles, collectConfigWarnings, collectRepositorySnapshots, collectRepositorySnapshotsByTarget, commitRootPrefixes, parseCommitFiles, parseDiffPath, safeGit, setGitMetricsSink } from "./git-data";
 import type { WatchEntry } from "../server/roots";
 import type { RepositorySnapshot } from "../shared/types";
 
@@ -502,6 +502,29 @@ async function createRepoWithBase(): Promise<string> {
 }
 
 describe("a commit's files", () => {
+  test("the symlink target, not its name, determines the watched directory's Git prefix", async () => {
+    const base = await mkdtemp(path.join(os.tmpdir(), "uatu-commit-roots-"));
+    tempDirectories.push(base);
+    const repo = path.join(base, "repo"), docs = path.join(repo, "docs");
+    await mkdir(docs, { recursive: true });
+    const whole = path.join(base, "docs"), part = path.join(base, "alias");
+    await symlink(repo, whole, "dir");
+    await symlink(docs, part, "dir");
+    const file = path.join(part, "guide.md");
+    await writeFile(file, "# Guide");
+    const missing = path.join(repo, "missing");
+    const entries: WatchEntry[] = [
+      { kind: "dir", absolutePath: whole },
+      { kind: "dir", absolutePath: part },
+      { kind: "file", absolutePath: file, parentDir: part },
+      { kind: "dir", absolutePath: missing },
+      { kind: "dir", absolutePath: base },
+      { kind: "dir", absolutePath: docs },
+    ];
+    const repository = { rootPath: repo, watchedRootIds: [whole, part, file, missing, base] };
+    expect(await commitRootPrefixes(repository, entries)).toEqual({ [whole]: "", [part]: "docs/", [file]: "docs/" });
+  });
+
   test("are its changed files with their lines, a rename by its new name and a binary file without lines", async () => {
     const repo = await createRepo();
     const commit = async (message: string) => {

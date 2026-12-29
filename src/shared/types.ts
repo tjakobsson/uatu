@@ -165,6 +165,9 @@ export type CommitLogEntry = {
 // `lines` is null for a binary file. `files` is bounded; `total` is not.
 export type CommitFile = { path: string; lines: { added: number; removed: number } | null };
 export type CommitFiles = { files: CommitFile[]; total: number };
+// Each resolved watch directory's Git-relative prefix, including the final
+// slash. An empty prefix means the repository root; missing means unknown.
+export type WatchedCommitFiles = CommitFiles & { rootPrefixes: Record<string, string> };
 
 export type RepositorySnapshot = {
   id: string;

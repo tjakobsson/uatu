@@ -75,7 +75,10 @@ test("commit preview URLs show an unavailable state when data is missing", async
 test("a commit opens at its top, wherever the document before it was", async ({ page, request }) => {
   await request.post("/__e2e/reset", { data: { git: true, extras: { "long.md": "# Long\n\n" + "Text.\n\n".repeat(200) } } });
   // As from a commit with a hundred files.
-  await page.route("**/api/repositories/commit?**", route => route.fulfill({ json: { total: 100, files: Array.from({ length: 100 }, (_, index) => ({ path: index ? `gone-${index}.ts` : "long.md", lines: { added: 1, removed: 0 } })) } }));
+  await page.route("**/api/repositories/commit?**", async route => {
+    const { rootPrefixes } = await (await route.fetch()).json();
+    await route.fulfill({ json: { rootPrefixes, total: 100, files: Array.from({ length: 100 }, (_, index) => ({ path: index ? `gone-${index}.ts` : "long.md", lines: { added: 1, removed: 0 } })) } });
+  });
   await page.goto("/");
   await showGitLogPane(page);
   await page.locator("#git-log .commit-log a", { hasText: "add feature doc" }).click();

@@ -594,6 +594,28 @@ async function collectCommitLog(repoRoot: string): Promise<CommitLogEntry[]> {
 // on demand: a hundred commits' files would weigh on every refresh of the log.
 const MAX_COMMIT_FILES = 200;
 
+// Git reports physical paths, but the document index keeps the user's spelling.
+// Resolve only the watch directories, never individual paths from a commit.
+export async function commitRootPrefixes(
+  repository: Pick<RepositorySnapshot, "rootPath" | "watchedRootIds">,
+  entries: readonly WatchEntry[],
+): Promise<Record<string, string>> {
+  const prefixes: Record<string, string> = {};
+  const repo = await fs.realpath(repository.rootPath).catch(() => null);
+  if (!repo) return prefixes;
+  const watched = new Set(repository.watchedRootIds);
+  for (const entry of entries) {
+    if (!watched.has(entry.absolutePath)) continue;
+    const directory = entry.kind === "dir" ? entry.absolutePath : entry.parentDir;
+    const resolved = await fs.realpath(directory).catch(() => null);
+    if (!resolved) continue;
+    const offset = path.relative(repo, resolved);
+    if (path.isAbsolute(offset) || offset === ".." || offset.startsWith(`..${path.sep}`)) continue;
+    prefixes[entry.absolutePath] = offset ? `${offset.split(path.sep).join("/")}/` : "";
+  }
+  return prefixes;
+}
+
 export async function collectCommitFiles(repoRoot: string, sha: string): Promise<CommitFiles | null> {
   const result = await safeGit(repoRoot, [
     "show", "--format=", "--diff-merges=first-parent", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv", "--end-of-options", sha,
