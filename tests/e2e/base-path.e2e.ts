@@ -51,6 +51,9 @@ test("the printed session URL carries the base path", () => {
 
 test("the SPA boots under the prefix and loads state", async ({ page }) => {
   await page.goto(sessionUrl);
+  // The production chunks are what is under test, not the dev bundle.
+  await expect(page.locator('script[src*="/chunk-"]')).toHaveCount(1);
+  await expect(page.locator('script[src*="/_bun/"]')).toHaveCount(0);
   await expect(page.locator(".sidebar")).toBeVisible();
   // The injected boot value reached the client.
   await expect(page.locator('meta[name="uatu-base-path"]')).toHaveAttribute("content", BASE_PATH);
