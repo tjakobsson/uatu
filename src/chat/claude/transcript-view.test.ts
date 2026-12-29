@@ -102,3 +102,16 @@ test("only the conversation's own model is attributed, not a subagent's on its t
   expect(JSON.stringify(view.item("tool:t0"))).toContain("claude-sub");
   expect(JSON.stringify(view.item("tool:t0"))).not.toContain("alias:");
 });
+
+test("each stored message is attributed by the model it reports, whatever the one before it reported", async () => {
+  const reply = (uuid: string, model: string | undefined) => record("assistant", uuid, [{ type: "text", text: uuid }])
+    .replace('"model":"claude-fixture",', model === undefined ? "" : `"model":"${model}",`);
+  const file = transcriptFile(record("user", "p0", "zero") + reply("a0", "claude-opus-5[1m]") + reply("a1", "claude-opus-5") + reply("a2", undefined));
+  const index = new TranscriptIndex();
+  const models = async (resolveModel?: (id: string) => string) => {
+    const view = await index.read(source(file, resolveModel ? { resolveModel } : {}));
+    return ["a0", "a1", "a2"].map(id => { const item = view.item(`usage:${id}`); return item?.type === "assistant_message" ? item.model?.modelId : undefined; });
+  };
+  expect(await models()).toEqual(["claude-opus-5[1m]", "claude-opus-5", "claude-opus-5"]);
+  expect(await models(id => id === "claude-opus-5" ? "opus" : id)).toEqual(["claude-opus-5[1m]", "opus", "opus"]);
+});

@@ -663,12 +663,15 @@ function normalizeMessage(
     // ("...[1m]"); assistant messages report the resolved base id. Keep the
     // variant id — it is what the catalog keys context windows by, so the
     // usage gauge measures against the window actually in effect.
+    // Only live: a stored transcript has no init message, and its ids are
+    // resolved after this (`transcript-view.ts`), so a stored message is
+    // attributed by the model it names itself.
     // A message that names no model belongs to the session's current one —
     // after a refusal fallback, the fallback model (D11).
     const model = synthetic ? undefined
       : reported === undefined
         ? memory.lastModel
-        : memory.lastModel?.startsWith(`${reported}[`) ? memory.lastModel : reported;
+        : source === "live" && memory.lastModel?.startsWith(`${reported}[`) ? memory.lastModel : reported;
     if (model && !subagentFrame) memory.lastModel = model;
     const updates: NormalizedProviderUpdate[] = resumeAfterTransient(memory);
     // A frame that supersedes earlier messages (a refusal fallback's
