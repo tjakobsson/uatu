@@ -17,10 +17,10 @@ export type RealCliOptions = {
   name: string;
   // The workspace's files, by path relative to its root.
   files: Record<string, string>;
-  // Which client bundle the session serves. With no `development` key at its
-  // Bun.serve call, a source run serves Bun's dev bundle (HMR socket, /_bun/
-  // asset refs) unless NODE_ENV is production, which serves the chunked
-  // bundle the binary ships.
+  // Which client bundle the session serves. A source run serves Bun's dev
+  // bundle (HMR socket, /_bun/ asset refs) unless NODE_ENV is production,
+  // which serves the chunked bundle the binary ships (`development` at the
+  // Bun.serve call in src/cli.ts).
   bundle: "production" | "dev";
   // Further `serve` arguments, such as `--base-path`.
   args?: string[];
