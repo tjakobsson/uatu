@@ -104,19 +104,19 @@ async function showCommitFiles(host: HTMLElement, repository: RepositorySnapshot
   }
 }
 
-// Git uses the real path. For a renamed symlink, try the whole path and
-// prefixes matching the end of the watched directory, as for diff entries.
+// Git uses the real path. For a renamed symlink, prefer the longest matching
+// directory suffix before falling back to the whole path, as for diff entries.
 function* watchedPaths(directory: string, offset: string | null, path: string) {
   if (offset) {
     if (path.startsWith(`${offset}/`)) yield `${directory}/${path.slice(offset.length + 1)}`;
     return;
   }
-  yield `${directory}/${path}`;
   if (offset === null) {
     for (let slash = path.lastIndexOf("/"); slash > 0; slash = path.lastIndexOf("/", slash - 1)) {
       if (directory.endsWith(`/${path.slice(0, slash)}`)) yield `${directory}/${path.slice(slash + 1)}`;
     }
   }
+  yield `${directory}/${path}`;
 }
 
 function commitDocumentLookup(repository: RepositorySnapshot) {
