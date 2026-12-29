@@ -239,7 +239,9 @@ describe("reading one transcript", () => {
       // Dated when it was sent, before even the prompt that opened the turn.
       queuedCommandRecord({ uuid: "typed", commandMode: "prompt", prompt: "also this", timestamp: "2026-09-09T04:47:02.000Z" }),
       queuedCommandRecord({ uuid: "later", commandMode: "prompt", prompt: "and that", timestamp: "2026-09-09T04:47:03.000Z" }),
-      assistantLine("a2", "Will do.", "2026-09-09T04:47:12.000Z"),
+      // Dated like the reply the prompts followed, then normally again.
+      assistantLine("a2", "Will do.", "2026-09-09T04:47:09.000Z"),
+      assistantLine("a3", "Done.", "2026-09-09T04:47:12.000Z"),
     ].join(""));
     const { items } = normalizeTranscriptEntries((await readSessionTranscript(file)).entries);
     const inFileOrder = items.map(item => item.id);

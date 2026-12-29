@@ -895,6 +895,8 @@ export class TranscriptNormalizer {
   private readonly positions = new Map<string, number>();
   private readonly memory = createClaudeEventMemory();
   private latestTimestamp = 0;
+  /** The date of the row that queued prompts still ahead of their date follow. */
+  private promptsFollow: number | undefined;
 
   constructor(
     private readonly parentSessionId?: string,
@@ -909,14 +911,28 @@ export class TranscriptNormalizer {
     if (resolveModel) this.memory.resolveModel = resolveModel;
   }
 
+  /**
+   * When an entry's rows are dated. A queued prompt is dated when it was sent,
+   * but stored where the turn took it in. Pages sort by time, so the earlier
+   * date would lift it above work it followed, even into the previous turn. It
+   * is dated just after the row before it instead (an equal date would leave
+   * their order to the ids), and a row that shares that row's date just after
+   * the prompt.
+   */
+  private placeInTime(entry: TranscriptEntry): number {
+    let timestamp = entry.timestamp;
+    const latest = this.latestTimestamp;
+    if (timestamp > latest) this.promptsFollow = undefined;
+    else if (entry.fromQueuedCommand && entry.origin !== TASK_NOTIFICATION_ORIGIN) {
+      this.promptsFollow ??= latest;
+      timestamp = latest + 1;
+    } else if (this.promptsFollow !== undefined && timestamp >= this.promptsFollow) timestamp = latest + 1;
+    this.latestTimestamp = Math.max(latest, timestamp);
+    return timestamp;
+  }
+
   add(entry: TranscriptEntry): void {
-    // A queued prompt is dated when it was sent, but stored where the turn took
-    // it in. Pages sort by time, so the earlier date would lift it above work
-    // it followed, even into the previous turn. An equal date would leave their
-    // order to the ids.
-    const takenIn = entry.fromQueuedCommand && entry.origin !== TASK_NOTIFICATION_ORIGIN;
-    const timestamp = takenIn ? Math.max(entry.timestamp, this.latestTimestamp + 1) : entry.timestamp;
-    this.latestTimestamp = Math.max(this.latestTimestamp, timestamp);
+    const timestamp = this.placeInTime(entry);
     const normalized = normalizeClaudeMessage(
       {
         type: entry.kind,
