@@ -224,7 +224,7 @@ option remains for providers that have no index.
 D7 there bounds retention by consumed source bytes and keeps the index being
 read regardless of size. Phase 3 weighs an index by the memory it holds: its
 log's blocks and decoded rows, an incomplete last line, the inputs of the
-tool calls the normalizer remembers (up to 2,048 calls and 32 MiB), and 100 bytes a row for the tables
+tool calls the normalizer remembers (up to 2,048 calls; past 32 MiB, only of calls still waiting for their result), and 100 bytes a row for the tables
 of both threads. The bounds stay 128 MiB and 256 indexes, and
 the same indexes stay exempt (the one being read, the one in front, and their
 parents), each now bounded by its log's 20 MiB, those inputs and its rows'

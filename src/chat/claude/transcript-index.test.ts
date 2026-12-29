@@ -558,19 +558,22 @@ test("the reversible turn count and hidden suffix come without copying every tur
   expect(reading.entries).toEqual({ count: 3, firstAt: Date.parse("2026-09-01T12:00:00Z"), lastAt: Date.parse("2026-09-01T12:00:00Z") });
 });
 
-test("remembered tool inputs are bounded, and every row keeps its own", async () => {
-  const line = (type: string, uuid: string, content: unknown) => JSON.stringify({ type, uuid, parentUuid: null, isSidechain: false, timestamp: "2026-09-01T12:00:00Z", message: { role: type, content } }) + "\n";
+test("remembered tool inputs are bounded once their results are in, and every row keeps its own", async () => {
+  const line = (type: string, second: number, uuid: string, content: unknown) => JSON.stringify({ type, uuid, parentUuid: null, isSidechain: false, timestamp: new Date(1_788_264_000_000 + second * 1_000).toISOString(), message: { role: type, content } }) + "\n";
   const size = TOOL_INPUT_LIMIT / 4;
-  const file = transcriptFile(Array.from({ length: 6 }, (_, n) =>
-    line("assistant", `call-${n}`, [{ type: "tool_use", id: `t${n}`, name: "Write", input: `${n}`.repeat(size) }])
-    + line("user", `result-${n}`, [{ type: "tool_result", tool_use_id: `t${n}`, content: "written" }])).join(""));
-  const index = new TranscriptIndex(undefined, onDisk());
-  const view = await index.read(source(file));
-  expect(index.heldBytes).toBeLessThanOrEqual(TOOL_INPUT_LIMIT + 10_000);
-  for (let n = 0; n < 6; n++) {
-    const item = view.item(`tool:t${n}`);
-    expect(item).toMatchObject({ name: "Write", status: "completed", output: "written" });
-    expect((item as { input: string }).input).toBe(`${n}`.repeat(size));
+  const call = (n: number) => line("assistant", n, `call-${n}`, [{ type: "tool_use", id: `t${n}`, name: "Write", input: `${n}`.repeat(size) }]);
+  const result = (n: number) => line("user", 100 + n, `result-${n}`, [{ type: "tool_result", tool_use_id: `t${n}`, content: "written" }]);
+  const calls = [0, 1, 2, 3, 4, 5];
+  for (const content of [calls.map(n => call(n) + result(n)), [...calls.map(call), ...calls.map(result)]]) {
+    const file = transcriptFile(content.join(""));
+    const index = new TranscriptIndex(undefined, onDisk());
+    const view = await index.read(source(file));
+    expect(index.heldBytes).toBeLessThanOrEqual(TOOL_INPUT_LIMIT + 10_000);
+    for (const n of calls) {
+      const { input, ...item } = view.item(`tool:t${n}`) as { input: string };
+      expect(item).toMatchObject({ name: "Write", status: "completed", output: "written", createdAt: 1_788_264_000_000 + n * 1_000 });
+      expect(input === `${n}`.repeat(size)).toBe(true);
+    }
   }
 });
 

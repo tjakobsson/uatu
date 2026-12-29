@@ -163,8 +163,8 @@ const LOGIN_ERRORS: ReadonlySet<string> = new Set(["authentication_failed", "oau
 // The one item an `auth_status` sequence occupies.
 const AUTH_STATUS_ITEM_ID = "notice:auth-status";
 const MEMORY_LIMIT = 2_048;
-/** Tool input the memory keeps, in characters, before the oldest calls are
- * forgotten: far more than the calls that still wait for a result hold. */
+/** Tool input the memory keeps, in characters, before calls that have their
+ * result lose theirs. */
 export const TOOL_INPUT_LIMIT = 32 * 1024 * 1024;
 
 // Message types, and `system` subtypes, the SDK emits that deliberately
@@ -1129,17 +1129,21 @@ function todoEntries(input: RecordValue): ConversationItem extends never ? never
   return entries;
 }
 
-/** Remembers a tool call for its later rows, forgetting the stalest calls past
- * MEMORY_LIMIT of them or TOOL_INPUT_LIMIT of input, but never this one. */
+/** Remembers a tool call for its later rows. Past TOOL_INPUT_LIMIT the stalest
+ * calls that have their result lose their input; a call that still waits for
+ * one needs it for that row. */
 function rememberTool(memory: ClaudeEventMemory, id: string, call: ClaudeToolCall): void {
   const { tools } = memory;
-  memory.toolInputLength += (call.input?.length ?? 0) - (tools.get(id)?.input?.length ?? 0);
-  tools.delete(id);
-  tools.set(id, call);
-  for (const [oldest, { input }] of tools) {
-    if (oldest === id || (tools.size <= MEMORY_LIMIT && memory.toolInputLength <= TOOL_INPUT_LIMIT)) return;
-    tools.delete(oldest);
-    memory.toolInputLength -= input?.length ?? 0;
+  const replaced = tools.get(id);
+  const stalest = tools.size === MEMORY_LIMIT && !replaced ? tools.values().next().value : undefined;
+  boundedSet(tools, id, call, MEMORY_LIMIT);
+  memory.toolInputLength += (call.input?.length ?? 0) - (replaced?.input?.length ?? 0) - (stalest?.input?.length ?? 0);
+  if (memory.toolInputLength <= TOOL_INPUT_LIMIT) return;
+  for (const [settled, { input, ...rest }] of tools) {
+    if (settled === id || !rest.resultSeen || input === undefined) continue;
+    tools.set(settled, rest);
+    memory.toolInputLength -= input.length;
+    if (memory.toolInputLength <= TOOL_INPUT_LIMIT) return;
   }
 }
 
