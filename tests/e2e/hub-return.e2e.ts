@@ -140,10 +140,25 @@ test.describe("desktop", () => {
     expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
     await expectPinnedInView(page);
     // Its band covers the page to both edges, and widens nothing.
-    const covered = await page.screenshot({ clip: { x: 0, y: 0, width: 200, height: 36 } });
-    await page.locator("main > [data-hub-page]").evaluate(node => { (node as HTMLElement).style.outline = "200px solid red"; });
-    expect(await page.screenshot({ clip: { x: 0, y: 0, width: 200, height: 36 } })).toEqual(covered);
-    await page.locator("main > [data-hub-page]").evaluate(node => { (node as HTMLElement).style.outline = ""; });
+    const band = await controls(page).evaluate(slot => {
+      const box = slot.getBoundingClientRect();
+      const style = getComputedStyle(slot);
+      // The filled border image extends beyond the centred column. Its
+      // computed outset uses CSS's one-to-four-value shorthand.
+      const [top, right = top, , left = right] = style.borderImageOutset.split(" ").map(parseFloat);
+      return {
+        left: box.left - left!,
+        right: box.right + right!,
+        width: document.documentElement.clientWidth,
+        fill: style.borderImageSlice,
+        image: style.borderImageSource,
+        background: getComputedStyle(document.documentElement).backgroundColor,
+      };
+    });
+    expect(band.left).toBeLessThanOrEqual(0);
+    expect(band.right).toBeGreaterThanOrEqual(band.width);
+    expect(band.fill).toContain("fill");
+    expect(band.image).toContain(band.background);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     await page.setViewportSize({ width: 1280, height: 900 });
 
