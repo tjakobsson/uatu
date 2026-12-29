@@ -118,7 +118,8 @@ export function leaveView(documentId: string, next: Shown, nextLayout = ""): Lef
     const [source, rendered] = [pane("source"), pane("rendered")];
     if (!source || !rendered) return null;
     const tops = { source: source.scrollTop, rendered: rendered.scrollTop };
-    return { documentId, view, layout: nextLayout, source: () => null, rendered: () => null, leading: "rendered", tops, lines: null };
+    const leading = leadingPane() === source ? "source" : "rendered";
+    return { documentId, view, layout: nextLayout, source: () => null, rendered: () => null, leading, tops, lines: null };
   }
   return measure(documentId, kind, view);
 }

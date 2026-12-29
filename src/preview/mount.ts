@@ -34,7 +34,7 @@ import {
   mountLayoutToolbar,
   syncLayoutChooser,
 } from "./layout";
-import { attachLinkScroll } from "./link-scroll";
+import { attachLinkScroll, leadWith } from "./link-scroll";
 import { arriveInView, leaveView, type LeftView } from "./reading-place";
 import { renderImagePreview } from "./image";
 import { imageSources, refreshImageRevisions } from "./image-revision";
@@ -547,6 +547,8 @@ export async function renderSplitPayloads(
   if (!isCurrent()) return;
   attachLineNumbers(sourcePane);
   attachLinkScroll(sourcePane, renderedPane, renderedPayload.kind);
+  // Restore the reader's pane before the short-window fallback picks one.
+  if (leftView?.view === "both") leadWith(leftView.leading === "source" ? sourcePane : renderedPane);
   applySourceWrap(sourcePane, wrapsNow());
   attachCopyButtons(renderedPane);
   keepShortCodeWhole(renderedPane);

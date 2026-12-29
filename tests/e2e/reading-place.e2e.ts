@@ -97,6 +97,24 @@ test.describe("desktop", () => {
     await expect.poll(async () => Math.abs(await below(page, "Section 8"))).toBeLessThan(40);
   });
 
+  test("a live update keeps the pane last read when Both becomes too short", async ({ page, request }) => {
+    await open(page, request);
+    await chooseLayout(page, "split-v");
+    await page.locator("#link-scroll-toggle").click();
+    await expect(page.locator("#link-scroll-toggle")).toHaveAttribute("aria-pressed", "false");
+    const source = page.locator(".preview-pane-source"), rendered = page.locator(".preview-pane-rendered");
+    await source.hover();
+    await page.mouse.wheel(0, 700);
+    await expect.poll(() => source.evaluate(node => node.scrollTop)).toBeGreaterThan(600);
+    await fs.writeFile(workspacePath("long.md"), `${LONG}\n\nNew ending.\n`);
+    await expect(source).toContainText("New ending.");
+    await expect.poll(() => source.evaluate(node => node.scrollTop)).toBeGreaterThan(600);
+    expect(await rendered.evaluate(node => node.scrollTop)).toBe(0);
+    await page.setViewportSize({ width: 1440, height: 400 });
+    await expect(page.locator("#preview")).toHaveAttribute("data-one-pane", "source");
+    await expect(source).toBeVisible();
+  });
+
   for (const layout of ["split-h", "split-v"] as const) {
     test(`find shows its match in the pane that holds it: ${layout}`, async ({ page, request }) => {
       await open(page, request);

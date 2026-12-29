@@ -8616,6 +8616,7 @@ html[data-ui-mode="touch"] .uatu-html-frame {
    data-auto-stack attribute (set by the ResizeObserver fallback) forces
    column regardless of the preference class, without overwriting the class. */
 .preview.is-split {
+  --split-label-height: 1.35rem;
   display: flex;
   padding: 0;
   gap: 0;
@@ -8730,14 +8731,15 @@ html[data-ui-mode="touch"] .uatu-html-frame {
 .preview.is-split:is(.is-split-v, [data-auto-stack="true"]):not([data-one-pane])::before,
 .preview.is-split:is(.is-split-v, [data-auto-stack="true"]) .preview-split-resizer {
   box-sizing: border-box;
-  height: 1.35rem;
+  height: var(--split-label-height);
+  min-height: 0;
   flex: 0 0 auto;
   padding: 0 0.75rem;
   color: var(--text-subtle);
   background: var(--surface-muted);
   font-size: max(0.7rem, var(--touch-label));
   font-weight: 600;
-  line-height: 1.35rem;
+  line-height: calc(var(--split-label-height) - 2px);
 }
 
 .preview.is-split:is(.is-split-v, [data-auto-stack="true"]):not([data-one-pane])::before {

@@ -586,6 +586,27 @@ test.describe("desktop", () => {
     }
   });
 
+  test("stacking reserves both label rows before allocating 160px to each pane", async ({ page, request }) => {
+    await open(page, request, "long.md");
+    await chooseLayout(page, "split-v");
+    const preview = page.locator("#preview.is-split-v");
+    const divider = preview.locator(".preview-split-resizer");
+    await expect(divider).toBeVisible();
+    const resize = async (target: number) => {
+      const height = await preview.evaluate((node, goal) => window.innerHeight - node.clientHeight + goal, target);
+      await page.setViewportSize({ width: 1440, height });
+      await expect.poll(() => preview.evaluate(node => node.clientHeight)).toBeCloseTo(target, 0);
+    };
+    await resize(340);
+    await expect(page.locator("#other-pane-toggle")).toBeVisible();
+    await expect(divider).toBeHidden();
+    await resize(380);
+    await expect(divider).toBeVisible();
+    for (const side of ["source", "rendered"]) {
+      expect((await preview.locator(`.preview-pane-${side}`).boundingBox())!.height).toBeGreaterThanOrEqual(160);
+    }
+  });
+
   test("Both in a short preview shows one pane, with the other a press away", async ({ page, request }) => {
     await open(page, request, "long.md");
     await chooseLayout(page, "split-v");

@@ -158,7 +158,9 @@ export function applySplitRatioToDom(): void {
     sourcePane.style.width = "auto";
     sourcePane.style.height = "";
   } else {
-    sourcePane.style.flexBasis = `${ratio * 100}%`;
+    // Keep the stored ratio for a taller Preview, but leave Rendered its
+    // minimum after taking out both labels, even on an automatic resize.
+    sourcePane.style.flexBasis = `clamp(${MIN_PANE_SIZE}px, ${ratio * 100}%, 100% - ${MIN_PANE_SIZE}px - 2 * var(--split-label-height))`;
     sourcePane.style.height = "auto";
     sourcePane.style.width = "";
   }
@@ -308,10 +310,11 @@ export function applyAutoStackIfNeeded(): void {
   } else {
     previewElement.removeAttribute("data-auto-stack");
   }
-  // Stacked, each pane needs its least height. The preview's own box says what
-  // there is: it is the same with one pane in it as with two.
-  const height = previewElement.clientHeight;
-  fitPanes(!split || height === 0 || shownLayout(appState.viewLayout, bothShowsColumns()) !== "split-v" || height >= 2 * MIN_PANE_SIZE);
+  // Both label rows are as tall as the divider. Its computed height is
+  // available even while one-pane mode hides it.
+  const divider = split && stackedNow() && previewElement.querySelector<HTMLElement>(".preview-split-resizer");
+  const height = divider ? previewElement.clientHeight : 0;
+  fitPanes(!divider || !height || height >= 2 * (MIN_PANE_SIZE + parseFloat(getComputedStyle(divider).height)));
 }
 
 // Install once at boot: a ResizeObserver on the preview body that applies the
