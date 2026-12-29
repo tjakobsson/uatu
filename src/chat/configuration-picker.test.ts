@@ -429,8 +429,8 @@ describe("choosing by keyboard and letting the agent choose", () => {
     expect(row.textContent).toContain("Let OpenCode choose");
     expect(row.getAttribute("aria-pressed")).toBe("false");
     row.dispatchEvent(new window.Event("click", { bubbles: true }));
-    expect(calls.models).toEqual([undefined]);
-    expect(calls.variants).toEqual([undefined]);
+    expect(calls.models).toStrictEqual([undefined]);
+    expect(calls.variants).toHaveLength(0);
     expect(elements.models.querySelector("button")!.getAttribute("aria-pressed")).toBe("true");
 
     controller.update(readyState());
@@ -462,9 +462,9 @@ describe("typed model ids", () => {
 
     submitTyped(harness, "  claude-opus-4-9  ");
     expect(harness.calls.models).toEqual([{ providerId: "anthropic", modelId: "claude-opus-4-9" }]);
-    // The change from a listed model with a variant clears the variant, as
-    // any model change does; the typed id has no known variants to offer.
-    expect(harness.calls.variants).toEqual([undefined]);
+    // The model callback owns the effort choice. The picker must not send
+    // a separate variant reset, even for an id with no known variants.
+    expect(harness.calls.variants).toHaveLength(0);
     // The selection shows as the user's own entry, not a vanished model.
     const current = harness.elements.models.querySelector<HTMLButtonElement>('button[data-model-value="anthropic/claude-opus-4-9"]')!;
     expect(current.querySelector(".chat-configuration-model-name")?.textContent).toBe("claude-opus-4-9");

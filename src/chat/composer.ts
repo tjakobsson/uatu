@@ -302,7 +302,7 @@ export class Composer {
    * another client takes the edit over. The text written here is never lost. */
   private reconcileEdit(current: ChatProjection): void {
     const id = current.conversationId, edit = this.editing(id), save = this.saves.get(id);
-    if (!edit || save?.running) return;
+    if (!edit) return;
     const entry = current.queued.find(candidate => candidate.id === edit.messageId);
     if (entry?.editId === edit.editId) {
       this.unseenEdits.delete(edit.editId);
@@ -313,7 +313,7 @@ export class Composer {
       }
       return;
     }
-    if (this.unseenEdits.has(edit.editId)) return;
+    if (save?.running || this.unseenEdits.has(edit.editId)) return;
     if (save && !save.refusal && confirmsSave(save, current, entry)) {
       // The failed response put the captured prompt ahead of any newer work.
       // Undo only the intact prefixes from merge, never a rewritten draft.
@@ -404,6 +404,16 @@ export class Composer {
     } catch (error) {
       if (this.disposed) return;
       save.running = false;
+      // The queue may already have confirmed this Save while its response
+      // was pending. Don't restore the saved payload or wait for another frame.
+      const current = this.conversation.read();
+      const unanswered = error instanceof ChatTransportError && (error.status === undefined || error.status >= 500);
+      if (unanswered && current?.conversationId === id && !this.unseenEdits.has(edit.editId)
+        && confirmsSave(save, current, current.queued.find(entry => entry.id === edit.messageId))) {
+        this.presentation.error(null, id); this.presentation.note(null);
+        this.endEdit(id, save);
+        return;
+      }
       this.merge(id, text);
       const message = `${messageOf(error)}. Your changes are not saved yet.`;
       if (error instanceof ChatTransportError && error.status === 409) save.refusal = message;

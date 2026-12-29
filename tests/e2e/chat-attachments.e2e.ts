@@ -289,9 +289,9 @@ test.describe("chat image attachments", () => {
     await expect(delivered.locator(".chat-message-attachment-thumb")).toHaveCount(1);
   });
 
-  for (const outcome of ["applied but unanswered", "refused", "refused with identical content", "unanswered after takeover"] as const) {
+  for (const outcome of ["applied before 502", "applied after 502", "refused", "refused with identical content", "unanswered after takeover"] as const) {
     test(`queued image Save: ${outcome} keeps only unsaved work`, async ({ page, browser, baseURL }) => {
-      const applied = outcome === "applied but unanswered", identical = outcome === "refused with identical content";
+      const applied = outcome.startsWith("applied"), identical = outcome === "refused with identical content";
       const id = await newConversation(page);
       await send(page, "Start the work");
       if (identical) await attachViaPicker(page, "edit.png");
@@ -311,7 +311,7 @@ test.describe("chat image attachments", () => {
         await expect(elsewhere).toContainText("On another screen");
         const save = await holdRoute(page, "**/queue/*/edit", async route => {
           if (outcome.startsWith("refused")) return route.continue();
-          if (applied) {
+          if (outcome === "applied before 502") {
             expect((await route.fetch()).ok()).toBe(true);
             await expect(held).toContainText("edit.png");
           }
@@ -323,11 +323,16 @@ test.describe("chat image attachments", () => {
         if (applied) {
           await input.fill("Newer draft");
           await attachViaPicker(page, "newer.png");
+          const response = page.waitForResponse("**/queue/*/edit");
           save.release();
-          await expect(error).toContainText("not saved yet");
+          const failed = await response;
+          expect(failed.status()).toBe(502);
+          if (outcome === "applied after 502") {
+            await expect(error).toContainText("not saved yet");
+            // Only now let the intercepted request reach the server.
+            expect((await page.request.fetch(failed.request())).ok()).toBe(true);
+          }
           await expect(elsewhere).toContainText("edit.png");
-          // A later queue frame confirms the saved payload.
-          await send(other, "Another message");
           await expect(page.locator("#chat-send")).not.toHaveText("Save");
           await expect(input).toHaveValue("Newer draft");
           await expect(images).toHaveCount(1);
