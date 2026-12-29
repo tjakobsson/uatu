@@ -4,7 +4,20 @@ import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseTranscriptLine, type TranscriptEntry } from "./transcript";
-import { SCAN_WINDOW, TRANSCRIPT_SCAN_WORKER_FILE, TranscriptScanner, type ScanBatch, type ScanEnd, type ScanRange, type ScanReply, type ScanRequest } from "./transcript-scan";
+import type { RowBatch } from "./transcript-reader";
+import { RowLog } from "./transcript-rows";
+import {
+  readDescriptor,
+  type ReadingEnd,
+  ReadingLostError,
+  SCAN_WINDOW,
+  type ScanRange,
+  scanRange,
+  type ScanReply,
+  type ScanRequest,
+  TRANSCRIPT_SCAN_WORKER_FILE,
+  TranscriptScanner,
+} from "./transcript-scan";
 
 const worker = new TranscriptScanner();
 const main = new TranscriptScanner(null);
@@ -25,15 +38,30 @@ function user(n: number, content: string): string {
   return JSON.stringify({ type: "user", uuid: `u${n}`, timestamp: `2026-01-01T00:00:${String(n % 60).padStart(2, "0")}Z`, message: { role: "user", content } });
 }
 
-type Scanned = { batches: ScanBatch[]; end: ScanEnd };
+type Scanned = { batches: RowBatch[]; end: ReadingEnd };
 
-async function scan(scanner: TranscriptScanner, file: string, range: Partial<ScanRange> = {}, onBatch?: (batch: ScanBatch) => void): Promise<Scanned> {
+/** Scans a file from the start, or a range of it, into a new reading. */
+async function scan(scanner: TranscriptScanner, file: string, range: Partial<ScanRange> = {}, onBatch?: (batch: RowBatch) => void): Promise<Scanned> {
   const handle = await fs.open(file, "r");
   try {
     const size = (await handle.stat()).size;
-    const batches: ScanBatch[] = [];
-    const end = await scanner.scan(handle.fd, { position: 0, size, carry: new Uint8Array(0), ...range }, batch => { batches.push(batch); onBatch?.(batch); });
+    const reading = await scanner.open({ sidechains: false });
+    const batches: RowBatch[] = [];
+    const end = await reading.scan(handle.fd, { position: 0, size, carry: new Uint8Array(0), ...range }, batch => { batches.push(batch); onBatch?.(batch); });
+    reading.release();
     return { batches, end };
+  } finally {
+    await handle.close();
+  }
+}
+
+/** The entries the line scan alone reads, before they become rows. */
+async function parsed(file: string, range: Partial<ScanRange> = {}): Promise<TranscriptEntry[]> {
+  const handle = await fs.open(file, "r");
+  try {
+    const entries: TranscriptEntry[] = [];
+    await scanRange(readDescriptor(handle.fd), { position: 0, size: (await handle.stat()).size, carry: new Uint8Array(0), ...range }, batch => { entries.push(...batch.entries); });
+    return entries;
   } finally {
     await handle.close();
   }
@@ -48,11 +76,27 @@ async function failure(promise: Promise<unknown>): Promise<unknown> {
 /** Batches as plain values, so worker and main-thread results compare equal. */
 function plain({ batches, end }: Scanned) {
   return {
-    batches: batches.map(batch => ({ entries: batch.entries, offset: batch.offset, edges: [...batch.edges] })),
-    pending: [...end.pending],
-    bytesRead: end.bytesRead,
+    batches: batches.map(({ encoded, edges, ...batch }) => ({ ...batch, encoded: Buffer.from(encoded).toString("utf8"), edges: [...edges] })),
+    end: { ...end, pending: [...end.pending] },
   };
 }
+
+/** The prompts a scan's rows hold, by id: every fixture record is one. */
+function prompts(batches: RowBatch[]): Array<[string, string]> {
+  const log = new RowLog();
+  return batches.flatMap(batch => {
+    const from = log.length;
+    // The log takes the bytes over, and the test still compares them.
+    log.append(batch.encoded.slice(), batch.records.map(record => record.bytes));
+    return batch.records.flatMap((record, n) => {
+      if (record.kind !== "row") return [];
+      const row = log.read(from + n);
+      expect(row.id).toBe(record.id!);
+      return [[row.id, row.type === "user_message" ? row.text : ""] as [string, string]];
+    });
+  });
+}
+const promptsOf = (entries: TranscriptEntry[]) => entries.map(entry => [`message:${entry.uuid}`, entry.message.content as string] as [string, string]);
 
 // Multibyte characters split across chunk boundaries, a blank line, a line
 // that is not JSON, a record that carries no entry, a line longer than any
@@ -68,12 +112,14 @@ test("the worker scan equals the main-thread scan, however the chunks split the 
   expect(await main.mode()).toBe("main");
   const file = fixture(complete + partial);
   for (const chunkBytes of [1, 3, 7, 64, 1000, 1 << 20]) {
-    const fromWorker = plain(await scan(worker, file, { chunkBytes }));
+    const scanned = await scan(worker, file, { chunkBytes });
+    const fromWorker = plain(scanned);
     expect(fromWorker).toEqual(plain(await scan(main, file, { chunkBytes })));
-    expect(fromWorker.batches.flatMap(batch => batch.entries)).toEqual(expected);
+    expect(await parsed(file, { chunkBytes })).toEqual(expected);
+    expect(prompts(scanned.batches)).toEqual(promptsOf(expected));
     expect(fromWorker.batches.at(-1)!.offset).toBe(Buffer.byteLength(complete));
-    expect(Buffer.from(fromWorker.pending).toString("utf8")).toBe(partial);
-    expect(fromWorker.bytesRead).toBe(Buffer.byteLength(complete + partial));
+    expect(Buffer.from(fromWorker.end.pending).toString("utf8")).toBe(partial);
+    expect(fromWorker.end.bytesRead).toBe(Buffer.byteLength(complete + partial));
   }
 });
 
@@ -82,7 +128,8 @@ test("a last line without a newline counts once it is a whole object", async () 
   const file = fixture(complete + last);
   for (const scanner of [worker, main]) {
     const { batches, end } = await scan(scanner, file, { chunkBytes: 5 });
-    expect(batches.at(-1)!.entries).toEqual([parseTranscriptLine(last) as { entry: TranscriptEntry }].map(parsed => parsed.entry));
+    expect(prompts(batches)).toEqual([...promptsOf(expected), ["message:u5", "final ✓"]]);
+    expect(await parsed(file, { chunkBytes: 5 })).toEqual([...expected, (parseTranscriptLine(last) as { entry: TranscriptEntry }).entry]);
     expect(batches.at(-1)!.offset).toBe(Buffer.byteLength(complete + last));
     expect(end.pending.length).toBe(0);
   }
@@ -95,11 +142,11 @@ test("a last line without a newline is admitted by the same line parser as a com
   expect(parseTranscriptLine(bom)).toEqual({ skipped: "" });
   for (const scanner of [worker, main]) {
     const unterminated = await scan(scanner, fixture(complete + bom));
-    expect(unterminated.batches.flatMap(batch => batch.entries)).toEqual(expected);
+    expect(prompts(unterminated.batches)).toEqual(promptsOf(expected));
     expect(unterminated.batches.at(-1)!.offset).toBe(Buffer.byteLength(complete + bom));
     expect(unterminated.end.pending.length).toBe(0);
     const terminated = await scan(scanner, fixture(complete + bom + "\n"));
-    expect(terminated.batches.flatMap(batch => batch.entries)).toEqual(expected);
+    expect(prompts(terminated.batches)).toEqual(promptsOf(expected));
   }
 });
 
@@ -111,7 +158,7 @@ test("a scan continues from a carried partial line and samples the consumed edge
   for (const scanner of [worker, main]) {
     const { batches } = await scan(scanner, file, { position: split, carry: new Uint8Array(carry), chunkBytes: 4096 });
     const consumed = Buffer.from(complete).subarray(split - carry.length);
-    expect(batches.flatMap(batch => batch.entries)).toEqual(expected.slice(1));
+    expect(prompts(batches)).toEqual(promptsOf(expected.slice(1)));
     // One batch: its edges are the first and last 64 consumed bytes.
     expect(batches.length).toBe(1);
     expect([...batches[0]!.edges]).toEqual([...consumed.subarray(0, 64), ...consumed.subarray(consumed.length - 64)]);
@@ -127,10 +174,13 @@ test("a batch holds at most batchBytes of lines, unless a single line is longer"
   const file = fixture(text.toString("utf8"));
   for (const chunkBytes of [64, 4096, 1 << 20]) {
     for (const batchBytes of [1, 300, 2000]) {
-      const fromWorker = plain(await scan(worker, file, { chunkBytes, batchBytes }));
+      const scanned = await scan(worker, file, { chunkBytes, batchBytes });
+      const fromWorker = plain(scanned);
       expect(fromWorker).toEqual(plain(await scan(main, file, { chunkBytes, batchBytes })));
-      expect(fromWorker.batches.flatMap(batch => batch.entries)).toEqual(all);
-      expect(fromWorker.bytesRead).toBe(text.length);
+      expect(fromWorker.batches.reduce((total, batch) => total + batch.entries, 0)).toBe(all.length);
+      // The first record is an empty prompt, which has no row.
+      expect(prompts(scanned.batches)).toEqual(promptsOf(all.slice(1)));
+      expect(fromWorker.end.bytesRead).toBe(text.length);
       let start = 0;
       for (const batch of fromWorker.batches) {
         const consumed = text.subarray(start, batch.offset);
@@ -147,7 +197,7 @@ test("a batch holds at most batchBytes of lines, unless a single line is longer"
   }
 });
 
-test("the event loop turns between the worker's batches", async () => {
+test("the event loop turns within every window of the worker's batches", async () => {
   const file = fixture(Array.from({ length: 200 }, (_, n) => user(n, "x".repeat(200))).join("\n") + "\n");
   let turns = 0;
   let running = true;
@@ -160,42 +210,26 @@ test("the event loop turns between the worker's batches", async () => {
     running = false;
   }
   expect(seen.length).toBeGreaterThan(20);
-  // Every batch is its own task: other work ran while the scan was under way,
-  // not only after the last batch.
-  expect(new Set(seen).size).toBeGreaterThan(1);
-  expect(seen[0]).toBeLessThan(seen.at(-1)!);
+  // At most a window's worth of batches arrives back to back: the worker posts
+  // the next one only after an acknowledgement that waited for a turn.
+  for (let n = SCAN_WINDOW; n < seen.length; n++) expect(seen[n]!).toBeGreaterThan(seen[n - SCAN_WINDOW]!);
 });
 
 test("the event loop turns between batches scanned on the main thread", async () => {
   const file = fixture(Array.from({ length: 200 }, (_, n) => user(n, "x".repeat(200))).join("\n") + "\n");
-  const turnsBetween = async (scanner: TranscriptScanner, onFirst?: () => void): Promise<number[]> => {
-    let turns = 0;
-    let running = true;
-    const spin = (): void => { turns++; if (running) setImmediate(spin); };
-    setImmediate(spin);
-    const seen: number[] = [];
-    try {
-      await scan(scanner, file, { chunkBytes: 1 << 20, batchBytes: 2048 }, () => { if (seen.length === 0) onFirst?.(); seen.push(turns); });
-    } finally {
-      running = false;
-    }
-    return seen;
-  };
-  const assertTurns = (seen: number[]): void => {
-    expect(seen.length).toBeGreaterThan(20);
-    // One read holds the whole file, yet every batch is followed by a turn.
-    for (let n = 1; n < seen.length; n++) expect(seen[n]!).toBeGreaterThan(seen[n - 1]!);
-  };
-  assertTurns(await turnsBetween(main));
-  // The rest of a scan a stopped worker left behind is sliced the same way.
-  // Batches the worker had already posted (at most a window's worth) can
-  // arrive back to back, so the check starts after them.
-  const stopping = new TranscriptScanner();
+  let turns = 0;
+  let running = true;
+  const spin = (): void => { turns++; if (running) setImmediate(spin); };
+  setImmediate(spin);
+  const seen: number[] = [];
   try {
-    assertTurns((await turnsBetween(stopping, () => void stopping.terminate())).slice(SCAN_WINDOW));
+    await scan(main, file, { chunkBytes: 1 << 20, batchBytes: 2048 }, () => seen.push(turns));
   } finally {
-    stopping.terminate();
+    running = false;
   }
+  expect(seen.length).toBeGreaterThan(20);
+  // One read holds the whole file, yet every batch is followed by a turn.
+  for (let n = 1; n < seen.length; n++) expect(seen[n]!).toBeGreaterThan(seen[n - 1]!);
 });
 
 test("a worker that cannot start leaves the scan on the main thread", async () => {
@@ -209,7 +243,7 @@ test("read errors and a batch the caller cannot apply fail the scan", async () =
   const file = fixture(complete);
   for (const scanner of [worker, main]) {
     // A descriptor far above any this process opened.
-    expect(await failure(scanner.scan(1 << 20, { position: 0, size: 100, carry: new Uint8Array(0) }, () => {}))).toMatchObject({ code: "EBADF" });
+    expect(await failure((await scanner.open({ sidechains: false })).scan(1 << 20, { position: 0, size: 100, carry: new Uint8Array(0) }, () => {}))).toMatchObject({ code: "EBADF" });
     const refused = new Error("cannot apply");
     let batches = 0;
     expect(await failure(scan(scanner, file, { chunkBytes: 7 }, () => { batches++; throw refused; }))).toBe(refused);
@@ -221,28 +255,46 @@ test("read errors and a batch the caller cannot apply fail the scan", async () =
   }
 });
 
-test("a worker that stops mid-scan leaves the rest of the scan to the main thread", async () => {
+test("a reading continues where its last scan ended, and separate readings share nothing", async () => {
+  const text = complete + user(7, "later") + "\n";
+  const file = fixture(text);
+  const size = Buffer.byteLength(complete);
+  const whole = await scan(worker, file);
+  const handle = await fs.open(file, "r");
+  try {
+    for (const scanner of [worker, main]) {
+      const [reading, other] = [await scanner.open({ sidechains: false }), await scanner.open({ sidechains: false })];
+      const batches: RowBatch[] = [];
+      await reading.scan(handle.fd, { position: 0, size, carry: new Uint8Array(0) }, batch => { batches.push(batch); });
+      await other.scan(handle.fd, { position: 0, size, carry: new Uint8Array(0) }, () => {});
+      other.release();
+      const end = await reading.scan(handle.fd, { position: size, size: Buffer.byteLength(text), carry: new Uint8Array(0) }, batch => { batches.push(batch); });
+      // Positions and entry numbers go on from the first scan's.
+      expect(batches.flatMap(batch => batch.records)).toEqual(whole.batches.flatMap(batch => batch.records));
+      expect(end.lastAt).toBe(whole.end.lastAt);
+      reading.release();
+    }
+  } finally {
+    await handle.close();
+  }
+});
+
+test("a worker that stops loses its readings, mid-scan or between scans, and later ones open on the main thread", async () => {
   const file = fixture(Array.from({ length: 200 }, (_, n) => user(n, "y".repeat(200))).join("\n") + "\n");
   const reference = plain(await scan(main, file, { chunkBytes: 1024 }));
   // Stopped by the caller, and failing inside (a message its handler throws on).
   const crash = (scanner: TranscriptScanner): unknown => (scanner as unknown as { worker: Promise<Worker | null> }).worker.then(running => running?.postMessage(null));
-  // One batch per chunk, and several batches per chunk.
-  for (const [stop, sizes] of [(scanner: TranscriptScanner) => scanner.terminate(), crash].flatMap(stop => [{ chunkBytes: 1024 }, { chunkBytes: 1024, batchBytes: 300 }].map(sizes => [stop, sizes] as const))) {
+  for (const stop of [(scanner: TranscriptScanner) => scanner.terminate(), crash]) {
     const scanner = new TranscriptScanner();
     expect(await scanner.mode()).toBe("worker");
-    let stopped = false;
-    const { batches, end } = await scan(scanner, file, sizes, () => { if (!stopped) { stopped = true; void stop(scanner); } });
-    // Every entry once, in order, ending where the main-thread scan ends.
-    expect(batches.flatMap(batch => batch.entries)).toEqual(reference.batches.flatMap(batch => batch.entries));
-    expect(batches.at(-1)!.offset).toBe(reference.batches.at(-1)!.offset);
-    expect([...end.pending]).toEqual(reference.pending);
-    // The bytes actually read: those the worker had read past its last
-    // delivered line boundary are read again, so they count twice, and fewer
-    // than one chunk of them are.
-    expect(end.bytesRead).toBeGreaterThan(reference.bytesRead);
-    expect(end.bytesRead).toBeLessThan(reference.bytesRead + 1024);
+    const idle = await scanner.open({ sidechains: false });
+    let applied = 0;
+    expect(await failure(scan(scanner, file, { chunkBytes: 1024 }, () => { if (applied++ === 0) void stop(scanner); }))).toBeInstanceOf(ReadingLostError);
+    expect(applied).toBeLessThan(reference.batches.length);
+    expect(await failure(idle.scan(0, { position: 0, size: 1, carry: new Uint8Array(0) }, () => {}))).toBeInstanceOf(ReadingLostError);
+    idle.release();
     expect(await scanner.mode()).toBe("main");
-    expect(plain(await scan(scanner, file))).toEqual(plain(await scan(main, file)));
+    expect(plain(await scan(scanner, file, { chunkBytes: 1024 }))).toEqual(reference);
   }
 });
 
@@ -265,19 +317,20 @@ function rawWorker() {
   };
 }
 
-test("the worker keeps at most two batches unacknowledged per scan", async () => {
+test("the worker keeps at most two batches unacknowledged per scan, and a reading until it is released", async () => {
   const file = fixture(Array.from({ length: 200 }, (_, n) => user(n, "z".repeat(200))).join("\n") + "\n");
   const handle = await fs.open(file, "r");
   const { raw, batches, ended, when } = rawWorker();
   try {
     const size = (await handle.stat()).size;
     const range = { position: 0, size, carry: new Uint8Array(0), chunkBytes: 1024 };
-    raw.postMessage({ id: 7, fd: handle.fd, range } satisfies ScanRequest);
+    for (const reading of [1, 2]) raw.postMessage({ open: reading, source: { sidechains: false } } satisfies ScanRequest);
+    raw.postMessage({ id: 7, reading: 1, fd: handle.fd, range } satisfies ScanRequest);
     await when(() => batches(7) === SCAN_WINDOW);
     // With scan 7's window full, scan 8 reads the same dozens of chunks to its
     // end, acknowledged batch by batch; an unwindowed scan 7 would have
     // ended first.
-    raw.postMessage({ id: 8, fd: handle.fd, range } satisfies ScanRequest);
+    raw.postMessage({ id: 8, reading: 2, fd: handle.fd, range } satisfies ScanRequest);
     for (let acked = 0; !ended(8); acked++) {
       await when(() => batches(8) > acked || ended(8) !== undefined);
       if (!ended(8)) raw.postMessage({ id: 8, ack: true } satisfies ScanRequest);
@@ -292,6 +345,14 @@ test("the worker keeps at most two batches unacknowledged per scan", async () =>
     await when(() => ended(7) !== undefined);
     expect(batches(7)).toBe(SCAN_WINDOW + 1);
     expect(ended(7)).toMatchObject({ error: { name: "AbortError" } });
+    // A released reading is gone from the worker; another is not.
+    raw.postMessage({ release: 1 } satisfies ScanRequest);
+    const nothing = { position: size, size, carry: new Uint8Array(0) };
+    raw.postMessage({ id: 9, reading: 1, fd: handle.fd, range: nothing } satisfies ScanRequest);
+    raw.postMessage({ id: 10, reading: 2, fd: handle.fd, range: nothing } satisfies ScanRequest);
+    await when(() => ended(9) !== undefined && ended(10) !== undefined);
+    expect(ended(9)).toHaveProperty("error");
+    expect(ended(10)).toHaveProperty("end");
   } finally {
     raw.terminate();
     await handle.close();

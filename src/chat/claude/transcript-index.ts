@@ -1,19 +1,19 @@
 import fs from "node:fs/promises";
-import { TimelinePositions } from "../history-position";
 import type { TranscriptReadIntent } from "../provider";
 import { countChatWork, measureChatWork } from "../performance";
-import { TranscriptNormalizer } from "./normalization";
-import {
-  reversibleTurnText,
-  TranscriptCronFold,
-  type TranscriptEntry,
-} from "./transcript";
+import type { ReadingSource, RowBatch } from "./transcript-reader";
 import { RowLog, type RowLogOptions } from "./transcript-rows";
-import { EDGE_BYTES, transcriptScanner } from "./transcript-scan";
 import {
-  type StoredTurn,
+  EDGE_BYTES,
+  ReadingLostError,
+  type ScanReading,
+  type TranscriptScanner,
+  transcriptScanner,
+} from "./transcript-scan";
+import {
   TimelineHistory,
   type TranscriptView,
+  type ViewedReading,
   type ViewOptions,
   viewTranscript,
 } from "./transcript-view";
@@ -26,14 +26,17 @@ import {
  * The index remembers how far it has read and, on each read, parses and
  * normalizes only the complete lines appended since. History pages, the
  * subagent launcher rows, the reversible turns and the paused crons all come
- * from that one pass, so no caller reads the file whole again.
+ * from that one pass, so no caller reads the file whole again. Parsing and
+ * normalizing happen in the scan worker (`transcript-scan.ts`); this thread
+ * holds the encoded rows, or where they are on disk, and tables over them.
  *
  * It starts over from byte 0 when the file stops being an extension of what
  * it read: a different file (inode or device), a shorter file, an unchanged
  * size with new modification/change times, different head/tail/pending bytes
  * (an in-place rewrite). A staged revert boundary and model attribution are
  * applied when a view is read (`transcript-view.ts`), so changing either
- * reads nothing.
+ * reads nothing. It also starts over when the worker that held the reading's
+ * parsing state stopped.
  *
  * A read reflects the file up to the size it found when the read began.
  * Bytes appended meanwhile belong to the next read; nothing waits for the
@@ -41,18 +44,17 @@ import {
  */
 
 /** What to read, how to normalize it, and what of it to show. */
-export type TranscriptSource = ViewOptions & {
-  file: string;
-  /** Keep sidechain entries. A subagent's own transcript is all sidechain;
-   * a session's transcript drops them. */
-  sidechains: boolean;
-  parentSessionId?: string;
-};
+export type TranscriptSource = ViewOptions & ReadingSource & { file: string };
+
+/** Where an index keeps its rows, and what scans for it. */
+export type TranscriptIndexOptions = RowLogOptions & { scanner?: Pick<TranscriptScanner, "open"> };
 
 /** Cumulative work, for tests and benchmarks. */
 export type TranscriptWork = { reads: number; rebuilds: number; bytesRead: number; entriesNormalized: number };
 
-type Reading = {
+type Reading = ViewedReading & {
+  /** The state that parsing and normalizing carry from one scan to the next. */
+  scan: ScanReading;
   file: string;
   sidechains: boolean;
   parentSessionId: string | undefined;
@@ -70,23 +72,17 @@ type Reading = {
   size: number;
   mtimeNs: bigint;
   ctimeNs: bigint;
-  normalizer: TranscriptNormalizer;
-  positions: TimelinePositions;
-  rows: RowLog;
-  history: TimelineHistory;
-  turns: StoredTurn[];
-  mainline: number;
-  firstAt?: number;
-  lastAt?: number;
-  crons: TranscriptCronFold;
 };
 
 export class TranscriptIndex {
   readonly work: TranscriptWork;
   private reading: Reading | null = null;
   private inflight: Promise<void> | null = null;
+  /** Reads that have not returned, and whether the index was dropped. */
+  private readers = 0;
+  private dropped = false;
 
-  constructor(work?: TranscriptWork, private readonly rowOptions?: RowLogOptions) {
+  constructor(work?: TranscriptWork, private readonly options: TranscriptIndexOptions = {}) {
     this.work = work ?? { reads: 0, rebuilds: 0, bytesRead: 0, entriesNormalized: 0 };
   }
 
@@ -95,7 +91,16 @@ export class TranscriptIndex {
   get heldBytes(): number {
     const reading = this.reading;
     if (!reading) return 0;
-    return reading.rows.heldBytes + reading.pending.length + ROW_TABLE_BYTES * reading.positions.length;
+    return reading.rows.heldBytes + reading.pending.length + ROW_TABLE_BYTES * reading.history.length;
+  }
+
+  /** Releases the scan's state, once no read needs it. Views already returned
+   * keep working: they read the rows, never the scan. */
+  drop(): void {
+    this.dropped = true;
+    if (this.readers > 0) return;
+    this.reading?.scan.release();
+    this.reading = null;
   }
 
   /**
@@ -105,15 +110,21 @@ export class TranscriptIndex {
    * reading older than its own call.
    */
   async read(source: TranscriptSource): Promise<TranscriptView> {
-    if (this.inflight) await this.inflight.then(noop, noop);
-    for (;;) {
-      let run = this.inflight;
-      if (!run) {
-        const started: Promise<void> = this.catchUp(source).finally(() => { if (this.inflight === started) this.inflight = null; });
-        run = this.inflight = started;
+    this.readers++;
+    try {
+      if (this.inflight) await this.inflight.then(noop, noop);
+      for (;;) {
+        let run = this.inflight;
+        if (!run) {
+          const started: Promise<void> = this.catchUp(source).finally(() => { if (this.inflight === started) this.inflight = null; });
+          run = this.inflight = started;
+        }
+        await run;
+        if (this.reading && sameSource(this.reading, source)) return viewTranscript(this.reading, source);
       }
-      await run;
-      if (this.reading && sameSource(this.reading, source)) return viewTranscript(this.reading, source);
+    } finally {
+      this.readers--;
+      if (this.dropped) this.drop();
     }
   }
 
@@ -121,90 +132,133 @@ export class TranscriptIndex {
     // Counted as a read only when it reads the file, not when a stat shows
     // nothing changed.
     let finish = noop;
-    let handle: fs.FileHandle;
+    let handle: fs.FileHandle | undefined;
+    let next = this.reading;
     try {
       handle = await fs.open(source.file, "r");
-    } catch (error) {
-      this.reading = null;
-      throw error;
-    }
-    try {
       const stat = await handle.stat({ bigint: true });
       const size = Number(stat.size);
-      let reading = this.reading;
-      if (reading && sameSource(reading, source) && reading.dev === stat.dev && reading.ino === stat.ino
-        && size === reading.size && stat.mtimeNs === reading.mtimeNs && stat.ctimeNs === reading.ctimeNs) return;
+      if (next && sameSource(next, source) && next.dev === stat.dev && next.ino === stat.ino
+        && size === next.size && stat.mtimeNs === next.mtimeNs && stat.ctimeNs === next.ctimeNs) return;
+      // Not the index's while it changes, so a failure leaves no half-read one.
+      this.reading = null;
       finish = measureChatWork("claude-read");
       this.work.reads++;
       // An unchanged size with new times is a rewrite in place; a grown file
       // must still begin and continue with the bytes already read.
-      let next: Reading;
-      if (reading && sameSource(reading, source) && reading.dev === stat.dev && reading.ino === stat.ino && size > reading.size) {
-        const check = await extends_(handle, reading);
-        if (check.bytesRead) {
-          this.work.bytesRead += check.bytesRead;
-          countChatWork("claude-transcript-bytes", check.bytesRead);
-        }
-        if (check.ok) next = reading;
-        else {
-          next = fresh(source, stat.dev, stat.ino, this.rowOptions);
-          this.work.rebuilds++;
-        }
-      } else {
-        next = fresh(source, stat.dev, stat.ino, this.rowOptions);
+      if (next && !(sameSource(next, source) && next.dev === stat.dev && next.ino === stat.ino && size > next.size && await this.extended(handle, next))) {
+        next.scan.release();
+        next = null;
+      }
+      while (!next || !await this.consume(handle, next, size)) {
+        next?.scan.release();
+        next = null;
+        next = await this.fresh(source, stat.dev, stat.ino);
         this.work.rebuilds++;
       }
-      this.reading = null;
-      await this.consume(handle, next, size);
       next.size = size;
       next.mtimeNs = stat.mtimeNs;
       next.ctimeNs = stat.ctimeNs;
       this.reading = next;
     } catch (error) {
       this.reading = null;
+      next?.scan.release();
       throw error;
     } finally {
-      await handle.close().catch(noop);
+      await handle?.close().catch(noop);
       finish();
     }
   }
 
-  /** Parses the bytes after what the reading holds (in the scan worker, in
-   * 8 MiB chunks, posted in batches of up to 1 MiB of lines) and normalizes
-   * each batch's entries as they arrive. */
-  private async consume(handle: fs.FileHandle, reading: Reading, size: number): Promise<void> {
-    const range = { position: reading.offset + reading.pending.length, size, carry: reading.pending };
-    const end = await transcriptScanner.scan(handle.fd, range, batch => {
-      for (const entry of batch.entries) this.applyEntry(reading, entry);
-      reading.offset = batch.offset;
-      recordEdges(reading, asBuffer(batch.edges));
-    });
-    reading.pending = asBuffer(end.pending);
-    this.work.bytesRead += end.bytesRead;
-    countChatWork("claude-transcript-bytes", end.bytesRead);
+  private async extended(handle: fs.FileHandle, reading: Reading): Promise<boolean> {
+    const check = await extends_(handle, reading);
+    this.countBytes(check.bytesRead);
+    return check.ok;
   }
 
-  private applyEntry(reading: Reading, entry: TranscriptEntry): void {
-    if (!reading.sidechains && entry.isSidechain) return;
-    const entryIndex = reading.mainline++;
-    reading.firstAt ??= entry.timestamp;
-    reading.lastAt = entry.timestamp;
-    const turnText = reversibleTurnText(entry);
-    if (turnText !== null) {
-      reading.history.beginTurn(reading.normalizer.openTurn);
-      reading.turns.push({ uuid: entry.uuid, text: reading.rows.appendData(turnText), entryIndex });
+  /** Scans the bytes after what the reading holds and applies each batch as it
+   * arrives. False when the worker stopped with the reading's state: what was
+   * applied of it is then unusable. */
+  private async consume(handle: fs.FileHandle, reading: Reading, size: number): Promise<boolean> {
+    const range = { position: reading.offset + reading.pending.length, size, carry: reading.pending };
+    let bytesRead = 0;
+    try {
+      const end = await reading.scan.scan(handle.fd, range, batch => {
+        bytesRead = batch.bytesRead;
+        this.applyBatch(reading, batch);
+      });
+      bytesRead = end.bytesRead;
+      reading.pending = asBuffer(end.pending);
+      reading.firstAt = end.firstAt;
+      reading.lastAt = end.lastAt;
+      reading.crons = end.crons;
+      return true;
+    } catch (error) {
+      if (error instanceof ReadingLostError) return false;
+      throw error;
+    } finally {
+      this.countBytes(bytesRead);
     }
-    reading.crons.add(entry);
-    reading.normalizer.add(entry);
-    this.work.entriesNormalized++;
-    countChatWork("claude-transcript-entries", 1);
+  }
+
+  private countBytes(bytes: number): void {
+    this.work.bytesRead += bytes;
+    countChatWork("claude-transcript-bytes", bytes);
+  }
+
+  private applyBatch(reading: Reading, batch: RowBatch): void {
+    const { history, rows } = reading;
+    let at = rows.length;
+    rows.append(batch.encoded, batch.records.map(record => record.bytes));
+    for (const record of batch.records) {
+      if (record.kind === "row") history.write(record, at);
+      else if (record.kind === "accounting") history.addAccounting(record.messageId, at);
+      else {
+        history.beginTurn(record.openTurn === undefined ? undefined : rows.turn(record.openTurn));
+        reading.turns.push({ uuid: record.uuid, text: at, entryIndex: record.entryIndex });
+      }
+      at++;
+    }
+    for (const ended of batch.endedTurns) rows.turn(ended).completed = true;
+    reading.mainline += batch.entries;
+    reading.offset = batch.offset;
+    recordEdges(reading, asBuffer(batch.edges));
+    this.work.entriesNormalized += batch.entries;
+    countChatWork("claude-transcript-entries", batch.entries);
+  }
+
+  private async fresh(source: TranscriptSource, dev: bigint, ino: bigint): Promise<Reading> {
+    const { scanner = transcriptScanner, ...rowOptions } = this.options;
+    const { file, sidechains, parentSessionId } = source;
+    const rows = new RowLog(rowOptions);
+    return {
+      scan: await scanner.open({ sidechains, parentSessionId }),
+      file,
+      sidechains,
+      parentSessionId,
+      dev,
+      ino,
+      offset: 0,
+      pending: Buffer.alloc(0),
+      head: Buffer.alloc(0),
+      tail: Buffer.alloc(0),
+      size: 0,
+      mtimeNs: 0n,
+      ctimeNs: 0n,
+      rows,
+      history: new TimelineHistory(rows),
+      turns: [],
+      mainline: 0,
+      crons: { crons: new Map(), deleted: new Set(), fired: [] },
+    };
   }
 }
 
-/** What a row costs in the tables that stay in memory: its id and position,
- * its prefix fingerprint, its record and version, and its share of the
- * accounting. An estimate, measured on real transcripts. */
-export const ROW_TABLE_BYTES = 400;
+/** What a row costs in the tables that stay in memory, here (its prefix
+ * fingerprint, id hash, record and version, and its share of the accounting)
+ * and in the scan worker (its id and position): measured, about 120 to 140
+ * bytes in each. */
+export const ROW_TABLE_BYTES = 280;
 /** Memory held across indexes before the least recently used are dropped. The
  * exempt ones come on top, each bounded by its row log's share and its tables:
  * see design D3 of scale-claude-transcripts-to-gigabytes. */
@@ -235,13 +289,13 @@ export class TranscriptIndexes {
   private front: { key: string; related: string | undefined } | undefined;
   private disposed = false;
 
-  constructor(private readonly byteLimit = TRANSCRIPT_RETENTION_BYTES, private readonly countLimit = TRANSCRIPT_RETENTION_COUNT, private readonly rowOptions?: RowLogOptions) {}
+  constructor(private readonly byteLimit = TRANSCRIPT_RETENTION_BYTES, private readonly countLimit = TRANSCRIPT_RETENTION_COUNT, private readonly options?: TranscriptIndexOptions) {}
 
   get size(): number { return this.indexes.size; }
 
   async read(key: string, source: TranscriptSource, related: string | undefined, intent: TranscriptReadIntent): Promise<TranscriptView> {
     if (this.disposed) throw new Error("Transcript indexes are disposed");
-    const index = this.indexes.get(key) ?? new TranscriptIndex(this.work, this.rowOptions);
+    const index = this.indexes.get(key) ?? new TranscriptIndex(this.work, this.options);
     this.indexes.delete(key);
     this.indexes.set(key, index);
     if (intent === "front") this.front = { key, related };
@@ -270,11 +324,13 @@ export class TranscriptIndexes {
 
   dispose(): void {
     this.disposed = true;
+    for (const index of this.indexes.values()) index.drop();
     this.indexes.clear();
     this.front = undefined;
   }
 
   private drop(key: string): void {
+    this.indexes.get(key)?.drop();
     this.indexes.delete(key);
     if (this.front?.key === key) this.front = undefined;
     else if (this.front?.related === key) this.front = { key: this.front.key, related: undefined };
@@ -290,6 +346,7 @@ export class TranscriptIndexes {
       if (kept.has(key)) continue;
       this.indexes.delete(key);
       bytes -= index.heldBytes;
+      index.drop();
     }
   }
 }
@@ -298,38 +355,6 @@ function noop(): void {}
 
 function sameSource(reading: Reading, source: TranscriptSource): boolean {
   return reading.file === source.file && reading.sidechains === source.sidechains && reading.parentSessionId === source.parentSessionId;
-}
-
-function fresh(source: TranscriptSource, dev: bigint, ino: bigint, rowOptions: RowLogOptions | undefined): Reading {
-  const positions = new TimelinePositions();
-  const rows = new RowLog(rowOptions);
-  const history = new TimelineHistory(rows);
-  // Models stay as the transcript names them; a view attributes them.
-  const normalizer = new TranscriptNormalizer(source.parentSessionId, undefined, (item, position) => {
-    if (position === positions.length) positions.push(item.id);
-    history.write(item, position);
-  }, entry => history.addAccounting(entry));
-  return {
-    file: source.file,
-    sidechains: source.sidechains,
-    parentSessionId: source.parentSessionId,
-    dev,
-    ino,
-    offset: 0,
-    pending: Buffer.alloc(0),
-    head: Buffer.alloc(0),
-    tail: Buffer.alloc(0),
-    size: 0,
-    mtimeNs: 0n,
-    ctimeNs: 0n,
-    normalizer,
-    positions,
-    rows,
-    history,
-    turns: [],
-    mainline: 0,
-    crons: new TranscriptCronFold(),
-  };
 }
 
 /** A view of the bytes the scanner returned as a Buffer, without copying. */

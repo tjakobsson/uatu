@@ -556,11 +556,11 @@ try {
 // entrypoint. A worker missing from the bundle would leave Claude history
 // parsing silently on the main thread. A debug session starts the worker at
 // boot and runs one small transcript scan through it (descriptor sharing and
-// entry cloning included), so this separate hub runs with UATU_DEBUG, which
+// row transfer included), so this separate hub runs with UATU_DEBUG, which
 // reaches its sessions through its environment and mounts their
 // /debug/metrics; diagnostics and the scanned file go to the temp root rather
 // than the real cache. The gauge reads 1 once that scan ran in the worker and
-// returned the expected entries, 0 when it did not (including a worker that
+// returned the expected rows, 0 when it did not (including a worker that
 // did not answer within its 5 s startup timeout).
 const debugHub = startHub(await writeConfig("debug-hub"), { ...process.env, UATU_DEBUG: "1", XDG_CACHE_HOME: path.join(tempRoot, "cache") });
 try {

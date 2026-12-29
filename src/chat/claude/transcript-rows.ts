@@ -7,6 +7,7 @@ import {
   CHAT_TURN,
   type ChatTurnIdentity,
   type ChatTurnToken,
+  provisionalTurn,
 } from "../turn-liveness";
 import type { ConversationItem } from "../types";
 import { CHAT_TEXT_BLOCKS, CHAT_VISUAL_MESSAGE } from "../visual-identity";
@@ -15,6 +16,8 @@ import { transcriptErrorReason } from "./transcript-warnings";
 /**
  * The normalized rows of one transcript, encoded and appended to a log: what
  * a large conversation costs in memory is then a number per row, not the rows.
+ * `RowEncoder` encodes them where they are normalized, in the scan worker or
+ * on the main thread, and `RowLog` keeps the bytes on the main thread.
  *
  * The log's newest bytes stay in memory. Past `memoryBytes` the oldest move to
  * a file, so a conversation smaller than that never touches the disk. The file
@@ -42,13 +45,76 @@ const FIRST_BLOCK_BYTES = 4 * 1024;
 
 /** The in-process facts a row carries beside its JSON (`turn-liveness.ts`,
  * `visual-identity.ts`), under the names the log gives them. The turn token
- * is kept by reference: a turn's end closes it for every row that shares it. */
+ * is a number here and one object in the log: a turn's end, which may come
+ * with a later append, closes it for every row that shares it. */
 const FACTS = { seal: CHAT_TEXT_SEAL, blocks: CHAT_TEXT_BLOCKS, message: CHAT_VISUAL_MESSAGE } as const;
 const KNOWN_FACTS = new Set<symbol>([CHAT_TURN, ...Object.values(FACTS)]);
 type Encoded = { row: ConversationItem; turn?: number; facts?: Record<string, unknown> };
 
+/** Encodes rows for a log on another thread, or this one. */
+export class RowEncoder {
+  private parts: Buffer[] = [];
+  private readonly numbers = new WeakMap<ChatTurnToken, number>();
+  private numbered = 0;
+  private open: ChatTurnToken[] = [];
+
+  /** Encodes a row and returns its size in bytes. */
+  row(row: ConversationItem): number {
+    const encoded: Encoded = { row };
+    for (const fact of Object.getOwnPropertySymbols(row)) {
+      // Dropping one silently would change what a replayed row means.
+      if (!KNOWN_FACTS.has(fact)) throw new Error(`A transcript row carries a fact its log cannot keep: ${String(fact)}`);
+    }
+    const turn = (row as ChatTurnIdentity)[CHAT_TURN];
+    if (turn) encoded.turn = this.turnNumber(turn);
+    for (const [name, fact] of Object.entries(FACTS)) {
+      const value = (row as Record<symbol, unknown>)[fact];
+      if (value !== undefined) (encoded.facts ??= {})[name] = value;
+    }
+    return this.data(encoded);
+  }
+
+  /** Encodes plain JSON data that belongs with the rows: a prompt's text, a
+   * message's accounting. */
+  data(value: string | object): number {
+    const bytes = Buffer.from(JSON.stringify(value));
+    this.parts.push(bytes);
+    return bytes.length;
+  }
+
+  /** The number the log knows a turn token by. */
+  turnNumber(token: ChatTurnToken): number {
+    let number = this.numbers.get(token);
+    if (number === undefined) {
+      this.numbers.set(token, number = this.numbered++);
+      this.open.push(token);
+    }
+    return number;
+  }
+
+  /** What was encoded since the last take, in a buffer of its own that can be
+   * transferred, and the turn tokens that ended since. */
+  take(): { encoded: Uint8Array<ArrayBuffer>; endedTurns: number[] } {
+    const encoded = new Uint8Array(this.parts.reduce((total, part) => total + part.length, 0));
+    let used = 0;
+    for (const part of this.parts) {
+      encoded.set(part, used);
+      used += part.length;
+    }
+    this.parts = [];
+    const endedTurns = this.open.filter(token => token.completed).map(token => this.turnNumber(token));
+    this.open = this.open.filter(token => !token.completed);
+    return { encoded, endedTurns };
+  }
+}
+
 /** Bytes of the log that are contiguous from `start` and still in memory. */
-type Block = { start: number; bytes: Buffer; used: number };
+type Block = { start: number; bytes: Buffer<ArrayBuffer>; used: number };
+
+/** Frees a buffer now. A large transcript passes through the main thread in
+ * buffers that would otherwise pile up, past 100 MiB, until its next
+ * collection. */
+function release({ buffer }: Uint8Array<ArrayBuffer>): void { buffer.transfer(0); }
 
 /** Closes the file of a log nothing references any more. A view, or a page's
  * lookup of a row outside it, can outlive the index's use of the log, so only
@@ -84,31 +150,43 @@ export class RowLog {
   get filedBytes(): number { return this.blocks[0]?.start ?? this.size; }
   private get size(): number { return this.ends[this.ends.length - 1] ?? 0; }
 
-  /** Appends a row and returns its record number. */
-  append(row: ConversationItem): number { return this.write(this.encode(row)); }
+  /** Appends records encoded back to back, given each one's size. Takes
+   * `encoded` over: the caller cannot read it afterwards. */
+  append(encoded: Uint8Array<ArrayBuffer>, sizes: Iterable<number>): void {
+    if (encoded.length) this.store(encoded);
+    let end = this.size;
+    for (const size of sizes) this.ends.push(end += size);
+    while (this.inMemory > this.memoryBytes && !this.unwritable) this.moveOldest();
+  }
 
-  /** Appends plain JSON data that belongs with the rows: a prompt's text, a
-   * message's accounting. */
-  appendData(value: string | object): number { return this.write(value); }
-
-  /** What `appendData` wrote in a record. */
+  /** Plain data in a record. */
   readData<T>(record: number): T { return JSON.parse(this.bytes(record).toString("utf8")) as T; }
 
-  private write(value: string | object): number {
-    const bytes = Buffer.from(JSON.stringify(value));
-    let block = this.blocks[this.blocks.length - 1];
-    if (!block || block.bytes.length - block.used < bytes.length) {
-      // Blocks grow with the log, so a short transcript holds a small one.
-      const capacity = Math.max(bytes.length, Math.min(BLOCK_BYTES, Math.max(FIRST_BLOCK_BYTES, this.inMemory)));
-      block = { start: this.size, bytes: Buffer.allocUnsafeSlow(capacity), used: 0 };
-      this.blocks.push(block);
-      this.inMemory += capacity;
+  /** The turn token with a number. Tokens are numbered in order. */
+  turn(number: number): ChatTurnToken {
+    while (this.turns.length <= number) this.turns.push(provisionalTurn());
+    return this.turns[number]!;
+  }
+
+  private store(encoded: Uint8Array<ArrayBuffer>): void {
+    const last = this.blocks[this.blocks.length - 1];
+    if (last && last.bytes.length - last.used >= encoded.length) {
+      last.bytes.set(encoded, last.used);
+      last.used += encoded.length;
+      release(encoded);
+      return;
     }
-    bytes.copy(block.bytes, block.used);
-    block.used += bytes.length;
-    this.ends.push(block.start + block.used);
-    while (this.inMemory > this.memoryBytes && this.blocks.length > 1 && !this.unwritable) this.moveOldest();
-    return this.ends.length - 1;
+    // Blocks grow with the log, so a short transcript holds a small one.
+    const capacity = Math.min(BLOCK_BYTES, Math.max(FIRST_BLOCK_BYTES, this.inMemory));
+    const used = encoded.length;
+    let bytes = encoded;
+    if (used < capacity) {
+      bytes = new Uint8Array(capacity);
+      bytes.set(encoded);
+      release(encoded);
+    }
+    this.blocks.push({ start: this.size, bytes: Buffer.from(bytes.buffer), used });
+    this.inMemory += bytes.length;
   }
 
   /** The row in a record. Repeated reads may share the object. */
@@ -160,6 +238,7 @@ export class RowLog {
     }
     this.blocks.shift();
     this.inMemory -= block.bytes.length;
+    release(block.bytes);
   }
 
   private open(): number {
@@ -171,27 +250,9 @@ export class RowLog {
     return fd;
   }
 
-  private encode(row: ConversationItem): Encoded {
-    const encoded: Encoded = { row };
-    for (const fact of Object.getOwnPropertySymbols(row)) {
-      // Dropping one silently would change what a replayed row means.
-      if (!KNOWN_FACTS.has(fact)) throw new Error(`A transcript row carries a fact its log cannot keep: ${String(fact)}`);
-    }
-    const turn = (row as ChatTurnIdentity)[CHAT_TURN];
-    if (turn) {
-      if (this.turns[this.turns.length - 1] !== turn) this.turns.push(turn);
-      encoded.turn = this.turns.length - 1;
-    }
-    for (const [name, fact] of Object.entries(FACTS)) {
-      const value = (row as Record<symbol, unknown>)[fact];
-      if (value !== undefined) (encoded.facts ??= {})[name] = value;
-    }
-    return encoded;
-  }
-
   private decode({ row, turn, facts }: Encoded): ConversationItem {
     const target = row as ConversationItem & Record<symbol, unknown>;
-    if (turn !== undefined) target[CHAT_TURN] = this.turns[turn];
+    if (turn !== undefined) target[CHAT_TURN] = this.turn(turn);
     for (const [name, fact] of Object.entries(FACTS)) if (facts && name in facts) target[fact] = facts[name];
     return target;
   }

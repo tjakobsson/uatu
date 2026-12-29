@@ -1,4 +1,4 @@
-import { HistoryChangedError, type TimelinePositions } from "../history-position";
+import { HistoryChangedError, TimelinePositions } from "../history-position";
 import {
   CHAT_TURN,
   type ChatTurnIdentity,
@@ -7,7 +7,14 @@ import {
 } from "../turn-liveness";
 import type { ConversationItem } from "../types";
 import { claudeModelSelection, type TranscriptAccounting } from "./normalization";
-import type { ReversibleClaudeTurn, TranscriptCron, TranscriptCronFold } from "./transcript";
+import {
+  type ReversibleClaudeTurn,
+  type TranscriptCron,
+  type TranscriptCronFacts,
+  transcriptCronsAt,
+} from "./transcript";
+import { IdTable } from "./transcript-ids";
+import type { RowRecord } from "./transcript-reader";
 import type { RowLog } from "./transcript-rows";
 
 /**
@@ -56,8 +63,8 @@ export type TranscriptView = {
   crons(now: number): { alive: TranscriptCron[]; created: Set<string> };
 };
 
-const isLauncher = (item: ConversationItem): boolean => item.type === "tool" && item.childConversationId !== undefined;
-const isPriced = (item: ConversationItem): boolean => item.type === "assistant_message" && item.markdown === "" && item.usage?.costUsd !== undefined;
+export const isLauncher = (item: ConversationItem): boolean => item.type === "tool" && item.childConversationId !== undefined;
+export const isPriced = (item: ConversationItem): boolean => item.type === "assistant_message" && item.markdown === "" && item.usage?.costUsd !== undefined;
 
 /** An item version's record and the reversible turns the file held when it was
  * written. */
@@ -72,15 +79,18 @@ type Mark = { length: number; accounting: number; open?: { token: ChatTurnToken;
 
 /**
  * The timeline: where each of its rows is in the row log, and what a view
- * needs to show it as it stood when a reversible turn
- * began: how long it was, and the earlier version of each item a later turn
- * updated in place (a tool result completing an earlier turn's tool row).
+ * needs to show it as it stood when a reversible turn began: how long it was,
+ * and the earlier version of each item a later turn updated in place (a tool
+ * result completing an earlier turn's tool row).
  */
 export class TimelineHistory {
+  /** Positions as cursors name them, and by row id. */
+  readonly positions = new TimelinePositions();
+  private readonly ids = new IdTable();
   /** The log records of the accounting entries, in transcript order, and which
    * of them each message has. */
   private readonly accounting: number[] = [];
-  private readonly accountingOf = new Map<string, number[]>();
+  private readonly accountingOf = new IdTable();
   /** Positions that ever held a launcher or a priced carrier. */
   readonly launchers = new Set<number>();
   readonly priced = new Set<number>();
@@ -102,8 +112,8 @@ export class TimelineHistory {
     this.marks.push({ length: this.length, accounting: this.accounting.length, ...(openTurn ? { open: { token: openTurn, then: provisionalTurn() } } : {}) });
   }
 
-  /** An item was written at `position`, over any it had. */
-  write(item: ConversationItem, position: number): void {
+  /** A row is in the log at `record`, over any its position had. */
+  write({ position, id, launcher, priced }: RowRecord & { kind: "row" }, record: number): void {
     const turns = this.marks.length;
     const before = this.written[position];
     if (before !== undefined && before < turns) {
@@ -112,24 +122,37 @@ export class TimelineHistory {
       if (versions) versions.push(version);
       else this.replaced.set(position, [version]);
     }
-    this.current[position] = this.rows.append(item);
+    if (id !== undefined) {
+      this.positions.push(id);
+      this.ids.add(id);
+    }
+    this.current[position] = record;
     this.written[position] = turns;
-    if (isLauncher(item)) this.launchers.add(position);
-    if (isPriced(item)) this.priced.add(position);
+    if (launcher) this.launchers.add(position);
+    if (priced) this.priced.add(position);
   }
 
-  addAccounting(entry: TranscriptAccounting): void {
-    const sequence = this.accounting.push(this.rows.appendData(entry)) - 1;
-    const entries = this.accountingOf.get(entry.messageId);
-    if (entries) entries.push(sequence);
-    else this.accountingOf.set(entry.messageId, [sequence]);
+  addAccounting(messageId: string, record: number): void {
+    this.accounting.push(record);
+    this.accountingOf.add(messageId);
   }
 
   /** The accounting of these messages inside the cut, in transcript order. */
   accountingFor(messageIds: Iterable<string>, boundary: number | undefined): TranscriptAccounting[] {
     const { accounting: end } = this.cut(boundary);
-    const sequences = [...new Set(messageIds)].flatMap(id => this.accountingOf.get(id) ?? []).filter(sequence => sequence < end);
-    return sequences.sort((left, right) => left - right).map(sequence => this.rows.readData<TranscriptAccounting>(this.accounting[sequence]!));
+    const wanted = new Set(messageIds);
+    const sequences = new Set([...wanted].flatMap(id => this.accountingOf.candidates(id)).filter(sequence => sequence < end));
+    return [...sequences].sort((left, right) => left - right).map(sequence => this.rows.readData<TranscriptAccounting>(this.accounting[sequence]!)).filter(entry => wanted.has(entry.messageId));
+  }
+
+  /** The row with this id among the first `length`, as it stood at the
+   * boundary. */
+  find(id: string, length: number, boundary: number | undefined): ConversationItem | undefined {
+    for (const position of this.ids.candidates(id)) {
+      const item = position < length ? this.at(position, boundary) : undefined;
+      if (item?.id === id) return item;
+    }
+    return undefined;
   }
 
   /** Where a boundary cuts the timeline; the whole of it when unreached. */
@@ -155,19 +178,18 @@ export type StoredTurn = Omit<ReversibleClaudeTurn, "text"> & { text: number };
 
 /** The parts of an index's reading a view shows. */
 export type ViewedReading = {
-  normalizer: { position(id: string): number | undefined };
-  positions: TimelinePositions;
   rows: RowLog;
   history: TimelineHistory;
   turns: StoredTurn[];
   mainline: number;
   firstAt?: number;
   lastAt?: number;
-  crons: TranscriptCronFold;
+  crons: TranscriptCronFacts;
 };
 
 export function viewTranscript(reading: ViewedReading, { boundary, resolveModel }: ViewOptions): TranscriptView {
-  const { history, positions, rows } = reading;
+  const { history, rows } = reading;
+  const { positions } = history;
   const turnsFrom = (start: number): ReversibleClaudeTurn[] => reading.turns.slice(start).map(turn => ({ ...turn, text: rows.readData<string>(turn.text) }));
   const cut = history.cut(boundary);
   // The ids the transcript names are few and repeat on every carrier.
@@ -180,12 +202,12 @@ export function viewTranscript(reading: ViewedReading, { boundary, resolveModel 
   };
   // Only rows that report the conversation's own model are attributed: a tool
   // row names its subagent's model, which the store already resolved.
-  const at = (position: number): ConversationItem => {
-    const item = history.at(position, boundary);
+  const attributed = (item: ConversationItem): ConversationItem => {
     if ((item.type !== "assistant_message" && item.type !== "context_report") || !item.model) return item;
     const target = resolve(item.model.modelId);
     return target === item.model.modelId ? item : { ...item, model: claudeModelSelection(target) };
   };
+  const at = (position: number): ConversationItem => attributed(history.at(position, boundary));
   const range = (start: number, end: number): ConversationItem[] => {
     const items: ConversationItem[] = [];
     for (let position = start; position < end; position++) items.push(at(position));
@@ -212,13 +234,13 @@ export function viewTranscript(reading: ViewedReading, { boundary, resolveModel 
     launchers: () => matching(history.launchers, isLauncher),
     pricedCarriers: () => matching(history.priced, isPriced),
     item: id => {
-      const position = reading.normalizer.position(id);
-      return position === undefined || position >= cut.length ? undefined : at(position);
+      const item = history.find(id, cut.length, boundary);
+      return item && attributed(item);
     },
     turns: () => turnsFrom(0),
     turnCount: reading.turns.length,
     turnsFrom,
     entries: { count: reading.mainline, ...(reading.firstAt === undefined ? {} : { firstAt: reading.firstAt, lastAt: reading.lastAt }) },
-    crons: now => reading.crons.result(now),
+    crons: now => transcriptCronsAt(reading.crons, now),
   };
 }

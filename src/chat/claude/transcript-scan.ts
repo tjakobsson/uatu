@@ -1,18 +1,27 @@
 import fs from "node:fs";
 import { parseTranscriptLine, type TranscriptEntry } from "./transcript";
+import {
+  type ReadingFacts,
+  type ReadingSource,
+  type RowBatch,
+  TranscriptReader,
+} from "./transcript-reader";
 
 /**
- * The transcript scan: reading a byte range of a Claude Code transcript and
- * parsing its complete lines into entries, off the main thread.
+ * The transcript scan: reading a byte range of a Claude Code transcript,
+ * parsing its complete lines and folding them into encoded rows
+ * (`transcript-reader.ts`), off the main thread.
  *
- * Splitting lines and `JSON.parse` are most of a large transcript's read
- * cost, so one shared Bun Worker does them and posts the entries back in
- * batches of at most SCAN_BATCH_BYTES of lines; the transcript index
- * normalizes a batch as it arrives, and the event loop runs other work
- * between batches. The worker reads the
- * index's own open file descriptor (threads share descriptors), so it sees
- * exactly the file the index checked. When the worker cannot start, does not
- * answer, or stops, the same scan runs (or continues) on the main thread.
+ * That is nearly all of a large transcript's read cost, so one shared Bun
+ * Worker does it. It posts encoded rows, not entries: cloning a transcript's
+ * entries to the main thread cost as much there as parsing them, and its
+ * garbage pushed a large one past the memory ceiling. The worker keeps each
+ * reading's state between scans, so an append continues where the last scan
+ * ended. It reads the index's own open file descriptor (threads share
+ * descriptors), so it sees exactly the file the index checked. When the worker
+ * cannot start or does not answer, the same code runs on the main thread. When
+ * it stops, the state it held is gone: its readings are lost, and whoever
+ * holds one opens another, on the main thread, and reads from byte 0.
  */
 
 /** Complete lines from one chunk: up to SCAN_BATCH_BYTES of them, or a single
@@ -50,10 +59,8 @@ export type ScanRange = {
 
 export const SCAN_CHUNK_BYTES = 8 * 1024 * 1024;
 /** The most bytes of complete lines one batch holds, unless a single line is
- * longer. Batches are smaller than chunks because the main thread receives
- * each one in a single task: deserializing a batch's entries costs about as
- * much as parsing them, so a whole chunk's batch would stall it as long as
- * parsing there would. */
+ * longer. Batches are smaller than chunks because the main thread takes each
+ * one in a single task, and without the worker parses it there too. */
 export const SCAN_BATCH_BYTES = 1024 * 1024;
 /** How many bytes of a reading's start and of the bytes before its offset the
  * transcript index keeps to check that a grown file still extends them; each
@@ -62,6 +69,10 @@ export const EDGE_BYTES = 64;
 /** Batches the worker posts for one scan before it waits for the caller to
  * acknowledge one, so a busy main thread never queues more than this. */
 export const SCAN_WINDOW = 2;
+/** Transcript bytes the worker reads between full collections of its own heap.
+ * Left alone, a scan's garbage outgrows what the reading keeps many times
+ * over before the engine collects it. */
+export const SCAN_COLLECT_BYTES = 64 * 1024 * 1024;
 /** How long a starting worker may take to answer before scans run on the main
  * thread instead. */
 export const SCAN_WORKER_READY_MS = 5000;
@@ -73,19 +84,27 @@ export const TRANSCRIPT_SCAN_WORKER_FILE = "transcript-scan-worker.ts";
 /** The worker's entrypoint, relative to `src/`. scripts/build.ts compiles it
  * into the binary as an extra entrypoint at this path. */
 export const TRANSCRIPT_SCAN_WORKER_ENTRY = `chat/claude/${TRANSCRIPT_SCAN_WORKER_FILE}`;
+type OnBatch = (batch: RowBatch) => void;
+/** What remains after a reading's last batch, and what the reading knows. */
+export type ReadingEnd = ScanEnd & ReadingFacts;
 type ReadAt = (buffer: Buffer, position: number) => Promise<number>;
 
 /** A batch handler for the main-thread scan: after each batch the event loop
- * takes a turn, as it does between the worker's batches. */
-function yieldingAfter(onBatch: (batch: ScanBatch) => void): (batch: ScanBatch) => Promise<void> {
+ * takes a turn. */
+function yieldingAfter(onBatch: OnBatch): (batch: RowBatch) => Promise<void> {
   return async batch => {
     onBatch(batch);
     await new Promise<void>(resolve => setImmediate(resolve));
   };
 }
 
-/** Scans a range with the given reader: the one scan the worker and the
- * main-thread fallback both run. A batch handler that returns a promise holds
+/** Scans a range into a reading: what the worker and the main thread both run. */
+export async function scanInto(reader: TranscriptReader, read: ReadAt, range: ScanRange, onBatch: (batch: RowBatch) => void | Promise<void>, signal?: AbortSignal): Promise<ReadingEnd> {
+  const end = await scanRange(read, range, batch => onBatch(reader.fold(batch)), signal);
+  return { ...end, ...reader.facts() };
+}
+
+/** Scans a range with the given reader. A batch handler that returns a promise holds
  * the scan until it settles. An aborted `signal` stops the scan before its
  * next read. */
 export async function scanRange(read: ReadAt, range: ScanRange, onBatch: (batch: ScanBatch) => void | Promise<void>, signal?: AbortSignal): Promise<ScanEnd> {
@@ -96,11 +115,11 @@ export async function scanRange(read: ReadAt, range: ScanRange, onBatch: (batch:
   // so a line longer than many chunks is copied once, not once per chunk.
   let parts: Buffer[] = range.carry.length ? [Buffer.from(range.carry)] : [];
   let bytesRead = 0;
+  // One buffer for every read: a new one each time is most of a scan's garbage.
+  const chunk = Buffer.allocUnsafe(Math.max(0, Math.min(chunkBytes, range.size - position)));
   while (position < range.size) {
     signal?.throwIfAborted();
-    const length = Math.min(chunkBytes, range.size - position);
-    const chunk = Buffer.allocUnsafe(length);
-    const got = await read(chunk, position);
+    const got = await read(chunk.subarray(0, range.size - position), position);
     if (got === 0) break;
     bytesRead += got;
     const fresh = chunk.subarray(0, got);
@@ -108,7 +127,7 @@ export async function scanRange(read: ReadAt, range: ScanRange, onBatch: (batch:
     position += got;
     const first = fresh.indexOf(NEWLINE);
     if (first < 0) {
-      parts.push(fresh);
+      parts.push(Buffer.from(fresh));
       continue;
     }
     // The line the bytes before this chunk left unfinished, ended by its first
@@ -136,7 +155,7 @@ export async function scanRange(read: ReadAt, range: ScanRange, onBatch: (batch:
       collect(entries, fresh.toString("utf8", lineStart, newline));
       lineStart = newline + 1;
     }
-    // A copy, so the reading's pending line does not hold the whole chunk.
+    // A copy: the next read reuses the chunk.
     parts = lineStart < fresh.length ? [Buffer.from(fresh.subarray(lineStart))] : [];
     await post();
   }
@@ -189,47 +208,59 @@ export function readDescriptor(fd: number): ReadAt {
   });
 }
 
-/** Messages between the scanner and its worker: a scan, the caller's
- * acknowledgement that it applied one of that scan's batches, and its
- * cancellation after a batch the caller could not apply. A cancelled scan
+/** Messages to the worker. A reading is opened, scanned one range at a time
+ * and released. While a scan runs the caller acknowledges each batch it
+ * applied, or cancels the scan after one it could not apply. A cancelled scan
  * still ends with one reply (usually an AbortError), after which the worker
  * no longer reads the descriptor. */
-export type ScanRequest = { id: number; fd: number; range: ScanRange } | { id: number; ack: true } | { id: number; cancel: true };
+export type ScanRequest =
+  | { open: number; source: ReadingSource }
+  | { release: number }
+  | { id: number; reading: number; fd: number; range: ScanRange }
+  | { id: number; ack: true }
+  | { id: number; cancel: true };
 export type ScanReply =
   | { ready: true }
-  | { id: number; batch: ScanBatch }
-  | { id: number; end: ScanEnd }
+  | { id: number; batch: RowBatch }
+  | { id: number; end: ReadingEnd }
   | { id: number; error: { message: string; name?: string; code?: string } };
+
+/** The worker that held a reading stopped, and the reading's state with it. */
+export class ReadingLostError extends Error {
+  constructor() { super("The transcript scan worker stopped"); }
+}
+
+/** One reading's state, wherever it lives. */
+export type ScanReading = {
+  /** Scans `range` of the open file `fd`, which must stay open until the
+   * returned promise settles; one scan at a time. A scan that rejects leaves
+   * the reading unusable. */
+  scan(fd: number, range: ScanRange, onBatch: OnBatch): Promise<ReadingEnd>;
+  /** Drops the state. Not while a scan runs. */
+  release(): void;
+};
 
 /** Bun's Worker, which can stop holding the process open. */
 type BunWorker = Worker & { ref(): void; unref(): void };
 
 type RunningScan = {
-  fd: number;
-  range: ScanRange;
-  onBatch: (batch: ScanBatch) => void;
-  resolve: (end: ScanEnd) => void;
+  onBatch: OnBatch;
+  resolve: (end: ReadingEnd) => void;
   reject: (error: unknown) => void;
-  /** Where the last batch handed to `onBatch` ended. */
-  lastOffset?: number;
-  /** The bytes the worker had read when it posted that batch. */
-  lastBytesRead?: number;
   /** Set once a batch handler threw: what it threw, which may be anything,
    * even undefined. */
   failure?: { error: unknown };
 };
 
 /**
- * Runs scans in one lazily started worker, or on the main thread when the
- * worker cannot start or does not answer in time. The worker is held only
- * while a scan runs, so an idle one never keeps the process alive. When the
- * worker stops, a scan it held continues on the main thread from the end of
- * the last batch its caller received, and later scans run there too.
+ * Opens readings in one lazily started worker, or on the main thread when the
+ * worker cannot start, does not answer in time or has stopped. The worker is
+ * held only while a scan runs, so an idle one never keeps the process alive.
  */
 export class TranscriptScanner {
   private worker: Promise<BunWorker | null> | null = null;
-  /** The started worker's one shutdown: terminates it, sends later scans to
-   * the main thread and resumes its running scans there. Set by `start()`. */
+  /** The started worker's one shutdown: terminates it, sends later readings to
+   * the main thread and fails its running scans. Set by `start()`. */
   private stopWorker: (() => void) | null = null;
   private readonly running = new Map<number, RunningScan>();
   private nextId = 0;
@@ -239,25 +270,35 @@ export class TranscriptScanner {
     private readonly readyTimeoutMs = SCAN_WORKER_READY_MS,
   ) {}
 
-  /** Where scans run: "worker" once it answered, "main" without one. */
+  /** Where readings are opened: "worker" once it answered, "main" without one. */
   async mode(): Promise<"worker" | "main"> {
     return await this.start() ? "worker" : "main";
   }
 
-  /** Scans `range` of the open file `fd`, which must stay open until the
-   * returned promise settles. */
-  async scan(fd: number, range: ScanRange, onBatch: (batch: ScanBatch) => void): Promise<ScanEnd> {
-    const worker = await this.start();
-    if (!worker) return scanRange(readDescriptor(fd), range, yieldingAfter(onBatch));
-    const id = this.nextId++;
-    return new Promise<ScanEnd>((resolve, reject) => {
-      if (this.running.size === 0) worker.ref();
-      this.running.set(id, { fd, range, onBatch, resolve, reject });
-      worker.postMessage({ id, fd, range } satisfies ScanRequest);
-    });
+  async open(source: ReadingSource): Promise<ScanReading> {
+    // Compared below: `start()` returns another promise once the worker stopped.
+    const started = this.start();
+    const worker = await started;
+    if (!worker) {
+      const reader = new TranscriptReader(source);
+      return { scan: (fd, range, onBatch) => scanInto(reader, readDescriptor(fd), range, yieldingAfter(onBatch)), release: () => {} };
+    }
+    const reading = this.nextId++;
+    const post = (request: ScanRequest): void => { if (this.worker === started) worker.postMessage(request); };
+    post({ open: reading, source });
+    return {
+      scan: (fd, range, onBatch) => new Promise<ReadingEnd>((resolve, reject) => {
+        if (this.worker !== started) return reject(new ReadingLostError());
+        const id = this.nextId++;
+        if (this.running.size === 0) worker.ref();
+        this.running.set(id, { onBatch, resolve, reject });
+        post({ id, reading, fd, range });
+      }),
+      release: () => post({ release: reading }),
+    };
   }
 
-  /** Stops the worker; running and later scans continue on the main thread. */
+  /** Stops the worker; running scans fail with ReadingLostError. */
   terminate(): void {
     if (this.stopWorker) this.stopWorker();
     else this.worker = Promise.resolve(null);
@@ -286,7 +327,9 @@ export class TranscriptScanner {
         this.worker = Promise.resolve(null);
         if (!ready) resolve(null);
         worker.terminate();
-        this.resumeOnMainThread();
+        const scans = [...this.running.values()];
+        this.running.clear();
+        for (const scan of scans) scan.reject(scan.failure ? scan.failure.error : new ReadingLostError());
       };
       this.stopWorker = stop;
       const timeout = setTimeout(stop, this.readyTimeoutMs);
@@ -308,8 +351,6 @@ export class TranscriptScanner {
         if ("batch" in reply) {
           // Batches already posted after one failed are dropped.
           if (scan.failure) return;
-          scan.lastOffset = reply.batch.offset;
-          scan.lastBytesRead = reply.batch.bytesRead;
           try {
             scan.onBatch(reply.batch);
           } catch (error) {
@@ -319,8 +360,11 @@ export class TranscriptScanner {
             scan.failure = { error };
           }
           const answer: ScanRequest = !scan.failure ? { id: reply.id, ack: true } : { id: reply.id, cancel: true };
-          // The handler may have stopped the worker.
-          if (!stopped) worker.postMessage(answer);
+          // Answered after a turn of the event loop. Answering at once lets a
+          // fast worker refill the message queue while it is being drained,
+          // and then no other work runs until the scan ends. The handler, or
+          // anything in that turn, may have stopped the worker.
+          setImmediate(() => { if (!stopped) worker.postMessage(answer); });
           return;
         }
         this.running.delete(reply.id);
@@ -330,29 +374,6 @@ export class TranscriptScanner {
         else scan.reject(Object.assign(new Error(reply.error.message), reply.error));
       });
     });
-  }
-
-  /** Finishes the worker's scans on the main thread. Each continues from the
-   * end of the last batch its caller received, a line boundary, so no line
-   * is applied twice or skipped. */
-  private resumeOnMainThread(): void {
-    const scans = [...this.running.values()];
-    this.running.clear();
-    for (const scan of scans) {
-      if (scan.failure) {
-        scan.reject(scan.failure.error);
-        continue;
-      }
-      const { range, lastOffset: offset } = scan;
-      const rest: ScanRange = offset === undefined ? range : { ...range, position: offset, carry: new Uint8Array(0) };
-      // The bytes the worker reported reading, including those past the line
-      // boundary that the main thread reads again.
-      const before = scan.lastBytesRead ?? 0;
-      scanRange(readDescriptor(scan.fd), rest, yieldingAfter(scan.onBatch)).then(
-        end => scan.resolve({ ...end, bytesRead: before + end.bytesRead }),
-        scan.reject,
-      );
-    }
   }
 }
 

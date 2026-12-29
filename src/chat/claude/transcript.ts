@@ -306,6 +306,14 @@ export function reversibleTurnText(entry: Pick<TranscriptEntry, "kind" | "messag
 /** A cron the transcript says the CLI will rebuild when the session resumes. */
 export type TranscriptCron = { id: string; prompt: string; cron: string; recurring: boolean; createdAt: number };
 
+/** What a transcript says about its crons, apart from the time it is asked at:
+ * those created, by id, the ids of those deleted, and the recorded wakeups. */
+export type TranscriptCronFacts = {
+  readonly crons: Map<string, TranscriptCron>;
+  readonly deleted: Set<string>;
+  readonly fired: Array<{ text: string; at: number }>;
+};
+
 /** The CLI auto-expires a cron this long after it was created. */
 export const CRON_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -324,16 +332,14 @@ export const CRON_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
  */
 export class TranscriptCronFold {
   private readonly calls = new Map<string, { name: string; input: Record<string, unknown> }>();
-  private readonly crons = new Map<string, TranscriptCron>();
-  private readonly deleted = new Set<string>();
-  private readonly firedPrompts: Array<{ text: string; at: number }> = [];
+  readonly facts: TranscriptCronFacts = { crons: new Map(), deleted: new Set(), fired: [] };
   private readonly prompts = new Set<string>();
 
   add(entry: TranscriptEntry): void {
     if (entry.isSidechain) return;
     const content = entry.message.content;
     if (entry.kind === "user" && !Array.isArray(content) && typeof content === "string") {
-      if (readsAsWakeupPrompt(entry, content, this.prompts)) this.firedPrompts.push({ text: content, at: entry.timestamp });
+      if (readsAsWakeupPrompt(entry, content, this.prompts)) this.facts.fired.push({ text: content, at: entry.timestamp });
       return;
     }
     if (!Array.isArray(content)) return;
@@ -353,43 +359,43 @@ export class TranscriptCronFold {
         const prompt = call.input.prompt;
         const cron = call.input.cron;
         if (typeof id !== "string" || !id || typeof prompt !== "string" || typeof cron !== "string") continue;
-        this.crons.set(id, { id, prompt, cron, recurring: call.input.recurring !== false, createdAt: entry.timestamp });
+        this.facts.crons.set(id, { id, prompt, cron, recurring: call.input.recurring !== false, createdAt: entry.timestamp });
         this.prompts.clear();
-        for (const known of this.crons.values()) this.prompts.add(known.prompt);
+        for (const known of this.facts.crons.values()) this.prompts.add(known.prompt);
       } else if (call?.name === "CronDelete" && typeof call.input.id === "string") {
-        this.deleted.add(call.input.id);
+        this.facts.deleted.add(call.input.id);
       }
     }
   }
+}
 
-  result(now: number): { alive: TranscriptCron[]; created: Set<string> } {
-    const { crons, deleted } = this;
-    // Each recorded fire used up one one-shot, not every one-shot sharing its
-    // prompt: the one it was, among those created before it and not yet
-    // spent, is the one whose time had come — the earliest due by then, or,
-    // if none was due yet (a fire a little early), the earliest due at all.
-    const fired = new Set<string>();
-    const oneShots = [...crons.values()]
-      .filter(cron => !cron.recurring && !deleted.has(cron.id))
-      .map(cron => ({ cron, fireAt: nextCronFire(cron.cron, cron.createdAt) ?? Infinity }));
-    for (const record of this.firedPrompts) {
-      const candidates = oneShots
-        .filter(({ cron }) => !fired.has(cron.id) && cron.prompt === record.text && cron.createdAt <= record.at)
-        .sort((left, right) => left.fireAt - right.fireAt || left.cron.createdAt - right.cron.createdAt);
-      const spent = candidates.find(({ fireAt }) => fireAt <= record.at) ?? candidates[0];
-      if (spent) fired.add(spent.cron.id);
-    }
-    const alive = [...crons.values()].filter(cron => {
-      if (deleted.has(cron.id)) return false;
-      if (now - cron.createdAt >= CRON_EXPIRY_MS) return false;
-      if (cron.recurring) return true;
-      if (fired.has(cron.id)) return false;
-      // Still ahead, or unreadable (kept: the next session's Stop is the truth).
-      const fireAt = nextCronFire(cron.cron, cron.createdAt);
-      return fireAt === undefined || fireAt > now;
-    });
-    return { alive, created: new Set(crons.keys()) };
+/** The answer `TranscriptCronFold` describes, at a time. */
+export function transcriptCronsAt({ crons, deleted, fired: fires }: TranscriptCronFacts, now: number): { alive: TranscriptCron[]; created: Set<string> } {
+  // Each recorded fire used up one one-shot, not every one-shot sharing its
+  // prompt: the one it was, among those created before it and not yet
+  // spent, is the one whose time had come — the earliest due by then, or,
+  // if none was due yet (a fire a little early), the earliest due at all.
+  const fired = new Set<string>();
+  const oneShots = [...crons.values()]
+    .filter(cron => !cron.recurring && !deleted.has(cron.id))
+    .map(cron => ({ cron, fireAt: nextCronFire(cron.cron, cron.createdAt) ?? Infinity }));
+  for (const record of fires) {
+    const candidates = oneShots
+      .filter(({ cron }) => !fired.has(cron.id) && cron.prompt === record.text && cron.createdAt <= record.at)
+      .sort((left, right) => left.fireAt - right.fireAt || left.cron.createdAt - right.cron.createdAt);
+    const spent = candidates.find(({ fireAt }) => fireAt <= record.at) ?? candidates[0];
+    if (spent) fired.add(spent.cron.id);
   }
+  const alive = [...crons.values()].filter(cron => {
+    if (deleted.has(cron.id)) return false;
+    if (now - cron.createdAt >= CRON_EXPIRY_MS) return false;
+    if (cron.recurring) return true;
+    if (fired.has(cron.id)) return false;
+    // Still ahead, or unreadable (kept: the next session's Stop is the truth).
+    const fireAt = nextCronFire(cron.cron, cron.createdAt);
+    return fireAt === undefined || fireAt > now;
+  });
+  return { alive, created: new Set(crons.keys()) };
 }
 
 /**

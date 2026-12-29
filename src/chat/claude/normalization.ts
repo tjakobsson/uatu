@@ -940,7 +940,21 @@ export class TranscriptNormalizer {
     }
   }
 
-  position(id: string): number | undefined { return this.positions.get(id); }
+  /**
+   * Replaces the bounded maps with copies. JavaScriptCore links each table a
+   * map outgrew to the ones after it, so one stale pointer to an old table
+   * keeps everything evicted since: hundreds of MiB, in about one scan of a
+   * multi-gigabyte transcript in ten. A copy's tables are linked to none.
+   */
+  renewMemory(): void {
+    const { memory } = this;
+    memory.tools = new Map(memory.tools);
+    memory.tasks = new Map(memory.tasks);
+    memory.ambientRuns = new Map(memory.ambientRuns);
+    memory.textCounts = new Map(memory.textCounts);
+    memory.textFrames = new Map(memory.textFrames);
+    memory.frameItems = new Map(memory.frameItems);
+  }
 
   /** The token replies share while no end of their turn was read. */
   get openTurn(): ChatTurnToken | undefined { return this.memory.visualTurn; }

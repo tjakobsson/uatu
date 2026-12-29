@@ -20,10 +20,10 @@
 
 ## 3. Normalized item log (phase 3)
 
-- [ ] 3.1 Worker pass writes normalized item versions to a log (building on the scan worker, #727)
-- [ ] 3.2 Main-thread compact tables; pages through a byte-bounded LRU
-- [ ] 3.3 `TranscriptIndexes` weighs indexes by heap held; 512 MiB per session (replaces D7 of `fast-claude-history-loading`)
-- [ ] 3.4 Tests: log bytes per page bounded; log pages equal `TranscriptNormalizer` at every turn boundary; LRU cap; opt-in check on a generated 1 GB file that measures the session process's peak RSS against the 512 MiB ceiling (heap alone misses off-heap buffers and pre-GC peaks)
+- [x] 3.1 The scan worker (#727) normalizes and encodes item versions, prompts and accounting; the main thread appends them to a row log whose newest bytes stay in memory
+- [x] 3.2 Main-thread compact tables; pages through a byte-bounded cache of decoded rows
+- [x] 3.3 `TranscriptIndexes` weighs indexes by memory held; 512 MiB per session (replaces D7 of `fast-claude-history-loading`)
+- [x] 3.4 Tests: log bytes per page bounded; views equal `TranscriptNormalizer` with the log on disk, without the worker and after the worker stopped; decoded-row cap; opt-in `--max-rss` check on a generated file that measures the process's peak RSS against the 512 MiB ceiling (heap alone misses off-heap buffers, the worker and pre-GC peaks)
 
 ## 4. Persistent cache and newest-first open (phase 4)
 
@@ -103,3 +103,22 @@ means anything:
 
 After GC the heap is the same (1,090 and 1,094 MiB): phase 2 does not lower
 what a reading retains. Phase 3 does.
+
+Phase 3, measured on 2026-12-29 on the same machine with
+`--file <transcript> --max-rss 512`, three runs each. The machine
+was shared, so the times vary; peak RSS did not follow them:
+
+| Transcript | Peak RSS | Cold read | Longest stall, cold read | RSS after GC |
+| --- | --- | --- | --- | --- |
+| 1.01 GiB, synthetic seed | 354, 327, 332 MiB | 6.8, 9.0, 7.4 s | 7, 7, 8 ms | 290, 281, 285 MiB |
+| 3.02 GiB, real seed | 345, 328, 348 MiB | 19.3, 18.3, 25.8 s | 11, 21, 13 ms | 314, 311, 312 MiB |
+
+On an otherwise idle machine the cold reads took 6.4–6.8 s and 12.2–12.4 s, with
+stalls of 3–6 ms. Older page, resume crons, attribution change and undo read 0
+transcript bytes and took at most 7 ms in every run. After GC the main
+thread's heap is 61–62 MiB.
+
+Peak RSS over the ceiling was intermittent before the worker renewed the
+normalizer's maps (D3), so three runs do not show it is gone: 56 more runs on
+the 3 GiB file peaked at 345–391 MiB. Without the worker, the main-thread fallback
+peaked at 557–560 MiB on both files.

@@ -7,6 +7,7 @@
  *   bun run bench:claude-transcript -- --gb 4 --dir /var/tmp --keep
  *   bun run bench:claude-transcript -- --file /var/tmp/uatu-claude-bench-x/transcript.jsonl
  *   bun run bench:claude-transcript -- --gb 1 --seed ~/.claude/projects/<dir>/<id>.jsonl
+ *   bun run bench:claude-transcript -- --gb 1 --dir /var/tmp --max-rss 512
  *
  * It generates a transcript of about N GiB by concatenating copies of a seed
  * transcript, rewriting the UUIDs and toolu_/msg_/req_ ids in each copy so
@@ -15,6 +16,8 @@
  * stays on this machine. The file goes to a new directory under `--dir`
  * (default: the OS temp directory; on Linux that is often RAM-backed tmpfs, so
  * pass a disk path for large sizes) and is removed afterwards unless `--keep`.
+ * The index's row log goes to the same directory, or beside `--file`: an
+ * unlinked file, so none of it is left behind.
  *
  * The steps run in one child process (apart from this one, which generates the
  * file), so peak RSS covers all of them together and the after-GC figures
@@ -37,7 +40,10 @@
  * a run that dies on a later step (for example out of memory while indexing
  * 4 GiB) still shows the earlier ones. Reported per step: wall time, transcript bytes read, longest event-loop
  * stall (a 10 ms interval timer's largest gap), and for the process: peak
- * RSS, and heap and RSS after a full GC with the reading still retained.
+ * RSS, and heap and RSS after a full GC with the reading still retained. RSS
+ * covers the scan worker, a thread of the same process; the heap is the main
+ * thread's alone. `--max-rss <MiB>` fails the run when peak RSS exceeds it;
+ * 512 is the ceiling per workspace session.
  */
 import {
   mkdir,
@@ -69,6 +75,7 @@ const { values: options } = parseArgs({
     file: { type: "string" },
     keep: { type: "boolean", default: false },
     json: { type: "boolean", default: false },
+    "max-rss": { type: "string" },
     measure: { type: "string" },
   },
 });
@@ -83,6 +90,11 @@ if (options.measure) {
 const gigabytes = Number(options.gb);
 if (!Number.isFinite(gigabytes) || gigabytes <= 0) {
   console.error(`--gb must be a positive number of GiB, not "${options.gb}"`);
+  process.exit(1);
+}
+const maxRssMiB = options["max-rss"] === undefined ? Infinity : Number(options["max-rss"]);
+if (!(maxRssMiB > 0)) {
+  console.error(`--max-rss must be a positive number of MiB, not "${options["max-rss"]}"`);
   process.exit(1);
 }
 
@@ -121,6 +133,10 @@ try {
     ...measurement };
   if (options.json) console.log(JSON.stringify(report, null, 2));
   else printSummary(report);
+  if (report.peakRssMiB > maxRssMiB) {
+    console.error(`peak RSS ${report.peakRssMiB} MiB exceeds --max-rss ${maxRssMiB}`);
+    process.exitCode = 1;
+  }
 } finally {
   if (directory && !options.keep) await rm(directory, { recursive: true, force: true });
   else if (directory) console.error(`kept ${directory}`);
@@ -139,7 +155,7 @@ type Measurement = {
 /** Runs in the child: every step against one transcript index. */
 async function measure(transcript: string, report: (step: NamedStep) => void): Promise<Measurement> {
   const fileBytes = (await stat(transcript)).size;
-  const index = new TranscriptIndex();
+  const index = new TranscriptIndex(undefined, { directory: path.dirname(transcript) });
   const source: TranscriptSource = { file: transcript, sidechains: false, parentSessionId: "bench" };
   const bytes = () => index.work.bytesRead;
   const steps = {} as Record<StepName, Step>;

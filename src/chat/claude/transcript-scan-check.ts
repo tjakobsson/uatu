@@ -4,14 +4,14 @@ import type { TranscriptScanner } from "./transcript-scan";
 
 /** The debug metrics gauge a debug session sets once its boot check settles:
  * 1 when a real scan of a small transcript ran in the worker and returned the
- * expected entries, 0 when it did not (scans then run on the main thread, or
+ * expected rows, 0 when it did not (scans then run on the main thread, or
  * the worker cannot read or return them). A boot result, not a count of scans. */
 export const TRANSCRIPT_SCAN_WORKER_CHECK_GAUGE = "claude.transcript_scan_worker_check";
 
 /** Whether a scan runs in the worker: writes a few transcript lines to a
  * file in a fresh directory below `dir`, scans it, and answers true only
- * when the worker answered, returned every line's entry with the expected
- * end offset, and did not stop and leave the scan to the main thread. The
+ * when the worker answered, returned every line's row with the expected end
+ * offset, and did not stop and leave the scan to the main thread. The
  * directory is removed afterwards. */
 export async function scanRunsInWorker(scanner: TranscriptScanner, dir: string): Promise<boolean> {
   if (await scanner.mode() !== "worker") return false;
@@ -27,11 +27,13 @@ export async function scanRunsInWorker(scanner: TranscriptScanner, dir: string):
     try {
       const seen: string[] = [];
       let offset = -1;
-      const end = await scanner.scan(handle.fd, { position: 0, size, carry: new Uint8Array(0) }, batch => {
-        seen.push(...batch.entries.map(entry => entry.uuid));
+      const reading = await scanner.open({ sidechains: false });
+      const end = await reading.scan(handle.fd, { position: 0, size, carry: new Uint8Array(0) }, batch => {
+        for (const record of batch.records) if (record.kind === "row" && record.id) seen.push(record.id);
         offset = batch.offset;
       });
-      return seen.join() === uuids.join() && offset === size && end.bytesRead === size && end.pending.length === 0
+      reading.release();
+      return seen.join() === uuids.map(uuid => `message:${uuid}`).join() && offset === size && end.bytesRead === size && end.pending.length === 0
         && await scanner.mode() === "worker";
     } finally {
       await handle.close();
