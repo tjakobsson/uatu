@@ -36,6 +36,12 @@
       "groupName": "GitHub Actions",
       "groupSlug": "github-actions-non-major",
       "schedule": ["before 6am on monday"]
+    },
+    {
+      "description": "Bun moves in one PR: package.json's packageManager and every workflow's bun-version. Split, neither half is tested: the workflow half skips the unit and browser suites, and the other half runs them on the old Bun.",
+      "matchPackageNames": ["bun"],
+      "groupName": "Bun",
+      "groupSlug": "bun"
     }
   ],
   "lockFileMaintenance": { "enabled": true },
