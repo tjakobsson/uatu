@@ -8,7 +8,7 @@ import { standardBeforeEach } from "./fixtures";
 import { captureScreenshot } from "./evidence";
 import type { StatePayload } from "../../src/shared/types";
 import type { Page } from "@playwright/test";
-import { chooseLayout } from "./view-helpers";
+import { chooseLayout, chooseView } from "./view-helpers";
 
 test.beforeEach(async ({ page, request }) => {
   await standardBeforeEach(page, request);
@@ -46,7 +46,7 @@ test("View chooser shows three segments for Markdown / AsciiDoc and two for sour
 test("View-mode preference persists across reload", async ({ page }) => {
   // Default is Rendered.
   await expect(page.locator("#view-rendered")).toHaveAttribute("aria-checked", "true");
-  await page.locator("#view-source").click();
+  await chooseView(page, "source");
   await expect(page.locator("#view-source")).toHaveAttribute("aria-checked", "true");
 
   await page.reload();
@@ -136,7 +136,7 @@ test("Layout preference persists across reload and across documents", async ({ p
 
 test("Both is the one chosen view while both show, and Source leaves it", async ({ page }) => {
   // Set Source as the active view-mode preference.
-  await page.locator("#view-source").click();
+  await chooseView(page, "source");
   await expect(page.locator("#view-source")).toHaveAttribute("aria-checked", "true");
 
   await chooseLayout(page, "split-h");
@@ -145,7 +145,7 @@ test("Both is the one chosen view while both show, and Source leaves it", async 
   await expect(page.locator("#view-control")).toBeVisible();
   await expect(page.locator('#view-control [aria-checked="true"]')).toHaveText(["Both"]);
 
-  await page.locator("#view-source").click();
+  await chooseView(page, "source");
   await expect(page.locator("#view-control")).toBeVisible();
   await expect(page.locator("#view-source")).toHaveAttribute("aria-checked", "true");
   // And the body is in source view, not rendered.
@@ -482,7 +482,7 @@ test("Switching to Diff while a failed reload retries takes the reload notice do
   const notice = page.locator("#preview-reload-notice");
   await expect(notice).toBeVisible();
 
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
   await expect(page.locator(".uatu-diff-host")).toBeVisible();
   await expect(notice).toBeHidden();
 });
@@ -500,7 +500,7 @@ test("Switching to Diff takes the reload notice down before the diff arrives", a
   const notice = page.locator("#preview-reload-notice");
   await expect(notice).toBeVisible();
 
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
   await expect.poll(() => diffRequested).toBe(true);
   await expect(notice).toBeHidden();
 });
@@ -683,7 +683,7 @@ test("Layout and view switches while a split reload fails keep the split on scre
   };
   await switchDuringOutage(page, () => failures, () => chooseLayout(page, "split-v"));
   await expectSplitKept();
-  await switchDuringOutage(page, () => failures, () => page.locator("#view-source").click());
+  await switchDuringOutage(page, () => failures, () => chooseView(page, "source"));
   await expectSplitKept();
   await expect(page.locator("#view-source")).toHaveAttribute("aria-checked", "true");
 
@@ -1090,8 +1090,8 @@ test("the preview header never overlaps itself, however narrow the preview", asy
   await expect(page.locator("#file-facts-strip")).toBeVisible();
   for (const width of [1440, 1024, 900, 800, 600, 390, 320]) {
     await page.setViewportSize({ width, height: 800 });
-    for (const view of ["rendered", "source", "diff"]) {
-      await page.locator(`#view-${view}`).click();
+    for (const view of ["rendered", "source", "diff"] as const) {
+      await chooseView(page, view);
       await expect(page.locator(`#view-${view}`)).toHaveAttribute("aria-checked", "true");
       const problems = await page.locator(".preview-header").evaluate(header => {
         const box = (element: Element) => element.getBoundingClientRect();
@@ -1168,16 +1168,140 @@ test("Source chosen on a code file does not make documents open as raw text", as
   await request.post("/__e2e/reset", { data: { git: true, dirty: { "module.ts": "export const value = 1;\n" } } });
   await page.reload();
   await openTreeFile(page, "module.ts");
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
   await expect(page.locator(".uatu-diff-host")).toBeVisible();
-  await page.locator("#view-source").click();
+  await chooseView(page, "source");
   await openTreeFile(page, "README.md");
   await expect(page.locator("#view-rendered")).toHaveAttribute("aria-checked", "true");
   await expect(page.locator("#preview h1").first()).toBeVisible();
 
   // Chosen on a document it is about documents, and holds for the next one.
-  await page.locator("#view-source").click();
+  await chooseView(page, "source");
   await openTreeFile(page, "links-demo.md");
   await expect(page.locator("#view-source")).toHaveAttribute("aria-checked", "true");
   await expect(page.locator("pre.uatu-source-pre")).toBeVisible();
+});
+
+test("At desktop width the segmented View control works and the View menu button is hidden", async ({ page }) => {
+  await expect(page.locator("#view-menu-button")).toBeHidden();
+  await expect(page.locator("#view-control")).toBeVisible();
+  await chooseView(page, "source");
+  await expect(page.locator("#view-source")).toHaveAttribute("aria-checked", "true");
+  await expect(page.locator("#wrap-control")).toBeVisible();
+  await expect(page.locator("#view-menu-button")).toBeHidden();
+});
+
+test.describe("narrow View menu", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("one corner icon button replaces the segmented control and carries Wrap", async ({ page }) => {
+    const button = page.locator("#view-menu-button");
+    const menu = page.locator(".view-menu");
+    await expect(button).toBeVisible();
+    await expect(button).toHaveAccessibleName("View: Rendered");
+    await expect(page.locator("#view-control")).toBeHidden();
+    await expect(page.locator("#wrap-control")).toBeHidden();
+
+    // The button sits in the header's top-right corner, level with the title.
+    const box = (await button.boundingBox())!;
+    const header = (await page.locator(".preview-header").boundingBox())!;
+    const title = (await page.locator("#preview-title").boundingBox())!;
+    expect(box.x + box.width).toBeGreaterThan(390 - 24);
+    expect(box.y).toBeLessThan(title.y + title.height);
+    expect(box.y + box.height).toBeLessThan(header.y + header.height);
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+
+    // Open with a real tap: every view for Markdown, current one checked.
+    await button.tap();
+    await expect(button).toHaveAttribute("aria-expanded", "true");
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole("menuitemradio")).toHaveText(["Rendered", "Both", "Source", "Diff"].map(label => new RegExp(label)));
+    await expect(menu.getByRole("menuitemradio", { name: "Rendered" })).toHaveAttribute("aria-checked", "true");
+    await expect(menu.getByRole("menuitemcheckbox")).toHaveCount(0);
+
+    await menu.getByRole("menuitemradio", { name: "Source" }).tap();
+    await expect(menu).toHaveCount(0);
+    await expect(button).toBeFocused();
+    await expect(button).toHaveAccessibleName("View: Source");
+    await expect(page.locator("pre.uatu-source-pre")).toBeVisible();
+    await expect(page.locator("#view-control")).toBeHidden();
+    await expect(page.locator("#wrap-control")).toBeHidden();
+
+    // Source honours Wrap, so the menu now ends with it. Prose wraps by default.
+    await button.tap();
+    const wrap = menu.getByRole("menuitemcheckbox", { name: "Wrap long lines" });
+    await expect(wrap).toHaveAttribute("aria-checked", "true");
+    await wrap.tap();
+    await expect(menu).toHaveCount(0);
+    await expect(page.locator("pre.uatu-source-pre:not(.is-wrapped)")).toBeVisible();
+    await button.tap();
+    await expect(wrap).toHaveAttribute("aria-checked", "false");
+    await wrap.tap();
+    await expect(page.locator("pre.uatu-source-pre.is-wrapped")).toBeVisible();
+    await button.tap();
+    await expect(menu.getByRole("menuitemcheckbox", { name: "Wrap long lines" })).toHaveAttribute("aria-checked", "true");
+    await expect(menu.getByRole("menuitemradio", { name: "Source" })).toHaveAttribute("aria-checked", "true");
+  });
+
+  test("Escape and an outside tap close the menu, and arrows move between items", async ({ page }) => {
+    const button = page.locator("#view-menu-button");
+    const menu = page.locator(".view-menu");
+    await button.tap();
+    await expect(menu.getByRole("menuitemradio", { name: "Rendered" })).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(menu.getByRole("menuitemradio", { name: "Both" })).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(menu.getByRole("menuitemradio", { name: "Source" })).toBeFocused();
+    await page.keyboard.press("End");
+    await expect(menu.getByRole("menuitemradio", { name: "Diff" })).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(menu.getByRole("menuitemradio", { name: "Rendered" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(button).toBeFocused();
+
+    await button.tap();
+    await expect(menu).toBeVisible();
+    await page.locator("#preview-title").tap();
+    await expect(menu).toHaveCount(0);
+    await expect(page.locator("#view-rendered")).toHaveAttribute("aria-checked", "true");
+  });
+
+  test("a reload of the shown file while the menu is open keeps the focus on its item", async ({ page }) => {
+    const button = page.locator("#view-menu-button");
+    const menu = page.locator(".view-menu");
+    await button.tap();
+    await expect(menu.getByRole("menuitemradio", { name: "Rendered" })).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(menu.getByRole("menuitemradio", { name: "Both" })).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(menu.getByRole("menuitemradio", { name: "Source" })).toBeFocused();
+    // An agent edits the shown file: the preview reloads and the open menu
+    // is refilled.
+    const shown = (await page.locator("#preview-path").textContent())!.trim();
+    const before = await fs.readFile(workspacePath(shown), "utf8");
+    await fs.writeFile(workspacePath(shown), `${before}\nEdited while the View menu is open.\n`, "utf8");
+    await expect(page.locator("#preview")).toContainText("Edited while the View menu is open.");
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole("menuitemradio", { name: "Source" })).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(menu.getByRole("menuitemradio", { name: "Diff" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+  });
+
+  test("a text file's menu offers only Source and Diff", async ({ page }) => {
+    await fs.writeFile(workspacePath("settings.json"), "{\"key\": \"value\"}\n", "utf8");
+    await page.locator("#touch-tab-files").tap();
+    const codeFile = treeRow(page, "settings.json");
+    await expect(codeFile).toBeVisible();
+    await codeFile.tap();
+    const button = page.locator("#view-menu-button");
+    await expect(button).toBeVisible();
+    await button.tap();
+    await expect(page.locator(".view-menu").getByRole("menuitemradio")).toHaveCount(2);
+    await expect(page.locator(".view-menu").getByRole("menuitemradio", { name: "Rendered" })).toHaveCount(0);
+    await expect(page.locator(".view-menu").getByRole("menuitemcheckbox", { name: "Wrap long lines" })).toBeVisible();
+  });
 });

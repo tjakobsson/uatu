@@ -12,6 +12,7 @@ import { captureScreenshot } from "./evidence";
 import { expect, standardBeforeEach, test } from "./fixtures";
 import { expectLineAtCut } from "./overflow-helpers";
 import { openTreeFile, revealTreeRow, treeRow } from "./tree-helpers";
+import { chooseView, toggleWrap } from "./view-helpers";
 
 test.afterEach(async ({ request }) => {
   await request.post("/__e2e/reset");
@@ -132,7 +133,7 @@ test.describe("a diff", () => {
     await fs.writeFile(workspacePath("feature.md"), `${lines.join("\n")}\n`);
     await page.goto("/feature.md");
     await expect(page.locator("#preview-path")).toHaveText("feature.md");
-    await page.locator("#view-diff").click();
+    await chooseView(page, "diff");
     await expect(page.locator('#preview [data-line-type="change-addition"][data-line]').first()).toBeVisible();
   });
 
@@ -163,9 +164,9 @@ test.describe("a diff", () => {
 
   test("arrow keys leave Diff for a view that is still loading, and the chooser keeps the focus", async ({ page }) => {
     // Both is the stored layout, and the file opens in Diff: neither of its views is at hand.
-    await page.locator("#view-both").click();
+    await chooseView(page, "both");
     await expect(page.locator("#preview")).toHaveClass(/is-split/);
-    await page.locator("#view-diff").click();
+    await chooseView(page, "diff");
     await expect(page.locator('#preview [data-line-type="change-addition"][data-line]').first()).toBeVisible();
     await page.reload();
     await expect(page.locator('#preview [data-line-type="change-addition"][data-line]').first()).toBeVisible();
@@ -204,7 +205,7 @@ test.describe("a diff", () => {
     await expect(changes(page)).toHaveText("Change 2 of 3");
     await inView("middle, changed");
     // Nothing to step through anywhere else.
-    await page.locator("#view-source").click();
+    await chooseView(page, "source");
     await expect(next).toBeHidden();
   });
 });
@@ -265,14 +266,14 @@ test("code, tables and Source show on which side they go on", async ({ page, req
   expect(await sides("#preview pre:has-text('echo short') > code")).toEqual({ start: false, end: false });
   await captureScreenshot(page, testInfo, "overflow-cues");
 
-  await page.locator("#view-source").click();
+  await chooseView(page, "source");
   const source = "#preview pre.uatu-source-pre > code";
   await expect.poll(() => sides(source)).toEqual({ start: false, end: false });
-  await page.locator("#wrap-toggle").click();
+  await toggleWrap(page);
   await expect.poll(() => sides(source)).toEqual({ start: false, end: true });
   await expectLineAtCut(page, page.locator(source));
   expect(await page.locator("#preview pre.uatu-source-pre").evaluate(pre => getComputedStyle(pre, "::after").width)).toBe("36px");
-  await page.locator("#wrap-toggle").click();
+  await toggleWrap(page);
   await expect.poll(() => sides(source)).toEqual({ start: false, end: false });
 });
 
@@ -296,7 +297,7 @@ test("Both says what it shows, is the only marked view, and a view's button leav
   await expect(page.locator("#view-control .is-active")).toHaveText(["Both"]);
   await expect(page.locator('#view-control [aria-checked="true"]')).toHaveText(["Both"]);
   await captureScreenshot(page, testInfo, "split-views");
-  await page.locator("#view-source").click();
+  await chooseView(page, "source");
   await expect(page.locator("#preview")).not.toHaveClass(/is-split/);
   await expect(page.locator("#view-source")).toHaveAttribute("aria-checked", "true");
   await expect(page.getByRole("radiogroup", { name: "Arrange Source and Rendered" })).toBeHidden();
@@ -313,7 +314,7 @@ test("the header hides what scrolls under it, and its view buttons stay put betw
   expect(header).toMatchObject({ blur: "none", bottom: "0px" });
   const left = () => page.locator("#view-control").evaluate(element => element.getBoundingClientRect().left);
   const before = await left();
-  await page.locator("#view-source").click();
+  await chooseView(page, "source");
   await expect(page.locator("#wrap-toggle")).toBeVisible();
   expect(await left()).toBeCloseTo(before, 0);
 });
@@ -398,7 +399,7 @@ for (const width of [390, 320]) {
       const state = () => page.evaluate(() => {
         const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
         const header = rect(".preview-header");
-        return { visible: Math.round(header.bottom), height: header.height, title: rect("#preview-title").top, toolbar: rect("#view-control"), text: rect("#preview h1").top + scrollY, scroll: scrollY, page: document.documentElement.scrollHeight };
+        return { visible: Math.round(header.bottom), height: header.height, title: rect("#preview-title").top, text: rect("#preview h1").top + scrollY, scroll: scrollY, page: document.documentElement.scrollHeight };
       });
       const top = await state();
       expect(top.visible).toBeGreaterThan(110);
@@ -409,8 +410,8 @@ for (const width of [390, 320]) {
       expect(scrolled.visible).toBeLessThan(top.visible - 30);
       // The box, the page and the document's place in it are as they were.
       expect(scrolled).toMatchObject({ height: top.height, page: top.page, text: top.text });
-      // Title and view chooser are uncovered.
-      for (const selector of ["#preview-title", "#view-source"]) {
+      // Title and the views' menu button are uncovered.
+      for (const selector of ["#preview-title", "#view-menu-button"]) {
         expect(await page.locator(selector).evaluate(element => {
           const rect = element.getBoundingClientRect();
           const hit = document.elementFromPoint(rect.left + 8, rect.top + rect.height / 2);
@@ -419,7 +420,7 @@ for (const width of [390, 320]) {
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
       await captureScreenshot(page, testInfo, `phone-${width}-scrolled`);
-      await page.locator("#view-source").tap();
+      await chooseView(page, "source");
       await expect(page.locator("#view-source")).toHaveAttribute("aria-checked", "true");
     });
 
@@ -442,7 +443,7 @@ for (const width of [390, 320]) {
       const padding = () => page.locator("#preview pre:has-text('echo first') > code").evaluate(code => parseFloat(getComputedStyle(code).paddingTop));
       expect(await padding()).toBeLessThan(16);
       // Source has no Copy of its own, and starts at once.
-      await page.locator("#view-source").tap();
+      await chooseView(page, "source");
       await expect(page.locator("#preview pre.uatu-source-pre")).toBeVisible();
       await expect(page.locator("#preview .code-copy")).toHaveCount(0);
       expect(await page.locator("#preview pre.uatu-source-pre").evaluate(pre => pre.querySelector(".uatu-cl")!.getBoundingClientRect().top - document.querySelector(".preview-header")!.getBoundingClientRect().bottom)).toBeLessThan(26);

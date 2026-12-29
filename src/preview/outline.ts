@@ -34,6 +34,7 @@ import { announceCopy } from "./code-block";
 import { continueFrom } from "./pinned-focus";
 import { outlineWouldSqueezeColumns } from "./layout";
 import { showHeadingSource } from "./link-scroll";
+import { setMarkableDocument } from "./marking";
 import { collectHeadings, spyTriggerOffset, type OutlineHeading } from "./outline-headings";
 import {
   coversMore,
@@ -850,7 +851,7 @@ function resolveRoots(): { headingsRoot: HTMLElement; scrollRoot: HTMLElement; s
 
 export type OutlineDocument = {
   id: string;
-  kind: "markdown" | "asciidoc" | "text";
+  kind: "markdown" | "asciidoc" | "html" | "text";
   view: ViewMode;
 };
 
@@ -858,6 +859,7 @@ export type OutlineDocument = {
 // Called from mount.ts after every render. `doc` is null for non-document
 // previews (commit / empty), which hide the whole bar.
 export function refreshOutline(doc: OutlineDocument | null): void {
+  setMarkableDocument(doc);
   copySourceButton.hidden = doc === null;
   outlineToggleButton.hidden = doc === null;
   // In place but unavailable where there is nothing to outline, so the header's

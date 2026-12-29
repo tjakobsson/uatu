@@ -1,4 +1,4 @@
-## Hub 16 / Workspace 39 (workspace agent state)
+## Hub 17 / Workspace 41 (workspace agent state)
 
 Compatibility: breaking (Hub)
 
@@ -10,4 +10,4 @@ Compatibility: breaking (Hub)
 
 ### Migration
 
-Regenerate strict Hub validators for revision 16: revision 15's closed `HubWorkspace` and `Error` reject the new properties. Clients that ignore unknown properties need no change. For live updates keep using the activity topic of the live stream. No stored-data migration is required.
+Regenerate strict Hub validators for revision 17: revision 16's closed `HubWorkspace` and `Error` reject the new properties. Clients that ignore unknown properties need no change. For live updates keep using the activity topic of the live stream. No stored-data migration is required.

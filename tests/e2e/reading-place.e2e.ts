@@ -10,7 +10,7 @@ import { workspacePath } from "./config";
 import { expect, standardBeforeEach, test } from "./fixtures";
 import { PHONE, onDisplay } from "./foldable-helpers";
 import { openTreeFile } from "./tree-helpers";
-import { chooseLayout } from "./view-helpers";
+import { chooseLayout, chooseView } from "./view-helpers";
 
 const LONG = [
   "# Long",
@@ -36,7 +36,7 @@ async function open(page: Page, request: APIRequestContext, seed: Record<string,
 type View = "rendered" | "source" | "both" | "diff";
 
 async function choose(page: Page, view: View): Promise<void> {
-  await page.locator(`#view-${view}`).click();
+  await chooseView(page, view);
   await expect(page.locator(`#view-${view}`)).toHaveAttribute("aria-checked", "true");
   const shown = { rendered: "#preview > h2", source: "#preview > pre.uatu-source-pre", both: "#preview.is-split", diff: "#preview .uatu-diff-body" }[view];
   await expect(page.locator(shown).first()).toBeVisible();

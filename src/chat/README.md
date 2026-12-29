@@ -24,6 +24,7 @@ The agent chat surface — shared seam + machinery at the root; agent-specific s
 - `composer.ts` — the browser Composer workflow.
 - `context-meter.ts` — the context-occupancy meter and its readout.
 - `conversation-totals.ts` — folds priced usage carriers and task rows into the cost receipt.
+- `draft-insert.ts` — Attaches Preview quotes to a selected or new conversation's draft.
 - `history-position.ts` — names where an older-history page continues, valid while the conversation only grows.
 - `loaded-range.ts` — re-reads a conversation's loaded history as one consistent snapshot while it streams.
 - `login-action.ts` — says where a missing login is fixed: the Hub's Settings, or the agent's own command outside a Hub.
@@ -39,18 +40,26 @@ The agent chat surface — shared seam + machinery at the root; agent-specific s
 - `prompt-snippet.ts` — a prompt's opening words on one line.
 - `provider.ts` — the seam (with `types.ts`).
 - `push-queue.ts` — the async queue behind a provider's `events()`.
+- `quote-chip.ts` — Renders draft, sent and queued quotes as chips and opens them read-only.
 - `receipt-view.ts` — itemizes the cost receipt by agent, type, or model.
 - `receipts.ts` — holds idempotency receipts: a request repeated under the same key joins the first run instead of running again.
 - `registered-agents.ts` — lists the offered agents in picker order, which `cli.ts` registers.
+- `render-indicator.ts` — Tracks the selected conversation’s render page for the composer, touch tab and preview badge.
 - `replay.ts` — the event replay ring and its bounded subscriptions, which resume a client from its cursor.
 - `scheduled-wakeups-pane.ts` — the pending and paused wakeups above the composer, with cancel and release.
 - `service.ts` — the lazy service.
 - `stopped-turns.ts` — closes an interrupted turn in the transcript (its marker and its unfinished steps), from the status and the turns this device saw stopped.
 - `surface-visibility.ts` — says whether the chat is the surface in front, which the hub switcher's viewed acknowledgement also reads; it imports nothing, so reading it does not load the chat panel.
 - `surface.ts` — the desktop chat panel: open state, split fraction, divider drag and what is stored.
+- `tab-label.ts` — Composes the accessible name of the touch Chat tab.
 - `task-inspection.ts` — drives the running-task drill-down: an agent task's live child transcript, a shell task's output tail, and the re-read from disk that follows a run which streams nothing.
 - `timeline-renderer.ts` — the timeline renderer.
+- `tool-images.ts` — Keeps tool result images as thumbnails or reports that a screenshot was not retained.
 - `turn-liveness.ts` — holds the agent-neutral facts each normalizer writes so image capture knows when a reply's text is final and its turn has ended.
 - `types.ts` — the seam types (with `provider.ts`).
+- `uatu-tools/display-name.ts` — Maps registered tool names from both agents to readable labels.
+- `uatu-tools/registry.ts` — Agent-neutral tool groups, schema checks and conversation attribution. See [Uatu agent tools](../../docs/architecture/chat-agents.md#uatu-agent-tools).
+- `uatu-tools/render-requests.ts` — Tracks the prompting user, claims, page holders, request limits and timeouts.
+- `uatu-tools/render-tools.ts` — The `uatu-render` group: open a page, inspect it, interact with it and capture screenshots.
 - `ui.ts` — `initChat`, which coordinates the feature modules, and the Composer's DOM presentation.
 - `validation.ts` — client validation.

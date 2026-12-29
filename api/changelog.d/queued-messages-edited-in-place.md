@@ -1,4 +1,4 @@
-## Hub 16 / Workspace 40 (queued messages edited in place)
+## Hub 17 / Workspace 42 (queued messages edited in place)
 
 Compatibility: breaking (workspace)
 
@@ -10,4 +10,4 @@ Compatibility: breaking (workspace)
 
 ### Migration
 
-Regenerate strict workspace validators for revision 40: revision 39's closed `QueuedMessage` and change kinds reject the new values. Show an entry with `editId` as being edited rather than as the next delivery. No stored-data migration is required. Bundled-web revision 7 refreshes cached web assets whose validators would reject the new field.
+Regenerate strict workspace validators for revision 42: revision 41's closed `QueuedMessage` and change kinds reject the new values. Show an entry with `editId` as being edited rather than as the next delivery. No stored-data migration is required. Bundled-web revision 9 refreshes cached web assets whose validators would reject the new field.

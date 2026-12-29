@@ -4,6 +4,7 @@ import { promises as fs } from "node:fs";
 import { workspacePath } from "./config";
 import { openTreeFile, revealTreeRow, treeRow } from "./tree-helpers";
 import { standardBeforeEach } from "./fixtures";
+import { chooseView } from "./view-helpers";
 
 test.beforeEach(async ({ page, request }) => {
   await standardBeforeEach(page, request);
@@ -67,7 +68,7 @@ test("Diff view follows the compare target coherently with the overview", async 
   await openTreeFile(page, "feature.md");
   await expect(page.locator("#preview-path")).toHaveText("feature.md");
 
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
   await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
 
   const diffHost = page.locator(".uatu-diff-host");
@@ -93,7 +94,7 @@ test("reloading with last-commit + Diff view persisted shows the last-commit dif
   await revealTreeRow(page, "feature.md");
   await openTreeFile(page, "feature.md");
   await expect(page.locator("#preview-path")).toHaveText("feature.md");
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
   await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
 
   // Persist last-commit (and the Diff view) for the reload.

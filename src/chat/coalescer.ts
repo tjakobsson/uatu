@@ -118,6 +118,15 @@ export class ProviderUpdateCoalescer {
     }
   }
 
+  /**
+   * The conversations with flushes still to apply, each with a promise that
+   * resolves once those issued so far have applied. One deferred to a history
+   * read may take as long as that read.
+   */
+  applying(): ReadonlyMap<string, Promise<void>> {
+    return this.tails;
+  }
+
   private flushConversation(conversationId: string): void {
     let buffer = this.buffers.get(conversationId);
     if (!buffer || buffer.length === 0) return;

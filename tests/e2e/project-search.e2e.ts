@@ -4,6 +4,7 @@ import { promises as fs } from "node:fs";
 import { workspacePath } from "./config";
 import { openTreeFile, revealTreeRow, treeRow } from "./tree-helpers";
 import { standardBeforeEach, waitForPreviewToSettle } from "./fixtures";
+import { chooseView } from "./view-helpers";
 
 // ⇧⌘F: content search across the watched roots. The matching and summary
 // wording are unit-tested in `src/server/search.test.ts` and
@@ -163,7 +164,7 @@ test("the match stays marked from view to view and through a reload of the file,
   await expect.poll(marked).toBe("compare-target source");
   await page.getByRole("button", { name: "Clear search" }).click();
   await expect.poll(marked).toBeNull();
-  await page.locator("#view-rendered").click();
+  await chooseView(page, "rendered");
   await expect(page.locator("#preview h1")).toBeVisible();
   await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
   expect(await marked()).toBeNull();

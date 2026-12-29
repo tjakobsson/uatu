@@ -4,7 +4,7 @@ import { workspacePath } from "./config";
 import { recordDocumentFrames, waitForAppliedDocumentFrame } from "./sync-helpers";
 import { captureScreenshot, saveEvidence } from "./evidence";
 import { openTreeFile, revealTreeRow } from "./tree-helpers";
-import { chooseLayout } from "./view-helpers";
+import { chooseLayout, chooseView } from "./view-helpers";
 
 test.afterEach(async ({ page, request }) => { await page.close(); await request.post("/__e2e/reset"); });
 
@@ -37,9 +37,9 @@ test("a multi-file batch refreshes the selected file and all its representations
   await fs.writeFile(workspacePath("guides/setup.md"), "# Setup\n\nAnother file saved last.\n");
   await expect(page.locator("#preview")).toContainText("Fresh pinned bytes after a multi-file save.");
   await expect(page).toHaveURL(/\/README\.md$/);
-  await page.locator("#view-source").click();
+  await chooseView(page, "source");
   await expect(page.locator("#preview")).toContainText("Fresh pinned bytes after a multi-file save.");
-  await page.locator("#view-rendered").click();
+  await chooseView(page, "rendered");
   await expect(page.locator("#preview")).toContainText("Fresh pinned bytes after a multi-file save.");
 });
 

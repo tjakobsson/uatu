@@ -4,7 +4,7 @@ import { promises as fs } from "node:fs";
 import { workspacePath } from "./config";
 import { openTreeFile, revealTreeRow, treeRow } from "./tree-helpers";
 import { standardBeforeEach } from "./fixtures";
-import { chooseLayout } from "./view-helpers";
+import { chooseLayout, chooseView } from "./view-helpers";
 
 test.beforeEach(async ({ page, request }) => {
   await standardBeforeEach(page, request);
@@ -28,7 +28,7 @@ test("facts strip remains visible across Rendered, Source, and split layouts", a
   await expect(strip(page).locator(".file-facts-sha")).toHaveText(/^[0-9a-f]{7,}$/);
 
   // Source uses the same document facts presentation.
-  await page.locator("#view-source").click();
+  await chooseView(page, "source");
   await expect(strip(page)).toBeVisible();
   await expect(strip(page)).toContainText("Uatu Test");
   await expect(strip(page)).toContainText("lines");
@@ -37,7 +37,7 @@ test("facts strip remains visible across Rendered, Source, and split layouts", a
   await expect(strip(page)).not.toContainText("uncommitted");
 
   // Back to Rendered: the strip remains in shared preview chrome.
-  await page.locator("#view-rendered").click();
+  await chooseView(page, "rendered");
   await expect(strip(page)).toBeVisible();
 
   // Split layout still has one shared strip, never one copy per pane.
@@ -62,7 +62,7 @@ test("Diff view strip shows the compare base and addition/deletion counts", asyn
   await openTreeFile(page, "feature.md");
   await expect(page.locator("#preview-path")).toHaveText("feature.md");
 
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
   await expect(page.locator(".uatu-diff-host")).toBeVisible();
   await expect(strip(page)).toBeVisible();
   await expect(strip(page)).toContainText("vs ");
@@ -75,7 +75,7 @@ test("an on-disk edit flips the freshness segment to uncommitted and pulses the 
   await page.reload();
   await expect(page.locator("#preview-path")).toHaveText("README.md");
 
-  await page.locator("#view-source").click();
+  await chooseView(page, "source");
   await expect(strip(page)).toBeVisible();
   await expect(strip(page)).not.toContainText("uncommitted");
 

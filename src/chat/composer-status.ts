@@ -106,7 +106,9 @@ export type PlanChip = {
   kind: "plan" | "cost" | "rate-limit";
 };
 
-export function planChip(report: Pick<ContextReportItem, "plan" | "session"> | undefined, standing: RateLimitStanding | undefined): PlanChip | undefined {
+type UsageSummary = { plan?: PlanUtilization; session?: SessionTotals & { costEstimated?: true } };
+
+export function planChip(report: UsageSummary | undefined, standing: RateLimitStanding | undefined): PlanChip | undefined {
   if (standing?.level === "rejected") return { text: rateLimitBadgeLabel(standing), level: "rejected", kind: "rate-limit" };
   const plan = report?.plan;
   const summary = report ? planSummaryLabel(report) : undefined;
@@ -176,13 +178,13 @@ export function planUtilizationLabel(plan: PlanUtilization): string | undefined 
   return parts.length ? parts.join(" · ") : undefined;
 }
 
-import { formatUsd } from "./usage";
+import { ESTIMATE_LABEL, formatCost, formatUsd } from "./usage";
 
 export { formatUsd };
 
-/** "$1.23 this conversation": the chip's words for a login that has no windows to report. */
-export function sessionCostLabel(session: SessionTotals): string {
-  return `${formatUsd(session.costUsd)} this conversation`;
+/** "$1.23 this conversation": the chip's words for a login that has no windows to report; "≈" marks a list-price estimate. */
+export function sessionCostLabel(session: SessionTotals & { costEstimated?: true }): string {
+  return formatCost(session.costUsd, session.costEstimated) + " this conversation";
 }
 
 /**
@@ -212,7 +214,7 @@ export function sessionTotalsTitle(session: Pick<SessionTotals, "since">, items:
  * totals, and the cost is the figure that login budgets by. Undefined when
  * the report says neither, and the chip stays hidden.
  */
-export function planSummaryLabel(report: Pick<ContextReportItem, "plan" | "session">): string | undefined {
+export function planSummaryLabel(report: UsageSummary): string | undefined {
   if (report.plan) {
     const base = planUtilizationLabel(report.plan);
     if (base) return base;
@@ -287,7 +289,7 @@ const PILL_WINDOW_NAMES: Record<string, string> = {
  * figure; "Limit" over the reset for a standing without figures; "Cost"
  * over the amount for a conversation without plan windows.
  */
-export function usagePill(report: Pick<ContextReportItem, "plan" | "session"> | undefined, standing: RateLimitStanding | undefined, level: PlanChip["level"], now = Date.now()): { name: string; value: string; band: UsageBand } | undefined {
+export function usagePill(report: UsageSummary | undefined, standing: RateLimitStanding | undefined, level: PlanChip["level"], now = Date.now()): { name: string; value: string; band: UsageBand } | undefined {
   const plan = report?.plan;
   const meter = plan && planHasRows(plan) ? planMeter(plan, level) : undefined;
   if (meter) {
@@ -299,7 +301,7 @@ export function usagePill(report: Pick<ContextReportItem, "plan" | "session"> | 
   // names it over "?", as the readout's row does, rather than the cost.
   const unmeasured = plan && planHasRows(plan) ? planReadoutRows(plan)[0] : undefined;
   if (unmeasured) return { name: pillWindowName(unmeasured), value: "?", band: usageBand(undefined, level) };
-  if (report?.session) return { name: "Cost", value: formatUsd(report.session.costUsd), band: "normal" };
+  if (report?.session) return { name: "Cost", value: formatCost(report.session.costUsd, report.session.costEstimated), band: "normal" };
   return undefined;
 }
 
@@ -312,9 +314,9 @@ function pillWindowName(row: Pick<PlanReadoutRow, "key" | "label">): string {
  * Fable 83%"), then any standing with its reset, then the other windows.
  * Desktop keeps the chip's own words.
  */
-export function usagePillLabel(pill: { name: string; value: string }, report: Pick<ContextReportItem, "plan" | "session"> | undefined, standing: RateLimitStanding | undefined): string {
+export function usagePillLabel(pill: { name: string; value: string }, report: UsageSummary | undefined, standing: RateLimitStanding | undefined): string {
   if (pill.name === "Limit" && standing) return `Limit: ${rateLimitBadgeLabel(standing)}`;
-  if (pill.name === "Cost" && report?.session) return `Conversation cost: ${sessionCostLabel(report.session)}`;
+  if (pill.name === "Cost" && report?.session) return `Conversation cost: ${sessionCostLabel(report.session)}${report.session.costEstimated ? ` · ${ESTIMATE_LABEL.toLowerCase()}` : ""}`;
   const shown = `${pill.name} ${pill.value}`;
   // The other windows, as the readout lists them (per-model ones included).
   const meter = report?.plan ? planMeter(report.plan) : undefined;

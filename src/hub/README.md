@@ -16,6 +16,7 @@
 - `pages.ts` — the Hub's HTML pages. `dashboard-page.ts` is the dashboard's browser logic, self-contained, embedded by source and tested by import, like `dashboard-groups.ts` and `agent-accounts-pane.ts`.
 - `proxy.ts` — HTTP/WS proxy + token brokering.
 - `registry.ts` — workspace registry (stable workspace slugs).
+- `review-comments.ts` — Stores revisioned review comments per Hub user and workspace.
 - `server.ts` — server assembly.
 - `state-dir.ts` — the XDG state dir.
 - `worktree-*.ts` — the linked Git worktree service: git probes, journal, reconciler, rename/delete guards, and its published JSON family at `worktree-api.ts`, `/api/hub/worktrees`. See [docs/architecture/hub.md](../../docs/architecture/hub.md).

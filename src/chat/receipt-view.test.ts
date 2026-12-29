@@ -77,6 +77,18 @@ describe("the receipt's rows", () => {
     expect(cells(rows[0]!).slice(1)).toEqual(["183k", "3.1k", "$0.0951"]);
   });
 
+  test("an estimated figure reads as one, with an accessible label (#591)", () => {
+    const total = buildReceiptTotal(document, { input: 10, output: 1, cacheRead: 0, cacheWrite: 0, costUsd: 0.5, costEstimated: true });
+    const cost = total.querySelectorAll("td")[2]!;
+    expect(cost.textContent).toBe("≈ $0.50");
+    expect(cost.title).toBe("List-price estimate");
+  });
+
+  test("a subagent transcript titled with an estimated spend says it is an estimate (#591)", () => {
+    const items: ConversationItem[] = [{ id: "tool:t", type: "tool", createdAt: 1, name: "task", status: "completed", input: JSON.stringify({ description: "Review", subagent_type: "explore" }), childConversationId: "child", usage: { input: 10, costUsd: 0.13, costEstimated: true } }];
+    expect(subagentTranscriptTitle(subagentEntries(items), items, "child")).toBe("explore · Review · ≈ $0.13, list-price estimate");
+  });
+
   test("the total line is what every itemization sums to", () => {
     expect(cells(buildReceiptTotal(document, totals.receipt!.total))).toEqual(["Total", "183k", "3.1k", "$0.0951"]);
     const dollars = (text: string | null) => Number(text!.replace("$", ""));

@@ -6,6 +6,7 @@ import { workspacePath } from "./config";
 import { openTreeFile, treeRow } from "./tree-helpers";
 import { standardBeforeEach } from "./fixtures";
 import { naturalWidth, recordDocumentFrames, waitForAppliedDocumentFrame } from "./sync-helpers";
+import { chooseView } from "./view-helpers";
 
 test.beforeEach(async ({ page, request }) => {
   await recordDocumentFrames(page);
@@ -140,7 +141,7 @@ test("follow mode stays on a document shown as Source when its embedded image ch
   });
   await page.goto("/");
   await expect(page.locator("#preview-path")).toHaveText("README.md");
-  await page.locator("#view-source").click();
+  await chooseView(page, "source");
   await expect(page.locator("#preview pre.uatu-source-pre")).toBeVisible();
   await openTreeFile(page, "diagram.md");
   await expect(page.locator("#preview-path")).toHaveText("diagram.md");
@@ -257,7 +258,7 @@ test.describe("an image change while the shown document's images are unknown", (
       release();
       await (await answered).finished();
       // Rendered view shows the refreshed image in the document that embeds it.
-      await page.locator("#view-rendered").click();
+      await chooseView(page, "rendered");
       await expect.poll(() => naturalWidth(page, '#preview img[alt="hero"]')).toBe(48);
       await expect(page.locator("#preview-path")).toHaveText("README.md");
       expect(await page.evaluate(() => window.location.pathname)).toBe("/README.md");

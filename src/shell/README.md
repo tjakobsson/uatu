@@ -10,6 +10,7 @@ The app-wide chrome and the appState singleton.
 - `checkout-model.ts` — pure Hub checkout classification, naming, ordering, grouping, row rules, the badge's count and activity folding.
 - `connection.ts` — the connection chip.
 - `desktop-viewport.ts` — desktop visible rectangle and device safe areas.
+- `document-changes.ts` — Notifies views of changes to the document index.
 - `events.ts` — document-state handling.
 - `follow-rules.ts` — follow rules.
 - `follow.ts` — the follow-mode capability.
@@ -21,6 +22,7 @@ The app-wide chrome and the appState singleton.
 - `live-channel.ts` — with `live.ts`, the page's one brokered live stream and its lifecycle recovery.
 - `live.ts` — the lifecycle recovery for the live stream.
 - `narrow-layout-offer.ts` — offers touch layout to a desktop window narrowed over a preview.
+- `personal-live.ts` — One shared subscription to the personal topic per page.
 - `preview-header-width.ts` — the Preview header's compaction by its own width.
 - `pwa.ts` — adds the manifest and icon links and unregisters Uatu's legacy service workers.
 - `reading-anchor.ts` — what is at the top of the Preview stays there whenever the Preview changes size; the one owner of that place, for every scroller and both panes of Both.

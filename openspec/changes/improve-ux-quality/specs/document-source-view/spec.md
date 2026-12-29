@@ -341,11 +341,12 @@ While Both shows a document with headings, choosing an outline entry SHALL bring
 - **THEN** the toggle is not offered and the panes scroll separately
 
 ### Requirement: Header controls keep their places
-Switching between Rendered, Both, Source and Diff SHALL leave the view chooser and the actions after it where they are in the header. What only some views can be set to (Side by side or Stacked, Link scrolling, Unified or Side by side for a diff, the changes, Wrap) SHALL be together in one place, the view options, in one style: below the toolbar, beside the path or, in a stacked header, after the view chooser. The title SHALL use the width the controls leave free.
+Switching between Rendered, Both, Source and Diff SHALL leave the view chooser and the actions after it where they are in the header. What only some views can be set to (arrangement, Link scrolling, diff layout, the changes, Wrap) SHALL be together in one place, the view options: below the toolbar or, in a stacked header, after the view chooser. An action the view cannot use SHALL stand disabled while there is room. The title SHALL use the width the controls leave free.
 
 #### Scenario: From Rendered to Source in a wide preview
 - **WHEN** the reader switches from Rendered to Source, where Wrap appears
 - **THEN** the chooser, Copy and Outline have not moved, and neither has the top of the document
+- **AND** the element picker, which needs a rendered document, is disabled
 
 #### Scenario: From Both to Diff
 - **WHEN** the reader switches from Both to Diff in a wide preview
@@ -368,7 +369,7 @@ The view chooser, the layout chooser and the Diff style toggle SHALL each have o
 
 ### Requirement: The preview header offers each document's views
 
-The preview header SHALL expose one segmented radio chooser holding every way to show the document: Rendered/Both/Source/Diff for Markdown and AsciiDoc, and Source/Diff only for text/source files. **Both** SHALL show Source and Rendered together, and SHALL be the one checked choice while they are. The other choices SHALL each show that view alone.
+The preview header SHALL expose one segmented radio chooser holding every way to show the document: Rendered/Both/Source/Diff for Markdown and AsciiDoc, Rendered/Source/Diff for HTML, and Source/Diff only for text/source files. **Both** SHALL show Source and Rendered together, and SHALL be the one checked choice while they are. The other choices SHALL each show that view alone.
 
 #### Scenario: View segments reflect document kind and preview context
 - **WHEN** the active document is text/source (for example `.ts`, `.py`, `.json`)
@@ -401,6 +402,10 @@ The preview header SHALL expose one segmented radio chooser holding every way to
 - **WHEN** the active preview is a text or source file (for example `.ts`, `.py`, `.json`)
 - **THEN** the preview header displays the view chooser with Source and Diff segments only
 - **AND** the Rendered segment is not shown
+
+#### Scenario: Chooser appears without Both for HTML files
+- **WHEN** the active preview is an HTML file
+- **THEN** the view chooser offers Rendered, Source and Diff, and a stored split layout does not apply
 
 #### Scenario: Chooser is hidden for non-document previews
 - **WHEN** the active preview is a commit view, review-score view, or the empty state

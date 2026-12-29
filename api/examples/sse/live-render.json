@@ -1,0 +1,18 @@
+{
+  "event": "live",
+  "data": {
+    "ws": "uatu",
+    "topic": "render",
+    "cursor": "",
+    "event": {
+      "kind": "data",
+      "data": {
+        "type": "render.request",
+        "requestId": "6f1c2a9e-4b7d-4e2a-9c3f-1a2b3c4d5e6f",
+        "conversationId": "opencode:conversation-1",
+        "op": "open",
+        "args": { "path": "site/index.html", "viewport": "desktop" }
+      }
+    }
+  }
+}

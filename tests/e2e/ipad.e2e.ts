@@ -15,6 +15,7 @@ import { diffNumberColumn } from "./diff-helpers";
 import { centreMiss } from "./touch-target-helpers";
 import { waitForTerminalReady } from "./terminal-helpers";
 import { tapDiagramOpen, touchPointer, touchSequence, viewerControlsGeometry } from "./media-viewer-helpers";
+import { chooseView } from "./view-helpers";
 
 function readStoredValue(page: import("@playwright/test").Page, suffix: string): Promise<string | null> {
   return page.evaluate(s => {
@@ -111,7 +112,7 @@ test.describe("iPad touch mode", () => {
     });
     await page.goto("/feature.md");
     await expect(page.locator("#preview-path")).toHaveText("feature.md");
-    await page.locator("#view-diff").tap();
+    await chooseView(page, "diff");
     await expect(page.locator(".uatu-diff-host")).toBeVisible();
 
     // Touch mode at 1024px, wider than any phone: still the compact column

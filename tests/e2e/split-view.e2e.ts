@@ -17,7 +17,7 @@ import { checkerboardPng, expectViewerClosed, expectViewerOpen } from "./media-v
 import { afterAnimationFrames } from "./sync-helpers";
 import { typeInTerminal, waitForShell, waitForTerminalReady } from "./terminal-helpers";
 import { revealTreeRow, treeRow } from "./tree-helpers";
-import { chooseLayout } from "./view-helpers";
+import { chooseLayout, chooseView, toggleWrap } from "./view-helpers";
 
 const LONG = `# Long\n\n${Array.from({ length: 80 }, (_, index) => `## Section ${index}\n\nParagraph ${index} of a document long enough to scroll in any pane.`).join("\n\n")}\n`;
 
@@ -522,7 +522,10 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await revealTreeRow(page, "feature.md");
     await treeRow(page, "feature.md").click();
     await expect(page.locator("#preview-path")).toHaveText("feature.md");
-    await page.locator("#view-diff").click();
+    // A phone-width pane picks its view from the View menu, as a phone does.
+    await expect(page.locator(".preview-shell")).toHaveAttribute("data-pane", "narrow");
+    await page.locator("#view-menu-button").click();
+    await page.locator(".view-menu").getByRole("menuitemradio", { name: "Diff" }).click();
     await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
     // The diff's lines are in a shadow root under Preview.
     const lines = page.locator("#preview diffs-container [data-line]");
@@ -2486,7 +2489,7 @@ test.describe("Preview alone with Source and Rendered both open", () => {
     await expect(page.locator("#preview .preview-pane-rendered h1")).toBeVisible();
     await expect(page.locator("#preview .preview-pane-source pre")).toBeVisible();
     // Nothing of the header is over the chooser.
-    expect(await page.locator("#view-both").evaluate(button => {
+    expect(await page.locator("#view-both, #view-menu-button").filter({ visible: true }).evaluate(button => {
       const rect = button.getBoundingClientRect();
       return button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
     })).toBe(true);
@@ -2527,11 +2530,14 @@ test.describe("Preview alone with Source and Rendered both open", () => {
     await page.locator("#touch-tab-chat").click();
     await expect(page.locator("html")).toHaveAttribute("data-split", "side");
     // Wrap is on for prose in a pane this narrow, and chosen, so that it also
-    // holds on the wider tab.
-    await page.locator("#view-source").click();
+    // holds on the wider tab. A phone-width pane has it and the views in its
+    // View menu, as a phone does.
+    await expect(page.locator(".preview-shell")).toHaveAttribute("data-pane", "narrow");
+    await expect(page.locator("#view-control")).toBeHidden();
+    await chooseView(page, "source");
     await expect(page.locator("#wrap-toggle")).toHaveAttribute("aria-pressed", "true");
-    await page.locator("#wrap-toggle").click();
-    await page.locator("#wrap-toggle").click();
+    await toggleWrap(page);
+    await toggleWrap(page);
     await expect(page.locator("#wrap-toggle")).toHaveAttribute("aria-pressed", "true");
     await chooseLayout(page, "split-h");
     await expect(page.locator("#preview.is-split-h")).toBeVisible();

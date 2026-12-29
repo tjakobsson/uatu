@@ -47,6 +47,7 @@ import {
   touchDrag,
   viewerDialog,
 } from "./media-viewer-helpers";
+import { chooseView } from "./view-helpers";
 
 // --- Fixtures ---------------------------------------------------------------
 
@@ -2455,7 +2456,7 @@ test.describe("zoom across edits and navigation", () => {
     await expectLaidOut(page.locator(MEDIA_FRAMES.diagram));
     expect(await detached()).toBe(0);
     // Diff replaces the body with no zoomable media of its own.
-    await page.locator("#view-diff").click();
+    await chooseView(page, "diff");
     await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
     await expect(page.locator("#preview .media-zoom-frame")).toHaveCount(0);
     expect(await detached()).toBe(0);

@@ -19,11 +19,14 @@ const NARROW_WIDTH = 33;
 const NARROW_WIDTH_COARSE = 41;
 const TIGHT_WIDTH = 22;
 const TIGHT_WIDTH_COARSE = 20;
+// Up to this window, and in a touch split's pane of that width, the views and
+// Wrap are one button's menu (preview/view-mode.ts).
+const VIEW_MENU_WINDOW = "(max-width: 640px)";
 // A finger's toolbar with everything a document can bring to it. Narrower it
 // is short, and gives up what the view can do without.
 const FULL_TOOLBAR_COARSE = 33;
 
-function stamp(element: HTMLElement, name: "pane" | "width" | "toolbar", value: string | null): void {
+function stamp(element: HTMLElement, name: "pane" | "width" | "toolbar" | "facts" | "viewMenu", value: string | null): void {
   if (value === null) delete element.dataset[name];
   else if (element.dataset[name] !== value) element.dataset[name] = value;
 }
@@ -43,10 +46,16 @@ export function syncPreviewHeaderWidth(): void {
   const width = (header.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)) / rem;
   const finger = coarsePointer() || uiMode() === "touch";
   const narrow = finger ? NARROW_WIDTH_COARSE : NARROW_WIDTH;
-  stamp(header, "width", width >= narrow ? null : width >= (finger ? TIGHT_WIDTH_COARSE : TIGHT_WIDTH) ? "narrow" : "tight");
+  const menu = matchMedia(VIEW_MENU_WINDOW).matches || (uiMode() === "touch" && paneWidth <= NARROW_PANE);
+  const tight = width < (finger ? TIGHT_WIDTH_COARSE : TIGHT_WIDTH);
+  stamp(header, "viewMenu", menu ? "" : null);
+  stamp(header, "facts", tight ? "short" : null);
+  // Without the segmented control even the tightest has room for a shared row.
+  stamp(header, "width", width >= narrow ? null : tight && !menu ? "tight" : "narrow");
   stamp(header, "toolbar", !finger || width >= FULL_TOOLBAR_COARSE ? null : "short");
-  // What a narrow header's title leaves for the document's actions at its row's end.
-  const actions = header.querySelector<HTMLElement>("#preview-action-bar");
+  // What a narrow header's title leaves at its row's end: for the document's
+  // actions, or for the View menu's button.
+  const actions = header.querySelector<HTMLElement>(menu ? ".view-menu-slot" : "#preview-action-bar");
   const shown = Array.from(actions?.children ?? []).filter((child): child is HTMLElement => (child as HTMLElement).offsetWidth > 0);
   const last = shown.at(-1);
   const taken = header.dataset.width === "narrow" && last ? `${last.offsetLeft + last.offsetWidth - shown[0]!.offsetLeft + 8}px` : "0px";
@@ -66,8 +75,8 @@ export function syncPreviewHeaderWidth(): void {
   const options = header.querySelector<HTMLElement>(".view-options");
   if (options) {
     // The document's actions, or the view chooser.
-    const shared = [actions, header.querySelector<HTMLElement>("#view-control")]
-      .some(other => other !== null && other.offsetTop < options.offsetTop + options.offsetHeight && options.offsetTop < other.offsetTop + other.offsetHeight);
+    const shared = ["#preview-action-bar", "#view-control"].map(selector => header.querySelector<HTMLElement>(selector))
+      .some(other => other !== null && other.offsetHeight > 0 && other.offsetTop < options.offsetTop + options.offsetHeight && options.offsetTop < other.offsetTop + other.offsetHeight);
     const row = header.dataset.width && options.offsetHeight && !shared ? `${options.offsetHeight + parseFloat(getComputedStyle(header).rowGap || "0")}px` : "0px";
     const root = document.documentElement.style;
     if (root.getPropertyValue("--preview-options-row") !== row) root.setProperty("--preview-options-row", row);

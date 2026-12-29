@@ -37,9 +37,10 @@ behavior guarantee or the parent's configured reasoning choice. What is not
 reported has an empty place with an accessible “not reported” label. Cost uses the child's authoritative native
 `SessionInfo.cost` / `session.usage.updated.cost` cumulative USD snapshots, including
 compaction and reverted spend, not latest-call prices or message sums. Parent and
-descendant totals are not added. Reported zero remains zero; missing aggregate data
-remains unknown. Current Claude and OpenCode 1.x integrations leave effort/session
-cost unreported rather than guessing from configuration, message prices or models.
+descendant totals are not added. A reported zero shows as a dash labeled “No price
+reported”, not as $0.00; missing aggregate data remains unknown. Current Claude and
+OpenCode 1.x integrations leave effort/session cost unreported rather than guessing
+from configuration, message prices or models.
 
 ## Capture local artifacts
 

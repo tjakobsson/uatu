@@ -5,6 +5,7 @@ import { workspacePath } from "./config";
 import { revealTreeRow, treeRow } from "./tree-helpers";
 import { standardBeforeEach } from "./fixtures";
 import { attachPageDiagnosticsOnFailure, recordContextDiagnostics } from "./page-diagnostics";
+import { chooseView } from "./view-helpers";
 
 // Real-browser coverage for ⌘F. The matching, offset mapping, and counter
 // wording are unit-tested in `src/find/`; what needs a real engine is the
@@ -202,7 +203,7 @@ test("a link URL is findable in source view but not in rendered view", async ({ 
   // reader can see.
   await expect(page.locator("#find-status")).toHaveText("No results");
 
-  await page.locator("#view-source").click();
+  await chooseView(page, "source");
   // Switching views remounts the preview; the query survives and re-matches.
   await expect(page.locator("#find-query")).toHaveValue("hidden-url");
   await expect(page.locator("#find-status")).toHaveText("1 of 1");
@@ -358,7 +359,7 @@ test("finds text inside the Diff view's shadow tree", async ({ page, request }) 
   await treeRow(page, "feature.md").click();
   await expect(page.locator("#preview-path")).toHaveText("feature.md");
 
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
   await expect(page.locator(".uatu-diff-host")).toBeVisible();
 
   await page.locator("#preview").click({ position: { x: 10, y: 10 } });

@@ -97,6 +97,44 @@ describe("API contract structure", () => {
     expect(previous(legacy)).toBe(true);
     expect(previous(unmanaged)).toBe(false);
   });
+  test("a list-priced OpenCode usage carrier is marked an estimate and fits the published closed TokenUsage schema (#591)", async () => {
+    const { parseConversationItem } = await import("../src/chat/validation");
+    const { BUNDLED_WEB_REVISION } = await import("../src/shared/version");
+    // Revision 7's closed validators reject the new field, hence the bump.
+    expect(BUNDLED_WEB_REVISION).toBeGreaterThanOrEqual(8);
+    const { ListPrices, priceTable } = await import("../src/chat/opencode/v2/list-prices");
+    const { createOpenCodeV2Memory, createOpenCodeV2Normalizer, normalizeStoredMessage } = await import("../src/chat/opencode/v2/normalization");
+    const spec = await readYaml<{ components: { schemas: Record<string, object> } }>("api/openapi.yaml");
+    const validate = createAjv().compile(schemaForAjv(spec.components.schemas.ConversationItem, spec.components.schemas));
+    const prices = new ListPrices(async () => ({ table: priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) }));
+    prices.warm();
+    await prices.settled();
+    const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
+    const model = { providerID: "openai", id: "listed" };
+    const normalize = createOpenCodeV2Normalizer(process.cwd());
+    const memory = createOpenCodeV2Memory({ prices });
+    normalize({ id: "start", type: "session.step.started", created: 1, data: { sessionID: "s", assistantMessageID: "m", started: 1, model } }, memory);
+    const live = normalize({ id: "end", type: "session.step.ended", created: 2, data: { sessionID: "s", assistantMessageID: "m", finish: "stop", tokens, cost: 0 } }, memory)
+      .updates.flatMap(update => update.kind === "upsert" && update.item.id === "usage:m" ? [update.item] : []);
+    const stored = normalizeStoredMessage({ id: "h", type: "assistant", time: { created: 3 }, model, content: [], tokens, cost: 0 }, true, undefined, undefined, undefined, prices)
+      .filter(item => item.id === "usage:h");
+    expect([...live, ...stored]).toHaveLength(2);
+    for (const carrier of [...live, ...stored]) {
+      // Priced at the list price and marked an estimate, in the published fields.
+      expect((carrier as { usage?: { costUsd?: number; costEstimated?: boolean } }).usage).toMatchObject({ costEstimated: true });
+      expect((carrier as { usage?: { costUsd?: number } }).usage?.costUsd).toBeGreaterThan(0);
+      expect(validate(carrier), JSON.stringify(validate.errors)).toBe(true);
+      expect(parseConversationItem(carrier)).toEqual(carrier);
+    }
+    // A worker's session cost that includes list-priced steps says so too.
+    const worker = { id: "worker", type: "background_task", taskId: "worker", description: "Worker", status: "running", createdAt: 0,
+      workerSession: { model: "listed", effort: null, costUsd: 0.0036, costEstimated: true } };
+    expect(validate(worker), JSON.stringify(validate.errors)).toBe(true);
+    expect(parseConversationItem(worker)).toEqual(worker);
+    // Published as present only as `true`, on both carriers.
+    expect(validate({ ...live[0]!, usage: { costUsd: 0.01, costEstimated: false } })).toBe(false);
+    expect(validate({ ...worker, workerSession: { ...worker.workerSession, costEstimated: false } })).toBe(false);
+  });
   test("a steer-refused notice fits the closed notice schema and names its request through its id", async () => {
     const { parseConversationItem } = await import("../src/chat/validation");
     const { steerRefusedNotice, steerRefusedRequestId } = await import("../src/chat/types");
@@ -277,6 +315,19 @@ describe("API contract structure", () => {
     }
     for (const gitIgnoreStatus of [true, null, "clean"]) expect(validate({ ...doc, gitIgnoreStatus })).toBe(false);
     expect(validate({ ...doc, ignoreVisibilityException: "true" })).toBe(false);
+  });
+  test("document metadata classifies HTML as its own kind, which revision 39's closed enum rejects", async () => {
+    const spec = await readYaml<{ components: { schemas: Record<string, object> } }>("api/openapi.yaml");
+    const schemas = spec.components.schemas;
+    const validate = createAjv().compile(schemaForAjv(schemas.DocumentMeta, schemas));
+    const doc = { id: "/docs/index.html", rootId: "/docs", relativePath: "index.html", name: "index.html", kind: "html", mtimeMs: 1, revision: 2 };
+    expect(validate(doc), JSON.stringify(validate.errors)).toBe(true);
+    expect(validate({ ...doc, kind: "page" })).toBe(false);
+    const schema = schemas.DocumentMeta as { properties: Record<string, { enum?: string[] }> };
+    const previousKind = { enum: schema.properties.kind!.enum!.filter(kind => kind !== "html") };
+    const previous = createAjv().compile(schemaForAjv({ ...schema, properties: { ...schema.properties, kind: previousKind } }, schemas));
+    expect(previous(doc)).toBe(false);
+    expect(previous({ ...doc, kind: "text" })).toBe(true);
   });
   test("background task uncertainty and child inspection agree across strict wire validators", async () => {
     const { parseConversationItem } = await import("../src/chat/validation");

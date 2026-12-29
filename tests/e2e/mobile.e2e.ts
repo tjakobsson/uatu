@@ -23,7 +23,7 @@ import {
   readStageTransform,
   transformsClose,
 } from "./transform-helpers";
-import { chooseLayout } from "./view-helpers";
+import { chooseLayout, chooseView } from "./view-helpers";
 
 // iPhone 13 Pro portrait. hasTouch + isMobile make Chromium report a coarse
 // pointer, which is what defaults the UI mode to touch.
@@ -832,10 +832,10 @@ test.describe("touch preview chrome", () => {
     await touchBeforeEach(page, request);
   });
 
-  test("the header stacks: the view chooser below the heading, no horizontal overflow", async ({ page }) => {
-    const heading = await page.locator(".preview-heading").boundingBox();
-    const toolbar = await page.locator("#view-control").boundingBox();
-    expect((toolbar?.y ?? 0)).toBeGreaterThan((heading?.y ?? 0) + (heading?.height ?? 0) - 1);
+  test("the header stacks: the views' menu beside the title, the actions below the details, no horizontal overflow", async ({ page }) => {
+    const [title, details, button, actions] = await Promise.all(["#preview-title", ".preview-details", "#view-menu-button", "#preview-action-bar"].map(async selector => (await page.locator(selector).boundingBox())!));
+    expect(button!.y + button!.height / 2).toBeCloseTo(title!.y + title!.height / 2, 0);
+    expect(actions!.y).toBeGreaterThan(details!.y + details!.height - 1);
 
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -871,7 +871,7 @@ test.describe("touch preview chrome", () => {
   test("text-size steps reach a diff", async ({ page, request }) => {
     await request.post("/__e2e/reset", { data: { git: true, dirty: { "links-demo.md": "# Changed\n\nText.\n" } } });
     await page.goto("/links-demo.md");
-    await page.locator("#view-diff").tap();
+    await chooseView(page, "diff");
     const line = page.locator("[data-line]").first();
     const size = () => line.evaluate(element => Number.parseFloat(getComputedStyle(element).fontSize));
     await expect(line).toBeVisible();
@@ -927,7 +927,7 @@ test.describe("touch preview chrome", () => {
 
   test("every preview control takes a tap 21px above and below its centre, in two rows", async ({ page }) => {
     const missed = () => page.evaluate(() => {
-      const controls = document.querySelectorAll<HTMLElement>(".preview-toolbar button, .view-options button");
+      const controls = document.querySelectorAll<HTMLElement>(".view-menu-slot button, .preview-toolbar button, .view-options button");
       const shown = [...controls].filter(control => control.getClientRects().length > 0);
       const misses: string[] = [];
       for (const control of shown) {
@@ -942,12 +942,12 @@ test.describe("touch preview chrome", () => {
       return { shown: shown.length, misses };
     });
     const result = await missed();
-    expect(result.shown).toBeGreaterThan(5);
+    expect(result.shown).toBeGreaterThan(4);
     expect(result.misses).toEqual([]);
-    // The chooser is on one line, and the document's actions on the title's.
-    expect((await page.locator("#view-control").boundingBox())!.height).toBeLessThan(48);
+    // The views' button is on the title's line, and the document's actions share the next.
     const middle = async (selector: string) => { const box = (await page.locator(selector).boundingBox())!; return box.y + box.height / 2; };
-    for (const action of ["#copy-source-action", "#preview-text-size"]) expect(await middle(action)).toBeCloseTo(await middle("#preview-title"), 0);
+    expect(await middle("#view-menu-button")).toBeCloseTo(await middle("#preview-title"), 0);
+    expect(await middle("#copy-source-action")).toBeCloseTo(await middle("#preview-text-size"), 0);
   });
 
   test("a reload whose retries all fail keeps the document and offers a 44px Retry", async ({ page }) => {

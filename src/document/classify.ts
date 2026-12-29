@@ -122,6 +122,12 @@ export function isAsciidocPath(filePath: string): boolean {
   return lower.endsWith(".adoc") || lower.endsWith(".asciidoc");
 }
 
+// `.svg` is not HTML: it stays on the binary image path (an inert `<img>`).
+export function isHtmlPath(filePath: string): boolean {
+  const lower = filePath.toLowerCase();
+  return lower.endsWith(".html") || lower.endsWith(".htm");
+}
+
 function extensionOf(name: string): string {
   const lower = name.toLowerCase();
   const dotIndex = lower.lastIndexOf(".");
@@ -159,6 +165,10 @@ export function classifyFileName(fileName: string): DocumentKind | null {
 
   if (isAsciidocPath(fileName)) {
     return "asciidoc";
+  }
+
+  if (isHtmlPath(fileName)) {
+    return "html";
   }
 
   if (isKnownText(fileName)) {

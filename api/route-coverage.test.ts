@@ -56,6 +56,7 @@ test("every workspace child route is an explicit internal exclusion", async () =
     "SESSION_INVENTORY_EVENTS_PATH",
     "SESSION_NOTIFICATIONS_PATH",
     "SESSION_POLICY_PROOF_PATH",
+    "SESSION_RENDER_EVENTS_PATH",
     "SESSION_WORKER_EVIDENCE_ROUTE",
   ]);
   const sample = (route: string) => route.replace(/:[A-Za-z0-9_]+/g, "sample");
@@ -92,6 +93,8 @@ test("every workspace child route is an explicit internal exclusion", async () =
   // contract's classification still matches the registered shapes.
   for (const [method, route, expected] of [
     ["GET", "/api/media", "media"],
+    ["GET", "/html-view/*", "html-view"],
+    ["POST", "/html-view/*", "html-view-refused"],
     ["GET", "/api/chat/conversations/:conversationId", "conversation-snapshot"],
     ["POST", "/api/chat/conversations/:conversationId/prompts", "policy-action"],
     ["PATCH", "/api/chat/conversations/:conversationId/queue/:messageId", "policy-action"],
@@ -146,6 +149,8 @@ test("Hub dispatch families are public or explicitly excluded", async () => {
     ["hubGetWorkspaceDefaults", 'pathname === "/api/hub/settings/workspace-defaults"'],
     ["hubGetPersonalChatPreferences", 'pathname === "/api/hub/settings/chat-preferences"'],
     ["hubUpdatePersonalChatPreferences", 'pathname === "/api/hub/settings/chat-preferences"'],
+    ["hubGetReviewComments", 'pathname === "/api/hub/review-comments"'],
+    ["hubReplaceReviewComments", 'pathname === "/api/hub/review-comments"'],
     ["hubUpdateWorkspaceDefaults", 'pathname === "/api/hub/settings/workspace-defaults"'],
     ["hubListDeviceSessions", 'pathname === "/api/hub/sessions"'],
     ["hubCreateCloneJob", 'pathname === "/api/hub/clone-jobs"'],

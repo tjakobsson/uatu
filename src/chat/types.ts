@@ -88,7 +88,12 @@ export type ChatCapability =
   // the dock offers Send now. On a `steering` agent that is the switch to
   // steer; without it, only while the queue is dormant or the conversation
   // is idle. Declared by OpenCode 2.x and Claude Code, not by 1.x.
-  | "send-now";
+  | "send-now"
+  // The agent receives Uatu's own tool groups (src/chat/uatu-tools/) as MCP
+  // servers named `uatu-<group>`. Declared by Claude Code and OpenCode 2.x
+  // when at least one group is registered; not by OpenCode 1.x or
+  // Antigravity (add-html-view-and-agent-render D6).
+  | "uatu-tools";
 
 // Image attachment bounds, shared by the composer (intake refusal), the
 // upload route (authoritative enforcement), and the store. 10 MiB sits
@@ -192,6 +197,12 @@ export type ConversationStatus = "idle" | "sending" | "running" | "completed" | 
 export type ChatActionContext = Readonly<{
   receiptScope: string;
   automaticBackground: "on" | "off" | "unavailable";
+  /**
+   * A prompt's admission (D7): run once when the workspace admits the prompt,
+   * before the agent is handed it, and never for a cached receipt's replay.
+   * Returns the undo the workspace runs if the agent then refuses it.
+   */
+  admit?: () => () => void;
 }>;
 export type AutomaticBackgroundOutcome = "not-needed" | "accepted" | "unavailable" | "failed" | "unknown";
 export type AutomaticBackgroundFeedback = { automaticBackground?: AutomaticBackgroundOutcome };
@@ -347,6 +358,10 @@ export type TokenUsage = {
   // (OpenCode does, per message). Not a token component: token sums leave
   // it out, and absent means unpriced, which is not the same as free.
   costUsd?: number;
+  // `costUsd` is, or includes, a list-price estimate: Uatu's figure for a
+  // step OpenCode reported as costing 0 (opencode/v2/list-prices.ts), not a
+  // billed amount, and not in OpenCode's own session total. Readouts mark it.
+  costEstimated?: true;
 };
 
 export type AssistantMessageItem = TimelineItemBase & {
@@ -397,9 +412,14 @@ export type SubagentLine = {
 };
 
 /** Latest child execution and cumulative child-session cost, not task or parent cost.
- * Null means unreported/incomplete; a reported zero remains zero. USD is the SDK unit.
+ * Null means unreported/incomplete. A reported zero stays 0 here, but the worker
+ * row shows it as a dash, "No price reported". USD is the SDK unit.
  */
-export type WorkerSessionReport = { model?: string; effort: string | null; costUsd: number | null };
+export type WorkerSessionReport = { model?: string; effort: string | null; costUsd: number | null; costEstimated?: true };
+
+// An image a tool returned (a render screenshot), as base64 bytes. Shown as a
+// thumbnail in the tool row; never printed as text.
+export type ToolImage = { mimeType: string; data: string };
 
 export type ToolItem = TimelineItemBase & {
   type: "tool";
@@ -410,6 +430,12 @@ export type ToolItem = TimelineItemBase & {
   input?: string;
   output?: string;
   error?: string;
+  // Raster images the tool returned, at most four (src/chat/tool-images.ts).
+  images?: ToolImage[];
+  // The result held an image the row does not carry: the agent's history
+  // dropped its bytes, or it was too large or one too many. The row says
+  // "Screenshot not retained".
+  imagesOmitted?: true;
   // The child session a `task` tool ran as, when the provider reports one —
   // what makes a subagent transcript openable as its own conversation.
   childConversationId?: string;
@@ -1015,6 +1041,10 @@ export type ConversationSnapshot = {
   // arbitrary rows elsewhere in items do not. Absent on older producers or
   // pages with no displayable message. Never a replay or mutation authority.
   historyStart?: { id: string; createdAt: number };
+  // The workspace path of the page the conversation's agent is viewing
+  // through Uatu's render tools (add-html-view-and-agent-render D7), absent
+  // when it has none. Later changes arrive as `render.page` events.
+  renderPage?: string;
   // Lowest stream cursor sequence the server's replay ring still accepts for
   // this generation without a retention gap. Omitted when 0 (no eviction yet).
   replayFloor?: number;
@@ -1050,5 +1080,11 @@ export type ChatEvent = ChatEventBase & (
   // nothing pays only the few queued entries a conversation can hold. `change`
   // names what happened for announcements.
   | { type: "conversation.queue"; queued: QueuedMessage[]; change: { kind: QueueChangeKind; messageId: string } }
+  // The workspace path of the page the conversation's agent is viewing
+  // through the render tools, or null when it has none (the page was lost
+  // or ended) (add-html-view-and-agent-render D7). Published by the session
+  // on each change; not part of the snapshot, so a client that has not seen
+  // one shows no indicator.
+  | { type: "render.page"; path: string | null }
   | { type: "resync"; reason: "generation-changed" | "retention-gap" | "invalid-cursor" | "conversation-rewritten" }
 );

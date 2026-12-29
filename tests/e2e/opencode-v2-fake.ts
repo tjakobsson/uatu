@@ -81,7 +81,9 @@ export type OpenCodeV2Fake = {
   settleWorker(childId: string, state: "completed" | "error" | "cancelled", text: string): void;
   /** Persist an explicit native outcome without creating a parent notification. */
   settleWorkerWithoutReport(childId: string, outcome: SessionMessageIdle["outcome"], text: string): void;
-  workerReport(childId: string, model: string, effort: string | undefined, cost: number | undefined): void;
+  /** A foreground worker answers: its turn ends and the parent's call completes in place. */
+  completeForegroundWorker(childId: string, text: string): void;
+  workerReport(childId: string, model: string, effort: string | undefined, cost: number | undefined, providerId?: string): void;
   disconnect(): void;
   pauseEvents(paused: boolean): void;
   externalRevert(sessionId: string, messageId: string | null): void;
@@ -351,12 +353,23 @@ export function startOpenCodeV2Fake(options: { directory: string; password?: str
     emit("session.inbox.enqueued", { sessionID: worker.parent.info.id, inboxID: entry.id, item: entry });
   }
 
+  function completeForegroundWorker(childId: string, text: string) {
+    const worker = workers.get(childId);
+    if (!worker || worker.settled || worker.background) throw new Error("No running foreground fixture worker");
+    worker.settled = true;
+    finish(worker.child, text);
+    const [call] = worker.message.content as Array<{ time: Record<string, unknown>; state: Record<string, unknown> }>;
+    call!.time = { ...call!.time, completed: now() };
+    call!.state = { ...call!.state, status: "completed", metadata: { sessionID: childId, status: "completed" }, content: [{ type: "text", text }] };
+    emit("session.message.content.updated", { sessionID: worker.parent.info.id, messageID: worker.message.id, content: worker.message.content });
+  }
+
   // Synthetic execution metadata, never a paid model call or a parent's selection.
-  function workerReport(childId: string, model: string, effort: string | undefined, cost: number | undefined) {
+  function workerReport(childId: string, model: string, effort: string | undefined, cost: number | undefined, providerId = "fixture") {
     const child = sessions.get(childId);
     if (!child) throw new Error("Unknown fixture child");
     const assistantMessageID = mint("msg");
-    const selected = { id: model, providerID: "fixture", ...(effort === undefined ? {} : { variant: effort }) };
+    const selected = { id: model, providerID: providerId, ...(effort === undefined ? {} : { variant: effort }) };
     const started = emit("session.step.started", { sessionID: childId, assistantMessageID, agent: "explore", model: selected, started: now() });
     const tokens = { input: 1200, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
     const completed = emit("session.step.ended", { sessionID: childId, assistantMessageID, finish: "tool-calls", tokens, ...(cost === undefined ? {} : { cost }) });
@@ -725,6 +738,7 @@ export function startOpenCodeV2Fake(options: { directory: string; password?: str
     settleWorkerWithoutReport(childId, outcome, text) {
       settleWorker(childId, outcome === "succeeded" ? "completed" : outcome === "failed" ? "error" : "cancelled", text, outcome);
     },
+    completeForegroundWorker,
     workerReport,
     disconnect: closeStreams,
     pauseEvents(paused) { eventsPaused = paused; if (paused) closeStreams(); },

@@ -5,7 +5,7 @@ import { workspacePath } from "./config";
 import { openTreeFile, revealTreeRow, treeRow } from "./tree-helpers";
 import { standardBeforeEach } from "./fixtures";
 import { flushPageRequests } from "./sync-helpers";
-import { chooseLayout } from "./view-helpers";
+import { chooseLayout, chooseView, toggleWrap } from "./view-helpers";
 
 test.beforeEach(async ({ page, request }) => {
   await standardBeforeEach(page, request);
@@ -24,24 +24,24 @@ test("Wrap toggle is hidden in Rendered, visible in Source, and persists across 
 
   // Source view surfaces the toggle, on for prose: the whole-file source <pre>
   // has the wrap class.
-  await page.locator("#view-source").click();
+  await chooseView(page, "source");
   await expect(page.locator("#wrap-control")).toBeVisible();
   await expect(page.locator("#wrap-toggle")).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("pre.uatu-source-pre.is-wrapped")).toBeVisible();
 
   // Turn it off.
-  await page.locator("#wrap-toggle").click();
+  await toggleWrap(page);
   await expect(page.locator("#wrap-toggle")).toHaveAttribute("aria-pressed", "false");
   await expect(page.locator("pre.uatu-source-pre:not(.is-wrapped)")).toBeVisible();
 
   // Back to Rendered: toggle hides again (preference retained).
-  await page.locator("#view-rendered").click();
+  await chooseView(page, "rendered");
   await expect(page.locator("#wrap-control")).toBeHidden();
 
   // Reload: preference persisted. Returning to Source shows it off and the
   // source block unwrapped without re-toggling.
   await page.reload();
-  await page.locator("#view-source").click();
+  await chooseView(page, "source");
   await expect(page.locator("#wrap-toggle")).toHaveAttribute("aria-pressed", "false");
   await expect(page.locator("pre.uatu-source-pre:not(.is-wrapped)")).toBeVisible();
 });
@@ -59,13 +59,13 @@ test("one Wrap preference spans Source and Diff", async ({ page, request }) => {
   await openTreeFile(page, "feature.md");
 
   // Turn prose's wrap off in Source view.
-  await page.locator("#view-source").click();
-  await page.locator("#wrap-toggle").click();
+  await chooseView(page, "source");
+  await toggleWrap(page);
   await expect(page.locator("#wrap-toggle")).toHaveAttribute("aria-pressed", "false");
 
   // Switch to Diff: the same choice is reflected — toggle still visible and
   // still off, no second press.
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
   await expect(page.locator("#wrap-control")).toBeVisible();
   await expect(page.locator("#wrap-toggle")).toHaveAttribute("aria-pressed", "false");
   await expect(page.locator(".uatu-diff-host")).toBeVisible();
@@ -128,7 +128,7 @@ test("Diff wrap toggles in place with no new diff fetch", async ({ page, request
   await page.reload();
   await revealTreeRow(page, "feature.md");
   await openTreeFile(page, "feature.md");
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
   await expect(page.locator(".uatu-diff-host")).toBeVisible();
 
   // Count diff fetches from here on; toggling wrap must re-render from cache.
@@ -140,7 +140,7 @@ test("Diff wrap toggles in place with no new diff fetch", async ({ page, request
   // Mark the current host: the re-render replaces it, which is the event a
   // refetch would have been part of.
   await page.locator(".uatu-diff-host").evaluate(host => host.setAttribute("data-e2e-before-wrap", ""));
-  await page.locator("#wrap-toggle").click();
+  await toggleWrap(page);
   await expect(page.locator("#wrap-toggle")).toHaveAttribute("aria-pressed", "false");
   // The host is still mounted (re-rendered in place).
   await expect(page.locator(".uatu-diff-host:not([data-e2e-before-wrap])")).toBeVisible();
@@ -158,8 +158,8 @@ test("Wrap is offered in the split layouts and wraps their source pane", async (
     await expect(page.locator(`#preview.is-${layout}`)).toBeVisible();
     await expect(page.locator("#wrap-control")).toBeVisible();
     await expect(page.locator(".preview-pane-source pre.is-wrapped")).toBeVisible();
-    await page.locator("#wrap-toggle").click();
+    await toggleWrap(page);
     await expect(page.locator(".preview-pane-source pre.is-wrapped")).toHaveCount(0);
-    await page.locator("#wrap-toggle").click();
+    await toggleWrap(page);
   }
 });

@@ -458,13 +458,15 @@ describe("agent visual Markdown", () => {
       '<table><tr><td>Cell</td></tr>text outside</table>',
       '> [!WARNING]\n> Mind the **gap**.\n\n- [x] Done\n- [ ] Open',
     ];
-    for (const source of fixtures) expect(prepareChatVisualMarkdown(source, false).html).toBe(renderMarkdownToHtml(source).html);
+    // The document renderer adds source-line attributes for preview quoting; chat does not.
+    const withoutSourceLines = (html: string) => html.replace(/ data-uatu-lines="\d+-\d+"/g, "");
+    for (const source of fixtures) expect(prepareChatVisualMarkdown(source, false).html).toBe(withoutSourceLines(renderMarkdownToHtml(source).html));
     // Chat preserves raw container context until sanitization, unlike the
     // document renderer's GFM escaped-tag presentation of script bodies.
     const table = '<table><tr><td>Cell</td></tr>text outside</table>';
     const source = table + '<script>bad()</script>';
     const prepared = prepareChatVisualMarkdown(source, false);
-    expect(prepared.html).toBe(renderMarkdownToHtml(table).html);
+    expect(prepared.html).toBe(withoutSourceLines(renderMarkdownToHtml(table).html));
     expect(prepared.visuals).toEqual([]);
     expect(prepared.html).not.toContain("bad()");
     expect(parseHTML(prepared.html).document.querySelector("script, img")).toBeNull();

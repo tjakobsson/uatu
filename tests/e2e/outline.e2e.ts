@@ -3,6 +3,7 @@ import { expect, test } from "./fixtures";
 import { openTreeFile, treeRow } from "./tree-helpers";
 import { standardBeforeEach } from "./fixtures";
 import { installClipboardMock, readClipboardMock } from "./chat-helpers";
+import { chooseView } from "./view-helpers";
 
 test.beforeEach(async ({ page, request }) => {
   await standardBeforeEach(page, request);
@@ -288,11 +289,11 @@ test("Source keeps Copy, and shows the outline as unavailable", async ({ page })
 
   // Source has no headings to list. The actions keep their places, so nothing
   // moves under the pointer when the view changes.
-  await page.locator("#view-source").click();
+  await chooseView(page, "source");
   await expect(page.locator("#outline-toggle")).toBeDisabled();
   await expect(page.locator("#copy-source-action")).toBeEnabled();
 
-  await page.locator("#view-rendered").click();
+  await chooseView(page, "rendered");
   await expect(page.locator("#outline-toggle")).toBeEnabled();
 });
 

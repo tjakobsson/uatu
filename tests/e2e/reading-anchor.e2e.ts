@@ -10,6 +10,7 @@ import { checkerboardPng } from "./media-viewer-helpers";
 import { withEngineBrowsers } from "./page-diagnostics";
 import { afterAnimationFrames } from "./sync-helpers";
 import { treeRow } from "./tree-helpers";
+import { chooseView, toggleWrap } from "./view-helpers";
 
 const test = withEngineBrowsers(base);
 const ENGINES = ["chromium", "webkit"] as const;
@@ -270,7 +271,7 @@ for (const engine of ENGINES) test.describe(`desktop ${engine}`, () => {
   test("Source, Diff and both panes of Both keep their line", async ({ page, request }) => {
     test.setTimeout(90_000);
     await open(page, request, "code.ts", { git: true, dirty: { "code.ts": CODE.replaceAll("value1", "count1") } });
-    await page.locator("#view-source").click();
+    await chooseView(page, "source");
     const line = (page: Page) => page.evaluate(() => {
       const root = document.querySelector("#preview diffs-container")?.shadowRoot ?? document.querySelector("#preview")!;
       const row = [...root.querySelectorAll<HTMLElement>(".uatu-cl, [data-line]:not([data-line-type=change-deletion])")].find(element => element.textContent!.includes("value150 ") || element.textContent!.includes("count150 "))!;
@@ -280,7 +281,7 @@ for (const engine of ENGINES) test.describe(`desktop ${engine}`, () => {
       await page.locator(`#view-${view}`).click();
       await expect(page.locator(view === "source" ? "#preview .uatu-source-pre" : "#preview diffs-container")).toBeVisible();
       await page.waitForTimeout(500);
-      if (view === "source" && await page.locator("#wrap-toggle").getAttribute("aria-pressed") !== "true") await page.locator("#wrap-toggle").click();
+      if (view === "source" && await page.locator("#wrap-toggle").getAttribute("aria-pressed") !== "true") await toggleWrap(page);
       await page.locator(".preview-shell").hover({ position: { x: 60, y: 400 } });
       await expect(async () => {
         await page.mouse.wheel(0, await line(page) - 12);
@@ -298,7 +299,7 @@ for (const engine of ENGINES) test.describe(`desktop ${engine}`, () => {
     }
 
     await page.goto("/anchored.md");
-    await page.locator("#view-both").click();
+    await chooseView(page, "both");
     const panes = { source: ".preview-pane-source", rendered: ".preview-pane-rendered" };
     await expect(page.locator(panes.rendered)).toBeVisible();
     await page.setViewportSize({ width: 1600, height: 1000 });

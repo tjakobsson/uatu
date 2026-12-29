@@ -2289,6 +2289,7 @@ test(`${read} resumes active work after withdrawing an inferred outcome (${proof
       return tasks;
     };
   }
+  const recoveryGate = read === "automatic-recovery" ? backgroundRecoveryGate() : undefined;
   const taskScheduler: import("../../task-scheduler").ChatTaskScheduler | undefined = crossing ? {
     async run(name, work) {
       const held = endSeen && !flushHeld && name === `coalescer.flush:${parent}`;
@@ -2296,7 +2297,7 @@ test(`${read} resumes active work after withdrawing an inferred outcome (${proof
       try { return await work(); } finally { if (held) flushDone(); }
     },
     setTimeout: (_name, work, ms) => setTimeout(work, ms), clearTimeout: timer => { if (timer != null) clearTimeout(timer); },
-  } : undefined;
+  } : recoveryGate?.taskScheduler;
   const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, taskScheduler }), abort = new AbortController();
   try {
     parent = (await provider.createSession("Resumed history-only outcome")).id;
@@ -2317,6 +2318,13 @@ test(`${read} resumes active work after withdrawing an inferred outcome (${proof
     expect(warm).toMatchObject({ type: "background_task", status: "completed", activity: { kind: "ended" } });
     if (proof === "native-ended") {
       frame("session.execution.succeeded", { sessionID: child }, 20); await nativeCheckpoint();
+    }
+    if (recoveryGate) {
+      // Connecting discovers the sessions and recovers each one. Let that
+      // finish first: a cycle that overlaps the parent output below is dropped
+      // and retried, and `published` would report it, not the measured one.
+      await provider.waitForEventStream!(abort.signal); await nativeCheckpoint();
+      await recoveryGate.hold(); recoveryGate.release();
     }
     // Model the persisted result of a committed child revert: its input/idle
     // suffix is gone, no staged boundary remains, and native inventory resumes
