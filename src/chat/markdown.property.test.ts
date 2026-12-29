@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { fromHtml } from "hast-util-from-html";
 
 import { renderChatMarkdown } from "./markdown";
@@ -87,10 +87,10 @@ const hostileSnapshot: fc.Arbitrary<ChatVisualSnapshot> = fc.record({
 const hostileSnapshots = fc.uniqueArray(hostileSnapshot, { selector: visual => visual.index, maxLength: 8 });
 
 describe("renderChatMarkdown properties", () => {
-  test("up to eight sparse admitted snapshots render even when all current indexes exceed seven", () => {
+  test("up to eight sparse admitted snapshots render even when all current indexes exceed seven", async () => {
     const source = Array.from({ length: 32 }, (_, index) => `![${index}](image-${index}.png)`).join("\n\n");
     const snapshots = fc.uniqueArray(fc.record({ index: fc.integer({ min: 8, max: 31 }), id }), { selector: visual => visual.index, minLength: 1, maxLength: 8 });
-    fc.assert(fc.property(snapshots, values => {
+    await fc.assert(fc.property(snapshots, values => {
       const visuals: ChatVisualSnapshot[] = values.map(value => ({ ...value, status: "ready", mimeType: "image/png" }));
       expectSafeOutput(source, false, visuals);
       const tree = fromHtml(renderChatMarkdown(source, { visuals }), { fragment: true });
@@ -103,15 +103,15 @@ describe("renderChatMarkdown properties", () => {
       expect(images).toBe(visuals.length);
     }), { seed: 54406, numRuns: 100 });
   });
-  test("arbitrary Markdown and hostile raw HTML never throw or produce active markup or original image requests", () => {
-    fc.assert(fc.property(
+  test("arbitrary Markdown and hostile raw HTML never throw or produce active markup or original image requests", async () => {
+    await fc.assert(fc.property(
       fc.oneof(arbitraryText, hostileMarkdown), fc.boolean(), wireSnapshots,
       (source, streaming, visuals) => expectSafeOutput(source, streaming, visuals),
     ), { seed: 54401, numRuns: 150 });
   });
 
-  test("hostile image references and snapshot strings stay inert through the full output path", () => {
-    fc.assert(fc.property(
+  test("hostile image references and snapshot strings stay inert through the full output path", async () => {
+    await fc.assert(fc.property(
       hostileText, hostileText, fc.boolean(), hostileSnapshots,
       (reference, alt, streaming, visuals) => {
         const source = `![${alt}](${reference})\n\n<img src="${reference}" alt="${alt}">\n\n![remote][shot]\n\n[shot]: https://tracker.invalid/reference.png\n\n![remote](//tracker.invalid/protocol-relative.jpg)`;
@@ -120,8 +120,8 @@ describe("renderChatMarkdown properties", () => {
     ), { seed: 54402, numRuns: 150 });
   });
 
-  test("hostile SVG source and metadata stay inert in complete and streaming fences", () => {
-    fc.assert(fc.property(
+  test("hostile SVG source and metadata stay inert in complete and streaming fences", async () => {
+    await fc.assert(fc.property(
       hostileMarkdown, hostileText, fc.boolean(), fc.boolean(), fc.oneof(wireSnapshots, hostileSnapshots),
       (svg, suffix, complete, streaming, visuals) => {
         const source = `\`\`\`svg\n<svg xmlns="http://www.w3.org/2000/svg">${svg}</svg>\n${complete ? "```\n\n" : ""}${suffix}`;
@@ -130,8 +130,8 @@ describe("renderChatMarkdown properties", () => {
     ), { seed: 54403, numRuns: 150 });
   });
 
-  test("snapshot string fields cannot inject markup into previews, fallbacks, or SVG controls", () => {
-    fc.assert(fc.property(
+  test("snapshot string fields cannot inject markup into previews, fallbacks, or SVG controls", async () => {
+    await fc.assert(fc.property(
       fc.oneof(wireSnapshot, hostileSnapshot), fc.boolean(),
       (snapshot, streaming) => {
         // Pin the index to a real occurrence, so even shrinking cannot turn a
@@ -144,12 +144,12 @@ describe("renderChatMarkdown properties", () => {
     ), { seed: 54404, numRuns: 100 });
   });
 
-  test("preserved refused destinations stay inert with valid-wire and hostile snapshot metadata", () => {
+  test("preserved refused destinations stay inert with valid-wire and hostile snapshot metadata", async () => {
     const destination = fc.tuple(
       fc.constantFrom("file:///", "ftp://example.invalid/", "data:image/svg+xml,", "javascript:", "vbscript:", "blob:https://example.invalid/"),
       fc.array(fc.constantFrom(...'abcdefghijklmnopqrstuvwxyz0123456789 /<>"\'&=():;'), { maxLength: 128 }),
     ).map(([scheme, suffix]) => scheme + suffix.join(""));
-    fc.assert(fc.property(
+    await fc.assert(fc.property(
       destination, fc.oneof(wireSnapshot, hostileSnapshot), fc.boolean(),
       (reference, snapshot, streaming) => {
         // HTML entities keep arbitrary quotes/markup inside the src attribute;
