@@ -414,9 +414,12 @@ export class ChatAdapter {
     events: ReplaySubscription;
   }> {
     const session = await this.requireSession(id);
-    const projection = this.projection(id);
     const configuration = await this.configuration(id);
     const reversibleHistory = await this.reversibleHistory.read(id);
+    // Opened after the last await: until the handoff subscribes, another
+    // conversation may evict this projection, and a subscription to an evicted
+    // one never receives an event.
+    const projection = this.projection(id);
     const handoff = projection.replay.handoff(cursor => {
       const currentReversibleHistory = this.reversibleHistory.current(id) ?? reversibleHistory;
       const replayFloor = projection.replay.replayFloor();
