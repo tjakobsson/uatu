@@ -11,8 +11,9 @@ A structured UX evaluation of every browser surface (Hub, Files, Preview, Chat, 
 - Keep the date label and copy buttons clear of chat and code text.
 - Meet WCAG AA contrast in diffs, chips and buttons; give controls consistent focus indicators, names, keyboard behaviour and target sizes.
 - Render GitHub alerts and task lists, and AsciiDoc callouts, as readers expect.
-- Edit a queued message in place: it keeps its position in the queue, and nothing behind it is sent automatically until the edit is saved or cancelled. This adds a session route and `editId` to the Workspace API (revision 40).
+- Edit a queued message in place: it keeps its position in the queue, and nothing behind it is sent automatically until the edit is saved or cancelled. This adds a session route and `editId` to the Workspace API (revision 42).
 - List the files a commit changed on its page, through a new session route, and say at the clone form's own field what the Hub refused, through a `field` in its answer.
+- Say in the Hub API (revision 17) which running workspaces have an agent working or waiting for an answer, for the dashboard and the switcher.
 - Use one vocabulary (workspace, worktree) and the app's own dialogs on Hub pages.
 
 ## Non-goals

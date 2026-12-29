@@ -16,8 +16,8 @@ When the preview header itself is narrow, it SHALL stack its heading above its c
 
 #### Scenario: Portrait phone shows title and controls on separate rows
 - **WHEN** the preview header renders at a portrait-phone width with a document active
-- **THEN** the title shares its row with the document's actions, and the view chooser and view options share the row below the path and the facts
-- **AND** all applicable controls (view segments, wrap, copy-source, outline) are visible and tappable
+- **THEN** the title shares its row with the View menu's button, and the document's actions and view options share the row below the path and the facts
+- **AND** all applicable controls are visible and tappable, the views and Wrap in the View menu
 - **AND** no horizontal page scroll is introduced
 
 #### Scenario: Landscape phone and desktop keep the single-row header
@@ -100,7 +100,7 @@ Copy-source SHALL be offered in every view of a document. The outline toggle SHA
 
 #### Scenario: Source on a phone
 - **WHEN** Source is shown on a phone
-- **THEN** Copy and the text-size control are at the end of the title's row, and Wrap shares the view chooser's row
+- **THEN** Copy and the text-size control are at the end of the row below the path and the facts, and Wrap is in the View menu
 
 #### Scenario: No document
 - **WHEN** a commit view or the empty state is shown
@@ -120,7 +120,7 @@ In touch mode every control in the preview header, the view options included, SH
 #### Scenario: Phone toolbar
 - **WHEN** a Markdown document is shown on a 390 px wide phone
 - **THEN** a tap 21 px from a control's centre, in any direction, reaches that control
-- **AND** the view chooser, the change arrows and Wrap fit on one row in Diff, all drawn equally high and on one line
+- **AND** the change arrows and the document's actions fit on one row in Diff, all drawn equally high and on one line
 
 #### Scenario: iPhone Duo
 - **WHEN** a document is shown in any view on any of the iPhone Duo's displays

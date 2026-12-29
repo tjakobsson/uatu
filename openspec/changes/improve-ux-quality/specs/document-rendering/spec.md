@@ -149,7 +149,7 @@ The preview header SHALL remain pinned to the top of the preview pane while the 
 
 #### Scenario: A very narrow header
 - **WHEN** a code file's Diff is shown in a 320 px wide touch preview, as beside a terminal on an unfolded iPhone Duo
-- **THEN** the document's actions are beside the view chooser, and the change arrows and Wrap share the row below
+- **THEN** the View menu's button is beside the title, and the change arrows and the document's actions share the row below
 
 #### Scenario: A notice stays in view
 - **WHEN** a reload notice or the out-of-date label shows in a stacked header
