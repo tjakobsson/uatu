@@ -659,8 +659,7 @@ test("accepted: an application that closes its tunnel retires a client that keep
   await waitFor(() => connection.ended(), "the client to see the boundary's end");
   expect(bodyAfterHead(connection.received())).toBe("last words");
   await stopGracefully(app.server);
-  connection.socket.write("after stop");
-  await waitFor(() => connection.closed(), "the client connection to close");
+  await waitForClosureWhileWriting(connection);
 });
 
 test("pending: a failure with informational output queued drains it, discarding later client input", async () => {
@@ -1202,9 +1201,8 @@ test("graceful stop completes after a refused upgrade whose client keeps its sid
   await waitFor(() => connection.ended(), "the client to see the boundary's end");
   expect(connection.contentLengthResponse()?.body).toBe("refused /refused");
   await stopGracefully(app.server);
-  // The server's side is gone, so the client's next write is reset.
-  connection.socket.write("after stop");
-  await waitFor(() => connection.closed(), "the client connection to close");
+  // The server's side is gone, so the client's writes are refused.
+  await waitForClosureWhileWriting(connection);
 });
 
 test("a request sent together with its EOF reaches the private listener whole, then the EOF", async () => {
