@@ -15,6 +15,7 @@ import {
   type TranscriptIndexOptions,
   type TranscriptSource,
 } from "./transcript-index";
+import { RowLog } from "./transcript-rows";
 import { type ScanReading, TranscriptScanner } from "./transcript-scan";
 import type { TranscriptView } from "./transcript-view";
 
@@ -122,11 +123,11 @@ test("a staged boundary hides later turns but keeps every turn and cron", async 
   const index = new TranscriptIndex();
   const staged = await index.read(source(file, { boundary: 1 }));
   expect(staged.timeline()).toMatchObject([{ text: "one" }]);
-  expect(staged.turns().map(turn => turn.uuid)).toEqual(["p1", "p2", "p3"]);
+  expect(staged.turns.from(0).map(turn => turn.uuid)).toEqual(["p1", "p2", "p3"]);
   appendFileSync(file, row("p4", "four"));
   const still = await index.read(source(file, { boundary: 1 }));
   expect(still.timeline()).toHaveLength(1);
-  expect(still.turns()).toHaveLength(4);
+  expect(still.turns.from(0)).toHaveLength(4);
   expect(index.work.rebuilds).toBe(1);
   const before = { ...index.work };
   const cleared = await index.read(source(file));
@@ -209,7 +210,7 @@ async function shown(index: TranscriptIndex, from: TranscriptSource) {
     timeline: view.timeline(),
     launchers: view.launchers(),
     priced: view.pricedCarriers(),
-    turns: view.turns(),
+    turns: view.turns.from(0),
     entries: view.entries,
     crons: view.crons(0),
     pages: [view.page(undefined, 7), view.page(undefined, 1_000)],
@@ -552,16 +553,33 @@ test("the tool inputs the scan keeps count as held", async () => {
 test("the reversible turn count and hidden suffix come without copying every turn", async () => {
   const file = transcriptFile(row("p1", "one") + row("p2", "two") + row("p3", "three"));
   const reading = await new TranscriptIndex().read(source(file, { boundary: 1 }));
-  expect(reading.turnCount).toBe(3);
-  expect(reading.turnsFrom(1).map(turn => turn.uuid)).toEqual(["p2", "p3"]);
+  expect(reading.turns.count).toBe(3);
+  expect(reading.turns.from(1).map(turn => turn.uuid)).toEqual(["p2", "p3"]);
   expect(reading.entries).toEqual({ count: 3, firstAt: Date.parse("2026-09-01T12:00:00Z"), lastAt: Date.parse("2026-09-01T12:00:00Z") });
+});
+
+test("turns stand as they were read, and finding one reads no other prompt", async () => {
+  const file = transcriptFile(row("p1", "one") + row("p2", "two") + row("p3", "three"));
+  const index = new TranscriptIndex(undefined, onDisk());
+  const { turns } = await index.read(source(file));
+  appendFileSync(file, row("p4", "four"));
+  expect((await index.read(source(file))).turns.count).toBe(4);
+  expect(turns.count).toBe(3);
+  expect(turns.at(3)).toBeUndefined();
+  expect(turns.indexOf("p4")).toBe(-1);
+  const read = spyOn(RowLog.prototype, "readData");
+  try {
+    expect(turns.indexOf("p2")).toBe(1);
+    expect(turns.at(1)).toMatchObject({ uuid: "p2", text: "two" });
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally { read.mockRestore(); }
 });
 
 test("a mid-turn task notification never becomes the last reversible turn", async () => {
   const attachment = queuedCommandRecord({ parentUuid: "p1", timestamp: "2026-09-01T12:00:01Z", prompt: taskNotificationEnvelope(), commandMode: "task-notification", origin: { kind: "task-notification" } });
   const file = transcriptFile(row("p1", "go") + attachment);
   const reading = await new TranscriptIndex().read(source(file));
-  expect(reading.turns().map(turn => turn.uuid)).toEqual(["p1"]);
+  expect(reading.turns.from(0).map(turn => turn.uuid)).toEqual(["p1"]);
   // The notification itself reached the indexed history, not just got dropped.
   expect(reading.entries.count).toBe(2);
   // The Hub's worker evidence reads the settled row through this path.

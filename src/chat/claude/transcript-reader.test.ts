@@ -12,7 +12,7 @@ const fold = (reader: TranscriptReader, ...entries: TranscriptEntry[]): RowBatch
 test("a turn's end is reported by the token's number, in the batch it ends in", () => {
   const reader = new TranscriptReader({ sidechains: false });
   const first = fold(reader, user("p0", "zero"), reply("a0"));
-  expect(first.records.filter(record => record.kind === "turn")).toEqual([{ kind: "turn", bytes: expect.any(Number) }]);
+  expect(first.records.filter(record => record.kind === "turn")).toEqual([{ kind: "turn", bytes: expect.any(Number), uuid: "p0" }]);
   expect(JSON.parse(new TextDecoder().decode(first.encoded.subarray(0, first.records[0]!.bytes)))).toEqual({ uuid: "p0", text: "zero", entryIndex: 0 });
   expect(first.endedTurns).toEqual([]);
   // The next prompt arrives while the turn is open, and a later batch ends it.

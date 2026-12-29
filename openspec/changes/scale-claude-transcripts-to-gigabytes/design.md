@@ -170,6 +170,8 @@ Views (`transcript-view.ts`) stay synchronous. The turn token that a turn's
 replies share by identity is a number in the log and one object per number on
 the main thread; the worker reports which numbers ended, also when a later
 append ends a turn.
+The prompts of the reversible turns are records in the log too. Undo, redo,
+revert and restore look up the turns they need and never read every prompt.
 
 Two things kept memory from being released, both found by measuring:
 
@@ -278,8 +280,9 @@ its requirements.
   one batch, and stalls it for up to about 50 ms at a time. It collects after
   every 64 MiB there too, which is quick because the thread no longer holds
   the rows.
-- The ceiling is one of file size, not of row count: every row costs its table
-  entries, about 100 bytes. It holds up to some 2.5 million rows. Real
+- The ceiling covers any file size but not any row count: every row costs its
+  table entries, about 100 bytes. It holds up to some 2.5 million rows, and the
+  requirement promises 2 million. Real
   transcripts average 10.6 KB a row (the densest of 30 had 4.2 KB), so that is
   about 25 GB of one. A made-up 3 GiB file of two-word messages, 11 million rows,
   peaked at 1.3 GiB.

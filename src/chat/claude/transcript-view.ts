@@ -38,6 +38,22 @@ export type ViewOptions = {
 };
 
 /**
+ * The reversible turns of a transcript as they stood when it was read, which
+ * stay readable after later reads. Their prompts are read from the row log
+ * when asked for: together they can be much of a huge transcript.
+ */
+export type ReversibleTurns = {
+  count: number;
+  at(index: number): ReversibleClaudeTurn | undefined;
+  /** Those from `start` on. */
+  from(start: number): ReversibleClaudeTurn[];
+  /** The index of the turn whose prompt has this uuid, or -1. */
+  indexOf(uuid: string): number;
+};
+
+export const NO_TURNS: ReversibleTurns = { count: 0, at: () => undefined, from: () => [], indexOf: () => -1 };
+
+/**
  * A consistent reading of the transcript, valid until the index is next read.
  * Use it synchronously after the read that returned it.
  */
@@ -55,11 +71,8 @@ export type TranscriptView = {
   pricedCarriers(): ConversationItem[];
   /** The visible row with this id, by lookup. */
   item(id: string): ConversationItem | undefined;
-  /** Every reversible turn in the file, including any behind the boundary. */
-  turns(): ReversibleClaudeTurn[];
-  /** How many reversible turns the file holds, and those from `start` on. */
-  turnCount: number;
-  turnsFrom(start: number): ReversibleClaudeTurn[];
+  /** The reversible turns in the file, including any behind the boundary. */
+  turns: ReversibleTurns;
   /** Admitted transcript entries, and the first and last one's time. */
   entries: { count: number; firstAt?: number; lastAt?: number };
   crons(now: number): { alive: TranscriptCron[]; created: Set<string> };
@@ -203,18 +216,31 @@ export class TimelineHistory {
 export type ViewedReading = {
   rows: RowLog;
   history: TimelineHistory;
-  /** The reversible turns' records in the row log. */
+  /** The reversible turns' records in the row log, and which turn each prompt
+   * began. */
   turns: NumberColumn;
+  turnIds: IdTable;
   mainline: number;
   firstAt?: number;
   lastAt?: number;
   crons: TranscriptCronFacts;
 };
 
+function reversibleTurns({ rows, turns, turnIds }: ViewedReading): ReversibleTurns {
+  const count = turns.length;
+  const at = (index: number): ReversibleClaudeTurn | undefined => index >= 0 && index < count ? rows.readData<ReversibleClaudeTurn>(turns.at(index)) : undefined;
+  return {
+    count,
+    at,
+    from: start => Array.from({ length: Math.max(0, count - start) }, (_, offset) => at(start + offset)!),
+    // The first, should a transcript repeat a uuid.
+    indexOf: uuid => turnIds.candidates(uuid).filter(index => at(index)?.uuid === uuid).at(-1) ?? -1,
+  };
+}
+
 export function viewTranscript(reading: ViewedReading, { boundary, resolveModel }: ViewOptions): TranscriptView {
   const { history, rows } = reading;
   const { positions } = history;
-  const turnsFrom = (start: number): ReversibleClaudeTurn[] => Array.from({ length: Math.max(0, reading.turns.length - start) }, (_, index) => rows.readData<ReversibleClaudeTurn>(reading.turns.at(start + index)));
   const cut = history.cut(boundary);
   // The ids the transcript names are few and repeat on every carrier.
   const resolved = new Map<string, string>();
@@ -263,9 +289,7 @@ export function viewTranscript(reading: ViewedReading, { boundary, resolveModel 
       const item = history.find(id, cut.length, boundary);
       return item && attributed(item);
     },
-    turns: () => turnsFrom(0),
-    turnCount: reading.turns.length,
-    turnsFrom,
+    turns: reversibleTurns(reading),
     entries: { count: reading.mainline, ...(reading.firstAt === undefined ? {} : { firstAt: reading.firstAt, lastAt: reading.lastAt }) },
     crons: now => transcriptCronsAt(reading.crons, now),
   };

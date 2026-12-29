@@ -185,7 +185,7 @@ async function measure(transcript: string, report: (step: NamedStep) => void): P
   await run("resumeCrons", () => step(bytes, async () => ({ crons: (await index.read(source)).crons(Date.now()).alive.length })));
   const newest = (shown: TranscriptSource) => step(bytes, async () => ({ items: (await index.read(shown)).page(undefined, 50).items.length, rebuilds: index.work.rebuilds }));
   await run("attributionChanged", () => newest({ ...source, resolveModel: id => `${id}[1m]` }));
-  const turns = (await index.read(source)).turnCount;
+  const turns = (await index.read(source)).turns.count;
   await run("undo", () => newest({ ...source, boundary: Math.floor(turns / 2) }));
   Bun.gc(true);
   const memory = process.memoryUsage();

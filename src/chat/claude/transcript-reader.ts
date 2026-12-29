@@ -33,7 +33,7 @@ export type RowRecord = { bytes: number } & (
   | { kind: "accounting"; messageId: string }
   /** A reversible turn, at the prompt that begins it. Whatever precedes it
    * here came before the turn. `openTurn` numbers the token replies still shared. */
-  | { kind: "turn"; openTurn?: number }
+  | { kind: "turn"; uuid: string; openTurn?: number }
 );
 
 /** A scanned batch, folded. */
@@ -95,7 +95,7 @@ export class TranscriptReader {
       if (text !== null) {
         const turn: ReversibleClaudeTurn = { uuid: entry.uuid, text, entryIndex };
         const open = this.normalizer.openTurn;
-        this.records.push({ kind: "turn", bytes: this.encoder.data(turn), ...(open ? { openTurn: this.encoder.turnNumber(open) } : {}) });
+        this.records.push({ kind: "turn", bytes: this.encoder.data(turn), uuid: entry.uuid, ...(open ? { openTurn: this.encoder.turnNumber(open) } : {}) });
       }
       this.crons.add(entry);
       this.normalizer.add(entry);

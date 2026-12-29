@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import type { TranscriptReadIntent } from "../provider";
 import { NumberColumn } from "../number-column";
 import { countChatWork, measureChatWork } from "../performance";
+import { IdTable } from "./transcript-ids";
 import type { ReadingSource, RowBatch } from "./transcript-reader";
 import { RowLog, type RowLogOptions } from "./transcript-rows";
 import {
@@ -220,6 +221,7 @@ export class TranscriptIndex {
       else {
         history.beginTurn(record.openTurn);
         reading.turns.push(at);
+        reading.turnIds.add(record.uuid);
       }
       at++;
     }
@@ -253,6 +255,7 @@ export class TranscriptIndex {
       rows,
       history: new TimelineHistory(rows),
       turns: new NumberColumn(Int32Array),
+      turnIds: new IdTable(),
       mainline: 0,
       crons: { crons: new Map(), deleted: new Set(), fired: [] },
     };

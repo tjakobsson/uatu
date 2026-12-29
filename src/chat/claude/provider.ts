@@ -39,7 +39,11 @@ import { claudeToolInteraction, createClaudeEventMemory, describeSessionScopedUp
 import { ClaudeNotificationLifecycle } from "./notification-lifecycle";
 import { claudeAccountState, claudeLoginState, parseClaudeAccountInfo } from "./account";
 import { TranscriptIndexes } from "./transcript-index";
-import type { TranscriptView } from "./transcript-view";
+import {
+  NO_TURNS,
+  type ReversibleTurns,
+  type TranscriptView,
+} from "./transcript-view";
 import {
   claudeConfigDir,
   isReversibleTurn,
@@ -2387,18 +2391,9 @@ export class ClaudeProvider implements ChatProvider {
   }
 
   async getReversibleHistoryState(sessionId: string): Promise<ReversibleHistoryState> {
-    if (parseSubagentId(sessionId)) return reversibleState([], undefined);
+    if (parseSubagentId(sessionId)) return reversibleState(NO_TURNS, undefined);
     await this.restoreDurableState();
-    // Read on every history page: the count and the hidden suffix suffice,
-    // without copying every turn.
-    let turns: { count: number; from: (start: number) => ReversibleClaudeTurn[] } = { count: 0, from: () => [] };
-    try {
-      const reading = await this.readTranscript(sessionId, "background");
-      turns = { count: reading.turnCount, from: reading.turnsFrom };
-    } catch {
-      // No transcript: nothing to revert.
-    }
-    return reversibleStateOf(turns.count, this.staged.get(sessionId)?.boundaryIndex, turns.from);
+    return (await this.reversibleContext(sessionId)).state;
   }
 
   async undo(sessionId: string): Promise<ReversibleHistoryResult> {
@@ -2408,8 +2403,8 @@ export class ClaudeProvider implements ChatProvider {
   private async undoAdmitted(sessionId: string): Promise<ReversibleHistoryResult> {
     await this.restoreDurableState();
     const context = await this.reversibleContext(sessionId);
-    const index = (this.staged.get(sessionId)?.boundaryIndex ?? context.turns.length) - 1;
-    if (index < 0 || !context.turns[index]) return { outcome: "nothing-to-undo", state: context.state };
+    const index = (this.staged.get(sessionId)?.boundaryIndex ?? context.turns.count) - 1;
+    if (index < 0 || index >= context.turns.count) return { outcome: "nothing-to-undo", state: context.state };
     return this.stageBoundary(sessionId, context, index);
   }
 
@@ -2423,7 +2418,7 @@ export class ClaudeProvider implements ChatProvider {
     const stagedState = this.staged.get(sessionId);
     if (!stagedState) return { outcome: "nothing-to-redo", state: context.state };
     const next = stagedState.boundaryIndex + 1;
-    if (next >= context.turns.length) return this.clearBoundary(sessionId, context, stagedState);
+    if (next >= context.turns.count) return this.clearBoundary(sessionId, context, stagedState);
     return this.stageBoundary(sessionId, context, next);
   }
 
@@ -2434,7 +2429,7 @@ export class ClaudeProvider implements ChatProvider {
   private async revertAdmitted(sessionId: string, messageId: string): Promise<ReversibleHistoryResult> {
     await this.restoreDurableState();
     const context = await this.reversibleContext(sessionId);
-    const index = context.turns.findIndex(turn => `message:${turn.uuid}` === messageId);
+    const index = reversibleTurnIndex(context.turns, messageId);
     if (index < 0) throw new ReversibleHistoryTargetError();
     return this.stageBoundary(sessionId, context, index);
   }
@@ -2448,18 +2443,18 @@ export class ClaudeProvider implements ChatProvider {
     const context = await this.reversibleContext(sessionId);
     const stagedState = this.staged.get(sessionId);
     if (!stagedState) return { outcome: "nothing-to-redo", state: context.state };
-    const index = context.turns.findIndex(turn => `message:${turn.uuid}` === messageId);
+    const index = reversibleTurnIndex(context.turns, messageId);
     if (index < 0) throw new ReversibleHistoryTargetError();
     const next = index + 1;
-    if (next >= context.turns.length) return this.clearBoundary(sessionId, context, stagedState);
+    if (next >= context.turns.count) return this.clearBoundary(sessionId, context, stagedState);
     return this.stageBoundary(sessionId, context, next);
   }
 
-  private async reversibleContext(sessionId: string): Promise<{ turns: ReversibleClaudeTurn[]; state: ReversibleHistoryState }> {
-    if (parseSubagentId(sessionId)) return { turns: [], state: reversibleState([], undefined) };
-    let turns: ReversibleClaudeTurn[] = [];
+  private async reversibleContext(sessionId: string): Promise<{ turns: ReversibleTurns; state: ReversibleHistoryState }> {
+    if (parseSubagentId(sessionId)) return { turns: NO_TURNS, state: reversibleState(NO_TURNS, undefined) };
+    let turns = NO_TURNS;
     try {
-      turns = (await this.readTranscript(sessionId, "background")).turns();
+      turns = (await this.readTranscript(sessionId, "background")).turns;
     } catch {
       // No transcript: nothing to revert.
     }
@@ -2475,8 +2470,8 @@ export class ClaudeProvider implements ChatProvider {
    * A rewind the checkpoint store refuses changes nothing (spec: report,
    * never claim).
    */
-  private async stageBoundary(sessionId: string, context: { turns: ReversibleClaudeTurn[]; state: ReversibleHistoryState }, index: number): Promise<ReversibleHistoryResult> {
-    const target = context.turns[index]!;
+  private async stageBoundary(sessionId: string, context: { turns: ReversibleTurns; state: ReversibleHistoryState }, index: number): Promise<ReversibleHistoryResult> {
+    const target = context.turns.at(index)!;
     const session = await this.ensureLive(sessionId);
     if (!session.query.rewindFiles) throw new ReversibleHistoryTargetError();
     try {
@@ -2488,7 +2483,7 @@ export class ClaudeProvider implements ChatProvider {
     }
   }
 
-  private async stageBoundaryOn(session: LiveSession, sessionId: string, context: { turns: ReversibleClaudeTurn[]; state: ReversibleHistoryState }, target: ReversibleClaudeTurn, index: number): Promise<ReversibleHistoryResult> {
+  private async stageBoundaryOn(session: LiveSession, sessionId: string, context: { turns: ReversibleTurns; state: ReversibleHistoryState }, target: ReversibleClaudeTurn, index: number): Promise<ReversibleHistoryResult> {
     if (!session.query.rewindFiles) throw new ReversibleHistoryTargetError();
     const existing = this.staged.get(sessionId);
     const preview = await session.query.rewindFiles(target.uuid, { dryRun: true });
@@ -2557,7 +2552,7 @@ export class ClaudeProvider implements ChatProvider {
   }
 
   /** Terminal redo: every hidden turn returns and the tip's bytes come back. */
-  private async clearBoundary(sessionId: string, context: { turns: ReversibleClaudeTurn[]; state: ReversibleHistoryState }, stagedState: { boundaryIndex: number; tipSnapshot: Map<string, SnapshotEntry> }): Promise<ReversibleHistoryResult> {
+  private async clearBoundary(sessionId: string, context: { turns: ReversibleTurns; state: ReversibleHistoryState }, stagedState: { boundaryIndex: number; tipSnapshot: Map<string, SnapshotEntry> }): Promise<ReversibleHistoryResult> {
     await this.restoreSnapshot(stagedState.tipSnapshot);
     this.staged.delete(sessionId);
     try {
@@ -2630,7 +2625,7 @@ export class ClaudeProvider implements ChatProvider {
     const stagedState = this.staged.get(sessionId);
     if (!stagedState) return;
     const context = await this.reversibleContext(sessionId);
-    const lastVisible = context.turns[stagedState.boundaryIndex - 1];
+    const lastVisible = context.turns.at(stagedState.boundaryIndex - 1);
     const previousNative = this.nativeId(sessionId);
     // The SDK names a fork "<title> (fork)" as a custom title unless told
     // otherwise; the conversation keeps the title it already shows.
@@ -5034,18 +5029,19 @@ function parseSubagentId(id: string): { parentSessionId: string; agentId: string
   return match ? { parentSessionId: match[1]!, agentId: match[2]! } : null;
 }
 
-function reversibleState(turns: ReversibleClaudeTurn[], boundaryIndex: number | undefined): ReversibleHistoryState {
-  return reversibleStateOf(turns.length, boundaryIndex, start => turns.slice(start));
+/** The turn a user message's row began, or -1. */
+function reversibleTurnIndex(turns: ReversibleTurns, messageId: string): number {
+  return messageId.startsWith("message:") ? turns.indexOf(messageId.slice("message:".length)) : -1;
 }
 
-function reversibleStateOf(count: number, boundaryIndex: number | undefined, from: (start: number) => ReversibleClaudeTurn[]): ReversibleHistoryState {
+function reversibleState(turns: ReversibleTurns, boundaryIndex: number | undefined): ReversibleHistoryState {
   const staged = boundaryIndex !== undefined;
   return {
     staged,
-    canUndo: (boundaryIndex ?? count) > 0,
+    canUndo: (boundaryIndex ?? turns.count) > 0,
     canRedo: staged,
     revertedMessages: staged
-      ? from(boundaryIndex).map(turn => ({ id: `message:${turn.uuid}`, text: turn.text }))
+      ? turns.from(boundaryIndex).map(turn => ({ id: `message:${turn.uuid}`, text: turn.text }))
       : [],
   };
 }
