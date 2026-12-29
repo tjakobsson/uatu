@@ -177,6 +177,33 @@ test("the arrow keys, Home and End walk the commits, and Enter opens the focused
   await expect(page.locator(".commit-preview")).toBeVisible();
 });
 
+test("commit files link previewable images and media but not unsupported binaries", async ({ page, request }) => {
+  await request.post("/__e2e/reset", { data: {
+    git: true,
+    extras: { "drawing.svg": '<svg xmlns="http://www.w3.org/2000/svg"/>' },
+    binaryExtras: {
+      "pixel.png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "sound.wav": "AAAA", "clip.mp4": "AAAA", "archive.zip": "AAAA",
+    },
+  } });
+  await page.goto("/");
+  await showGitLogPane(page);
+  await page.locator("#git-log .commit-log a", { hasText: "initial fixture" }).click();
+  const files = page.locator(".commit-files");
+  await expect(files.locator("li > span", { hasText: "archive.zip" })).toBeVisible();
+  for (const name of ["pixel.png", "drawing.svg", "sound.wav", "clip.mp4"]) {
+    const link = files.getByRole("link", { name });
+    await expect(link).toHaveAttribute("href", `/${name}`);
+    await link.click();
+    if (name.endsWith(".png") || name.endsWith(".svg")) {
+      await expect(page.locator("#preview .image-preview img")).toHaveAttribute("alt", name);
+    } else {
+      await expect(page.locator("#preview .media-preview h2")).toHaveText(name);
+    }
+    await page.goBack();
+  }
+});
+
 test("a commit's page has its message once and its files, each opening while it exists", async ({ page, request }) => {
   await request.post("/__e2e/reset", { data: { git: true } });
   await page.goto("/");

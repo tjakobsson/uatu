@@ -179,6 +179,22 @@ test.describe("repository preview updates", () => {
     } finally { release(); }
   });
 
+  test("commit files open through the watched spelling of a symlinked repository", async ({ page, request }) => {
+    await page.goto("/README.md");
+    await expect(page.locator("#preview-path")).toHaveText("README.md");
+    const state: DocumentSnapshot = await request.get("/api/state").then(r => r.json());
+    await deliver(page, state);
+    // Git resolves the link; the document index keeps the watched path.
+    state.repositories[0]!.rootPath = "/physical/real-repository";
+    await deliver(page, repositoryPatch(state));
+    await showGitLogPane(page);
+    await page.locator("#git-log .commit-log a", { hasText: "add feature doc" }).click();
+    const link = page.locator(".commit-files a");
+    await expect(link).toHaveText("feature.md");
+    await link.click();
+    await expect(page.locator("#preview h1")).toHaveText("Feature");
+  });
+
   test("repository patches re-resolve a commit removed from and restored to the log", async ({ page, request }) => {
     await page.goto("/README.md");
     await expect(page.locator("#preview-path")).toHaveText("README.md");

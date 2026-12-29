@@ -229,28 +229,21 @@ export function refreshPreviewImages(roots: RootGroup[]): void {
 // The view the render under way replaced, until the reader is put back.
 let leftView: LeftView | null = null;
 
-// Mount a fetched document payload into the preview body. Centralizes the
-// DOM mutations that follow either a cache hit (toggle path) or a fresh
-// network fetch (loadDocument). In single layout this renders just the
-// given payload; in split layouts it ensures both Source and Rendered
-// representations are cached and renders them together.
-export async function applyDocumentPayload(
-  payload: RenderedDocument,
-  isCurrent?: () => boolean,
-): Promise<void> {
-  if (!isCurrent) {
-    const loadToken = documentLoadGuard.begin(
-      payload.id,
-      appState.viewMode,
-      appState.viewLayout,
-    );
-    isCurrent = () => documentLoadGuard.isCurrent(
-      loadToken,
-      appState.selectedId,
-      appState.viewMode,
-      appState.viewLayout,
-    );
-  }
+// A cached view change supersedes the previous load and may still need
+// to fetch the other pane of Both. Fresh loads already own both guards.
+export function applyDocumentPayload(payload: RenderedDocument): Promise<void> {
+  const loadToken = documentLoadGuard.begin(payload.id, appState.viewMode, appState.viewLayout);
+  const isCurrent = () => documentLoadGuard.isCurrent(
+    loadToken,
+    appState.selectedId,
+    appState.viewMode,
+    appState.viewLayout,
+  );
+  const settled = previewBusy();
+  return mountDocumentPayload(payload, isCurrent).finally(settled);
+}
+
+async function mountDocumentPayload(payload: RenderedDocument, isCurrent: () => boolean): Promise<void> {
   if (!isCurrent()) return;
   releaseMediaPreview();
   // Common header / title updates are payload-driven and identical across
@@ -764,7 +757,7 @@ async function executeLoadDocument(documentId: string, trigger: DocumentLoadTrig
   const landsFailedReload = reloadNoticeShown() && fileChanged(presentedFile, fileStamp(documentId));
   rememberDocumentPayload(payload);
   if (payload.view !== "rendered") void learnEmbeddedImages(documentId);
-  await applyDocumentPayload(payload, isCurrent);
+  await mountDocumentPayload(payload, isCurrent);
   if (!isCurrent()) return false;
   if (landsFailedReload) signalActiveDocumentUpdated();
   return true;

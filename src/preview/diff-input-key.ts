@@ -24,7 +24,7 @@ function segmentsOf(value: string): string[] {
   return value.split("/").filter(Boolean);
 }
 
-function rootOffset(owner: RepositorySnapshot, rootId: string): string | null {
+export function rootOffset(owner: RepositorySnapshot, rootId: string): string | null {
   if (within(owner.rootPath, rootId)) return rootId.slice(withSlash(owner.rootPath).length).replace(/\/$/, "");
   const name = segmentsOf(owner.rootPath).at(-1);
   const segments = segmentsOf(rootId);

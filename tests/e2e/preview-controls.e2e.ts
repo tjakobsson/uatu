@@ -2,7 +2,7 @@
 // the same section, controls that hold their places and are large enough, and
 // what falls back when the preview has no room.
 
-import type { APIRequestContext, Locator, Page } from "@playwright/test";
+import type { APIRequestContext, Locator, Page, Route } from "@playwright/test";
 
 import { expect, standardBeforeEach, test, waitForPreviewToSettle } from "./fixtures";
 import { expectLineAtCut } from "./overflow-helpers";
@@ -76,6 +76,34 @@ test.describe("desktop", () => {
   test.beforeEach(async ({ page, request }) => {
     await standardBeforeEach(page, request);
     await page.setViewportSize({ width: 1440, height: 900 });
+  });
+
+  test("cached Rendered settles the preview while an abandoned Diff is still loading", async ({ page, request }) => {
+    await open(page, request, "long.md", { git: true, dirty: { "long.md": `${LONG}\nOne more line.\n` } });
+    const preview = page.locator("#preview");
+    await expect(preview).not.toHaveAttribute("aria-busy", "true");
+    const diff = Promise.withResolvers<Route>();
+    await page.route("**/api/document/diff?*", diff.resolve);
+    await chooseView(page, "diff");
+    const pending = await diff.promise;
+    await expect(preview).toHaveAttribute("aria-busy", "true");
+    await chooseView(page, "rendered");
+    await expect(preview).not.toHaveAttribute("aria-busy", "true");
+    await pending.continue();
+  });
+
+  test("Both from cached Rendered keeps the preview busy until Source arrives", async ({ page, request }) => {
+    await open(page, request, "long.md");
+    const preview = page.locator("#preview");
+    await expect(preview).not.toHaveAttribute("aria-busy", "true");
+    const source = Promise.withResolvers<Route>();
+    await page.route(url => url.pathname === "/api/document" && url.searchParams.get("view") === "source", source.resolve);
+    await chooseView(page, "both");
+    const pending = await source.promise;
+    await expect(preview).toHaveAttribute("aria-busy", "true");
+    await pending.continue();
+    await expect(preview).toHaveClass(/is-split/);
+    await expect(preview).not.toHaveAttribute("aria-busy", "true");
   });
 
   test("Both opens the arrangement last chosen", async ({ page, request }) => {

@@ -7,12 +7,14 @@
 import { previewSettled } from "./busy";
 import { appUrl } from "../shared/app-url";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
-import type { CommitFiles, RepositorySnapshot } from "../shared/types";
+import { isPreviewableFile, type CommitFiles, type RepositorySnapshot } from "../shared/types";
+import { rootOffset } from "./diff-input-key";
 import { clearPreviewType, setPreviewHeading } from "./header";
 import { releasePreviewZoom } from "./media-zoom";
 import { hideViewToggle } from "./view-mode";
 import { commitAgesRendered, commitBylineHtml } from "../shell/commit-ages";
 import { buildDocumentPath } from "../shell/history";
+import { appState } from "../shell/state";
 import { findDocumentById } from "../shell/storage";
 import { contextualAppUrl } from "../shell/watch-context";
 import { releaseMediaPreview } from "../media/preview";
@@ -102,12 +104,42 @@ async function showCommitFiles(host: HTMLElement, repository: RepositorySnapshot
   }
 }
 
+// Git uses the real path. For a renamed symlink, try the whole path and
+// prefixes matching the end of the watched directory, as for diff entries.
+function* watchedPaths(directory: string, offset: string | null, path: string) {
+  if (offset) {
+    if (path.startsWith(`${offset}/`)) yield `${directory}/${path.slice(offset.length + 1)}`;
+    return;
+  }
+  yield `${directory}/${path}`;
+  if (offset === null) {
+    for (let slash = path.lastIndexOf("/"); slash > 0; slash = path.lastIndexOf("/", slash - 1)) {
+      if (directory.endsWith(`/${path.slice(0, slash)}`)) yield `${directory}/${path.slice(slash + 1)}`;
+    }
+  }
+}
+
+function commitDocumentLookup(repository: RepositorySnapshot) {
+  const watched = appState.roots
+    .filter(root => repository.watchedRootIds.includes(root.id))
+    .map(({ id, path }) => ({ id, directory: path.replace(/\/$/, ""), offset: rootOffset(repository, path) }));
+  return (path: string) => {
+    for (const { id, directory, offset } of watched) {
+      for (const candidate of watchedPaths(directory, offset, path)) {
+        const doc = findDocumentById(candidate);
+        if (doc?.rootId === id) return doc;
+      }
+    }
+  };
+}
+
 function commitFilesHtml(repository: RepositorySnapshot, { files, total }: CommitFiles): string {
   if (total === 0) return `<p class="commit-files-note">No changed files</p>`;
+  const documentFor = commitDocumentLookup(repository);
   const rows = files.map(({ path, lines }) => {
     // Only a file that still exists opens; the preview's link handler takes it there.
-    const doc = findDocumentById(`${repository.rootPath}/${path}`);
-    const name = doc && doc.kind !== "binary"
+    const doc = documentFor(path);
+    const name = doc && isPreviewableFile(doc)
       ? `<a href="${escapeHtmlAttribute(buildDocumentPath(doc.relativePath))}">${escapeHtml(path)}</a>`
       : `<span>${escapeHtml(path)}</span>`;
     const counts = lines
