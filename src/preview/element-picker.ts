@@ -87,6 +87,7 @@ function syncToggle(): void {
 function placeConfirm(): void {
   const { left, right, bottom } = previewOverlayInsets();
   const sheet = document.querySelector<HTMLElement>('#preview-review-panel[data-presentation="sheet"]:not([hidden])');
+  confirmBar.toggleAttribute("data-narrow", document.querySelector<HTMLElement>(".preview-shell")?.dataset.pane === "narrow");
   confirmBar.style.left = `${left}px`;
   confirmBar.style.right = `${right}px`;
   confirmBar.style.bottom = `${bottom + (sheet ? sheet.getBoundingClientRect().height : 0) + 16}px`;

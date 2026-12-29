@@ -515,32 +515,32 @@ try {
     const dashboardErrors: string[] = [];
     page.on("pageerror", error => dashboardErrors.push(error.message));
     await page.goto(`${BASE}/`, { waitUntil: "load", timeout: 10_000 });
-    const fork = page.locator('button[aria-label^="Add worktree to "]').first();
+    const fork = page.locator('button[aria-label^="New worktree in "]').first();
     await expect(fork).toBeVisible({ timeout: 10_000 });
     await fork.click();
-    const menu = page.getByRole("menu", { name: "Create worktree" });
+    const menu = page.getByRole("menu", { name: "New worktree" });
     await expect(menu).toBeVisible({ timeout: 5_000 });
     const menuItems = menu.getByRole("menuitem");
     await expect(menuItems).toHaveCount(3);
     const menuItemNames = await menuItems.allTextContents();
-    const expectedMenuItems = ["New branch / worktree", "Existing branch", "Register worktree…"];
+    const expectedMenuItems = ["From a new branch", "From an existing branch", "Add existing worktree"];
     if (expectedMenuItems.some((label, index) => menuItemNames[index] !== label)) {
       fail(`dashboard fork menu items: ${JSON.stringify(menuItemNames)} (expected ${JSON.stringify(expectedMenuItems)})`);
     } else {
-      pass("dashboard fork menu opens with the three New branch/Existing branch/Register worktree… items");
+      pass("dashboard fork menu opens with its three items");
     }
-    await menu.getByRole("menuitem", { name: "Register worktree…" }).click();
-    const dialogHeading = page.getByRole("heading", { name: "Register worktree" });
+    await menu.getByRole("menuitem", { name: "Add existing worktree" }).click();
+    const dialogHeading = page.getByRole("heading", { name: "Add existing worktree" });
     await expect(dialogHeading).toBeVisible({ timeout: 10_000 });
     // The smoke's own repository has one checkout Uatu created and registered
     // above, so Git lists nothing unregistered: the empty state is the
     // truthful answer, and it is what proves the list rendered from the
     // published JSON rather than throwing.
-    await expect(page.getByText("Every worktree Git lists is registered.")).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText("Every worktree Git lists is already in UatuCode.")).toBeVisible({ timeout: 10_000 });
     if (dashboardErrors.length > 0) {
       fail(`dashboard pageerror(s) opening the worktree dialog: ${dashboardErrors.join(" | ")}`);
     } else {
-      pass("dashboard opens the Register worktree list with no page errors");
+      pass("dashboard opens the Add existing worktree list with no page errors");
     }
   } finally {
     await browser.close();

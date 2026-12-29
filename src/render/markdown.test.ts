@@ -370,7 +370,7 @@ describe("renderCodeAsHtml", () => {
     expect(html).toContain('<span class="hljs-attr">tags:</span>');
     expect(html.match(/hljs-section/g)).toHaveLength(1);
     expect(html).toContain('<span class="hljs-section"># Head</span>');
-    expect(decodeHtmlEntities(html.replace(/<[^>]*>/g, ""))).toBe(source);
+    expect(decodeHtmlEntities(html.split(/<[^>]*>/).join(""))).toBe(source);
     // Not at the very start, `---` is Markdown's own.
     expect(renderCodeAsHtml(`\n${source}`, "markdown")).not.toContain("hljs-attr");
   });

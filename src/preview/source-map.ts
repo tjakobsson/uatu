@@ -13,7 +13,7 @@ function plain(text: string): string {
   return text
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\b(?:https?:\/\/|link:|xref:|mailto:)\S*?\[([^\]]*)\]/g, "$1")
-    .replace(/<[^>]+>/g, "")
+    .replace(/<[^>]+>/g, " ")
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, "");
 }

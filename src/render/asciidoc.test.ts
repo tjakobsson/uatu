@@ -452,7 +452,7 @@ describe("callouts", () => {
   test("a marker in a highlighted listing is an element, at its place in the source", async () => {
     const { html } = await renderAsciidocToHtml("[source,js]\n----\nconst a = '<b> 😀'; // <1>\n/* two <2>\nlines */ b(); <3> <4>\n----\n<1> One\n");
     expect(html).not.toContain("&lt;b class");
-    const text = html.replace(/<b class="conum">\((\d)\)<\/b>/g, "[$1]").replace(/<[^>]+>/g, "");
+    const text = html.replace(/<b class="conum">\((\d)\)<\/b>/g, "[$1]").split(/<[^>]+>/).join("");
     expect(text).toContain("const a = &#x27;&lt;b&gt; 😀&#x27;; // [1]\n/* two [2]\nlines */ b(); [3] [4]");
     expect(html).toContain('<span class="hljs-keyword">const</span>');
   });

@@ -1,4 +1,4 @@
-## Hub 17 / Workspace 41 (workspace agent state)
+## Hub 17 / Workspace 42 (workspace agent state)
 
 Compatibility: breaking (Hub)
 
