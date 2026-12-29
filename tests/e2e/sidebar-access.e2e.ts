@@ -613,6 +613,24 @@ test("a file the filter hides says so when it opens, and Clear filter leads to i
   await expect(treeRow(page, "guides/setup.md")).toBeInViewport({ ratio: 1 });
 });
 
+test("ArrowDown from a Recent query reveals its first match even when that row is not mounted", async ({ page, request }) => {
+  const extras = Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`many/file-${i}.md`, `# ${i}\n`]));
+  await boot(page, request, { extras });
+  await page.locator("#files-pane-filter-recent").click();
+  const query = page.locator("#files-query");
+  await query.fill("many/");
+  await expect(page.locator("#document-count")).toHaveText("150");
+  const first = page.locator('#recent-files [aria-posinset="1"] .recent-file-open');
+  await expect(first).toBeVisible();
+  await page.locator("#recent-files").evaluate(list => { list.scrollTop = list.scrollHeight; });
+  await expect(first).toHaveCount(0);
+  await query.fill("many/file");
+  await expect(first).toHaveCount(0);
+  await query.press("ArrowDown");
+  await expect(first).toBeFocused();
+  await expect(first).toBeInViewport();
+});
+
 test("Recent leads to the open file's row, however far down its list", async ({ page, request }) => {
   const extras = Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`many/file-${String(i).padStart(3, "0")}.md`, `# ${i}\n`]));
   await boot(page, request, { extras });

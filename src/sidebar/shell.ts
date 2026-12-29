@@ -182,7 +182,8 @@ function showEmptyMessage(text: string, offer: "all" | "search" | null): void {
 // the view lists them.
 export function focusFirstFileMatch(): void {
   if (appState.filesPaneFilter === "recent") {
-    recentElement.querySelector<HTMLButtonElement>(".recent-file-open")?.focus();
+    // The first match can be outside the mounted window.
+    recentView.focusFile(null);
     return;
   }
   const first = firstFileMatch();

@@ -254,7 +254,7 @@ export class RecentView {
   }
   /** Focus on a file's row, scrolled into view; the first row without that file. */
   focusFile(id: string | null): void {
-    this.focusIndex(Math.max(0, this.entries.findIndex(doc => doc.id === id)));
+    this.focusIndex(id === null ? 0 : Math.max(0, this.entries.findIndex(doc => doc.id === id)));
   }
   private focusIndex(index: number): void {
     const doc = this.entries[index]; if (!doc) return;
