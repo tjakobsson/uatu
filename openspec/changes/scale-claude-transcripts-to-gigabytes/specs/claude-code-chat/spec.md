@@ -31,10 +31,10 @@ Reading a Claude Code transcript SHALL NOT hold the whole file as one string or 
 
 ### Requirement: Huge Claude transcripts stay within a memory ceiling
 
-For huge transcripts of up to 2 million timeline rows, a workspace session SHALL hold under 512 MiB for them, except while their rows cannot be written to disk. It SHALL then keep the rows in memory and log a warning, so the conversation still opens.
+For huge transcripts of up to 2 million timeline rows, and up to 64 MiB of remembered tool inputs and scheduled wakeups, a workspace session SHALL hold under 512 MiB for them, except while their rows cannot be written to disk. It SHALL then keep the rows in memory and log a warning, so the conversation still opens.
 
 #### Scenario: A huge transcript stays within the memory ceiling
-- **WHEN** a workspace session opens and pages a Claude transcript of several gigabytes and up to 2 million timeline rows
+- **WHEN** a workspace session opens and pages a Claude transcript of several gigabytes within those bounds
 - **THEN** the memory it holds for Claude transcripts stays under 512 MiB
 - **AND** pages are read from a normalized item log, with bytes read per page bounded by the page
 

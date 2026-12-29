@@ -286,6 +286,11 @@ its requirements.
   transcripts average 10.6 KB a row (the densest of 30 had 4.2 KB), so that is
   about 25 GB of one. A made-up 3 GiB file of two-word messages, 11 million rows,
   peaked at 1.3 GiB.
+- The normalizer remembers the whole inputs of the last 2,048 tool calls, and the
+  cron fold every scheduled wakeup, both in memory. The requirement assumes at
+  most 64 MiB of them. In 1,303 real transcripts the inputs reached 2.7 MB and no
+  wakeup was scheduled. A byte bound was tried and dropped: it lost the input
+  of a call whose result repeats, which real transcripts do contain.
 - The row log's file has no size cap: it took 0.8–1 GiB for the benchmark
   transcripts. It lasts as long as its index. When it cannot be written, the
   rows stay in memory past the ceiling, an exception the requirement names: a
