@@ -34,8 +34,8 @@ export type ScanBatch = {
   /** The consumed bytes' first and last 64 bytes, or all of them when there
    * are 128 or fewer: enough for the index's head and tail samples. */
   edges: Uint8Array;
-  /** Bytes the scan had read when it posted this batch, including any past
-   * `offset` that a scan resumed from there reads again. */
+  /** Bytes the scan had read when it posted this batch, including any it read
+   * past `offset`. */
   bytesRead: number;
 };
 
