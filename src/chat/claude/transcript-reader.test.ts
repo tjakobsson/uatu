@@ -12,15 +12,16 @@ const fold = (reader: TranscriptReader, ...entries: TranscriptEntry[]): RowBatch
 test("a turn's end is reported by the token's number, in the batch it ends in", () => {
   const reader = new TranscriptReader({ sidechains: false });
   const first = fold(reader, user("p0", "zero"), reply("a0"));
-  expect(first.records.filter(record => record.kind === "prompt")).toEqual([{ kind: "prompt", bytes: 6, uuid: "p0", entryIndex: 0 }]);
+  expect(first.records.filter(record => record.kind === "turn")).toEqual([{ kind: "turn", bytes: expect.any(Number) }]);
+  expect(JSON.parse(new TextDecoder().decode(first.encoded.subarray(0, first.records[0]!.bytes)))).toEqual({ uuid: "p0", text: "zero", entryIndex: 0 });
   expect(first.endedTurns).toEqual([]);
   // The next prompt arrives while the turn is open, and a later batch ends it.
   const second = fold(reader, user("p1", "one"), reply("a1"));
-  expect(second.records[0]).toMatchObject({ kind: "prompt", uuid: "p1", entryIndex: 2, openTurn: 0 });
+  expect(second.records[0]).toMatchObject({ kind: "turn", openTurn: 0 });
   expect(second.endedTurns).toEqual([]);
   expect(fold(reader, entry({ type: "system", subtype: "turn_duration", uuid: "end" })).endedTurns).toEqual([0]);
   expect(fold(reader, reply("a2")).endedTurns).toEqual([]);
-  expect(fold(reader, user("p2", "two")).records[0]).toMatchObject({ kind: "prompt", openTurn: 1 });
+  expect(fold(reader, user("p2", "two")).records[0]).toMatchObject({ kind: "turn", openTurn: 1 });
 });
 
 test("renewing the memory between batches changes nothing", () => {

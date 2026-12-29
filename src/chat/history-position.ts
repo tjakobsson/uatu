@@ -1,3 +1,5 @@
+import { NumberColumn } from "./number-column";
+
 /**
  * History positions: where an older-history page continues, named by how
  * many timeline entries come before it and a fingerprint of their ids.
@@ -20,8 +22,13 @@ const HIGH_BITS = 2 ** 21;
 
 /** Prefix fingerprints over an ordered id list, maintained as ids append. */
 export class TimelinePositions {
-  private readonly low: number[] = [0x811c9dc5];
-  private readonly high: number[] = [0x050c5d1f];
+  private readonly low = new NumberColumn(Uint32Array);
+  private readonly high = new NumberColumn(Uint32Array);
+
+  constructor() {
+    this.low.push(0x811c9dc5);
+    this.high.push(0x050c5d1f);
+  }
 
   static of(ids: Iterable<string>): TimelinePositions {
     const positions = new TimelinePositions();
@@ -32,8 +39,8 @@ export class TimelinePositions {
   get length(): number { return this.low.length - 1; }
 
   push(id: string): void {
-    let low = this.low[this.low.length - 1]!;
-    let high = this.high[this.high.length - 1]!;
+    let low = this.low.at(this.low.length - 1);
+    let high = this.high.at(this.high.length - 1);
     // The separator keeps ["ab", "c"] distinct from ["a", "bc"].
     for (let index = 0; index <= id.length; index++) {
       const code = index < id.length ? id.charCodeAt(index) : 0xffff;
@@ -47,7 +54,7 @@ export class TimelinePositions {
 
   /** The fingerprint of the first `end` ids. */
   at(end: number): number {
-    return (this.high[end]! & (HIGH_BITS - 1)) * 2 ** 32 + this.low[end]!;
+    return (this.high.at(end) & (HIGH_BITS - 1)) * 2 ** 32 + this.low.at(end);
   }
 
   /** The cursor for a page that starts at `start`; none at the beginning. */

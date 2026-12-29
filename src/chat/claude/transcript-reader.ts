@@ -1,5 +1,6 @@
 import { TranscriptNormalizer } from "./normalization";
 import {
+  type ReversibleClaudeTurn,
   reversibleTurnText,
   TranscriptCronFold,
   type TranscriptCronFacts,
@@ -30,9 +31,9 @@ export type RowRecord = { bytes: number } & (
   | { kind: "row"; position: number; id?: string; launcher?: string; priced?: true }
   /** A stored message's accounting. */
   | { kind: "accounting"; messageId: string }
-  /** The prompt that begins a reversible turn. Whatever precedes it here came
-   * before the turn. `openTurn` numbers the token replies still shared. */
-  | { kind: "prompt"; uuid: string; entryIndex: number; openTurn?: number }
+  /** A reversible turn, at the prompt that begins it. Whatever precedes it
+   * here came before the turn. `openTurn` numbers the token replies still shared. */
+  | { kind: "turn"; openTurn?: number }
 );
 
 /** A scanned batch, folded. */
@@ -90,10 +91,11 @@ export class TranscriptReader {
       const entryIndex = this.entries++;
       this.firstAt ??= entry.timestamp;
       this.lastAt = entry.timestamp;
-      const prompt = reversibleTurnText(entry);
-      if (prompt !== null) {
+      const text = reversibleTurnText(entry);
+      if (text !== null) {
+        const turn: ReversibleClaudeTurn = { uuid: entry.uuid, text, entryIndex };
         const open = this.normalizer.openTurn;
-        this.records.push({ kind: "prompt", bytes: this.encoder.data(prompt), uuid: entry.uuid, entryIndex, ...(open ? { openTurn: this.encoder.turnNumber(open) } : {}) });
+        this.records.push({ kind: "turn", bytes: this.encoder.data(turn), ...(open ? { openTurn: this.encoder.turnNumber(open) } : {}) });
       }
       this.crons.add(entry);
       this.normalizer.add(entry);

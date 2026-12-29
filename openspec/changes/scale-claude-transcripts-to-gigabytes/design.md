@@ -160,8 +160,11 @@ its turn count, the prefix fingerprint and a hash of the id; launcher and
 priced positions; turn marks; accounting records; the cron facts. A hash table
 of numbers (`transcript-ids.ts`) finds a row by id, because a map of 400,000
 id strings costs 56 MiB. Ids can share a hash, so each candidate row is read
-and its id compared. The tables cost about 120 to 140 bytes a row, and the worker's map
-from id to position as much again.
+and its id compared. The worker numbers ids the same way, from 64 bits of hash,
+since it holds no rows to compare. Every number per row is in a typed array
+(`number-column.ts`). Plain arrays and a map of the ids cost up to 280 bytes a
+row in both threads: a 4 GiB file with 1.3 million rows peaked at 860 MiB, and
+collecting that heap made its cold read twice as long. They now cost 75 to 100.
 
 Views (`transcript-view.ts`) stay synchronous. The turn token that a turn's
 replies share by identity is a number in the log and one object per number on
@@ -219,7 +222,7 @@ option remains for providers that have no index.
 D7 there bounds retention by consumed source bytes and keeps the index being
 read regardless of size. Phase 3 weighs an index by the memory it holds: its
 log's blocks and decoded rows, an incomplete last line, the inputs of the up to
-2,048 tool calls the normalizer remembers, and 280 bytes a row for the tables
+2,048 tool calls the normalizer remembers, and 100 bytes a row for the tables
 of both threads. The bounds stay 128 MiB and 256 indexes, and
 the same indexes stay exempt (the one being read, the one in front, and their
 parents), each now bounded by its log's 20 MiB, those inputs and its rows'
@@ -272,10 +275,14 @@ its requirements.
   `tasks.md`). The main thread is idle meanwhile, and an append costs only its
   own lines.
 - Without the worker, a large cold read runs on the main thread, in steps of
-  one batch, and stalls it for up to about 55 ms at a time. The same
-  collection after every 64 MiB keeps it under the ceiling (416–489 MiB; 557–579
-  MiB without it). It takes 20–35 ms, because the thread no longer holds the
-  rows.
+  one batch, and stalls it for up to about 50 ms at a time. It collects after
+  every 64 MiB there too, which is quick because the thread no longer holds
+  the rows.
+- The ceiling is one of file size, not of row count: every row costs its table
+  entries, about 100 bytes. It holds up to some 2.5 million rows. Real
+  transcripts average 10.6 KB a row (the densest of 30 had 4.2 KB), so that is
+  about 25 GB of one. A made-up 3 GiB file of two-word messages, 11 million rows,
+  peaked at 1.3 GiB.
 - The row log's file has no size cap: it took 0.8–1 GiB for the benchmark
   transcripts. It lasts as long as its index. When it cannot be written, the
   rows stay in memory past the ceiling, an exception the requirement names: a

@@ -5,6 +5,7 @@ import {
   type ChatTurnToken,
   provisionalTurn,
 } from "../turn-liveness";
+import { NumberColumn } from "../number-column";
 import type { ConversationItem, ToolItem } from "../types";
 import { claudeModelSelection, type TranscriptAccounting } from "./normalization";
 import {
@@ -72,13 +73,6 @@ export const isPriced = (item: ConversationItem): boolean => item.type === "assi
 type Version = { turns: number; record: number };
 
 /**
- * The timeline's length and accounting count when a reversible turn began,
- * and the token its replies shared if their turn was open then: a later turn's
- * end closes that token without writing the replies again.
- */
-type Mark = { length: number; accounting: number; open?: { token: ChatTurnToken; then: ChatTurnToken } };
-
-/**
  * The timeline: where each of its rows is in the row log, and what a view
  * needs to show it as it stood when a reversible turn began: how long it was,
  * and the earlier version of each item a later turn updated in place (a tool
@@ -90,7 +84,7 @@ export class TimelineHistory {
   private readonly ids = new IdTable();
   /** The log records of the accounting entries, in transcript order, and which
    * of them each message has. */
-  private readonly accounting: number[] = [];
+  private readonly accounting = new NumberColumn(Int32Array);
   private readonly accountingOf = new IdTable();
   /** Positions that ever held a launcher or a priced carrier. */
   readonly launchers = new Set<number>();
@@ -98,11 +92,19 @@ export class TimelineHistory {
   private readonly launched: number[] = [];
   private readonly launchedRuns = new IdTable();
   readonly priced = new Set<number>();
-  private readonly marks: Mark[] = [];
+  /** Per reversible turn, the timeline's length and accounting count when it
+   * began, and the number of the token replies shared if their turn was open
+   * then (-1 if not): a later turn's end closes that token without writing the
+   * replies again. */
+  private readonly lengths = new NumberColumn(Int32Array);
+  private readonly accountings = new NumberColumn(Int32Array);
+  private readonly openTurns = new NumberColumn(Int32Array);
+  /** The still open tokens shown instead, for the boundaries read. */
+  private readonly openThen = new Map<number, ChatTurnToken>();
   /** Per position, the record of its current item, and the turns the file
    * held when that was written. */
-  private readonly current: number[] = [];
-  private readonly written: number[] = [];
+  private readonly current = new NumberColumn(Int32Array);
+  private readonly written = new NumberColumn(Int32Array);
   /** Per position, the versions later turns replaced, oldest first. */
   private readonly replaced = new Map<number, Version[]>();
 
@@ -112,26 +114,33 @@ export class TimelineHistory {
   get length(): number { return this.current.length; }
 
   /** A reversible turn begins: its entries have not been normalized yet. */
-  beginTurn(openTurn: ChatTurnToken | undefined): void {
-    this.marks.push({ length: this.length, accounting: this.accounting.length, ...(openTurn ? { open: { token: openTurn, then: provisionalTurn() } } : {}) });
+  beginTurn(openTurn: number | undefined): void {
+    this.lengths.push(this.length);
+    this.accountings.push(this.accounting.length);
+    this.openTurns.push(openTurn ?? -1);
   }
 
   /** A row is in the log at `record`, over any its position had. */
   write({ position, id, launcher, priced }: RowRecord & { kind: "row" }, record: number): void {
-    const turns = this.marks.length;
-    const before = this.written[position];
-    if (before !== undefined && before < turns) {
-      const version = { turns: before, record: this.current[position]! };
-      const versions = this.replaced.get(position);
-      if (versions) versions.push(version);
-      else this.replaced.set(position, [version]);
+    const turns = this.lengths.length;
+    if (position === this.length) {
+      this.current.push(record);
+      this.written.push(turns);
+    } else {
+      const before = this.written.at(position);
+      if (before < turns) {
+        const version = { turns: before, record: this.current.at(position) };
+        const versions = this.replaced.get(position);
+        if (versions) versions.push(version);
+        else this.replaced.set(position, [version]);
+      }
+      this.current.set(position, record);
+      this.written.set(position, turns);
     }
     if (id !== undefined) {
       this.positions.push(id);
       this.ids.add(id);
     }
-    this.current[position] = record;
-    this.written[position] = turns;
     if (launcher !== undefined) {
       this.launchers.add(position);
       this.launched.push(position);
@@ -155,7 +164,7 @@ export class TimelineHistory {
     const { accounting: end } = this.cut(boundary);
     const wanted = new Set(messageIds);
     const sequences = new Set([...wanted].flatMap(id => this.accountingOf.candidates(id)).filter(sequence => sequence < end));
-    return [...sequences].sort((left, right) => left - right).map(sequence => this.rows.readData<TranscriptAccounting>(this.accounting[sequence]!)).filter(entry => wanted.has(entry.messageId));
+    return [...sequences].sort((left, right) => left - right).map(sequence => this.rows.readData<TranscriptAccounting>(this.accounting.at(sequence))).filter(entry => wanted.has(entry.messageId));
   }
 
   /** The row with this id among the first `length`, as it stood at the
@@ -170,30 +179,32 @@ export class TimelineHistory {
 
   /** Where a boundary cuts the timeline; the whole of it when unreached. */
   cut(boundary: number | undefined): { length: number; accounting: number } {
-    return (boundary === undefined ? undefined : this.marks[boundary]) ?? { length: this.length, accounting: this.accounting.length };
+    return boundary !== undefined && boundary < this.lengths.length
+      ? { length: this.lengths.at(boundary), accounting: this.accountings.at(boundary) }
+      : { length: this.length, accounting: this.accounting.length };
   }
 
   /** The item at a position inside the cut, as it stood at the boundary. */
   at(position: number, boundary: number | undefined): ConversationItem {
-    const current = this.current[position]!;
+    const current = this.current.at(position);
     if (boundary === undefined) return this.rows.read(current);
-    const item = this.rows.read(this.written[position]! <= boundary ? current
+    const item = this.rows.read(this.written.at(position) <= boundary ? current
       : this.replaced.get(position)?.findLast(version => version.turns <= boundary)?.record ?? current);
-    const open = this.marks[boundary]?.open;
-    if (!open || (item as ChatTurnIdentity)[CHAT_TURN] !== open.token) return item;
-    const asOpen: ConversationItem & ChatTurnIdentity = { ...item, [CHAT_TURN]: open.then };
+    const open = boundary < this.openTurns.length ? this.openTurns.at(boundary) : -1;
+    if (open < 0 || (item as ChatTurnIdentity)[CHAT_TURN] !== this.rows.turn(open)) return item;
+    let then = this.openThen.get(boundary);
+    if (!then) this.openThen.set(boundary, then = provisionalTurn());
+    const asOpen: ConversationItem & ChatTurnIdentity = { ...item, [CHAT_TURN]: then };
     return asOpen;
   }
 }
-
-/** A reversible turn whose prompt is in the row log, at the record `text`. */
-export type StoredTurn = Omit<ReversibleClaudeTurn, "text"> & { text: number };
 
 /** The parts of an index's reading a view shows. */
 export type ViewedReading = {
   rows: RowLog;
   history: TimelineHistory;
-  turns: StoredTurn[];
+  /** The reversible turns' records in the row log. */
+  turns: NumberColumn;
   mainline: number;
   firstAt?: number;
   lastAt?: number;
@@ -203,7 +214,7 @@ export type ViewedReading = {
 export function viewTranscript(reading: ViewedReading, { boundary, resolveModel }: ViewOptions): TranscriptView {
   const { history, rows } = reading;
   const { positions } = history;
-  const turnsFrom = (start: number): ReversibleClaudeTurn[] => reading.turns.slice(start).map(turn => ({ ...turn, text: rows.readData<string>(turn.text) }));
+  const turnsFrom = (start: number): ReversibleClaudeTurn[] => Array.from({ length: Math.max(0, reading.turns.length - start) }, (_, index) => rows.readData<ReversibleClaudeTurn>(reading.turns.at(start + index)));
   const cut = history.cut(boundary);
   // The ids the transcript names are few and repeat on every carrier.
   const resolved = new Map<string, string>();

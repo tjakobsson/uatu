@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import type { TranscriptReadIntent } from "../provider";
+import { NumberColumn } from "../number-column";
 import { countChatWork, measureChatWork } from "../performance";
 import type { ReadingSource, RowBatch } from "./transcript-reader";
 import { RowLog, type RowLogOptions } from "./transcript-rows";
@@ -217,8 +218,8 @@ export class TranscriptIndex {
       if (record.kind === "row") history.write(record, at);
       else if (record.kind === "accounting") history.addAccounting(record.messageId, at);
       else {
-        history.beginTurn(record.openTurn === undefined ? undefined : rows.turn(record.openTurn));
-        reading.turns.push({ uuid: record.uuid, text: at, entryIndex: record.entryIndex });
+        history.beginTurn(record.openTurn);
+        reading.turns.push(at);
       }
       at++;
     }
@@ -251,7 +252,7 @@ export class TranscriptIndex {
       ctimeNs: 0n,
       rows,
       history: new TimelineHistory(rows),
-      turns: [],
+      turns: new NumberColumn(Int32Array),
       mainline: 0,
       crons: { crons: new Map(), deleted: new Set(), fired: [] },
     };
@@ -259,10 +260,10 @@ export class TranscriptIndex {
 }
 
 /** What a row costs in the tables that stay in memory, here (its prefix
- * fingerprint, id hash, record and version, and its share of the accounting)
- * and in the scan worker (its id and position): measured, about 120 to 140
- * bytes in each. */
-export const ROW_TABLE_BYTES = 280;
+ * fingerprint, id hash, record and version, and its share of the turns and the
+ * accounting) and in the scan worker (its id's hashes): measured, 75 to 100
+ * bytes in both together. */
+export const ROW_TABLE_BYTES = 100;
 /** Memory held across indexes before the least recently used are dropped. The
  * exempt ones come on top, each bounded by its row log's share and its tables:
  * see design D3 of scale-claude-transcripts-to-gigabytes. */

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { NumberColumn } from "../number-column";
 import {
   CHAT_TEXT_SEAL,
   CHAT_TURN,
@@ -126,7 +127,7 @@ export class RowLog {
   private readonly memoryBytes: number;
   private readonly decodedBytes: number;
   /** Where each record ends; it begins where the one before it ends. */
-  private readonly ends: number[] = [];
+  private readonly ends = new NumberColumn(Float64Array);
   private readonly turns: ChatTurnToken[] = [];
   private readonly blocks: Block[] = [];
   private inMemory = 0;
@@ -148,7 +149,7 @@ export class RowLog {
   get heldBytes(): number { return this.inMemory + this.decodedHeld; }
   /** Bytes moved to the file. */
   get filedBytes(): number { return this.blocks[0]?.start ?? this.size; }
-  private get size(): number { return this.ends[this.ends.length - 1] ?? 0; }
+  private get size(): number { return this.endOf(this.ends.length - 1); }
 
   /** Appends records encoded back to back, given each one's size. Takes
    * `encoded` over: the caller cannot read it afterwards. */
@@ -208,11 +209,14 @@ export class RowLog {
     return row;
   }
 
-  private recordBytes(record: number): number { return this.ends[record]! - (this.ends[record - 1] ?? 0); }
+  private recordBytes(record: number): number { return this.ends.at(record) - this.endOf(record - 1); }
+
+  /** Where a record ends; the log's start for the one before the first. */
+  private endOf(record: number): number { return record < 0 ? 0 : this.ends.at(record); }
 
   private bytes(record: number): Buffer {
-    const start = this.ends[record - 1] ?? 0;
-    const end = this.ends[record]!;
+    const start = this.endOf(record - 1);
+    const end = this.ends.at(record);
     const block = this.blocks.findLast(candidate => candidate.start <= start);
     if (block) return block.bytes.subarray(start - block.start, end - block.start);
     const bytes = Buffer.allocUnsafe(end - start);

@@ -111,16 +111,15 @@ was shared, so the times vary; peak RSS did not follow them:
 
 | Transcript | Peak RSS | Cold read | Longest stall, cold read | RSS after GC |
 | --- | --- | --- | --- | --- |
-| 1.01 GiB, synthetic seed | 354, 327, 332 MiB | 6.8, 9.0, 7.4 s | 7, 7, 8 ms | 290, 281, 285 MiB |
-| 3.02 GiB, real seed | 345, 328, 348 MiB | 19.3, 18.3, 25.8 s | 11, 21, 13 ms | 314, 311, 312 MiB |
+| 1.01 GiB, synthetic seed, 324,800 rows | 197, 203, 200 MiB | 5.9, 5.9, 6.1 s | 9, 2, 6 ms | 165, 165, 167 MiB |
+| 3.02 GiB, real seed, 400,823 rows | 204, 201, 203 MiB | 11.6, 11.1, 11.0 s | 2, 1, 2 ms | 194, 190, 191 MiB |
+| 4.00 GiB, synthetic seed, 1,293,600 rows | 287, 282, 279 MiB | 23.3, 22.1, 22.2 s | 10, 8, 15 ms | 262, 266, 264 MiB |
 
-On an otherwise idle machine the cold reads took 6.4–6.8 s and 12.2–12.4 s, with
-stalls of 3–6 ms. Older page, resume crons, attribution change and undo read 0
-transcript bytes and took at most 7 ms in every run. After GC the main
-thread's heap is 61–62 MiB.
+Without the worker, the main-thread fallback peaked at 220–236, 225–243 and
+376–393 MiB on the same files, three runs each, with stalls of 21–51 ms.
 
-Peak RSS over the ceiling was intermittent before the worker renewed the
-normalizer's maps (D3), so three runs do not show it is gone: 56 more runs on
-the 3 GiB file peaked at 345–391 MiB. Without the worker, the main-thread fallback
-peaked at 416–489 MiB in five runs per file, with stalls of 41–55 ms. Before it
-also collected after every 64 MiB, it peaked at 557–579 MiB.
+Before the tables moved to typed arrays, the same files peaked at 342–376,
+336–376 and 860 MiB (one run), and the fallback at 416–489 MiB on the first two.
+Peak RSS was also over the ceiling in about one run in ten on the 3 GiB file
+before the worker renewed the normalizer's maps (D3); 56 runs after that stayed
+at 345–391 MiB.

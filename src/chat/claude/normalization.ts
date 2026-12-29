@@ -8,6 +8,7 @@ import type { NormalizedProviderEvent, NormalizedProviderUpdate } from "../provi
 import { toolImageFields } from "../tool-images";
 import { LOGIN_FAILED_NOTICE_CODE as LOGIN_FAILED_CODE, PLAN_WARNING_UTILIZATION, RATE_LIMIT_ITEM_ID, REAUTHENTICATING_NOTICE_CODE as REAUTHENTICATING_CODE, type BackgroundTaskUsage, type ContextReportItem, type ConversationItem, type MessageAttachment, type ModelSelection, type StructuredQuestion, type TokenUsage } from "../types";
 import { foldCommandMarkup, parseTaskNotification, readsAsTaskNotification, readsAsWakeupPrompt, scheduledWakeupPrompt, type TranscriptEntry } from "./transcript";
+import { IdNumbers } from "./transcript-ids";
 
 type RecordValue = Record<string, unknown>;
 
@@ -885,7 +886,7 @@ export type TranscriptAccounting = { messageId: string; createdAt: number; usage
  * append. Positions therefore never move once assigned.
  */
 export class TranscriptNormalizer {
-  private readonly positions = new Map<string, number>();
+  private readonly positions = new IdNumbers();
   private readonly memory = createClaudeEventMemory();
 
   constructor(
@@ -924,9 +925,7 @@ export class TranscriptNormalizer {
     );
     for (const update of normalized.updates) {
       if (update.kind !== "upsert") continue;
-      let position = this.positions.get(update.item.id);
-      if (position === undefined) this.positions.set(update.item.id, position = this.positions.size);
-      this.onUpsert?.(update.item, position);
+      this.onUpsert?.(update.item, this.positions.of(update.item.id));
     }
     // The window-fill carrier for a stored assistant message rides its
     // updates, exactly as it does live — one producer for both sources.
