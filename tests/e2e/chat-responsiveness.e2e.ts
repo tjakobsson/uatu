@@ -285,21 +285,23 @@ for (const mode of ["desktop", "touch"] as const) test.describe(`${mode} streami
     await page.goto(`/?t=${encodeURIComponent(token)}`);
     if (mode === "touch") await page.locator("#touch-tab-chat").click();
     else await openChatPanel(page);
-    await expect(page.locator('[data-chat-item-id="answer"]')).toContainText("Streaming");
+    const answer = page.locator('[data-chat-item-id="answer"]');
+    await expect(answer).toContainText("Streaming");
     await expect(page.locator("#chat-compact-workers")).toBeVisible();
     await expect(page.locator(".chat-prompt-dot")).toHaveCount(2);
-    await page.waitForTimeout(300);
     const counts = () => page.evaluate(() => {
       const { counts } = globalThis.__uatuChatPerformance!;
       return { render: counts["transcript-render"] ?? 0, work: counts["work-geometry"] ?? 0 };
     });
 
+    await expect.poll(async () => (await counts()).work).toBeGreaterThan(0);
     const before = await counts();
     for (let step = 0; step < 24; step += 1) {
       await control({ action: "delta", conversationId: conversation.id, itemId: "answer", delta: ` word ${step}` });
-      await page.waitForTimeout(55);
+      // The renderer batches deltas within a frame. Exercise distinct paints
+      // even when a busy browser takes longer than usual to draw one.
+      await expect(answer).toContainText(`word ${step}`);
     }
-    await expect(page.locator('[data-chat-item-id="answer"]')).toContainText("word 23");
     const streamed = await counts();
     expect(streamed.render - before.render).toBeGreaterThan(10);
     expect(streamed.work - before.work).toBeLessThanOrEqual(1);
