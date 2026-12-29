@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { claudeHistoryWorkload } from "../../../tests/fixtures/chat-performance";
 import { queuedCommandRecord, taskNotificationEnvelope } from "../../../tests/fixtures/claude-queued-notification";
-import { normalizeTranscriptEntries } from "./normalization";
+import { normalizeTranscriptEntries, TOOL_INPUT_LIMIT } from "./normalization";
 import {
   readSessionTranscript,
   transcriptCrons,
@@ -556,6 +556,22 @@ test("the reversible turn count and hidden suffix come without copying every tur
   expect(reading.turns.count).toBe(3);
   expect(reading.turns.from(1).map(turn => turn.uuid)).toEqual(["p2", "p3"]);
   expect(reading.entries).toEqual({ count: 3, firstAt: Date.parse("2026-09-01T12:00:00Z"), lastAt: Date.parse("2026-09-01T12:00:00Z") });
+});
+
+test("remembered tool inputs are bounded, and every row keeps its own", async () => {
+  const line = (type: string, uuid: string, content: unknown) => JSON.stringify({ type, uuid, parentUuid: null, isSidechain: false, timestamp: "2026-09-01T12:00:00Z", message: { role: type, content } }) + "\n";
+  const size = TOOL_INPUT_LIMIT / 4;
+  const file = transcriptFile(Array.from({ length: 6 }, (_, n) =>
+    line("assistant", `call-${n}`, [{ type: "tool_use", id: `t${n}`, name: "Write", input: `${n}`.repeat(size) }])
+    + line("user", `result-${n}`, [{ type: "tool_result", tool_use_id: `t${n}`, content: "written" }])).join(""));
+  const index = new TranscriptIndex(undefined, onDisk());
+  const view = await index.read(source(file));
+  expect(index.heldBytes).toBeLessThanOrEqual(TOOL_INPUT_LIMIT + 10_000);
+  for (let n = 0; n < 6; n++) {
+    const item = view.item(`tool:t${n}`);
+    expect(item).toMatchObject({ name: "Write", status: "completed", output: "written" });
+    expect((item as { input: string }).input).toBe(`${n}`.repeat(size));
+  }
 });
 
 test("turns stand as they were read, and finding one reads no other prompt", async () => {

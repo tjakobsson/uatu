@@ -30,12 +30,16 @@ export type ClaudeNormalizationSource = "live" | "stored";
  * Tool results arrive as bare `tool_result` blocks; only the earlier
  * `tool_use` block knows the tool's name, input, and start time.
  */
+type ClaudeToolCall = { name: string; input?: string; createdAt: number; childConversationId?: string; resultSeen?: boolean };
+
 export type ClaudeEventMemory = {
   // `childConversationId`: the subagent run a launching tool use started,
   // learned from the task's start edge before the tool result names it, so a
   // later re-upsert of the row cannot drop it. `resultSeen` says the result
   // has already replaced the row, so nothing may re-emit its launch shape.
-  tools: Map<string, { name: string; input?: string; createdAt: number; childConversationId?: string; resultSeen?: boolean }>;
+  tools: Map<string, ClaudeToolCall>;
+  // The length of the inputs in `tools`; only `rememberTool` writes either.
+  toolInputLength: number;
   lastModel?: string;
   // Translates a session-reported resolved model id to the catalog's alias
   // id, once the provider has captured the catalog. Identity until then.
@@ -137,7 +141,7 @@ export type AmbientRunMemory = {
 };
 
 export function createClaudeEventMemory(): ClaudeEventMemory {
-  return { tools: new Map(), todoTools: new Set(), tasks: new Map(), ambientTasks: new Set(), ambientRuns: new Map(), streams: new Map(), textCounts: new Map(), textFrames: new Map(), frameItems: new Map() };
+  return { tools: new Map(), toolInputLength: 0, todoTools: new Set(), tasks: new Map(), ambientTasks: new Set(), ambientRuns: new Map(), streams: new Map(), textCounts: new Map(), textFrames: new Map(), frameItems: new Map() };
 }
 
 /**
@@ -159,6 +163,9 @@ const LOGIN_ERRORS: ReadonlySet<string> = new Set(["authentication_failed", "oau
 // The one item an `auth_status` sequence occupies.
 const AUTH_STATUS_ITEM_ID = "notice:auth-status";
 const MEMORY_LIMIT = 2_048;
+/** Tool input the memory keeps, in characters, before the oldest calls are
+ * forgotten: far more than the calls that still wait for a result hold. */
+export const TOOL_INPUT_LIMIT = 32 * 1024 * 1024;
 
 // Message types, and `system` subtypes, the SDK emits that deliberately
 // carry nothing for the timeline: progress, telemetry, and control chatter
@@ -955,13 +962,9 @@ export class TranscriptNormalizer {
     memory.frameItems = new Map(memory.frameItems);
   }
 
-  /** How much tool input the memory keeps: up to MEMORY_LIMIT calls' whole
-   * inputs, the one part of it whose size is not a few facts per entry. */
-  get toolInputBytes(): number {
-    let bytes = 0;
-    for (const { input } of this.memory.tools.values()) bytes += input?.length ?? 0;
-    return bytes;
-  }
+  /** How much tool input the memory keeps, the one part of it whose size is
+   * not a few facts per entry. */
+  get toolInputBytes(): number { return this.memory.toolInputLength; }
 
   /** The token replies share while no end of their turn was read. */
   get openTurn(): ChatTurnToken | undefined { return this.memory.visualTurn; }
@@ -1083,7 +1086,7 @@ function contentBlockUpdates(content: unknown[], envelope: Envelope, memory: Cla
         memory.wakeupPrompts.add(wakeupPrompt);
       }
       const input = block.input === undefined ? undefined : stringify(block.input);
-      boundedSet(memory.tools, block.id, { name, ...(input === undefined ? {} : { input }), createdAt: envelope.createdAt }, MEMORY_LIMIT);
+      rememberTool(memory, block.id, { name, ...(input === undefined ? {} : { input }), createdAt: envelope.createdAt });
       updates.push({ kind: "upsert", item: {
         id: `tool:${block.id}`,
         type: "tool",
@@ -1126,6 +1129,20 @@ function todoEntries(input: RecordValue): ConversationItem extends never ? never
   return entries;
 }
 
+/** Remembers a tool call for its later rows, forgetting the stalest calls past
+ * MEMORY_LIMIT of them or TOOL_INPUT_LIMIT of input, but never this one. */
+function rememberTool(memory: ClaudeEventMemory, id: string, call: ClaudeToolCall): void {
+  const { tools } = memory;
+  memory.toolInputLength += (call.input?.length ?? 0) - (tools.get(id)?.input?.length ?? 0);
+  tools.delete(id);
+  tools.set(id, call);
+  for (const [oldest, { input }] of tools) {
+    if (oldest === id || (tools.size <= MEMORY_LIMIT && memory.toolInputLength <= TOOL_INPUT_LIMIT)) return;
+    tools.delete(oldest);
+    memory.toolInputLength -= input?.length ?? 0;
+  }
+}
+
 function toolResultUpdate(block: Block, envelope: Envelope, memory: ClaudeEventMemory, toolOutcome: RecordValue = {}, parentSessionId?: string): NormalizedProviderUpdate[] {
   const toolUseId = typeof block.tool_use_id === "string" ? block.tool_use_id : "";
   if (!toolUseId) return [];
@@ -1147,7 +1164,7 @@ function toolResultUpdate(block: Block, envelope: Envelope, memory: ClaudeEventM
   // Agent result that reports no `agentId` must not un-open the row.
   const agentId = typeof toolOutcome.agentId === "string" && toolOutcome.agentId ? toolOutcome.agentId : undefined;
   const childConversationId = (agentId && parentSessionId ? `sub:${parentSessionId}:${agentId}` : undefined) ?? known?.childConversationId;
-  if (known) boundedSet(memory.tools, toolUseId, { ...known, resultSeen: true, ...(childConversationId ? { childConversationId } : {}) }, MEMORY_LIMIT);
+  if (known) rememberTool(memory, toolUseId, { ...known, resultSeen: true, ...(childConversationId ? { childConversationId } : {}) });
   const attributedModel = typeof toolOutcome.resolvedModel === "string" && toolOutcome.resolvedModel ? toolOutcome.resolvedModel : undefined;
   const attributedUsage = tokensToUsage(toolOutcome.usage);
   const updates: NormalizedProviderUpdate[] = [{ kind: "upsert", item: {
@@ -1595,7 +1612,7 @@ export function settleForegroundRuns(memory: ClaudeEventMemory, summary: string)
 function launchingRowUpdate(memory: ClaudeEventMemory, toolUseId: string, childConversationId: string): NormalizedProviderUpdate[] {
   const known = memory.tools.get(toolUseId);
   if (!known || known.childConversationId === childConversationId) return [];
-  boundedSet(memory.tools, toolUseId, { ...known, childConversationId }, MEMORY_LIMIT);
+  rememberTool(memory, toolUseId, { ...known, childConversationId });
   if (known.resultSeen) return [];
   return [{ kind: "upsert", item: {
     id: `tool:${toolUseId}`,
