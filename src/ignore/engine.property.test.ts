@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import os from "node:os";
 import path from "node:path";
 
@@ -35,7 +35,7 @@ const relativePath = fc.array(segment, { minLength: 1, maxLength: 6 }).map(parts
 describe("loadIgnoreMatcher properties", () => {
   test("decisions are deterministic for arbitrary relative paths", async () => {
     const matcher = await makeMatcher();
-    fc.assert(
+    await fc.assert(
       fc.property(relativePath, candidate => {
         const first = matcher.shouldIgnore(candidate);
         expect(matcher.shouldIgnore(candidate)).toBe(first);
@@ -47,7 +47,7 @@ describe("loadIgnoreMatcher properties", () => {
     const matcher = await makeMatcher();
     const prefix = fc.array(segment, { maxLength: 3 });
     const suffix = fc.array(segment, { maxLength: 3 });
-    fc.assert(
+    await fc.assert(
       fc.property(prefix, fc.constantFrom(".git", ".svn", ".hg", ".jj", ".DS_Store", "Thumbs.db", ".GIT"), suffix, (before, builtIn, after) => {
         const candidate = [...before, builtIn, ...after].join("/");
         expect(matcher.shouldIgnore(candidate)).toBe(true);
@@ -58,7 +58,7 @@ describe("loadIgnoreMatcher properties", () => {
   test("no other name is excluded by default", async () => {
     const matcher = await makeMatcher();
     const builtIns = new Set([".git", ".svn", ".hg", ".jj", ".ds_store", "thumbs.db"]);
-    fc.assert(
+    await fc.assert(
       fc.property(relativePath.filter(candidate => !candidate.split("/").some(part => builtIns.has(part.toLowerCase()))), candidate => {
         expect(matcher.shouldIgnore(candidate)).toBe(false);
       }),
@@ -70,7 +70,7 @@ describe("loadIgnoreMatcher properties", () => {
     tempDirectories.push(rootPath);
     const matcher = await loadIgnoreMatcher({ rootPath, respectGitignore: true });
     const chokidarIgnored = matcher.toChokidarIgnored();
-    fc.assert(
+    await fc.assert(
       fc.property(relativePath, candidate => {
         expect(chokidarIgnored(path.join(rootPath, candidate))).toBe(
           matcher.shouldIgnore(candidate),
