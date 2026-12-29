@@ -111,9 +111,14 @@ was shared, so the times vary; peak RSS did not follow them:
 
 | Transcript | Peak RSS | Cold read | Longest stall, cold read | RSS after GC |
 | --- | --- | --- | --- | --- |
-| 1.01 GiB, synthetic seed, 324,800 rows | 197, 203, 200 MiB | 5.9, 5.9, 6.1 s | 9, 2, 6 ms | 165, 165, 167 MiB |
-| 3.02 GiB, real seed, 400,823 rows | 204, 201, 203 MiB | 11.6, 11.1, 11.0 s | 2, 1, 2 ms | 194, 190, 191 MiB |
-| 4.00 GiB, synthetic seed, 1,293,600 rows | 287, 282, 279 MiB | 23.3, 22.1, 22.2 s | 10, 8, 15 ms | 262, 266, 264 MiB |
+| 1.01 GiB, synthetic seed, 324,800 rows | 198, 200, 202 MiB | 7.0, 6.0, 5.8 s | 165, 6, 2 ms | 164, 164, 165 MiB |
+| 3.02 GiB, real seed, 400,823 rows | 204, 207, 204 MiB | 10.8, 11.0, 10.9 s | 2, 2, 2 ms | 194, 196, 197 MiB |
+| 4.00 GiB, synthetic seed, 1,293,600 rows | 279, 285, 286 MiB | 28.6, 23.0, 22.0 s | 3,401, 23, 10 ms | 259, 264, 265 MiB |
+
+The 3.4 s stall is unexplained. In 19 more reads of that file, some with another
+process writing gigabytes and some with the file out of the page cache, the
+longest was 54 ms and a write to the row log took at most 13 ms. The machine's
+swap was nearly full, so memory pressure is a likely cause.
 
 Without the worker, the main-thread fallback peaked at 220–236, 225–243 and
 376–393 MiB on the same files, three runs each, with stalls of 21–51 ms.

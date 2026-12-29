@@ -291,8 +291,8 @@ its requirements.
   most 64 MiB of them. In 1,303 real transcripts the inputs reached 2.7 MB and no
   wakeup was scheduled. A byte bound was tried and dropped: it lost the input
   of a call whose result repeats, which real transcripts do contain.
-- The row log's file has no size cap: it took 0.8–1 GiB for the benchmark
-  transcripts. It lasts as long as its index. When it cannot be written, the
+- The row log's file has no size cap: it took 0.8–4.1 GiB for the
+  benchmark transcripts, up to about the transcript's own size. It lasts as long as its index. When it cannot be written, the
   rows stay in memory past the ceiling, an exception the requirement names: a
   conversation that costs more memory is better than one that does not open.
 - The recovery scan stops at chunk granularity: it reads at least one
