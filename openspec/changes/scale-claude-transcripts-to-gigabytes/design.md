@@ -277,8 +277,9 @@ its requirements.
   MiB without it). It takes 20–35 ms, because the thread no longer holds the
   rows.
 - The row log's file has no size cap: it took 0.8–1 GiB for the benchmark
-  transcripts. It lasts as long as its index, and a full disk falls back to
-  memory.
+  transcripts. It lasts as long as its index. When it cannot be written, the
+  rows stay in memory past the ceiling, an exception the requirement names: a
+  conversation that costs more memory is better than one that does not open.
 - The recovery scan stops at chunk granularity: it reads at least one
   8 MiB chunk (or the file).
 - The cache (phase 4) holds transcript content on disk outside Claude's
