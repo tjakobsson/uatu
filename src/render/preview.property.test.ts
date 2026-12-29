@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { fromHtml } from "hast-util-from-html";
 
 import { renderMarkdownToHtml } from "./markdown";
@@ -66,8 +66,8 @@ const arbitraryDiagramSource = fc.oneof(
 );
 
 describe("replaceMermaidCodeBlocks properties", () => {
-  test("arbitrary mermaid source cannot smuggle elements into the hydration div", () => {
-    fc.assert(
+  test("arbitrary mermaid source cannot smuggle elements into the hydration div", async () => {
+    await fc.assert(
       fc.property(arbitraryDiagramSource, source => {
         const { html } = renderMarkdownToHtml("```mermaid\n" + source + "\n```");
         expect(mermaidDivViolations(replaceMermaidCodeBlocks(html))).toEqual([]);
