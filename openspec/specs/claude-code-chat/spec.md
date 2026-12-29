@@ -1267,3 +1267,7 @@ Stored Claude Code history SHALL show a prompt the person sent while a turn ran,
 - **THEN** the request is refused before any running work is interrupted
 - **AND** history and files are unchanged
 - **AND** Chat shows no Revert message action on that prompt
+
+#### Scenario: A prompt within a turn does not restart the turn's clock
+- **WHEN** a conversation is opened whose running or finished turn took in a further prompt
+- **THEN** the elapsed or worked time shown for the turn counts from the prompt that started it

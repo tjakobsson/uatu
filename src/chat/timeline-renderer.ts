@@ -16,6 +16,7 @@ import { measureChatWork } from "./performance";
 import { resolveWorkspaceFileReference } from "./file-references";
 import { commandSubject, describeToolDetail, deriveTodoActivities, patchDiffLines, todoActivitySummary, toolSubject, type DiffLine, type TodoEntry, type TodoSummary, type ToolDetail } from "./tool-detail";
 import type { AcceptedDraft, ChatProjection } from "./projection";
+import { startsTurn } from "./turn-prompt";
 import { ESTIMATE_LABEL, formatCost, hasPrice } from "./usage";
 import { wakeupRowLabel } from "./scheduled-wakeups";
 import { dateTime, dayLabel, fullDate, knownTime, localDayKey, localDaysBetween, nextLocalMidnight, weekdayClock } from "./dates";
@@ -999,7 +1000,7 @@ function turnDurations(items: readonly ConversationItem[]): Map<string, number> 
   const durations = new Map<string, number>();
   let promptAt: number | null = null;
   for (const item of items) {
-    if (item.type === "user_message") {
+    if (startsTurn(item)) {
       if (item.createdAt) promptAt = item.createdAt;
       continue;
     }

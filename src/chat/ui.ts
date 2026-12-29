@@ -31,6 +31,7 @@ import { activeInteractionRequests } from "./interaction-order";
 import { createOutstandingRequestsPill } from "./outstanding-requests-pill";
 import { insertCommand, localHistoryOperation, matchingCommands, parsePromptSlashCommand, sideQuestionOperation, slashCommandQuery, type LocalHistoryOperation } from "./slash-commands";
 import { LatestRefresh } from "./latest-refresh";
+import { latestTurnStart } from "./turn-prompt";
 import { readLoadedConversationRange } from "./loaded-range";
 import { navigateWorkspaceFileReference, resolveWorkspaceFileReference } from "./file-references";
 import { READER_CLOSED, QueueDockRenderer, RevertedMessagesDockRenderer, TimelineRenderer, decorateAttachmentImages, decorateFileLinks, formatElapsed, latestTodoEntries, questionStepLabel, statusLabel, subagentEntries, workingLabel } from "./timeline-renderer";
@@ -1540,7 +1541,7 @@ export function initChat(api = new ChatApiClient()): void {
    */
   const turnStartedAt = (source: ChatProjection | null | undefined): number | undefined => {
     if (!source || !isLiveConversationStatus(source.status)) return undefined;
-    return presentation.workingSince[source.conversationId] ?? source.items.findLast(item => item.type === "user_message")?.createdAt ?? Date.now();
+    return presentation.workingSince[source.conversationId] ?? latestTurnStart(source.items) ?? Date.now();
   };
 
   // The once-a-second tick of every working line on screen. Writes the
@@ -1978,8 +1979,7 @@ export function initChat(api = new ChatApiClient()): void {
     }
     const running = isLiveConversationStatus(projection?.status);
     if (projection && running && presentation.workingSince[projection.conversationId] === undefined) {
-      const latestUserMessage = [...projection.items].reverse().find(item => item.type === "user_message");
-      presentation.workingSince[projection.conversationId] = latestUserMessage?.createdAt ?? Date.now();
+      presentation.workingSince[projection.conversationId] = latestTurnStart(projection.items) ?? Date.now();
       save();
     }
     if (projection && !running && presentation.workingSince[projection.conversationId] !== undefined) {

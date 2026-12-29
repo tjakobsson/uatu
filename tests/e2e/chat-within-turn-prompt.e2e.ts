@@ -43,5 +43,25 @@ for (const touch of [false, true]) {
       await expect(page.locator("#chat-items")).not.toContainText("Update the parser");
       await expect(page.locator("#chat-items")).not.toContainText("Check the docs too");
     });
+
+    test("a running turn is timed from its own prompt, not one sent within it", async ({ page, request }) => {
+      const now = Date.now();
+      const items: ConversationItem[] = [
+        { id: "message:opening", type: "user_message", createdAt: now - 20 * 60_000, text: "Update the parser" },
+        { id: "message:within", type: "user_message", createdAt: now - 60_000, text: "Check the docs too", withinTurn: true },
+        { id: "tool:read", type: "tool", createdAt: now - 30_000, name: "Read", status: "running" },
+      ];
+      expect((await request.post("/__e2e/reset")).ok()).toBe(true);
+      const seeded = await request.post("/__e2e/chat", { data: { action: "seed", title: "Running turn", items } });
+      const { conversation } = await seeded.json() as { conversation: { id: string } };
+      expect((await request.post("/__e2e/chat", { data: { action: "status", conversationId: conversation.id, status: "running" } })).ok()).toBe(true);
+      const { token } = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string };
+      await page.goto(`/?t=${encodeURIComponent(token)}`);
+      await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+      if (touch) await page.locator("#touch-tab-chat").tap();
+      else await openChatPanel(page);
+      await expect(page.locator("#chat-items .chat-activity-group[data-working-since]")).toHaveAttribute("data-working-since", String(now - 20 * 60_000));
+      await expect(page.locator("#chat-items .chat-activity-group[data-working-since]")).toContainText("20m");
+    });
   });
 }
