@@ -663,12 +663,15 @@ function normalizeMessage(
     // ("...[1m]"); assistant messages report the resolved base id. Keep the
     // variant id — it is what the catalog keys context windows by, so the
     // usage gauge measures against the window actually in effect.
+    // Only live: a stored transcript has no init message, and its ids are
+    // resolved after this (`transcript-view.ts`), so a stored message is
+    // attributed by the model it names itself.
     // A message that names no model belongs to the session's current one —
     // after a refusal fallback, the fallback model (D11).
     const model = synthetic ? undefined
       : reported === undefined
         ? memory.lastModel
-        : memory.lastModel?.startsWith(`${reported}[`) ? memory.lastModel : reported;
+        : source === "live" && memory.lastModel?.startsWith(`${reported}[`) ? memory.lastModel : reported;
     if (model && !subagentFrame) memory.lastModel = model;
     const updates: NormalizedProviderUpdate[] = resumeAfterTransient(memory);
     // A frame that supersedes earlier messages (a refusal fallback's
@@ -889,8 +892,8 @@ export class TranscriptNormalizer {
   constructor(
     private readonly parentSessionId?: string,
     resolveModel?: (id: string) => string,
-    // Told about every applied upsert: its position and whether it is new.
-    private readonly onUpsert?: (item: ConversationItem, position: number, added: boolean) => void,
+    // Told about every applied upsert: its position and the item it replaced.
+    private readonly onUpsert?: (item: ConversationItem, position: number, previous: ConversationItem | undefined) => void,
     private readonly onAccounting?: (entry: TranscriptAccounting) => void,
   ) {
     // Stored history joins on the same catalog aliases as the live stream —
@@ -924,8 +927,9 @@ export class TranscriptNormalizer {
       const existing = this.positions.get(update.item.id);
       const position = existing ?? this.items.length;
       if (existing === undefined) this.positions.set(update.item.id, position);
+      const previous = existing === undefined ? undefined : this.items[position];
       this.items[position] = update.item;
-      this.onUpsert?.(update.item, position, existing === undefined);
+      this.onUpsert?.(update.item, position, previous);
     }
     // The window-fill carrier for a stored assistant message rides its
     // updates, exactly as it does live — one producer for both sources.
@@ -940,6 +944,9 @@ export class TranscriptNormalizer {
   }
 
   position(id: string): number | undefined { return this.positions.get(id); }
+
+  /** The token replies share while no end of their turn was read. */
+  get openTurn(): ChatTurnToken | undefined { return this.memory.visualTurn; }
 }
 
 /** Stored transcript entries → timeline items, in entry order. */

@@ -115,7 +115,10 @@ turns past the boundary.
 
 Model attribution is resolved when a page is built: items store the raw
 model id and a page maps it through `attributeModel`, so the attribution key
-leaves the index's source identity. The staged boundary likewise leaves the
+leaves the index's source identity. The live rule that lets a message inherit
+the window variant (`[1m]`) an init message named does not apply to stored
+messages: a transcript holds no init message, and inheriting before the ids
+are resolved would hide what a message itself reported. The staged boundary likewise leaves the
 identity: the index normalizes the whole file once and records, per
 reversible turn, the timeline length and item versions at that turn. Where
 an item is updated in place after the boundary (a tool result completing an
