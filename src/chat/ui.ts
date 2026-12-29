@@ -27,7 +27,7 @@ import { expandChatPanel, stampChatTight } from "./surface";
 import { createChatDraftSink, registerChatDraftSink, type ChatDraftWait } from "./draft-insert";
 import { attachmentCountLabel, openQuoteDialog, QUOTE_CHIP_SELECTOR, quoteChipLabel, quoteChipMarkup, readQuoteChip } from "./quote-chip";
 import { personalTopic } from "../shell/personal-live";
-import { CHAT_SURFACE_ACTIVE_EVENT, chatSurfaceInView } from "./surface-visibility";
+import { CHAT_SURFACE_ACTIVE_EVENT, CHAT_SURFACE_ATTRIBUTES, chatSurfaceInView } from "./surface-visibility";
 import { newRequestId } from "./ids";
 import { activeInteractionRequests } from "./interaction-order";
 import { createOutstandingRequestsPill } from "./outstanding-requests-pill";
@@ -5869,7 +5869,7 @@ export function initChat(api = new ChatApiClient()): void {
     }
   };
   const surfaceObserver = new MutationObserver(handleChatSurfaceState);
-  surfaceObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-chat-panel", "data-active-tab", "data-ui-mode", "data-split-primary"] });
+  surfaceObserver.observe(document.documentElement, { attributes: true, attributeFilter: CHAT_SURFACE_ATTRIBUTES });
   document.addEventListener("visibilitychange", handleChatSurfaceState);
   const noteWorkspaceAwaiting = (awaiting: boolean) => {
     if (workspaceAwaiting === awaiting) return;

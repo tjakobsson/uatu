@@ -877,7 +877,7 @@ Parent and subagent timelines SHALL show sticky reader-local day separators from
 - **THEN** the reader's anchored position is preserved as for any other appended content
 
 ### Requirement: Routine Chat status is compact and accessible
-Chat SHALL represent routine composer states in an always-present fixed-size status region. Each state SHALL have a programmatic name and a non-colour-only visual distinction. Active-state motion MUST stop when the user prefers reduced motion. Significant transitions SHALL be announced without announcing elapsed-time ticks, and elapsed working time SHALL remain available outside the fixed visible footprint.
+Chat SHALL represent routine composer states in a fixed-size status region, except when the transcript already marks the stopped reply. Each state SHALL have a programmatic name and a non-colour-only visual distinction. Active-state motion MUST stop when the user prefers reduced motion. Significant transitions SHALL be announced without announcing elapsed-time ticks, and elapsed working time SHALL remain available outside the fixed visible footprint.
 
 #### Scenario: Assistive technology receives the current state
 - **WHEN** the routine status changes without variable-width visible text
@@ -887,8 +887,10 @@ Chat SHALL represent routine composer states in an always-present fixed-size sta
 #### Scenario: Rest and a stopped reply do not look like success
 - **WHEN** the conversation is at rest
 - **THEN** the status region keeps its place and shows no mark
-- **WHEN** the last reply was stopped
+- **WHEN** the last reply was stopped and the transcript has no stop marker
 - **THEN** the region shows a mark of its own and its accessible name is "Stopped"
+- **WHEN** the transcript shows the stop marker
+- **THEN** the composer hides the region and reserves no space for it
 
 #### Scenario: Reduced motion removes continuous animation
 - **WHEN** the user prefers reduced motion and Chat is working

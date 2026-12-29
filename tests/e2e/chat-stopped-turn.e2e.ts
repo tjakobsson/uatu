@@ -37,6 +37,7 @@ test("a stopped reply keeps its marker, its tool reads stopped, and the composer
   const marker = page.locator("#chat-items .chat-turn-status");
   await expect(marker).toHaveText("Stopped");
   await expect(page.locator("#chat-composer-status")).toHaveAttribute("data-state", "stopped");
+  await expect(page.locator("#chat-composer-status")).toBeHidden();
   const tool = page.locator('[data-chat-item-id="tool:t"]');
   await expect(tool.locator(".chat-activity-status")).toHaveText("stopped");
   await captureScreenshot(page, testInfo, "chat-stopped-reply");

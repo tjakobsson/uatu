@@ -3,6 +3,7 @@ import type { APIRequestContext } from "@playwright/test";
 import { openChatPanel } from "./chat-helpers";
 import { captureScreenshot } from "./evidence";
 import { expect, test } from "./fixtures";
+import { waitForTerminalReady } from "./terminal-helpers";
 
 async function control(request: APIRequestContext, body: Record<string, unknown>): Promise<any> {
   const response = await request.post("/__e2e/chat", { data: body });
@@ -18,8 +19,8 @@ test.beforeEach(async ({ request }) => { await request.post("/__e2e/reset"); });
 const states = async (request: APIRequestContext) => {
   const id = (await control(request, { action: "seed", title: "Reply here", items: [user("a")] })).conversation.id as string;
   const other = (await control(request, { action: "seed", title: "Another", items: [{ ...user("b"), createdAt: 0 }] })).conversation.id as string;
-  const { token } = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string };
-  return { id, other, url: `/?t=${encodeURIComponent(token)}` };
+  const { enabled, token } = await request.get("/__e2e/terminal-token").then(response => response.json()) as { enabled: boolean; token: string };
+  return { id, other, enabled, url: `/?t=${encodeURIComponent(token)}` };
 };
 
 test("a collapsed Chat says working, needs answer and new reply on the strip, the sidebar and the rail alike", async ({ page, request }, testInfo) => {
@@ -71,6 +72,43 @@ test("a collapsed Chat says working, needs answer and new reply on the strip, th
   await expect(strip).toHaveAccessibleName("Open chat panel");
   await page.setViewportSize({ width: 1440, height: 900 });
   await says(null, "", "Open chat panel");
+});
+
+test("a reply stays new while Terminal covers open Chat in a short window", async ({ page, request }) => {
+  const { id, enabled, url } = await states(request);
+  test.skip(!enabled, "terminal backend unavailable");
+  await page.setViewportSize({ width: 640, height: 700 });
+  await page.goto(url);
+  await openChatPanel(page);
+  await page.locator("#chat-conversation-select").selectOption(id);
+  await page.locator("#rail-terminal-toggle").click();
+  await waitForTerminalReady(page);
+  await control(request, { action: "status", conversationId: id, status: "running" });
+  await expect(page.locator("#chat-stop")).toBeVisible();
+
+  await page.setViewportSize({ width: 640, height: 320 });
+  const terminal = page.locator("#terminal-panel");
+  await expect(terminal).toHaveAttribute("data-display", /^(minimized|fullscreen)$/);
+  if (await terminal.getAttribute("data-display") !== "fullscreen") await page.locator("#rail-terminal-toggle").click();
+  await expect(terminal).toHaveAttribute("data-display", "fullscreen");
+  await expect(page.locator("html")).toHaveAttribute("data-chat-panel", "open");
+  const chat = page.locator("#rail-chat-toggle");
+  await expect(chat).toHaveAttribute("data-chat-mark", "working");
+  // The Hub uses this cue to acknowledge finished activity on return.
+  await page.evaluate(() => {
+    document.addEventListener("uatu:chat-surface-active", () => performance.mark("chat-back"));
+  });
+  const activations = () => page.evaluate(() => performance.getEntriesByName("chat-back").length);
+  await control(request, { action: "item", conversationId: id, item: { id: "part:r", type: "assistant_message", createdAt: 5, markdown: "Done." } });
+  await control(request, { action: "status", conversationId: id, status: "idle" });
+  await expect(chat).toHaveAttribute("data-chat-mark", "finished");
+  expect(await activations()).toBe(0);
+
+  await page.setViewportSize({ width: 640, height: 700 });
+  await expect(terminal).toHaveAttribute("data-display", "normal");
+  await expect.poll(activations).toBe(1);
+  await expect(page.locator("#chat-items")).toContainText("Done.");
+  await expect(chat).not.toHaveAttribute("data-chat-mark");
 });
 
 test.describe("touch", () => {

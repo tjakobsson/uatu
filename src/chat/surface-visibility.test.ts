@@ -40,6 +40,12 @@ describe("chatSurfaceInView", () => {
     expect(chatSurfaceInView(docWith({ "data-ui-mode": "desktop", "data-chat-panel": "open", "data-split-primary": "hidden" }))).toBe(true);
   });
 
+  test("only desktop Chat can be covered by the fullscreen terminal", () => {
+    const covered = { "data-chat-panel": "open", "data-work-covered": "" };
+    expect(chatSurfaceInView(docWith({ ...covered, "data-ui-mode": "desktop" }))).toBe(false);
+    expect(chatSurfaceInView(docWith({ ...covered, "data-ui-mode": "touch", "data-active-tab": "chat" }))).toBe(true);
+  });
+
   test("desktop follows the chat panel attribute", () => {
     expect(chatSurfaceInView(docWith({ "data-ui-mode": "desktop", "data-chat-panel": "open" }))).toBe(true);
     expect(chatSurfaceInView(docWith({ "data-ui-mode": "desktop", "data-chat-panel": "collapsed" }))).toBe(false);

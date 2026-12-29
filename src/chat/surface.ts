@@ -238,6 +238,7 @@ export function setWorkCover(uncover: (() => void) | null, chosen = false): void
   coverChosen = chosen;
   if (uncoverWork === uncover) return;
   uncoverWork = uncover;
+  document.documentElement.toggleAttribute("data-work-covered", !!uncover);
   syncChatToggles();
 }
 
