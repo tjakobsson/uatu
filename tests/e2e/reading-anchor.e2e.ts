@@ -120,6 +120,26 @@ for (const engine of ENGINES) test.describe(`desktop ${engine}`, () => {
     await browser.close();
   } });
 
+  test("opening Find before Tab's next frame keeps the document in place", async ({ page, request }) => {
+    await open(page, request);
+    await chooseView(page, "source");
+    await expect(page.locator("#preview > pre.uatu-source-pre")).toBeVisible();
+    await page.locator("#view-source").evaluate(button => button.focus({ preventScroll: true }));
+    await page.locator(".preview-shell").evaluate(shell => { shell.scrollTop = 320; });
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now() + 1000));
+    const textTop = () => page.locator("#preview").evaluate(node => node.getBoundingClientRect().top);
+    const before = await textTop();
+    expect(before).toBeLessThan(0);
+    await page.keyboard.press("Tab");
+    await expect(page.locator("#copy-source-action")).toBeFocused();
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(page.locator("#find-query")).toBeFocused();
+    expect(Math.abs(await textTop() - before)).toBeLessThanOrEqual(1);
+    await page.clock.runFor(32);
+    expect(Math.abs(await textTop() - before)).toBeLessThanOrEqual(1);
+  });
+
   for (const outline of [false, true]) test(`a heading stays where it is through every panel, ${outline ? "with" : "without"} the outline`, async ({ page, request }) => {
     test.setTimeout(90_000);
     await open(page, request);

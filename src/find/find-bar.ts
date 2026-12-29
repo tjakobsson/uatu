@@ -6,6 +6,7 @@
 // what keeps ⌘F feeling like one feature rather than two that share a key.
 
 import { leadToMatch } from "../preview/both-panes";
+import { settlePinnedFocus } from "../preview/pinned-focus";
 import { appState } from "../shell/state";
 import { materializeChatActivity, revealChatMatch } from "../chat/timeline-renderer";
 import { findDocument } from "../shared/types";
@@ -314,6 +315,8 @@ function isWithinPreview(node: Node): boolean {
 // hiding or moving it leaves a reader who has scrolled on the same text; at the
 // top the text makes room, or the bar would lie over its first lines.
 function keepText(change: () => void): void {
+  // Find can also come from the native host, with no keydown on this page.
+  settlePinnedFocus();
   settleReading();
   const panes = [...previewElement.querySelectorAll<HTMLElement>(":scope > .preview-pane")];
   const boxes = panes.length > 0 ? panes.map(pane => ({ box: pane, scroller: pane })) : [{ box: previewElement, scroller: previewScrollRoot() }];
