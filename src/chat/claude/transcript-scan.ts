@@ -69,7 +69,7 @@ export const EDGE_BYTES = 64;
 /** Batches the worker posts for one scan before it waits for the caller to
  * acknowledge one, so a busy main thread never queues more than this. */
 export const SCAN_WINDOW = 2;
-/** Transcript bytes the worker reads between full collections of its own heap.
+/** Transcript bytes a thread reads between full collections of its own heap.
  * Left alone, a scan's garbage outgrows what the reading keeps many times
  * over before the engine collects it. */
 export const SCAN_COLLECT_BYTES = 64 * 1024 * 1024;
@@ -89,11 +89,28 @@ type OnBatch = (batch: RowBatch) => void;
 export type ReadingEnd = ScanEnd & ReadingFacts;
 type ReadAt = (buffer: Buffer, position: number) => Promise<number>;
 
+/** Transcript bytes this thread read since its last full collection. */
+let uncollected = 0;
+
+/** Counts bytes read into a reading, and collects this thread's heap when they
+ * reach SCAN_COLLECT_BYTES. Without the worker that is the main thread's: a
+ * pause of about 20 to 35 ms, no longer than the scan's others there. */
+export function collectAfterReading(bytes: number, reader: TranscriptReader): void {
+  uncollected += bytes;
+  if (uncollected < SCAN_COLLECT_BYTES) return;
+  uncollected = 0;
+  reader.renewMemory();
+  Bun.gc(true);
+}
+
 /** A batch handler for the main-thread scan: after each batch the event loop
  * takes a turn. */
-function yieldingAfter(onBatch: OnBatch): (batch: RowBatch) => Promise<void> {
+function onMainThread(reader: TranscriptReader, onBatch: OnBatch): (batch: RowBatch) => Promise<void> {
+  let bytesRead = 0;
   return async batch => {
     onBatch(batch);
+    collectAfterReading(batch.bytesRead - bytesRead, reader);
+    bytesRead = batch.bytesRead;
     await new Promise<void>(resolve => setImmediate(resolve));
   };
 }
@@ -281,7 +298,7 @@ export class TranscriptScanner {
     const worker = await started;
     if (!worker) {
       const reader = new TranscriptReader(source);
-      return { scan: (fd, range, onBatch) => scanInto(reader, readDescriptor(fd), range, yieldingAfter(onBatch)), release: () => {} };
+      return { scan: (fd, range, onBatch) => scanInto(reader, readDescriptor(fd), range, onMainThread(reader, onBatch)), release: () => {} };
     }
     const reading = this.nextId++;
     const post = (request: ScanRequest): void => { if (this.worker === started) worker.postMessage(request); };

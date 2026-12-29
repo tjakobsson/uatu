@@ -122,4 +122,5 @@ thread's heap is 61–62 MiB.
 Peak RSS over the ceiling was intermittent before the worker renewed the
 normalizer's maps (D3), so three runs do not show it is gone: 56 more runs on
 the 3 GiB file peaked at 345–391 MiB. Without the worker, the main-thread fallback
-peaked at 557–560 MiB on both files.
+peaked at 416–489 MiB in five runs per file, with stalls of 41–55 ms. Before it
+also collected after every 64 MiB, it peaked at 557–579 MiB.

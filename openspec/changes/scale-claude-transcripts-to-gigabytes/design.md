@@ -271,10 +271,11 @@ its requirements.
   normalizes and encodes what two did in parallel (figures under Evidence in
   `tasks.md`). The main thread is idle meanwhile, and an append costs only its
   own lines.
-- Without the worker, garbage is collected only when the engine chooses to:
-  the main-thread fallback peaked at about 560 MiB on both benchmark files, over
-  the ceiling. It is a degraded mode, and a forced collection there would
-  stall every other request.
+- Without the worker, a large cold read runs on the main thread, in steps of
+  one batch, and stalls it for up to about 55 ms at a time. The same
+  collection after every 64 MiB keeps it under the ceiling (416–489 MiB; 557–579
+  MiB without it). It takes 20–35 ms, because the thread no longer holds the
+  rows.
 - The row log's file has no size cap: it took 0.8–1 GiB for the benchmark
   transcripts. It lasts as long as its index, and a full disk falls back to
   memory.

@@ -3,7 +3,7 @@
 // SCAN_WINDOW of a scan's batches unacknowledged, and stops a scan its caller
 // cancels. See transcript-scan.ts.
 import { TranscriptReader } from "./transcript-reader";
-import { readDescriptor, SCAN_COLLECT_BYTES, SCAN_WINDOW, scanInto, type ScanReply, type ScanRequest } from "./transcript-scan";
+import { collectAfterReading, readDescriptor, SCAN_WINDOW, scanInto, type ScanReply, type ScanRequest } from "./transcript-scan";
 
 declare const self: Worker;
 
@@ -15,8 +15,6 @@ type WorkerScan = { outstanding: number; wake?: () => void; cancel: AbortControl
 
 const readings = new Map<number, TranscriptReader>();
 const scans = new Map<number, WorkerScan>();
-/** Transcript bytes read since the last full collection. */
-let uncollected = 0;
 
 self.addEventListener("message", (event: MessageEvent<ScanRequest>) => {
   const request = event.data;
@@ -43,16 +41,11 @@ self.addEventListener("message", (event: MessageEvent<ScanRequest>) => {
   let bytesRead = 0;
   const reader = readings.get(reading)!;
   scanInto(reader, readDescriptor(fd), range, async batch => {
-    uncollected += batch.bytesRead - bytesRead;
-    bytesRead = batch.bytesRead;
     // Transferred: the main thread keeps these bytes, and never copies them.
     post({ id, batch }, [batch.encoded.buffer]);
     scan.outstanding++;
-    if (uncollected >= SCAN_COLLECT_BYTES) {
-      uncollected = 0;
-      reader.renewMemory();
-      Bun.gc(true);
-    }
+    collectAfterReading(batch.bytesRead - bytesRead, reader);
+    bytesRead = batch.bytesRead;
     while (scan.outstanding >= SCAN_WINDOW && !signal.aborted) await new Promise<void>(resolve => { scan.wake = resolve; });
     scan.wake = undefined;
   }, signal).then(
