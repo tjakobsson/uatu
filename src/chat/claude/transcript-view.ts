@@ -8,6 +8,7 @@ import {
 import type { ConversationItem } from "../types";
 import { claudeModelSelection, type TranscriptAccounting } from "./normalization";
 import type { ReversibleClaudeTurn, TranscriptCron, TranscriptCronFold } from "./transcript";
+import type { RowLog } from "./transcript-rows";
 
 /**
  * Views over one normalized transcript timeline.
@@ -58,8 +59,9 @@ export type TranscriptView = {
 const isLauncher = (item: ConversationItem): boolean => item.type === "tool" && item.childConversationId !== undefined;
 const isPriced = (item: ConversationItem): boolean => item.type === "assistant_message" && item.markdown === "" && item.usage?.costUsd !== undefined;
 
-/** An item version and the reversible turns the file held when it was written. */
-type Version = { turns: number; item: ConversationItem };
+/** An item version's record and the reversible turns the file held when it was
+ * written. */
+type Version = { turns: number; record: number };
 
 /**
  * The timeline's length and accounting count when a reversible turn began,
@@ -69,60 +71,78 @@ type Version = { turns: number; item: ConversationItem };
 type Mark = { length: number; accounting: number; open?: { token: ChatTurnToken; then: ChatTurnToken } };
 
 /**
- * What a view needs to show the timeline as it stood when a reversible turn
+ * The timeline: where each of its rows is in the row log, and what a view
+ * needs to show it as it stood when a reversible turn
  * began: how long it was, and the earlier version of each item a later turn
  * updated in place (a tool result completing an earlier turn's tool row).
  */
 export class TimelineHistory {
-  readonly accounting = new Map<string, Array<{ sequence: number; entry: TranscriptAccounting }>>();
+  /** The log records of the accounting entries, in transcript order, and which
+   * of them each message has. */
+  private readonly accounting: number[] = [];
+  private readonly accountingOf = new Map<string, number[]>();
   /** Positions that ever held a launcher or a priced carrier. */
   readonly launchers = new Set<number>();
   readonly priced = new Set<number>();
-  private accountingSequence = 0;
   private readonly marks: Mark[] = [];
-  /** Per position, the turns the file held when its item was last written. */
+  /** Per position, the record of its current item, and the turns the file
+   * held when that was written. */
+  private readonly current: number[] = [];
   private readonly written: number[] = [];
   /** Per position, the versions later turns replaced, oldest first. */
   private readonly replaced = new Map<number, Version[]>();
 
-  constructor(private readonly items: readonly ConversationItem[]) {}
+  constructor(private readonly rows: RowLog) {}
+
+  /** Positions in the whole timeline. */
+  get length(): number { return this.current.length; }
 
   /** A reversible turn begins: its entries have not been normalized yet. */
   beginTurn(openTurn: ChatTurnToken | undefined): void {
-    this.marks.push({ length: this.items.length, accounting: this.accountingSequence, ...(openTurn ? { open: { token: openTurn, then: provisionalTurn() } } : {}) });
+    this.marks.push({ length: this.length, accounting: this.accounting.length, ...(openTurn ? { open: { token: openTurn, then: provisionalTurn() } } : {}) });
   }
 
-  /** An item was written at `position`, over `previous` when it had one. */
-  write(item: ConversationItem, position: number, previous: ConversationItem | undefined): void {
+  /** An item was written at `position`, over any it had. */
+  write(item: ConversationItem, position: number): void {
     const turns = this.marks.length;
     const before = this.written[position];
-    if (previous !== undefined && before !== undefined && before < turns) {
+    if (before !== undefined && before < turns) {
+      const version = { turns: before, record: this.current[position]! };
       const versions = this.replaced.get(position);
-      if (versions) versions.push({ turns: before, item: previous });
-      else this.replaced.set(position, [{ turns: before, item: previous }]);
+      if (versions) versions.push(version);
+      else this.replaced.set(position, [version]);
     }
+    this.current[position] = this.rows.append(item);
     this.written[position] = turns;
     if (isLauncher(item)) this.launchers.add(position);
     if (isPriced(item)) this.priced.add(position);
   }
 
   addAccounting(entry: TranscriptAccounting): void {
-    const entries = this.accounting.get(entry.messageId) ?? [];
-    entries.push({ sequence: this.accountingSequence++, entry });
-    this.accounting.set(entry.messageId, entries);
+    const sequence = this.accounting.push(this.rows.appendData(entry)) - 1;
+    const entries = this.accountingOf.get(entry.messageId);
+    if (entries) entries.push(sequence);
+    else this.accountingOf.set(entry.messageId, [sequence]);
+  }
+
+  /** The accounting of these messages inside the cut, in transcript order. */
+  accountingFor(messageIds: Iterable<string>, boundary: number | undefined): TranscriptAccounting[] {
+    const { accounting: end } = this.cut(boundary);
+    const sequences = [...new Set(messageIds)].flatMap(id => this.accountingOf.get(id) ?? []).filter(sequence => sequence < end);
+    return sequences.sort((left, right) => left - right).map(sequence => this.rows.readData<TranscriptAccounting>(this.accounting[sequence]!));
   }
 
   /** Where a boundary cuts the timeline; the whole of it when unreached. */
   cut(boundary: number | undefined): { length: number; accounting: number } {
-    return (boundary === undefined ? undefined : this.marks[boundary]) ?? { length: this.items.length, accounting: this.accountingSequence };
+    return (boundary === undefined ? undefined : this.marks[boundary]) ?? { length: this.length, accounting: this.accounting.length };
   }
 
   /** The item at a position inside the cut, as it stood at the boundary. */
   at(position: number, boundary: number | undefined): ConversationItem {
-    const current = this.items[position]!;
-    if (boundary === undefined) return current;
-    const item = this.written[position]! <= boundary ? current
-      : this.replaced.get(position)?.findLast(version => version.turns <= boundary)?.item ?? current;
+    const current = this.current[position]!;
+    if (boundary === undefined) return this.rows.read(current);
+    const item = this.rows.read(this.written[position]! <= boundary ? current
+      : this.replaced.get(position)?.findLast(version => version.turns <= boundary)?.record ?? current);
     const open = this.marks[boundary]?.open;
     if (!open || (item as ChatTurnIdentity)[CHAT_TURN] !== open.token) return item;
     const asOpen: ConversationItem & ChatTurnIdentity = { ...item, [CHAT_TURN]: open.then };
@@ -130,12 +150,16 @@ export class TimelineHistory {
   }
 }
 
+/** A reversible turn whose prompt is in the row log, at the record `text`. */
+export type StoredTurn = Omit<ReversibleClaudeTurn, "text"> & { text: number };
+
 /** The parts of an index's reading a view shows. */
 export type ViewedReading = {
   normalizer: { position(id: string): number | undefined };
   positions: TimelinePositions;
+  rows: RowLog;
   history: TimelineHistory;
-  turns: ReversibleClaudeTurn[];
+  turns: StoredTurn[];
   mainline: number;
   firstAt?: number;
   lastAt?: number;
@@ -143,7 +167,8 @@ export type ViewedReading = {
 };
 
 export function viewTranscript(reading: ViewedReading, { boundary, resolveModel }: ViewOptions): TranscriptView {
-  const { history, positions } = reading;
+  const { history, positions, rows } = reading;
+  const turnsFrom = (start: number): ReversibleClaudeTurn[] => reading.turns.slice(start).map(turn => ({ ...turn, text: rows.readData<string>(turn.text) }));
   const cut = history.cut(boundary);
   // The ids the transcript names are few and repeat on every carrier.
   const resolved = new Map<string, string>();
@@ -178,14 +203,8 @@ export function viewTranscript(reading: ViewedReading, { boundary, resolveModel 
       const page = range(start, end);
       // The accounting of the stored messages underlying this page's items,
       // in transcript order.
-      const matched = new Map<number, TranscriptAccounting>();
-      for (const item of page) {
-        const messageId = item.id.startsWith("usage:") ? item.id.slice(6) : item.id.startsWith("message:") ? item.id.slice(8) : undefined;
-        for (const { sequence, entry } of messageId === undefined ? [] : history.accounting.get(messageId) ?? []) {
-          if (sequence < cut.accounting) matched.set(sequence, entry.model === undefined ? entry : { ...entry, model: resolve(entry.model) });
-        }
-      }
-      const accounting = [...matched].sort(([left], [right]) => left - right).map(([, entry]) => entry);
+      const messageIds = page.flatMap(item => item.id.startsWith("usage:") ? [item.id.slice(6)] : item.id.startsWith("message:") ? [item.id.slice(8)] : []);
+      const accounting = history.accountingFor(messageIds, boundary).map(entry => entry.model === undefined ? entry : { ...entry, model: resolve(entry.model) });
       const nextCursor = positions.cursor(start);
       return { items: page, accounting, ...(nextCursor ? { nextCursor } : {}) };
     },
@@ -196,9 +215,9 @@ export function viewTranscript(reading: ViewedReading, { boundary, resolveModel 
       const position = reading.normalizer.position(id);
       return position === undefined || position >= cut.length ? undefined : at(position);
     },
-    turns: () => reading.turns.slice(),
+    turns: () => turnsFrom(0),
     turnCount: reading.turns.length,
-    turnsFrom: start => reading.turns.slice(start),
+    turnsFrom,
     entries: { count: reading.mainline, ...(reading.firstAt === undefined ? {} : { firstAt: reading.firstAt, lastAt: reading.lastAt }) },
     crons: now => reading.crons.result(now),
   };

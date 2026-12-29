@@ -885,15 +885,15 @@ export type TranscriptAccounting = { messageId: string; createdAt: number; usage
  * append. Positions therefore never move once assigned.
  */
 export class TranscriptNormalizer {
-  readonly items: ConversationItem[] = [];
   private readonly positions = new Map<string, number>();
   private readonly memory = createClaudeEventMemory();
 
   constructor(
     private readonly parentSessionId?: string,
     resolveModel?: (id: string) => string,
-    // Told about every applied upsert: its position and the item it replaced.
-    private readonly onUpsert?: (item: ConversationItem, position: number, previous: ConversationItem | undefined) => void,
+    // Told about every applied upsert and its position. The normalizer keeps
+    // no items: whoever reads them stores them.
+    private readonly onUpsert?: (item: ConversationItem, position: number) => void,
     private readonly onAccounting?: (entry: TranscriptAccounting) => void,
   ) {
     // Stored history joins on the same catalog aliases as the live stream —
@@ -924,12 +924,9 @@ export class TranscriptNormalizer {
     );
     for (const update of normalized.updates) {
       if (update.kind !== "upsert") continue;
-      const existing = this.positions.get(update.item.id);
-      const position = existing ?? this.items.length;
-      if (existing === undefined) this.positions.set(update.item.id, position);
-      const previous = existing === undefined ? undefined : this.items[position];
-      this.items[position] = update.item;
-      this.onUpsert?.(update.item, position, previous);
+      let position = this.positions.get(update.item.id);
+      if (position === undefined) this.positions.set(update.item.id, position = this.positions.size);
+      this.onUpsert?.(update.item, position);
     }
     // The window-fill carrier for a stored assistant message rides its
     // updates, exactly as it does live — one producer for both sources.
@@ -956,10 +953,11 @@ export function normalizeTranscriptEntries(entries: TranscriptEntry[], parentSes
 } {
   const finish = measureChatWork("claude-normalize");
   const accounting: TranscriptAccounting[] = [];
-  const normalizer = new TranscriptNormalizer(parentSessionId, resolveModel, undefined, entry => accounting.push(entry));
+  const items: ConversationItem[] = [];
+  const normalizer = new TranscriptNormalizer(parentSessionId, resolveModel, (item, position) => { items[position] = item; }, entry => accounting.push(entry));
   for (const entry of entries) normalizer.add(entry);
   finish();
-  return { items: normalizer.items, accounting };
+  return { items, accounting };
 }
 
 type Envelope = { uuid: string; createdAt: number; reportedAt?: number };

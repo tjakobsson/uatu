@@ -4,13 +4,14 @@ import type { TranscriptReadIntent } from "../provider";
 import { countChatWork, measureChatWork } from "../performance";
 import { TranscriptNormalizer } from "./normalization";
 import {
-  type ReversibleClaudeTurn,
   reversibleTurnText,
   TranscriptCronFold,
   type TranscriptEntry,
 } from "./transcript";
+import { RowLog, type RowLogOptions } from "./transcript-rows";
 import { EDGE_BYTES, transcriptScanner } from "./transcript-scan";
 import {
+  type StoredTurn,
   TimelineHistory,
   type TranscriptView,
   type ViewOptions,
@@ -71,8 +72,9 @@ type Reading = {
   ctimeNs: bigint;
   normalizer: TranscriptNormalizer;
   positions: TimelinePositions;
+  rows: RowLog;
   history: TimelineHistory;
-  turns: ReversibleClaudeTurn[];
+  turns: StoredTurn[];
   mainline: number;
   firstAt?: number;
   lastAt?: number;
@@ -84,12 +86,17 @@ export class TranscriptIndex {
   private reading: Reading | null = null;
   private inflight: Promise<void> | null = null;
 
-  constructor(work?: TranscriptWork) {
+  constructor(work?: TranscriptWork, private readonly rowOptions?: RowLogOptions) {
     this.work = work ?? { reads: 0, rebuilds: 0, bytesRead: 0, entriesNormalized: 0 };
   }
 
-  /** Transcript bytes this index holds the reading of (consumed + pending). */
-  get retainedBytes(): number { return this.reading ? this.reading.offset + this.reading.pending.length : 0; }
+  /** About how much memory this index holds: its row log's share, the pending
+   * line, and the tables' size per row. */
+  get heldBytes(): number {
+    const reading = this.reading;
+    if (!reading) return 0;
+    return reading.rows.heldBytes + reading.pending.length + ROW_TABLE_BYTES * reading.positions.length;
+  }
 
   /**
    * Catches up with the file and returns the reading. A read that arrives
@@ -140,11 +147,11 @@ export class TranscriptIndex {
         }
         if (check.ok) next = reading;
         else {
-          next = fresh(source, stat.dev, stat.ino);
+          next = fresh(source, stat.dev, stat.ino, this.rowOptions);
           this.work.rebuilds++;
         }
       } else {
-        next = fresh(source, stat.dev, stat.ino);
+        next = fresh(source, stat.dev, stat.ino, this.rowOptions);
         this.work.rebuilds++;
       }
       this.reading = null;
@@ -185,7 +192,7 @@ export class TranscriptIndex {
     const turnText = reversibleTurnText(entry);
     if (turnText !== null) {
       reading.history.beginTurn(reading.normalizer.openTurn);
-      reading.turns.push({ uuid: entry.uuid, text: turnText, entryIndex });
+      reading.turns.push({ uuid: entry.uuid, text: reading.rows.appendData(turnText), entryIndex });
     }
     reading.crons.add(entry);
     reading.normalizer.add(entry);
@@ -194,8 +201,13 @@ export class TranscriptIndex {
   }
 }
 
-/** Retained transcript bytes across indexes before the least recently used
- * are dropped. See design D7 of fast-claude-history-loading. */
+/** What a row costs in the tables that stay in memory: its id and position,
+ * its prefix fingerprint, its record and version, and its share of the
+ * accounting. An estimate, measured on real transcripts. */
+export const ROW_TABLE_BYTES = 400;
+/** Memory held across indexes before the least recently used are dropped. The
+ * exempt ones come on top, each bounded by its row log's share and its tables:
+ * see design D3 of scale-claude-transcripts-to-gigabytes. */
 export const TRANSCRIPT_RETENTION_BYTES = 128 * 1024 * 1024;
 /** Retained indexes, leaving room for a session's many small subagent ones. */
 export const TRANSCRIPT_RETENTION_COUNT = 256;
@@ -223,13 +235,13 @@ export class TranscriptIndexes {
   private front: { key: string; related: string | undefined } | undefined;
   private disposed = false;
 
-  constructor(private readonly byteLimit = TRANSCRIPT_RETENTION_BYTES, private readonly countLimit = TRANSCRIPT_RETENTION_COUNT) {}
+  constructor(private readonly byteLimit = TRANSCRIPT_RETENTION_BYTES, private readonly countLimit = TRANSCRIPT_RETENTION_COUNT, private readonly rowOptions?: RowLogOptions) {}
 
   get size(): number { return this.indexes.size; }
 
   async read(key: string, source: TranscriptSource, related: string | undefined, intent: TranscriptReadIntent): Promise<TranscriptView> {
     if (this.disposed) throw new Error("Transcript indexes are disposed");
-    const index = this.indexes.get(key) ?? new TranscriptIndex(this.work);
+    const index = this.indexes.get(key) ?? new TranscriptIndex(this.work, this.rowOptions);
     this.indexes.delete(key);
     this.indexes.set(key, index);
     if (intent === "front") this.front = { key, related };
@@ -272,12 +284,12 @@ export class TranscriptIndexes {
    * read, the parent it was read for, the transcript in front or its parent. */
   private trim(kept: ReadonlySet<string>): void {
     let bytes = 0;
-    for (const index of this.indexes.values()) bytes += index.retainedBytes;
+    for (const index of this.indexes.values()) bytes += index.heldBytes;
     for (const [key, index] of this.indexes) {
       if (this.indexes.size <= this.countLimit && bytes <= this.byteLimit) return;
       if (kept.has(key)) continue;
       this.indexes.delete(key);
-      bytes -= index.retainedBytes;
+      bytes -= index.heldBytes;
     }
   }
 }
@@ -288,14 +300,15 @@ function sameSource(reading: Reading, source: TranscriptSource): boolean {
   return reading.file === source.file && reading.sidechains === source.sidechains && reading.parentSessionId === source.parentSessionId;
 }
 
-function fresh(source: TranscriptSource, dev: bigint, ino: bigint): Reading {
+function fresh(source: TranscriptSource, dev: bigint, ino: bigint, rowOptions: RowLogOptions | undefined): Reading {
   const positions = new TimelinePositions();
+  const rows = new RowLog(rowOptions);
+  const history = new TimelineHistory(rows);
   // Models stay as the transcript names them; a view attributes them.
-  const normalizer: TranscriptNormalizer = new TranscriptNormalizer(source.parentSessionId, undefined, (item, position, previous) => {
-    if (previous === undefined) positions.push(item.id);
-    history.write(item, position, previous);
+  const normalizer = new TranscriptNormalizer(source.parentSessionId, undefined, (item, position) => {
+    if (position === positions.length) positions.push(item.id);
+    history.write(item, position);
   }, entry => history.addAccounting(entry));
-  const history = new TimelineHistory(normalizer.items);
   return {
     file: source.file,
     sidechains: source.sidechains,
@@ -311,6 +324,7 @@ function fresh(source: TranscriptSource, dev: bigint, ino: bigint): Reading {
     ctimeNs: 0n,
     normalizer,
     positions,
+    rows,
     history,
     turns: [],
     mainline: 0,
