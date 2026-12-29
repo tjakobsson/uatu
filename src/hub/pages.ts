@@ -184,7 +184,7 @@ const SHARED_STYLE = `
   }
   .sign-out button:hover { color: var(--text-strong); background: var(--surface-muted); }
 
-  /* Brand header — the watcher, centered, wordmark beneath. */
+  /* Brand header — the watcher and the wordmark, centered. */
   .hub-header { display: flex; align-items: center; justify-content: center; gap: 0.6rem; margin: 0 0 0.75rem; }
   /* A short window, as a folded Duo's on its side: brand and navigation share
      one line where they fit, and the build is named at the page's end. */
@@ -2395,12 +2395,15 @@ renameFolderForm.onsubmit = async event => {
   renameFolderCancel.disabled = true;
   renameFolderName.disabled = true;
   let failure = null;
+  const anchor = focusAnchor(rename.button);
   await withBusy(rename.button, "Renaming…", async () => {
     try {
       const result = await requestFolderMutation("/api/hub/folders/rename", { path: rename.folder, name });
       if (!result) return;
       pendingRename = null;
       renameFolderDialog.close();
+      // The row has the new name now.
+      anchor.value = result.path;
       await refreshAfterFolderMutation();
     } catch (error) { failure = error; }
   });
@@ -2410,6 +2413,7 @@ renameFolderForm.onsubmit = async event => {
   // Disabling the form dropped its focus.
   if (failure) refuseField(renameFolderName, renameFolderError, 'Could not rename "' + rename.name + '": ' + failure.message);
   else if (renameFolderDialog.open) renameFolderSubmit.focus();
+  else restoreFocus(anchor);
 };
 
 async function loadCloneCredentials() {

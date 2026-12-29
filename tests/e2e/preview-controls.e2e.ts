@@ -464,6 +464,19 @@ test.describe("desktop", () => {
     expect(seen).not.toContain("No document selected");
   });
 
+  test("the View menu's button stands in the title's row at every width that has it", async ({ page, request }) => {
+    await open(page, request, "long.md");
+    for (const width of [640, 632, 560, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      const button = page.locator(".view-menu-button");
+      await expect(button).toBeVisible();
+      await expect.poll(async () => {
+        const title = (await page.locator("#preview-title").boundingBox())!, box = (await button.boundingBox())!, header = (await page.locator(".preview-header").boundingBox())!;
+        return { row: Math.abs(title.y + title.height / 2 - box.y - box.height / 2) < 8, end: header.x + header.width - box.x - box.width < 40 };
+      }, { message: `${width}px` }).toEqual({ row: true, end: true });
+    }
+  });
+
   test("Wrap follows the kind of file until the reader chooses, for prose and for code apart", async ({ page, request }) => {
     const prose = `${LONG}\nOne more line, itself long enough to pass the edge of a narrow preview by a good way.\n`;
     await open(page, request, "long.md", { extras: { ...EXTRAS, "code.ts": `export const value = "${"x".repeat(200)}";\n` }, git: true, dirty: { "long.md": prose } });
@@ -527,10 +540,11 @@ test.describe("desktop", () => {
     await page.keyboard.press("F7");
     await expect(count).toHaveText(/^[12] of 2$/);
     await page.locator("#preview").hover();
-    const [first] = (await count.textContent())!.split(" ");
-    // A wheel sent while the resized page is still being laid out can be lost.
+    // A wheel sent while the resized page is still being laid out can be lost,
+    // and at an end of the diff it only moves the other way.
+    let step = 200;
     await expect(async () => {
-      await page.mouse.wheel(0, first === "1" ? 200 : -200);
+      await page.mouse.wheel(0, step = -step);
       await expect(count).toHaveText("2 changes", { timeout: 1_000 });
     }).toPass();
   });

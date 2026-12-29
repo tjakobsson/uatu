@@ -252,6 +252,18 @@ export class RecentView {
   private nameButton(button: HTMLButtonElement, mtimeMs: number): void {
     button.setAttribute("aria-label", `${button.dataset.fullPath}${button.dataset.gitStatus ? `, ${button.dataset.gitStatus}` : ""}, written ${writtenAgo(mtimeMs)}`);
   }
+  /** Focus on a file's row, scrolled into view; the first row without that file. */
+  focusFile(id: string | null): void {
+    this.focusIndex(Math.max(0, this.entries.findIndex(doc => doc.id === id)));
+  }
+  private focusIndex(index: number): void {
+    const doc = this.entries[index]; if (!doc) return;
+    this.focusedKey = fileKey(doc); this.focusedAction = "open";
+    const rowHeight = this.rowHeight();
+    if (index * rowHeight < this.container.scrollTop) this.container.scrollTop = index * rowHeight;
+    else if ((index + 1) * rowHeight > this.container.scrollTop + this.container.clientHeight) this.container.scrollTop = (index + 1) * rowHeight - this.container.clientHeight;
+    this.render(); this.restoreFocus();
+  }
   private restoreFocus(): void {
     const button = [...this.content.querySelectorAll<HTMLButtonElement>(".recent-file-open")].find(el => el.dataset.fileKey === this.focusedKey);
     const target = this.focusedAction === "play" ? button?.parentElement?.querySelector<HTMLButtonElement>(".recent-file-play") ?? button : button;
@@ -270,12 +282,9 @@ export class RecentView {
     else if (event.key === "Home") index = 0;
     else if (event.key === "End") index = this.entries.length - 1;
     else return;
-    const doc = this.entries[index]; if (!doc) return;
-    event.preventDefault(); this.focusedKey = fileKey(doc);
-    const rowHeight = this.rowHeight();
-    if (index * rowHeight < this.container.scrollTop) this.container.scrollTop = index * rowHeight;
-    else if ((index + 1) * rowHeight > this.container.scrollTop + this.container.clientHeight) this.container.scrollTop = (index + 1) * rowHeight - this.container.clientHeight;
-    this.render(); this.restoreFocus();
+    if (!this.entries[index]) return;
+    event.preventDefault();
+    this.focusIndex(index);
   }
   dispose(): void {
     this.stopAges(); this.observer.disconnect();

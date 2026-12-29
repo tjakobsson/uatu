@@ -9,9 +9,13 @@ import { expect, test } from "./fixtures";
 import { authorizeTerminal, waitForTerminalReady } from "./terminal-helpers";
 import { treeRow } from "./tree-helpers";
 
+// Whether this machine can run a terminal, as of the last boot.
+let terminal = false;
+
 async function boot(page: Page, request: APIRequestContext): Promise<void> {
   await request.post("/__e2e/reset");
-  await authorizeTerminal(page, request);
+  terminal = await authorizeTerminal(page, request);
+  if (!terminal) await page.goto("/");
   await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
 }
 
@@ -84,6 +88,7 @@ test.describe("desktop", () => {
   });
 
   test("with the terminal docked right at 1440, the sidebar yields so Preview and Chat stay readable", async ({ page }) => {
+    test.skip(!terminal, "terminal backend unavailable");
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.locator("#terminal-toggle").click();
     await waitForTerminalReady(page);
@@ -132,6 +137,7 @@ test.describe("desktop", () => {
   });
 
   test("every divider is a separator with a value, moved by the arrow keys and pressed within 12px", async ({ page }) => {
+    test.skip(!terminal, "terminal backend unavailable");
     await page.setViewportSize({ width: 1440, height: 1000 });
     await openChatPanel(page);
     await page.locator("#terminal-toggle").click();
@@ -185,6 +191,7 @@ test.describe("desktop", () => {
   });
 
   test("the terminal never covers Chat's composer: dragged, restored, or in a shrunk window", async ({ page, request }) => {
+    test.skip(!terminal, "terminal backend unavailable");
     await page.setViewportSize({ width: 800, height: 700 });
     await openConversation(page, request);
     await page.locator("#chat-input").fill("Verify status");
@@ -224,6 +231,7 @@ test.describe("desktop", () => {
   });
 
   test("where the terminal and Chat do not both fit, the window shows the one the user chose", async ({ page, request }) => {
+    test.skip(!terminal, "terminal backend unavailable");
     await page.setViewportSize({ width: 800, height: 700 });
     await openConversation(page, request);
     await page.locator("#rail-terminal-toggle").click();
@@ -310,6 +318,7 @@ test.describe("desktop", () => {
   }
 
   test("a Chat covered by the terminal does not look open, and one press shows it with focus", async ({ page, request }) => {
+    test.skip(!terminal, "terminal backend unavailable");
     await page.setViewportSize({ width: 640, height: 700 });
     await openConversation(page, request);
     await page.locator("#rail-terminal-toggle").click();
@@ -337,6 +346,7 @@ test.describe("desktop", () => {
   });
 
   test("Escape closes the drawer over a fullscreen terminal, and the terminal keeps its size", async ({ page }) => {
+    test.skip(!terminal, "terminal backend unavailable");
     await page.setViewportSize({ width: 800, height: 900 });
     await page.locator("#rail-terminal-toggle").click();
     await waitForTerminalReady(page);
@@ -353,6 +363,7 @@ test.describe("desktop", () => {
   });
 
   test("Escape stays the shell's where a short window gave the terminal the work area", async ({ page, request }) => {
+    test.skip(!terminal, "terminal backend unavailable");
     await page.setViewportSize({ width: 640, height: 700 });
     await openConversation(page, request);
     await page.locator("#rail-terminal-toggle").click();
@@ -373,6 +384,7 @@ test.describe("desktop", () => {
   });
 
   test("a minimized terminal leaves a window too short for it and Chat's composer, and its buttons bring it back", async ({ page, request }) => {
+    test.skip(!terminal, "terminal backend unavailable");
     await page.setViewportSize({ width: 640, height: 700 });
     await openConversation(page, request);
     await page.locator("#rail-terminal-toggle").click();
@@ -434,6 +446,7 @@ test.describe("desktop", () => {
   });
 
   test("every divider is itself 12px to press, and its line keeps its place in the layout", async ({ page, request }) => {
+    test.skip(!terminal, "terminal backend unavailable");
     await page.setViewportSize({ width: 1440, height: 900 });
     await openConversation(page, request);
     await page.locator("#terminal-toggle").click();
@@ -456,6 +469,7 @@ test.describe("desktop", () => {
   });
 
   test("skip links are the first Tab stops, shown on focus, and lead to each surface", async ({ page }) => {
+    test.skip(!terminal, "terminal backend unavailable");
     const links = page.locator(".skip-links");
     const focusLink = async (name: string) => {
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -484,6 +498,7 @@ test.describe("desktop", () => {
   });
 
   test("Chat and the terminal come out from under an open sidebar drawer", async ({ page }) => {
+    test.skip(!terminal, "terminal backend unavailable");
     await page.setViewportSize({ width: 800, height: 900 });
     const drawer = page.locator(".app-shell.is-sidebar-drawer-open");
     const openDrawer = async () => {
@@ -540,6 +555,7 @@ test.describe("desktop", () => {
   });
 
   test("a short window's docked terminal leaves the document a readable piece, and its stored height comes back", async ({ page }) => {
+    test.skip(!terminal, "terminal backend unavailable");
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.keyboard.press("Control+`");
     await waitForTerminalReady(page);
@@ -557,6 +573,7 @@ test.describe("desktop", () => {
   });
 
   test("Ctrl+` brings a minimized terminal back with the cursor in it; one pane has one close button", async ({ page }) => {
+    test.skip(!terminal, "terminal backend unavailable");
     await page.keyboard.press("Control+`");
     await waitForTerminalReady(page);
     const paneClose = page.locator(".terminal-pane-close");
@@ -672,6 +689,7 @@ test.describe("phone", () => {
   });
 
   test("the terminal's header has 44px controls and no way out of a fullscreen it cannot leave", async ({ page }) => {
+    test.skip(!terminal, "terminal backend unavailable");
     await page.locator("#touch-tab-terminal").tap();
     await waitForTerminalReady(page);
     await expect(page.locator("#terminal-fullscreen")).toBeHidden();
@@ -684,6 +702,7 @@ test.describe("phone", () => {
   });
 
   test("the terminal's arrow keys are in the first view, and a cue leads to the keys after them", async ({ page }) => {
+    test.skip(!terminal, "terminal backend unavailable");
     await page.locator("#touch-tab-terminal").tap();
     await waitForTerminalReady(page);
     for (const name of ["Arrow up", "Arrow down", "Arrow left", "Arrow right"]) {

@@ -50,8 +50,9 @@ export function syncPreviewHeaderWidth(): void {
   const tight = width < (finger ? TIGHT_WIDTH_COARSE : TIGHT_WIDTH);
   stamp(header, "viewMenu", menu ? "" : null);
   stamp(header, "facts", tight ? "short" : null);
-  // Without the segmented control even the tightest has room for a shared row.
-  stamp(header, "width", width >= narrow ? null : tight && !menu ? "tight" : "narrow");
+  // The menu's button has its place in the narrow layout only. Without the
+  // segmented control even the tightest has room for a shared row.
+  stamp(header, "width", width >= narrow && !menu ? null : tight && !menu ? "tight" : "narrow");
   stamp(header, "toolbar", !finger || width >= FULL_TOOLBAR_COARSE ? null : "short");
   // What a narrow header's title leaves at its row's end: for the document's
   // actions, or for the View menu's button.

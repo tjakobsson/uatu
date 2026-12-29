@@ -6,6 +6,16 @@ import { captureScreenshot } from "./evidence";
 test.use({ hubWorktrees: true, hubCredentials: true, hubWorkspaces: ["mapper"] });
 test.describe.configure({ timeout: 90_000 });
 
+// The Hub's registry outlives a test: what one makes, it takes away.
+test.afterEach(async ({ hub, hubContext }) => {
+  const { inventory } = await hubContext.request.get(`${hub.origin}/api/hub/worktrees?source=mapper`).then(answer => answer.json()) as { inventory: { checkouts: { branch: string | null; reference: unknown }[] } };
+  for (const { branch, reference } of inventory.checkouts) {
+    if (!branch?.endsWith("/ux-test")) continue;
+    const response = await hubContext.request.post(`${hub.origin}/api/hub/worktrees/delete`, { headers: { Origin: hub.origin }, data: { sourceWorkspaceId: "mapper", reference, confirm: true } });
+    expect(response.ok(), await response.text()).toBe(true);
+  }
+});
+
 for (const size of [{ name: "desktop", width: 1440, height: 900 }, { name: "phone", width: 390, height: 844 }]) {
   test(`${size.name}: a new worktree is explained, revealed and marked`, async ({ hub, hubContext }, info) => {
     const page = await hubContext.newPage();

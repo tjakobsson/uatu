@@ -2851,8 +2851,9 @@ describe("steering (opencode-v2-steering)", () => {
       const begun = await fixture.edit(steered.messageId, "e-1", { action: "begin" });
       expect(await queued()).toMatchObject([{ id: begun.messageId, delivery: "queue", text: "wrong word", editId: begun.editId }]);
       if (stopped) await fixture.abort("session", "stop");
-      await fixture.edit(begun.messageId, "e-2", { action: "save", editId: begun.editId!, text: "right word" });
-      expect(await queued()).toMatchObject([{ delivery: stopped ? "queue" : "steer", text: "right word" }]);
+      const saved = await fixture.edit(begun.messageId, "e-2", { action: "save", editId: begun.editId!, text: "right word" });
+      // The answer names the entry that waits now: handed back, it has a new id.
+      expect(await queued()).toMatchObject([{ id: saved.messageId, delivery: stopped ? "queue" : "steer", text: "right word" }]);
       expect(provider.prompts.map(prompt => prompt.text)).toEqual(stopped ? ["wrong word"] : ["wrong word", "right word"]);
       await fixture.stopEventPump();
       await pump;

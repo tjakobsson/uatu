@@ -136,10 +136,6 @@ export function decorateDiffRows(container: HTMLElement): void {
       code.setAttribute("role", "group");
       code.setAttribute("aria-label", code.hasAttribute("data-deletions") ? "Old version" : "New version");
     }
-    const gutter = code.querySelector<HTMLElement>("[data-gutter]");
-    if (gutter) code.style.setProperty("--uatu-cue-from", `${gutter.offsetWidth}px`);
-    attachOverflowCue([code]);
-    syncOverflowCue(code);
     let last = 0;
     let old = false;
     let current = false;
@@ -163,5 +159,10 @@ export function decorateDiffRows(container: HTMLElement): void {
     // A new or a deleted file has one set of numbers, and needs one column.
     container.toggleAttribute("data-both-numbers", unified && old && current);
     container.style.setProperty("--uatu-diff-digits", String(Math.max(2, String(last).length)));
+    // Measured with its columns and digits in place.
+    const gutter = code.querySelector<HTMLElement>("[data-gutter]");
+    if (gutter) code.style.setProperty("--uatu-cue-from", `${gutter.offsetWidth}px`);
+    attachOverflowCue([code]);
+    syncOverflowCue(code);
   }
 }

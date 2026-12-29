@@ -281,7 +281,7 @@ export function syncViewToggle(payload: ViewChooserPayload): void {
   const showToggle = available.size > 0;
   viewControlElement.hidden = !showToggle;
   syncDiffNavigation(showToggle);
-  syncDiffStyleControl();
+  syncDiffStyleControl(showToggle);
   if (!showToggle) {
     chooser = null;
     syncWrapToggle(null);
@@ -362,6 +362,7 @@ export function hideViewToggle(): void {
   viewControlElement.hidden = true;
   syncLinkScroll(false);
   syncDiffNavigation(false);
+  syncDiffStyleControl(false);
   syncWrapToggle(null);
   fitPanes(true);
   // Non-document previews have no file behind them — no facts, no signal.

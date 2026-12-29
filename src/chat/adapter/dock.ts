@@ -876,9 +876,9 @@ export class Dock {
       this.publishQueue(conversationId, { kind: "edited", messageId });
       // The edit itself is done: a steer the agent does not take stays queued,
       // and one it does not answer for shows as unconfirmed in the dock.
-      if (steer) await this.steerHeld(conversationId, held).catch(() => undefined);
+      const steered = steer ? await this.steerHeld(conversationId, held).catch(() => undefined) : undefined;
       this.resumeAfterEdit(conversationId);
-      return { messageId };
+      return { messageId: steered?.id ?? messageId };
     }));
   }
 

@@ -300,9 +300,9 @@ export function renderedDocumentStubFromMeta(meta: DocumentMeta): RenderedDocume
 // where two columns fit.
 const styleControl = document.querySelector<HTMLElement>("#diff-style-control");
 
-export function syncDiffStyleControl(): void {
+export function syncDiffStyleControl(documentShown = true): void {
   if (!styleControl) return;
-  styleControl.hidden = !shownDiff() || !sideBySideFits();
+  styleControl.hidden = !documentShown || !shownDiff() || !sideBySideFits();
   for (const segment of styleControl.querySelectorAll<HTMLElement>("[data-style-value]")) {
     const chosen = segment.dataset.styleValue === appState.diffStyle;
     segment.setAttribute("aria-checked", String(chosen));

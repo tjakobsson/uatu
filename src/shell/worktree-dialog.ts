@@ -863,6 +863,9 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
       opensUp = menu.getBoundingClientRect().bottom <= rect.top - 3;
       if (!opensUp && rect.left - 4 - menu.offsetWidth >= 8) {
         menu.style.left = `${rect.left - 4 - menu.offsetWidth}px`;
+        menu.style.boxSizing = "border-box";
+        menu.style.overflowY = "auto";
+        menu.style.maxHeight = `calc(${bottom(0)} - ${top})`;
         menu.style.top = `max(${top}, ${bottom(menu.offsetHeight)})`;
       } else if (!opensUp) {
         opensUp = rect.top > innerHeight - rect.bottom;

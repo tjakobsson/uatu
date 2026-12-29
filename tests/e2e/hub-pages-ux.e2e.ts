@@ -1,6 +1,6 @@
 // The Hub's own pages: the dashboard's row actions and dialogs, the login
 // form after a refusal, and what Settings and Add workspace name and offer.
-import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -313,6 +313,20 @@ test("Add workspace goes straight to a typed folder, up by its whole row, and cr
     await expect(page.getByRole("dialog", { name: "Rename folder", exact: true }).getByLabel("Folder name")).toHaveValue("nested");
     await page.keyboard.press("Escape");
     await expect(more).toBeFocused();
+    // Renamed, the focus is on the same row under its new name.
+    await page.route("**/api/hub/folders/rename", async route => {
+      const body = route.request().postDataJSON() as { path: string; name: string };
+      const renamed = path.join(path.dirname(body.path), body.name);
+      await rename(body.path, renamed);
+      await route.fulfill({ json: { path: renamed } });
+    });
+    for (const [from, to] of [["nested", "renamed"], ["renamed", "nested"]] as const) {
+      await page.getByRole("button", { name: `More actions for ${from}`, exact: true }).click();
+      await page.getByRole("menuitem", { name: "Rename folder", exact: true }).click();
+      await page.getByRole("dialog", { name: "Rename folder", exact: true }).getByLabel("Folder name").fill(to);
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("button", { name: `More actions for ${to}`, exact: true })).toBeFocused();
+    }
     await expect(page.locator(".add-section button.primary")).toHaveText(["Add workspace", "Create workspace", "Clone"]);
 
     await captureScreenshot(page, info, "add-workspace-folder");

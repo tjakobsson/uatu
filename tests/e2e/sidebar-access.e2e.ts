@@ -613,6 +613,42 @@ test("a file the filter hides says so when it opens, and Clear filter leads to i
   await expect(treeRow(page, "guides/setup.md")).toBeInViewport({ ratio: 1 });
 });
 
+test("Recent leads to the open file's row, however far down its list", async ({ page, request }) => {
+  const extras = Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`many/file-${String(i).padStart(3, "0")}.md`, `# ${i}\n`]));
+  await boot(page, request, { extras });
+  await page.locator("#files-pane-filter-recent").click();
+  const rows = page.locator("#recent-files .recent-file-open");
+  await expect(rows.first()).toBeVisible();
+  const list = page.locator("#recent-files");
+  await list.evaluate(node => { node.scrollTop = node.scrollHeight; });
+  const last = page.locator("#recent-files .recent-file").last().locator(".recent-file-open");
+  await expect.poll(() => list.evaluate(node => Math.round(node.scrollHeight - node.clientHeight - node.scrollTop))).toBeLessThanOrEqual(1);
+  const path = (await last.getAttribute("data-path"))!;
+  const row = page.locator(`#recent-files .recent-file-open[data-path="${path}"]`);
+  await last.click();
+  await expect(row).toHaveAttribute("aria-current", "true");
+
+  // Loaded anew, the list has no row to keep for its focus.
+  await page.reload();
+  await expect(rows.first()).toBeVisible();
+  await expect(page.locator("#preview-path")).toHaveText(path);
+  await list.evaluate(node => { node.scrollTop = 0; });
+  await expect(row).toHaveCount(0);
+  await page.locator("#files-query").press("ArrowDown");
+  await expect(row).toBeFocused();
+  await expect(row).toBeInViewport({ ratio: 0.95 });
+
+  // The file the filter hid is the one Clear filter leads to.
+  const query = page.locator("#files-query"), notice = page.locator("#files-hidden-notice");
+  await query.fill("many/file-00");
+  await expect(row).toHaveCount(0);
+  await page.keyboard.press("ControlOrMeta+Shift+f");
+  await page.keyboard.type("setup");
+  await page.locator('.search-hit[aria-label^="guides/setup.md"]').first().click();
+  await notice.getByRole("button", { name: "Clear filter" }).click();
+  await expect(page.locator('#recent-files .recent-file-open[data-path="guides/setup.md"]')).toBeFocused();
+});
+
 test("the tree stands on the sidebar's own surface in light and dark", async ({ page, request }) => {
   await boot(page, request);
   for (const colorScheme of ["light", "dark"] as const) {

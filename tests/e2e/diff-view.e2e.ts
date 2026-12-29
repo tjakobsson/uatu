@@ -641,6 +641,17 @@ test("a side by side diff falls back to Unified without room for two columns and
   await expect(page.locator('[data-style-value="split"]')).toHaveAttribute("aria-checked", "true");
 });
 
+test("a preview without a diff has no diff style to choose", async ({ page, request }) => {
+  await request.post("/__e2e/reset", { data: { ...CHANGED_SOURCE, extras: { "picture.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40"/></svg>' } } });
+  await page.reload();
+  await openTreeFile(page, "README.md");
+  await chooseView(page, "diff");
+  await expect(page.locator("#diff-style-control")).toBeVisible();
+  await openTreeFile(page, "picture.svg");
+  await expect(page.locator("#preview .image-preview")).toBeVisible();
+  await expect(page.locator("#diff-style-control")).toBeHidden();
+});
+
 test("arrow keys choose the diff style and the focus stays on the toggle", async ({ page, request }) => {
   await request.post("/__e2e/reset", { data: CHANGED_SOURCE });
   await page.reload();

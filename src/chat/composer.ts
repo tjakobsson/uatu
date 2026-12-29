@@ -281,7 +281,9 @@ export class Composer {
       return;
     }
     if (this.unseenEdits.has(edit.editId)) return;
-    if (save && (entry ? !entry.editId && entry.text === save.text : current.items.some(item => item.type === "user_message" && item.text === save.text))) {
+    if (save && (entry ? !entry.editId && entry.text === save.text : current.items.some(item => item.type === "user_message" && item.text === save.text)
+      // A saved steer went back to the agent, under a new id.
+      || current.queued.some(candidate => candidate.delivery === "steer" && !candidate.editId && candidate.text === save.text))) {
       this.endEdit(id, this.written(id) === save.text, save.attachments);
       this.presentation.error(null, id);
       return;
@@ -655,7 +657,10 @@ export class Composer {
         || delivery === "steer" && steerReachesAgent(declares, { status: current.status, pending: current.queued.length }));
     this.update(id, p => addAcceptedDraft(p, { requestId, messageId: `pending:${requestId}`, text, ...(refs.length ? { attachments: refs } : {}) }));
     // Held for later, it shows in the dock and the reader stays where they are.
-    if (!isLiveConversationStatus(current.status) || nativeSteer && !this.conversation.declares("steering")) this.presentation.intoTranscript();
+    // A resting conversation with a backlog holds it too, unless a steer wakes the agent.
+    const joins = isLiveConversationStatus(current.status) ? nativeSteer && !declares("steering")
+      : nativeSteer || current.reversibleHistory?.staged === true || current.queued.length === 0;
+    if (joins) this.presentation.intoTranscript();
     this.putAttachments(id, []); this.putUnavailable(id, []); this.presentation.note("Sending..."); this.changed("submit", id);
     const agentId = this.conversation.agentId();
     const reload = agentId && /^\/reload(?:\s|$)/.test(text.trim()) ? { agentId } as { agentId: string; messageId?: string } : undefined;

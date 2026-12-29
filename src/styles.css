@@ -721,6 +721,11 @@ body.is-resizing-sidebar {
   box-shadow: var(--shadow, 0 3px 12px rgb(0 0 0 / 20%));
 }
 
+/* The open drawer has the reason itself. */
+.app-shell.is-sidebar-drawer-open .rail-connection-error {
+  display: none;
+}
+
 /* The workspace's name, on two lines at most. */
 .rail-switcher-name {
   /* Both lines' room, so what is below stays put when the name arrives. */
@@ -5160,10 +5165,6 @@ html[data-ui-mode="touch"] .preview-header[data-width="narrow"][data-toolbar]:ha
   justify-content: flex-end;
 }
 
-.preview-header[data-view-menu]:not([data-width]) .view-menu-slot {
-  order: 0;
-}
-
 .preview-header[data-view-menu][data-width="narrow"] .view-menu-slot {
   order: -1;
   flex: 0 0 100%;
@@ -9146,7 +9147,7 @@ html[data-ui-mode="touch"] :is(.uatu-diff-show-document, .empty-actions button) 
 /* A desktop layout with a mouse has the keys and the browser's zoom, and its
    chrome stays clean. */
 @media not all and (pointer: coarse) {
-  html:not([data-ui-mode="touch"]) :is(.terminal-keybar, .terminal-font-button, .text-size-action) {
+  html:not([data-ui-mode="touch"]) :is(.terminal-keybar, .terminal-font-button, .text-size-control) {
     display: none;
   }
 }
@@ -9358,6 +9359,11 @@ html[data-ui-mode="touch"] .chat-resizer {
 .chat-expand-strip:focus-visible {
   color: var(--text-strong);
   background: var(--accent-soft);
+}
+
+/* It fills Chat, which clips: the ring is inside. */
+.chat-expand-strip:focus-visible {
+  outline-offset: -2px;
 }
 
 html[data-ui-mode="desktop"][data-chat-panel="collapsed"] .chat-expand-strip {
@@ -9940,7 +9946,7 @@ html:not([data-chat-answering]) .chat-request-actions[data-more-below]::after {
   width: min(40rem, calc(100vw - 2rem));
 }
 
-.chat-quote-dialog h2 {
+.chat-quote-dialog .modal-title {
   margin: 0 0 0.75rem;
   overflow-wrap: anywhere;
 }
@@ -16134,6 +16140,11 @@ html[data-ui-mode="touch"] .chat-surface {
   background: color-mix(in srgb, var(--text-subtle) 80%, transparent);
 }
 
+/* The rail scrolls, and clips a ring outside its dots. */
+.chat-prompt-dot:focus-visible {
+  outline-offset: -2px;
+}
+
 .chat-prompt-dot:is(:hover, :focus-visible)::before {
   background: var(--accent);
   transform: scale(1.7);
@@ -16866,7 +16877,7 @@ html[data-ui-mode="touch"] .chat-queued-message .chat-attachment-view { min-widt
 html[data-ui-mode="touch"] .chat-queued-message .chat-message-attachment-thumb { max-width: min(8rem, 100%); box-sizing: border-box; }
 html[data-ui-mode="touch"] .chat-queued-message > .chat-queued-row { flex: 1 1 100%; min-width: 0; max-width: 100%; margin-top: 0; }
 html[data-ui-mode="touch"] .chat-queued-actions { min-width: 0; max-width: 100%; gap: 12px; }
-html[data-ui-mode="touch"] .chat-queued-message .chat-queued-action { min-width: 36px; min-height: calc(36px / var(--rest-scale, 1)); max-width: 100%; box-sizing: border-box; padding: 2px 6px; font-size: 0.75rem; white-space: normal; overflow-wrap: anywhere; }
+html[data-ui-mode="touch"] .chat-queued-message .chat-queued-action { min-width: calc(36px / var(--rest-scale, 1)); min-height: calc(36px / var(--rest-scale, 1)); max-width: 100%; box-sizing: border-box; padding: 2px 6px; font-size: 0.75rem; white-space: normal; overflow-wrap: anywhere; }
 /* Enlarged batch chrome must scroll away to expose a whole wrapped action.
    A text-relative threshold preserves normal-size sticky count behavior. */
 @container chat-pending (max-width: 13rem) {
@@ -17217,7 +17228,7 @@ html[data-ui-mode="touch"][data-chat-keyboard] .chat-surface:has(.chat-rename-fo
 }
 /* Beside Stop, the model needs the state's room: the state joins the keys. */
 @container chat-composer (max-width: min(23rem, 600px)) {
-  html[data-ui-mode="desktop"] .chat-composer-actions > .chat-composer-status { order: 3; height: 1rem; }
+  html[data-ui-mode="desktop"]:not([data-chat-tight]) .chat-composer-actions > .chat-composer-status { order: 3; height: 1rem; }
 }
 /* Narrower still, the model has a row beside Attach alone. */
 @container chat-composer (max-width: min(19rem, 600px)) {
@@ -17733,9 +17744,9 @@ html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) #prev
 .preview-shell[data-pane="narrow"] .preview-render-page-extra {
   position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap;
 }
-html:has(.preview-shell[data-pane="narrow"]) .preview-pick-confirm { flex-wrap: wrap; row-gap: 0.4rem; }
-html:has(.preview-shell[data-pane="narrow"]) .preview-pick-confirm__label { flex: 1 0 100%; }
-html:has(.preview-shell[data-pane="narrow"]) .preview-pick-confirm button { flex: 1 1 auto; }
+.preview-pick-confirm[data-narrow] { flex-wrap: wrap; row-gap: 0.4rem; }
+.preview-pick-confirm[data-narrow] .preview-pick-confirm__label { flex: 1 0 100%; }
+.preview-pick-confirm[data-narrow] button { flex: 1 1 auto; }
 .preview-shell[data-pane="narrow"] .find-bar-inner:has(> .find-show-source:not([hidden])) { flex-wrap: wrap; justify-content: flex-end; }
 
 /* Rendered HTML fills the pane below its header, as on a desktop whose

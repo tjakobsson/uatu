@@ -424,6 +424,40 @@ test("pending Edit loads available references and unavailable placeholders in th
 const queueEvent = (queued: QueuedMessage[], kind: "editing" | "edited" | "removed" | "delivered", messageId = "native-original") =>
   ({ type: "conversation.queue" as const, conversationId: "one", generation: "g", sequence: 1, queued, change: { kind, messageId } });
 
+test("a lost answer to a saved steer is settled by the entry it went back to the agent as", async () => {
+  const f = fixture({ editQueued: async (_id, messageId, _request, edit) => {
+    if (edit.action === "begin") return { messageId, editId: "edit-1", text: "Pending" };
+    throw new ChatTransportError("Response lost", 502);
+  } });
+  f.setProjection({ queued: [entry()] });
+  await f.composer.pending("native-original", "edit");
+  const frame = (queued: QueuedMessage[], kind: "editing" | "steered") => {
+    f.setProjection({ queued });
+    f.composer.observe({ type: "conversation.queue", conversationId: "one", generation: "g", sequence: 1, queued, change: { kind, messageId: queued[0]!.id } }, true);
+  };
+  frame([entry({ delivery: "queue", editId: "edit-1" })], "editing");
+  f.composer.edit("Pending please"); await f.composer.submit();
+  expect(f.composer.editing()).not.toBeNull();
+  frame([entry({ id: "native-second", text: "Pending please" })], "steered");
+  expect(f.composer.editing()).toBeNull(); expect(f.texts.get("one")).toBe(""); expect(f.errors.at(-1)![0]).toBeNull();
+});
+
+test("only a message that joins the transcript now takes the reader to its end", async () => {
+  const held = [entry({ delivery: "queue", paused: true })];
+  for (const [status, queued, steering, joins] of [
+    ["idle", [], true, 1], ["idle", [], false, 1],
+    // Behind a backlog it is held, unless a steer wakes the agent.
+    ["idle", held, false, 0], ["idle", held, true, 1],
+    ["running", [], true, 0], ["running", [], false, 0],
+  ] as const) {
+    const f = fixture(); let joined = 0;
+    f.presentation.intoTranscript = () => { joined++; };
+    f.steering.set("one", steering); f.setProjection({ status, queued: [...queued] });
+    f.composer.edit("Text"); await f.composer.submit();
+    expect([status, queued.length, steering, joined]).toEqual([status, queued.length, steering, joins]);
+  }
+});
+
 test("saving puts the edited text back in its place, never sends a prompt, and returns the draft set aside; a refusal keeps both", async () => {
   const steps: QueueEdit[] = []; let refuse = true;
   const f = fixture({ editQueued: async (_id, messageId, _request, edit) => {

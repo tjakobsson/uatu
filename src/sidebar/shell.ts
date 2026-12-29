@@ -137,7 +137,7 @@ function syncHiddenNotice(): void {
   button.textContent = "Clear filter";
   button.addEventListener("click", () => {
     clearFilesQuery();
-    if (appState.filesPaneFilter === "recent") focusFirstFileMatch();
+    if (appState.filesPaneFilter === "recent") recentView.focusFile(hidden.id);
     else ensureTreeView().focusDocument(hidden.id);
   });
   notice.append(text, button);
@@ -192,7 +192,7 @@ export function focusFirstFileMatch(): void {
 // ArrowDown from an empty filename filter: into the list, at the open file.
 export function focusFilesList(): void {
   if (appState.filesPaneFilter !== "recent") ensureTreeView().focusList();
-  else (recentElement.querySelector<HTMLButtonElement>(".recent-file-open[aria-current]") ?? recentElement.querySelector<HTMLButtonElement>(".recent-file-open"))?.focus();
+  else recentView.focusFile(appState.selectedId);
 }
 
 export function openFirstFileMatch(): void {

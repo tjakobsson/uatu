@@ -129,7 +129,7 @@ After a refused sign-in the form SHALL keep the submitted user name, leave the p
 ## MODIFIED Requirements
 
 ### Requirement: Hub-served sessions expose hub navigation
-Hub-served sessions SHALL expose the workspace switcher (workspace-switcher) for dashboard, Settings and workspace navigation. Opening it SHALL never interrupt the current page or its terminal connections; outside a hub the switcher MUST stay hidden. The hub's brand header SHALL show the logo centered with the wordmark beneath it and no tagline.
+Hub-served sessions SHALL expose the workspace switcher (workspace-switcher) for dashboard, Settings and workspace navigation. Opening it SHALL never interrupt the current page or its terminal connections; outside a hub the switcher MUST stay hidden. The hub's brand header SHALL show the logo and the wordmark side by side, centered, and no tagline.
 
 #### Scenario: Hub context exposes named navigation
 - **WHEN** the Hub proxy's page marker (`<meta name="uatu-hub">`), a hub-session-shaped base path and an answering hub API at the origin root establish hub serving

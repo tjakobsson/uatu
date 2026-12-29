@@ -294,7 +294,7 @@ In touch mode and on coarse-pointer devices the terminal SHALL show a keybar wit
 #### Scenario: The row says that more keys follow
 - **WHEN** the keys do not all fit, as on a 390px phone
 - **THEN** the four arrow keys are within the first view and a control at the row's end shows that more keys follow and scrolls to them
-- **AND** at the end of the row, or when every key fits, that control is not shown
+- **AND** at the end of the row that control leads back to the first keys, and when every key fits it is not shown
 
 ### Requirement: Touch devices can adjust the terminal font size at runtime
 Panel headers SHALL, in touch mode and on coarse-pointer devices, offer decrease/increase font-size controls that immediately update and refit every xterm pane without PTY reconnection. The default SHALL be 13 CSS pixels, or as many as make at least 12 points where the page rests below scale 1. A chosen size SHALL persist per device in place of the default, within fixed bounds; stepping back to the default SHALL clear it. Controls SHALL NOT appear in desktop mode with a fine pointer.
