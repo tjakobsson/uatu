@@ -895,8 +895,8 @@ export class TranscriptNormalizer {
   private readonly positions = new Map<string, number>();
   private readonly memory = createClaudeEventMemory();
   private latestTimestamp = 0;
-  /** The date of the row that queued prompts still ahead of their date follow. */
-  private promptsFollow: number | undefined;
+  /** Set from a queued prompt until a later-dated entry: rows between belong after it. */
+  private afterPrompt = false;
 
   constructor(
     private readonly parentSessionId?: string,
@@ -913,21 +913,20 @@ export class TranscriptNormalizer {
 
   /**
    * When an entry's rows are dated. A queued prompt is dated when it was sent,
-   * but stored where the turn took it in. Pages sort by time, so the earlier
-   * date would lift it above work it followed, even into the previous turn. It
-   * is dated just after the row before it instead (an equal date would leave
-   * their order to the ids), and a row that shares that row's date just after
-   * the prompt.
+   * but stored where the turn took it in, and pages sort by time: the earlier
+   * date would lift it above work it followed, even into the previous turn. So
+   * a prompt, and whatever is stored after it, is dated after the row before
+   * it. Not at the same time, which would leave their order to the ids.
    */
   private placeInTime(entry: TranscriptEntry): number {
+    const prompt = entry.fromQueuedCommand === true && entry.origin !== TASK_NOTIFICATION_ORIGIN;
     let timestamp = entry.timestamp;
-    const latest = this.latestTimestamp;
-    if (timestamp > latest) this.promptsFollow = undefined;
-    else if (entry.fromQueuedCommand && entry.origin !== TASK_NOTIFICATION_ORIGIN) {
-      this.promptsFollow ??= latest;
-      timestamp = latest + 1;
-    } else if (this.promptsFollow !== undefined && timestamp >= this.promptsFollow) timestamp = latest + 1;
-    this.latestTimestamp = Math.max(latest, timestamp);
+    if (timestamp > this.latestTimestamp) this.afterPrompt = prompt;
+    else if (prompt || this.afterPrompt) {
+      this.afterPrompt = true;
+      timestamp = this.latestTimestamp + 1;
+    }
+    this.latestTimestamp = Math.max(this.latestTimestamp, timestamp);
     return timestamp;
   }
 

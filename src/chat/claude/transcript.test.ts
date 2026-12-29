@@ -230,24 +230,25 @@ describe("reading one transcript", () => {
     expect(entries.map(entry => reversibleTurnText(entry))).toEqual(["go", null, null]);
   });
 
-  test("a prompt typed while a turn ran keeps its transcript place once a page sorts by time", async () => {
+  test("a prompt typed while a turn ran keeps its transcript place, however it and the rows around it are dated", async () => {
     const { workspace, projectDir } = fixture();
-    const file = path.join(projectDir, "queued-early.jsonl");
-    writeFileSync(file, [
-      userLine("u1", "go", "2026-09-09T04:47:05.000Z", { origin: { kind: "human" }, cwd: workspace }),
-      assistantLine("a1", "Working.", "2026-09-09T04:47:09.000Z"),
-      // Dated when it was sent, before even the prompt that opened the turn.
-      queuedCommandRecord({ uuid: "typed", commandMode: "prompt", prompt: "also this", timestamp: "2026-09-09T04:47:02.000Z" }),
-      queuedCommandRecord({ uuid: "later", commandMode: "prompt", prompt: "and that", timestamp: "2026-09-09T04:47:03.000Z" }),
-      // Dated like the reply the prompts followed, then normally again.
-      assistantLine("a2", "Will do.", "2026-09-09T04:47:09.000Z"),
-      assistantLine("a3", "Done.", "2026-09-09T04:47:12.000Z"),
-    ].join(""));
-    const { items } = normalizeTranscriptEntries((await readSessionTranscript(file)).entries);
-    const inFileOrder = items.map(item => item.id);
-    expect(inFileOrder).toContain("message:typed");
-    // No two rows may share a time: the projection orders such a pair by id.
-    expect(items.toSorted((left, right) => left.createdAt - right.createdAt || left.id.localeCompare(right.id)).map(item => item.id)).toEqual(inFileOrder);
+    const at = (seconds: number) => `2026-09-09T04:47:${String(seconds).padStart(2, "0")}.000Z`;
+    // The turn opens at :05 and replies at :09. Ids sort against file order.
+    for (const [first, second, reply] of [[2, 3, 9], [2, 3, 12], [9, 9, 9], [10, 10, 10], [10, 2, 10], [10, 11, 8]] as const) {
+      const file = path.join(projectDir, `queued-${first}-${second}-${reply}.jsonl`);
+      writeFileSync(file, [
+        userLine("z1", "go", at(5), { origin: { kind: "human" }, cwd: workspace }),
+        assistantLine("y1", "Working.", at(9)),
+        queuedCommandRecord({ uuid: "x1", commandMode: "prompt", prompt: "also this", timestamp: at(first) }),
+        queuedCommandRecord({ uuid: "w1", commandMode: "prompt", prompt: "and that", timestamp: at(second) }),
+        assistantLine("v1", "Will do.", at(reply)),
+        assistantLine("u1", "Done.", at(20)),
+      ].join(""));
+      const messages = normalizeTranscriptEntries((await readSessionTranscript(file)).entries).items.filter(item => item.id.startsWith("message:"));
+      // The projection's order: by time, then by id.
+      expect(messages.toSorted((left, right) => left.createdAt - right.createdAt || left.id.localeCompare(right.id)).map(item => item.id))
+        .toEqual(["z1", "y1", "x1", "w1", "v1", "u1"].map(id => `message:${id}`));
+    }
   });
 
   test("a queued prompt another session or the CLI wrote stays out of the timeline", async () => {
