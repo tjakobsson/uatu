@@ -60,6 +60,8 @@ type Reading = ViewedReading & {
   parentSessionId: string | undefined;
   dev: bigint;
   ino: bigint;
+  /** Bytes of tool input the scan's state keeps. */
+  toolInputBytes: number;
   /** Bytes consumed: every complete line before this offset is applied. */
   offset: number;
   /** Bytes after `offset` already read: an incomplete last line. Kept so a
@@ -87,11 +89,11 @@ export class TranscriptIndex {
   }
 
   /** About how much memory this index holds: its row log's share, the pending
-   * line, and the tables' size per row. */
+   * line, the tool inputs the scan keeps, and the tables' size per row. */
   get heldBytes(): number {
     const reading = this.reading;
     if (!reading) return 0;
-    return reading.rows.heldBytes + reading.pending.length + ROW_TABLE_BYTES * reading.history.length;
+    return reading.rows.heldBytes + reading.pending.length + reading.toolInputBytes + ROW_TABLE_BYTES * reading.history.length;
   }
 
   /** Releases the scan's state, once no read needs it. Views already returned
@@ -192,6 +194,7 @@ export class TranscriptIndex {
       reading.firstAt = end.firstAt;
       reading.lastAt = end.lastAt;
       reading.crons = end.crons;
+      reading.toolInputBytes = end.toolInputBytes;
       return true;
     } catch (error) {
       if (error instanceof ReadingLostError) return false;
@@ -238,6 +241,7 @@ export class TranscriptIndex {
       parentSessionId,
       dev,
       ino,
+      toolInputBytes: 0,
       offset: 0,
       pending: Buffer.alloc(0),
       head: Buffer.alloc(0),

@@ -25,8 +25,9 @@ export type ReadingSource = {
 
 /** One record of the row log and what the index's tables keep of it. */
 export type RowRecord = { bytes: number } & (
-  /** A row written at a timeline position, with its id the first time. */
-  | { kind: "row"; position: number; id?: string; launcher?: true; priced?: true }
+  /** A row written at a timeline position, with its id the first time, and
+   * the subagent run it launched. */
+  | { kind: "row"; position: number; id?: string; launcher?: string; priced?: true }
   /** A stored message's accounting. */
   | { kind: "accounting"; messageId: string }
   /** The prompt that begins a reversible turn. Whatever precedes it here came
@@ -51,6 +52,8 @@ export type ReadingFacts = {
   firstAt?: number;
   lastAt?: number;
   crons: TranscriptCronFacts;
+  /** Bytes of tool input the normalizer keeps for the calls' later rows. */
+  toolInputBytes: number;
 };
 
 export class TranscriptReader {
@@ -74,7 +77,7 @@ export class TranscriptReader {
         bytes: this.encoder.row(item),
         position,
         ...(added ? { id: item.id } : {}),
-        ...(isLauncher(item) ? { launcher: true } : {}),
+        ...(isLauncher(item) ? { launcher: item.childConversationId } : {}),
         ...(isPriced(item) ? { priced: true } : {}),
       });
     }, entry => this.records.push({ kind: "accounting", bytes: this.encoder.data(entry), messageId: entry.messageId }));
@@ -104,6 +107,6 @@ export class TranscriptReader {
   renewMemory(): void { this.normalizer.renewMemory(); }
 
   facts(): ReadingFacts {
-    return { ...(this.firstAt === undefined ? {} : { firstAt: this.firstAt, lastAt: this.lastAt }), crons: this.crons.facts };
+    return { ...(this.firstAt === undefined ? {} : { firstAt: this.firstAt, lastAt: this.lastAt }), crons: this.crons.facts, toolInputBytes: this.normalizer.toolInputBytes };
   }
 }

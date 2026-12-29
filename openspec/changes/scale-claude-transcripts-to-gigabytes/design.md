@@ -204,6 +204,11 @@ finishes, the client is told to refresh, and Load older appears.
 
 ### D5. Phase 5: named adapter facts
 
+An older page reads only the launchers of the subagent runs its rows name. The
+newest page still carries every launcher to the client, so its size and cost
+grow with their number: a 3 GiB file with 10,918 launchers (44 MB) spends about
+155 ms on the main thread decoding them. Phase 5 replaces that too.
+
 The `timeline: true` adapter reads are replaced by named facts the
 index answers from its tables (worker evidence by id, replacement coverage,
 subagent accounting, the title source, background tasks). The timeline
@@ -213,11 +218,12 @@ option remains for providers that have no index.
 
 D7 there bounds retention by consumed source bytes and keeps the index being
 read regardless of size. Phase 3 weighs an index by the memory it holds: its
-log's blocks and decoded rows, an incomplete last line, and 280 bytes a row
-for the tables of both threads. The bounds stay 128 MiB and 256 indexes, and
+log's blocks and decoded rows, an incomplete last line, the inputs of the up to
+2,048 tool calls the normalizer remembers, and 280 bytes a row for the tables
+of both threads. The bounds stay 128 MiB and 256 indexes, and
 the same indexes stay exempt (the one being read, the one in front, and their
-parents), each now bounded by its log's 20 MiB and its rows' tables instead of
-by nothing. `fast-claude-history-loading` is archived, so the main spec holds
+parents), each now bounded by its log's 20 MiB, those inputs and its rows'
+tables instead of by nothing. `fast-claude-history-loading` is archived, so the main spec holds
 its requirements.
 
 ## Test Strategy

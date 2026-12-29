@@ -34,7 +34,8 @@
 ## 5. Named adapter facts (phase 5)
 
 - [ ] 5.1 Replace the `timeline: true` adapter reads with named facts from the index
-- [ ] 5.2 Tests: the adapter's Claude reads request no timeline
+- [ ] 5.2 Send launchers to the client compactly, so the newest page no longer grows with their number
+- [ ] 5.3 Tests: the adapter's Claude reads request no timeline
 
 ## 6. Follow-ups
 

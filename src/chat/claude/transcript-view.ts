@@ -5,7 +5,7 @@ import {
   type ChatTurnToken,
   provisionalTurn,
 } from "../turn-liveness";
-import type { ConversationItem } from "../types";
+import type { ConversationItem, ToolItem } from "../types";
 import { claudeModelSelection, type TranscriptAccounting } from "./normalization";
 import {
   type ReversibleClaudeTurn,
@@ -47,8 +47,9 @@ export type TranscriptView = {
   page(cursor: string | undefined, limit: number): { items: ConversationItem[]; accounting: TranscriptAccounting[]; nextCursor?: string };
   /** The complete visible timeline. */
   timeline(): ConversationItem[];
-  /** Tool rows that launched a subagent run, in timeline order. */
-  launchers(): ConversationItem[];
+  /** Tool rows that launched a subagent run, in timeline order: all of them,
+   * or those of the given runs. */
+  launchers(runs?: ReadonlySet<string>): ConversationItem[];
   /** Usage carriers that carry a price, in timeline order. */
   pricedCarriers(): ConversationItem[];
   /** The visible row with this id, by lookup. */
@@ -63,7 +64,7 @@ export type TranscriptView = {
   crons(now: number): { alive: TranscriptCron[]; created: Set<string> };
 };
 
-export const isLauncher = (item: ConversationItem): boolean => item.type === "tool" && item.childConversationId !== undefined;
+export const isLauncher = (item: ConversationItem): item is ToolItem & { childConversationId: string } => item.type === "tool" && item.childConversationId !== undefined;
 export const isPriced = (item: ConversationItem): boolean => item.type === "assistant_message" && item.markdown === "" && item.usage?.costUsd !== undefined;
 
 /** An item version's record and the reversible turns the file held when it was
@@ -93,6 +94,9 @@ export class TimelineHistory {
   private readonly accountingOf = new IdTable();
   /** Positions that ever held a launcher or a priced carrier. */
   readonly launchers = new Set<number>();
+  /** Positions by the run launched there, one for each time it was written. */
+  private readonly launched: number[] = [];
+  private readonly launchedRuns = new IdTable();
   readonly priced = new Set<number>();
   private readonly marks: Mark[] = [];
   /** Per position, the record of its current item, and the turns the file
@@ -128,8 +132,17 @@ export class TimelineHistory {
     }
     this.current[position] = record;
     this.written[position] = turns;
-    if (launcher) this.launchers.add(position);
+    if (launcher !== undefined) {
+      this.launchers.add(position);
+      this.launched.push(position);
+      this.launchedRuns.add(launcher);
+    }
     if (priced) this.priced.add(position);
+  }
+
+  /** Positions that may hold a launcher of one of these runs. */
+  launchersOf(runs: Iterable<string>): Set<number> {
+    return new Set([...runs].flatMap(run => this.launchedRuns.candidates(run)).map(index => this.launched[index]!));
   }
 
   addAccounting(messageId: string, record: number): void {
@@ -231,7 +244,9 @@ export function viewTranscript(reading: ViewedReading, { boundary, resolveModel 
       return { items: page, accounting, ...(nextCursor ? { nextCursor } : {}) };
     },
     timeline: () => range(0, cut.length),
-    launchers: () => matching(history.launchers, isLauncher),
+    launchers: runs => runs
+      ? matching(history.launchersOf(runs), item => isLauncher(item) && runs.has(item.childConversationId))
+      : matching(history.launchers, isLauncher),
     pricedCarriers: () => matching(history.priced, isPriced),
     item: id => {
       const item = history.find(id, cut.length, boundary);

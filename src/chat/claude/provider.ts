@@ -1488,10 +1488,14 @@ export class ClaudeProvider implements ChatProvider {
     };
     const page = reading.page(options.cursor, options.limit);
     const items = page.items.map(withContext);
+    // An older page's rows need the launchers of their own runs only; the
+    // newest page carries every one (see ConversationHistoryFacts).
+    const runs = options.cursor === undefined ? undefined
+      : new Set(items.flatMap(item => (item.type === "tool" || item.type === "background_task") && item.childConversationId ? [item.childConversationId] : []));
     return {
       items: [...items, ...(!options.cursor ? this.recoveredWindows(sessionId, items) : [])],
       accounting: page.accounting,
-      facts: { launchers: reading.launchers(), pricedCarriers: reading.pricedCarriers().map(withContext), item: id => {
+      facts: { launchers: reading.launchers(runs), pricedCarriers: options.cursor === undefined ? reading.pricedCarriers().map(withContext) : [], item: id => {
         const item = reading.item(id);
         return item && withContext(item);
       } },

@@ -539,6 +539,16 @@ test("a partial trailing line is read once and counted as read, even across many
   expect(index.work.rebuilds).toBe(1);
 });
 
+test("the tool inputs the scan keeps count as held", async () => {
+  const call = (input: string) => transcriptFile(JSON.stringify({ type: "assistant", uuid: "a", parentUuid: null, isSidechain: false,
+    timestamp: "2026-09-01T12:00:00Z", message: { role: "assistant", content: [{ type: "tool_use", id: "t", name: "Write", input: { content: input } }] } }) + "\n");
+  // On disk, so that the rows themselves weigh nothing.
+  const [small, large] = [new TranscriptIndex(undefined, onDisk()), new TranscriptIndex(undefined, onDisk())];
+  await small.read(source(call("")));
+  await large.read(source(call("x".repeat(100_000))));
+  expect(large.heldBytes - small.heldBytes).toBe(100_000);
+});
+
 test("the reversible turn count and hidden suffix come without copying every turn", async () => {
   const file = transcriptFile(row("p1", "one") + row("p2", "two") + row("p3", "three"));
   const reading = await new TranscriptIndex().read(source(file, { boundary: 1 }));

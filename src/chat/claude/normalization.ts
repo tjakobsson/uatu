@@ -956,6 +956,14 @@ export class TranscriptNormalizer {
     memory.frameItems = new Map(memory.frameItems);
   }
 
+  /** How much tool input the memory keeps: up to MEMORY_LIMIT calls' whole
+   * inputs, the one part of it whose size is not a few facts per entry. */
+  get toolInputBytes(): number {
+    let bytes = 0;
+    for (const { input } of this.memory.tools.values()) bytes += input?.length ?? 0;
+    return bytes;
+  }
+
   /** The token replies share while no end of their turn was read. */
   get openTurn(): ChatTurnToken | undefined { return this.memory.visualTurn; }
 }
