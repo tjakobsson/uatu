@@ -27,10 +27,11 @@
  *   provider performs it on first open;
  * - older page: the page before it, from the same reading;
  * - resume crons: the crons a resumed session reads from the warm index
- *   (a P1 path; it should read 0 bytes, the best case: same attribution);
- * - resume crons, attribution changed: the same resume after the model
- *   attribution changed, which in phase 1 rebuilds the index from byte 0
- *   (the documented risk, until attribution moves to page build);
+ *   (a P1 path; it should read 0 bytes);
+ * - attribution changed: the newest page after the model attribution changed
+ *   (it should read 0 bytes);
+ * - undo: the newest page with a revert boundary staged at the middle turn
+ *   (it should read 0 bytes);
  *
  * Each step is reported as soon as it finishes (on stderr under `--json`), so
  * a run that dies on a later step (for example out of memory while indexing
@@ -125,7 +126,7 @@ try {
   else if (directory) console.error(`kept ${directory}`);
 }
 
-type StepName = "coldRead" | "olderPage" | "resumeCrons" | "resumeCronsAttributionChanged" | "recoveryScan";
+type StepName = "coldRead" | "olderPage" | "resumeCrons" | "attributionChanged" | "undo" | "recoveryScan";
 type NamedStep = { name: StepName; result: Step };
 type Step = { ms: number; bytesRead: number; longestStallMs: number; [detail: string]: number | boolean };
 type Measurement = {
@@ -139,7 +140,7 @@ type Measurement = {
 async function measure(transcript: string, report: (step: NamedStep) => void): Promise<Measurement> {
   const fileBytes = (await stat(transcript)).size;
   const index = new TranscriptIndex();
-  const source: TranscriptSource = { file: transcript, sidechains: false, parentSessionId: "bench", attribution: "bench" };
+  const source: TranscriptSource = { file: transcript, sidechains: false, parentSessionId: "bench" };
   const bytes = () => index.work.bytesRead;
   const steps = {} as Record<StepName, Step>;
   const run = async (name: StepName, measured: () => Promise<Step>) => {
@@ -166,13 +167,13 @@ async function measure(transcript: string, report: (step: NamedStep) => void): P
   }));
   await run("olderPage", () => step(bytes, async () => ({ items: (await index.read(source)).page(cursor, 50).items.length, rebuilds: index.work.rebuilds })));
   await run("resumeCrons", () => step(bytes, async () => ({ crons: (await index.read(source)).crons(Date.now()).alive.length })));
-  const changed: TranscriptSource = { ...source, attribution: "bench-changed" };
-  await run("resumeCronsAttributionChanged", () => step(bytes, async () => ({ crons: (await index.read(changed)).crons(Date.now()).alive.length, rebuilds: index.work.rebuilds })));
+  const newest = (shown: TranscriptSource) => step(bytes, async () => ({ items: (await index.read(shown)).page(undefined, 50).items.length, rebuilds: index.work.rebuilds }));
+  await run("attributionChanged", () => newest({ ...source, resolveModel: id => `${id}[1m]` }));
+  const turns = (await index.read(source)).turnCount;
+  await run("undo", () => newest({ ...source, boundary: Math.floor(turns / 2) }));
   Bun.gc(true);
   const memory = process.memoryUsage();
-  // The attribution the index was last read with: any other would rebuild it
-  // here, outside the reported steps but inside the peak.
-  const retained = (await index.read(changed)).length;
+  const retained = (await index.read(source)).length;
   return {
     fileBytes,
     steps: { ...steps, coldRead: { ...steps.coldRead, retainedItems: retained } },

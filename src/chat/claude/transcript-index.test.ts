@@ -10,6 +10,7 @@ import {
   transcriptCrons,
 } from "../../../tests/claude-transcript";
 import { TranscriptIndex, TranscriptIndexes, type TranscriptSource } from "./transcript-index";
+import type { TranscriptView } from "./transcript-view";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -22,7 +23,7 @@ function transcriptFile(content = ""): string {
   return file;
 }
 
-const source = (file: string, extra: Partial<TranscriptSource> = {}): TranscriptSource => ({ file, sidechains: false, parentSessionId: "session", attribution: "", ...extra });
+const source = (file: string, extra: Partial<TranscriptSource> = {}): TranscriptSource => ({ file, sidechains: false, parentSessionId: "session", ...extra });
 const row = (uuid: string, text: string, extra: Record<string, unknown> = {}) =>
   JSON.stringify({ type: "user", uuid, parentUuid: null, isSidechain: false, timestamp: "2026-09-01T12:00:00Z", message: { role: "user", content: text }, ...extra }) + "\n";
 
@@ -123,9 +124,10 @@ test("a staged boundary hides later turns but keeps every turn and cron", async 
   expect(still.timeline()).toHaveLength(1);
   expect(still.turns()).toHaveLength(4);
   expect(index.work.rebuilds).toBe(1);
+  const before = { ...index.work };
   const cleared = await index.read(source(file));
   expect(cleared.timeline().map(item => item.type === "user_message" && item.text)).toEqual(["one", "two", "three", "four"]);
-  expect(index.work.rebuilds).toBe(2);
+  expect(index.work).toEqual(before);
 });
 
 test("sidechain entries count only when the source keeps them", async () => {
@@ -134,16 +136,18 @@ test("sidechain entries count only when the source keeps them", async () => {
   expect((await new TranscriptIndex().read(source(file, { sidechains: true, parentSessionId: undefined }))).length).toBe(2);
 });
 
-test("changed attribution renormalizes from the beginning", async () => {
-  const assistant = JSON.stringify({ type: "assistant", uuid: "a", parentUuid: null, isSidechain: false, timestamp: "2026-09-01T12:00:00Z",
-    message: { id: "m", role: "assistant", model: "raw-model", content: [{ type: "text", text: "hi" }], usage: { input_tokens: 1, output_tokens: 1 } } }) + "\n";
-  const file = transcriptFile(assistant);
+test("a changed model attribution is applied to the same reading", async () => {
+  const file = transcriptFile(claudeHistoryWorkload(10));
   const index = new TranscriptIndex();
-  const raw = await index.read(source(file, { attribution: "a" }));
-  expect(raw.page(undefined, 10).accounting).toMatchObject([{ model: "raw-model" }]);
-  const aliased = await index.read(source(file, { attribution: "b", resolveModel: () => "alias" }));
-  expect(aliased.page(undefined, 10).accounting).toMatchObject([{ model: "alias" }]);
-  expect(index.work.rebuilds).toBe(2);
+  const models = (reading: TranscriptView) => [...reading.timeline().flatMap(item => item.type === "assistant_message" && item.model ? [item.model.modelId] : []),
+    ...reading.page(undefined, 100).accounting.map(entry => entry.model)];
+  const raw = models(await index.read(source(file)));
+  expect(new Set(raw)).toEqual(new Set(["claude-fixture"]));
+  const before = { ...index.work };
+  const aliased = models(await index.read(source(file, { resolveModel: id => `${id}[1m]` })));
+  expect(aliased).toEqual(raw.map(() => "claude-fixture[1m]"));
+  expect(models(await index.read(source(file)))).toEqual(raw);
+  expect(index.work).toEqual(before);
 });
 
 test("history positions survive appends and refuse a rewritten prefix", async () => {

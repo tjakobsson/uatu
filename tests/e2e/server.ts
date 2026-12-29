@@ -1145,7 +1145,7 @@ const inner = Bun.serve({
   port: 0,
   idleTimeout: SERVE_IDLE_TIMEOUT_SECONDS,
   // Serve the HTMLBundle as a production bundle, as the compiled binary
-  // does. Bun's default (`NODE_ENV !== "production"`) is its dev server: an
+  // does. Bun 1.4's default (`NODE_ENV !== "production"`) is its dev server: an
   // HMR websocket that reloads every open test page when src/ changes
   // mid-run, and a <bun-hmr> error overlay that can cover the page (and
   // swallow clicks) when the process behind it stops. The bundle stays
