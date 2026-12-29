@@ -128,6 +128,11 @@ The viewer's pending reviews on pull requests other than the one shown SHALL sta
 ### Requirement: Unsent text is kept until GitHub takes it
 Every composer SHALL keep its unsent text across re-renders and reloads and ask before discarding changed text (Cancel, Escape, or a backdrop click). Several lines MAY hold unsent comments at once. A saved draft SHALL be dropped exactly when GitHub accepts the text, before the page updates; after a reload it SHALL count as sent only when a matching comment appeared after its send began.
 
+#### Scenario: The write succeeds but the subsequent read fails
+- **WHEN** GitHub accepts a write but the session cannot load the updated pull request
+- **THEN** the session acknowledges success, the page clears only the submitted draft and explains how to refresh the view
+- **AND** refreshing retries the read, never the mutation
+
 #### Scenario: Opening another line keeps the draft
 - **WHEN** the reviewer has unsent text on `docs/pr-review.md` line 9 and opens a comment on line 12
 - **THEN** both composers are open, line 9's with its text, and focus is in line 12's; an empty composer elsewhere closes instead
@@ -357,6 +362,12 @@ Every inline comment request SHALL name the pull request number and the head com
 ### Requirement: Reviewers submit or discard the pending review
 The reviewer SHALL be able to submit the pending review as Comment, Approve, or Request changes, with a summary, or discard it. Approve and Request changes SHALL be unavailable on the viewer's own pull request. Request changes SHALL require a summary, as GitHub does; Comment without a summary SHALL require at least one pending comment; Approve takes an optional summary.
 
+#### Scenario: The head moves before a new review is submitted
+- **WHEN** there is no pending review and the head on GitHub differs from the commit the reviewer saw
+- **THEN** Submit names the displayed head and the server refuses a mismatch with HTTP 409 before posting any verdict
+- **AND** a change detected while the dialog is open is explained, the summary stays, and the previous verdict cannot be silently applied to the new head
+- **AND** a matching head is passed as the commit of the new review; an existing pending review can still be submitted at its original commit
+
 #### Scenario: The final button names the verdict
 - **WHEN** the reviewer chooses a verdict in the review dialog
 - **THEN** its final button reads `Publish approval` for Approve, `Request changes` for Request changes, and `Post comment review` for Comment (`Submit review`, disabled, before one is chosen)
@@ -381,7 +392,7 @@ The reviewer SHALL be able to submit the pending review as Comment, Approve, or 
 - **THEN** Approve and Request changes are disabled with the reason, and Comment remains available
 
 #### Scenario: The verdict lasts while the page does
-- **WHEN** the reviewer chooses Approve, presses Escape, and opens Finish review again without leaving the pull request
+- **WHEN** the reviewer chooses Approve, presses Escape, and opens Finish review again without leaving the pull request or changing its head
 - **THEN** Approve is still selected
 - **AND** after a reload, a submitted review, or the workspace moving to another pull request, the dialog opens with no verdict selected
 

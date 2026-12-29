@@ -85,6 +85,9 @@ The folder follows the usual rule, for example `atlas.worktrees/pr-57`. The Hub
 asks GitHub nothing. It fetches only that pull request's ref, with the parent's
 credential policy, and never prompts. It never forces or resets a branch:
 
+- If `feature/login` already exists locally, the confirmation explains that
+  uatu will reuse it as-is. The ready notice warns if the checkout differs
+  from the pull request head or the comparison couldn't be verified.
 - An existing `pr/57` that already tracks pull request #57 on that remote is
   checked out as it is. If it is not at the pull request's head, the notice
   says so; pull in its terminal to update it.

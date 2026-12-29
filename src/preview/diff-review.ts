@@ -55,7 +55,7 @@ import { githubSendingPaused, githubWritesPausedReason, sendBlockedReason } from
 import { githubApi, GithubRequestError } from "../github/client";
 import { pullRequestStore } from "../github/pull-request-store";
 import { age, avatar, omittedNoteHtml, omittedNotes, pausedMarkHtml, shortOid } from "../github/present";
-import { PENDING_CHANGED_STATE, shownPendingReview, type DiffSide, type PendingComment, type PullRequestDetail, type PullRequestFile, type ReviewThread } from "../shared/github-contract";
+import { PENDING_CHANGED_STATE, shownPendingReview, type DiffSide, type PendingComment, type PullRequestDetail, type PullRequestFile, type PullRequestWriteResult, type ReviewThread } from "../shared/github-contract";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
 import { appState } from "../shell/state";
 import { previewScrollEventTarget, previewScrollRoot } from "../shell/preview-scroll-root";
@@ -369,7 +369,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
   narrow = host.clientWidth > 0 && host.clientWidth < SPLIT_MIN_WIDTH;
 
   const pendingComments = () => detail.pendingReview?.comments ?? [];
-  const write = async (run: () => Promise<PullRequestDetail>) => {
+  const write = async (run: () => Promise<PullRequestWriteResult>) => {
     const before = detail;
     const next = await run();
     return applyReviewWrite(repositoryId, before, next) && active();

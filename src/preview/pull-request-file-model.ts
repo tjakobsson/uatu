@@ -2,7 +2,7 @@
 // what kind of file a path is, which view modes it offers, which commit is
 // shown, and how a relative link under the blob route maps back to a file.
 
-import type { PendingComment, PullRequestDetail, PullRequestFile, PullRequestRevision, ReviewThread } from "../shared/github-contract";
+import type { PendingComment, PullRequestDetail, PullRequestFile, PullRequestFileRevision, PullRequestRevision, PullRequestSummary, ReviewThread } from "../shared/github-contract";
 import type { ViewMode } from "../shared/types";
 import { isViewableImageName } from "../shared/viewable-image";
 
@@ -37,6 +37,22 @@ export function effectiveRevision(status: PullRequestFile["status"] | null, requ
   if (status === "removed") return "base";
   if (status === "added") return "head";
   return requested;
+}
+
+type Refs = Pick<PullRequestSummary, "baseRefName" | "baseRefOid" | "headRefOid">;
+export type DisplayedRevision = Pick<PullRequestFileRevision, "rev" | "oid"> & { baseName?: string };
+
+// The file response owns the commit. A detail refresh can overtake the read:
+// only attach a branch name that actually went with the returned base.
+export function displayedRevision({ rev, oid }: DisplayedRevision, requested?: Refs, latest?: Refs): DisplayedRevision {
+  const base = rev === "base" && [requested, latest].find(refs => refs?.baseRefOid === oid);
+  return base ? { rev, oid, baseName: base.baseRefName } : { rev, oid };
+}
+
+export function revisionMoved(shown: DisplayedRevision, latest: Refs, other?: DisplayedRevision): boolean {
+  if (other && (other.oid !== shown.oid || other.rev !== shown.rev)) return true;
+  return shown.rev === "head" ? shown.oid !== latest.headRefOid
+    : shown.oid !== latest.baseRefOid || (shown.baseName !== undefined && shown.baseName !== latest.baseRefName);
 }
 
 export function formatBytes(bytes: number): string {

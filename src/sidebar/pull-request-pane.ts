@@ -725,14 +725,16 @@ function syncDetail(): void {
   }
   const key = `${pr.number}\n${pr.updatedAt}\n${pr.viewerPendingComments}\n${pr.checks.pending}`;
   const detail = pullRequestStore.detail(pr.number);
-  if (detail) ensureTreeView().setReviewMarks(reviewMarksByPath(detail), `#${pr.number}`);
+  const repositoryId = pullRequestStore.state.repositoryId;
+  const repository = appState.repositories.find(candidate => candidate.id === repositoryId);
+  if (detail && repository) ensureTreeView().setReviewMarks(reviewMarksByPath(detail), `#${pr.number}`, repository);
+  else ensureTreeView().setReviewMarks(new Map(), "");
   if (key === detailKey) return;
   // A pull request's first key shares a read already under way (the view's,
   // on arrival); a changed one (or a scenario switch) needs a read that
   // starts after the change.
   const fresh = detailKey === "scenario" || detailKey.startsWith(`${pr.number}\n`);
   detailKey = key;
-  const repositoryId = pullRequestStore.state.repositoryId;
   const finish = (message: string | null) => {
     if (repositoryId === paneRepositoryId && key === detailKey) setMetaError(message);
   };

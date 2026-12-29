@@ -1,6 +1,6 @@
 // Browser-side wrapper for the session's `/api/github/*` routes. Every URL
 // goes through appUrl() so the session stays relocatable under the Hub's
-// base path. Writes answer the refreshed pull request detail.
+// base path. A write can be acknowledged without refreshed detail.
 
 import { appUrl, hubWorkspaceAppUrl } from "../shared/app-url";
 import type {
@@ -15,6 +15,7 @@ import type {
   PullRequestList,
   PullRequestRevision,
   PullRequestTree,
+  PullRequestWriteResult,
   ReviewEvent,
   ShownPendingReview,
 } from "../shared/github-contract";
@@ -68,22 +69,22 @@ export const githubApi = {
   // cache and any rate-limit gate, as the current repository's Retry does.
   workspaceRefresh: (workspaceId: string) => request<GithubSummary>("POST", hubWorkspaceAppUrl(workspaceId, "/api/github/refresh"), null, {}),
   markdown: (body: string) => request<{ html: string }>("POST", appUrl("/api/github/markdown"), null, { body }),
-  comment: (target: Target, body: string) => request<PullRequestDetail>("POST", appUrl("/api/github/comments"), null, { ...target, body }),
+  comment: (target: Target, body: string) => request<PullRequestWriteResult>("POST", appUrl("/api/github/comments"), null, { ...target, body }),
   createThread: (target: Target, input: { headOid: string; baseOid: string; path: string; line: number; side: DiffSide; body: string; fromCheckout?: boolean }) =>
-    request<PullRequestDetail>("POST", appUrl("/api/github/review/threads"), null, { ...target, ...input }),
+    request<PullRequestWriteResult>("POST", appUrl("/api/github/review/threads"), null, { ...target, ...input }),
   reply: (target: Target, threadId: string, body: string) =>
-    request<PullRequestDetail>("POST", appUrl(`/api/github/review/threads/${encodeURIComponent(threadId)}/replies`), null, { ...target, body }),
+    request<PullRequestWriteResult>("POST", appUrl(`/api/github/review/threads/${encodeURIComponent(threadId)}/replies`), null, { ...target, body }),
   resolve: (target: Target, threadId: string, resolved: boolean) =>
-    request<PullRequestDetail>("POST", appUrl(`/api/github/review/threads/${encodeURIComponent(threadId)}/resolution`), null, { ...target, resolved }),
+    request<PullRequestWriteResult>("POST", appUrl(`/api/github/review/threads/${encodeURIComponent(threadId)}/resolution`), null, { ...target, resolved }),
   editPendingComment: (target: Target, commentId: string, body: string) =>
-    request<PullRequestDetail>("PATCH", appUrl(`/api/github/review/comments/${encodeURIComponent(commentId)}`), null, { ...target, body }),
+    request<PullRequestWriteResult>("PATCH", appUrl(`/api/github/review/comments/${encodeURIComponent(commentId)}`), null, { ...target, body }),
   deletePendingComment: (target: Target, commentId: string) =>
-    request<PullRequestDetail>("DELETE", appUrl(`/api/github/review/comments/${encodeURIComponent(commentId)}`), null, target),
+    request<PullRequestWriteResult>("DELETE", appUrl(`/api/github/review/comments/${encodeURIComponent(commentId)}`), null, target),
   // `pending`: the pending review the reviewer was shown; a changed one is
   // refused (`pending-changed`).
-  submitReview: (target: Target, event: ReviewEvent, body: string, pending: ShownPendingReview) =>
-    request<PullRequestDetail>("POST", appUrl("/api/github/review/submit"), null, { ...target, event, body, pending }),
-  discardReview: (target: Target, pending: ShownPendingReview) => request<PullRequestDetail>("DELETE", appUrl("/api/github/review"), null, { ...target, pending }),
+  submitReview: (target: Target, headOid: string, event: ReviewEvent, body: string, pending: ShownPendingReview) =>
+    request<PullRequestWriteResult>("POST", appUrl("/api/github/review/submit"), null, { ...target, headOid, event, body, pending }),
+  discardReview: (target: Target, pending: ShownPendingReview) => request<PullRequestWriteResult>("DELETE", appUrl("/api/github/review"), null, { ...target, pending }),
   // The pull request file view (design D5).
   pullRequestFile: (target: Target, input: { path: string; rev: PullRequestRevision; view: "rendered" | "source" }) =>
     request<RenderedDocument & PullRequestFileFacts>("GET", appUrl("/api/github/pull-request/file"), { ...target, ...input }),

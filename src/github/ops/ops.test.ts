@@ -14,7 +14,7 @@ import { ALL_MUTATIONS, WRITE_PRECONDITION } from "./mutations";
 import { ParseNotes } from "./parse";
 import { mergeReadinessFrom, type ReadinessInput } from "./readiness";
 import { checksFrom, DETECT_PULL_REQUEST, pickDetected, PULL_REQUEST_SUMMARY } from "./summary";
-import { lineTextFromHunk, parseThreads, PULL_REQUEST_THREADS } from "./threads";
+import { lineFromHunk, parseThreads, PULL_REQUEST_THREADS } from "./threads";
 
 const pr42 = structuredClone(seed.pullRequests.find(pr => pr.number === 42)!);
 const answer = (pullRequest: unknown) => ({ viewer: { login: seed.viewer }, repository: { ...seed.repository, pullRequest } });
@@ -106,10 +106,10 @@ describe("threads", () => {
   test("line, outdated, file-level and left-side threads", () => {
     const parsed = parseThreads({ repository: { pullRequest: { ...pr42, pendingReviews: { nodes: [] } } } }, new ParseNotes(), pr42.url)!;
     const byId = new Map(parsed.threads.map(thread => [thread.id, thread]));
-    expect(byId.get("PRRT_line")).toMatchObject({ line: 12, side: "RIGHT", isOutdated: false, lineText: "  if (!user.name) return;" });
+    expect(byId.get("PRRT_line")).toMatchObject({ line: 12, side: "RIGHT", isOutdated: false, lineMarker: "+", lineText: "  if (!user.name) return;" });
     expect(byId.get("PRRT_outdated")).toMatchObject({ line: null, isOutdated: true });
     expect(byId.get("PRRT_file")).toMatchObject({ line: null, isOutdated: false, subjectType: "FILE", lineText: "" });
-    expect(byId.get("PRRT_left")).toMatchObject({ line: 3, side: "LEFT", isResolved: true, lineText: "const legacy = true;" });
+    expect(byId.get("PRRT_left")).toMatchObject({ line: 3, side: "LEFT", isResolved: true, lineMarker: "-", lineText: "const legacy = true;" });
     expect(parsed.threadsByReview.get("PRR_1")).toEqual(["PRRT_line", "PRRT_file", "PRRT_left"]);
     expect(parsed.pendingReview).toBeNull();
     expect(parsed.truncated).toBe(false);
@@ -136,9 +136,12 @@ describe("threads", () => {
     expect(parsed.pendingReview!.comments[1]!.threadId).toBeUndefined();
   });
 
-  test("lineTextFromHunk takes the hunk's last line without its marker", () => {
-    expect(lineTextFromHunk("@@ -1 +1 @@\n-old\n+new")).toBe("new");
-    expect(lineTextFromHunk("")).toBe("");
+  test("the quoted line keeps its marker, indentation and blank lines", () => {
+    expect(lineFromHunk("@@ -1 +1 @@\n-old\n+new")).toEqual({ lineMarker: "+", lineText: "new" });
+    expect(lineFromHunk("@@ -1 +1 @@\r\n   +context\r\n")).toEqual({ lineMarker: " ", lineText: "  +context" });
+    expect(lineFromHunk("-old\n\\ No newline at end of file\n")).toEqual({ lineMarker: "-", lineText: "old" });
+    expect(lineFromHunk("+new\n \n")).toEqual({ lineMarker: " ", lineText: "" });
+    expect(lineFromHunk("")).toEqual({ lineText: "" });
   });
 });
 

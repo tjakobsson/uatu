@@ -48,6 +48,33 @@ async function markerOverlapsText(page: Page): Promise<boolean> {
 }
 const facts = (page: Page) => page.locator(".pr-file-bar [data-pr-file-facts]");
 
+// #639's fake commits are fixed. Change only its base in subsequent detail
+// and file responses; the already mounted file still belongs to main.
+async function retargetBase(page: Page): Promise<void> {
+  await expect(facts(page)).toContainText("at 7dd6e40 (main, the base)");
+  const oid = "b".repeat(40);
+  await page.route("**/api/github/pull-request?*", async route => {
+    const detail = await (await route.fetch()).json();
+    if (detail.summary.number === 639) Object.assign(detail.summary, { baseRefOid: oid, baseRefName: "release" });
+    await route.fulfill({ json: detail });
+  });
+  await page.route("**/api/github/pull-request/file?*", async route => {
+    const answer = await route.fetch();
+    const file = await answer.json();
+    if (file.revision?.number === 639 && file.revision.rev === "base") {
+      file.revision.blobBase = file.revision.blobBase.replace(file.revision.oid, oid);
+      file.revision.oid = oid;
+      file.html = "<p>From the release branch.</p>";
+    }
+    await route.fulfill({ response: answer, json: file });
+  });
+  await expect(page.locator("#pull-request-refresh")).toHaveAttribute("aria-disabled", "false");
+  await refreshPullRequest(page);
+  await expect(facts(page)).toContainText("#639's base changed since this file was read.");
+  await expect(facts(page)).toContainText("at 7dd6e40 (main, the base)");
+  await expect(facts(page)).not.toContainText("bbbbbbb");
+}
+
 test.afterEach(async ({ request }) => {
   await request.post("/__e2e/reset");
 });
@@ -167,6 +194,9 @@ test.describe("desktop", () => {
     await expect(page.locator("#preview pre.uatu-source-pre .uatu-cl")).not.toHaveCount(0);
     await expect(page.locator("#preview .uatu-cl.has-pr-thread")).toHaveCount(0);
     await expect(page.locator("#preview .uatu-cl.has-pr-pending")).toHaveCount(0);
+    await expect(facts(page)).toContainText(`Rendered at ${HEAD}`);
+    await expect(facts(page)).toContainText("Source at fffffff");
+    await expect(facts(page).locator("[data-pr-file-reload]")).toBeVisible();
   });
 
   test("Source's marked line stays readable text that takes focus, like Rendered's marker: Enter or a click opens its thread in Diff", async ({ page }) => {
@@ -486,6 +516,58 @@ test.describe("desktop", () => {
     await expect(crumbBadge).toHaveCount(0);
   });
 
+  test("a retargeted Base keeps the old commit and branch until Reload reads the new file", async ({ page }) => {
+    await openFile(page, "pr=639&path=docs/terminal.md&rev=base");
+    const old = page.locator("#preview p", { hasText: "Links printed with OSC 8 open in a new tab." });
+    await expect(old).toBeVisible();
+    await retargetBase(page);
+    await expect(old).toBeVisible();
+    await expect(page.locator('[data-pr-file-rev="base"]')).toHaveAttribute("title", /on main /);
+    await facts(page).getByRole("button", { name: "Reload" }).click();
+    await expect(page.locator("#preview")).toContainText("From the release branch.");
+    await expect(facts(page)).toContainText("at bbbbbbb (release, the base)");
+    await expect(facts(page).locator("[data-pr-file-reload]")).toHaveCount(0);
+    await expect(page.locator("base")).toHaveAttribute("href", /\/639\/b{40}\/docs\/$/);
+  });
+
+  test("relative links from an older Base still open on Base, not Head", async ({ page }) => {
+    await openFile(page, "pr=639&path=docs/index.md&rev=base");
+    const link = page.locator('#preview a[href="hub.md"]');
+    await expect(link).toBeVisible();
+    await retargetBase(page);
+    await link.click();
+    await expect.poll(() => param(page, "path")).toBe("docs/hub.md");
+    expect(param(page, "rev")).toBe("base");
+    await expect(page.locator("#preview")).toContainText("From the release branch.");
+  });
+
+  test("a standalone image keeps its Base revision when the base moves", async ({ page }) => {
+    await openFile(page, "pr=639&path=docs/images/reflow.svg&rev=base");
+    const image = page.locator("#preview .image-preview img");
+    const source = () => image.evaluate((img: HTMLImageElement) => img.currentSrc);
+    await expect.poll(source).toContain("/639/7dd6e40");
+    await retargetBase(page);
+    await expect.poll(source).toContain("/639/7dd6e40");
+  });
+
+  test("Conversation quotes added, deleted and unchanged lines with distinct markers and backgrounds", async ({ page }) => {
+    await addPendingComment(page, 639, "docs/terminal.md", 3, "RIGHT", "Added wording");
+    await addPendingComment(page, 639, "docs/terminal.md", 3, "LEFT", "Deleted wording");
+    await addPendingComment(page, 639, "docs/terminal.md", 1, "RIGHT", "Same heading");
+    await submitReview(page, 639);
+    await page.goto("/?pr=639");
+    const quote = (comment: string) => page.locator("#pr-panel-conversation .pr-thread-summary", { hasText: comment }).locator(".pr-thread-summary-line");
+    const added = quote("Added wording");
+    const deleted = quote("Deleted wording");
+    const context = quote("Same heading");
+    await expect(added).toHaveText("+ Links printed with OSC 8 open in a new tab, also after the terminal");
+    await expect(deleted).toHaveText("− Links printed with OSC 8 open in a new tab.");
+    await expect(context).toHaveText("# Terminal");
+    await expect(context).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    const colors = await Promise.all([added, deleted, context].map(line => line.evaluate(element => getComputedStyle(element).backgroundColor)));
+    expect(new Set(colors).size).toBe(3);
+  });
+
   test("the header's tabs and segmented controls use the UI font, as the buttons beside them do", async ({ page }) => {
     await openFile(page, "pr=639&path=docs/terminal.md");
     const fonts = await page.evaluate(() => ["#pr-tab-conversation", "#pr-tab-file", "#view-rendered", "#wrap-toggle", "#pr-view-github", ".pr-file-count"]
@@ -675,6 +757,7 @@ test.describe("the branch's own pull request", () => {
     await refreshPullRequest(page);
     const notice = facts(page).locator('[role="status"]');
     await expect(notice).toContainText("#42 has new commits since this file was read.");
+    await expect(facts(page)).not.toContainText(head.slice(0, 7));
     // The file read before stays until Reload.
     await expect(page.locator("#preview")).not.toContainText("More work on GitHub.");
     await captureScreenshot(page, testInfo, "pr-file-new-commits");

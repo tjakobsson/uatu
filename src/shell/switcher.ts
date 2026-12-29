@@ -63,7 +63,7 @@ import { createScreenViewportSizer, layoutViewportSize, type ScreenViewportSizer
 import { BUILD, formatBuildTime, shownBuildIdentifier } from "../shared/version";
 import { serverBuildIdentifier } from "./freshness";
 import type { RepositoryPullRequests } from "./checkout-model";
-import { checkOutPullRequest } from "./pull-request-checkout";
+import { checkOutPullRequest, hasLocalBranch } from "./pull-request-checkout";
 import type { PullRequestBlock, PullRequestForBranch } from "./switcher-checkouts";
 import {
   filterPullRequests,
@@ -191,13 +191,13 @@ const touchMode = () => uiMode() === "touch";
 // session's own.
 type Step =
   | { kind: "choice"; pr: ChosenPullRequest; repository: string | null }
-  | { kind: "confirm"; pr: ChosenPullRequest; repository: string | null }
+  | { kind: "confirm"; pr: ChosenPullRequest; repository: string | null; localBranch: boolean | null | "checking" }
   | { kind: "done"; pr: ChosenPullRequest; repository: string | null };
 // `remote`: the remote its list named when it was chosen (absent: `origin`,
 // as the contract defines), so a checkout (and its Retry) fetches from that
 // remote even once the list it came from is gone (another repository's
 // source stopped or changed).
-type ChosenPullRequest = Pick<PullRequestListItem, "number" | "title" | "headRefName" | "headOwner" | "isCrossRepository"> & { remote?: string };
+type ChosenPullRequest = Pick<PullRequestListItem, "number" | "title" | "headRefName" | "headRefOid" | "headOwner" | "isCrossRepository"> & { remote?: string };
 // A pull request being checked out as a worktree, until the Hub's list has
 // it. A failure stays here, with its reason, until retried. Keyed by
 // creationKey: numbers repeat across repositories.
@@ -213,7 +213,7 @@ type OtherList = {
   failure: { message: string; status: number; state: string | null; stale?: true } | null;
 };
 // The notice that a created worktree is ready (the design's "Go to").
-type ReadyNotice = { branch: string; workspaceId: string; differs: boolean };
+type ReadyNotice = { branch: string; workspaceId: string; note: string };
 
 // The dialog's state while open, and what it keeps between openings (the
 // pull request list, the filter).
@@ -235,7 +235,7 @@ const state = {
   listError: null as string | null,
   listNoCredential: false,
   loadingFor: null as string | null,
-  lookups: new Map<number, Lookup>(),
+  lookups: new Map<string, Lookup>(),
   step: null as Step | null,
   // Opened at Pull requests: kept in view until its list has arrived, since
   // the rows that arrive later are what lets the lists scroll that far.
@@ -1026,6 +1026,12 @@ function renderViewingStatus(status: HTMLElement): void {
 // Where focus starts in the open dialog: the search on desktop; on touch the
 // dialog itself, so the keyboard does not cover the list.
 function focusDialogStart(panel: HTMLElement): void {
+  // The local-branch check redraws the confirmation while the lists (and
+  // their search field) are hidden. Keep keyboard focus in the step.
+  if (state.step?.kind === "confirm") {
+    panel.querySelector<HTMLElement>("#switcher-step [data-switcher-step-back]")?.focus({ preventScroll: true });
+    return;
+  }
   const search = panel.querySelector<HTMLInputElement>("#switcher-search");
   if (touchMode() || !search) panel.focus({ preventScroll: true });
   else search.focus({ preventScroll: true });
@@ -1203,6 +1209,7 @@ function startCreation(pr: ChosenPullRequest, key: string | null): void {
   void checkOutPullRequest(source.api, source.sourceId, {
     number: pr.number,
     headRefName: pr.headRefName,
+    headRefOid: pr.headRefOid,
     isCrossRepository: pr.isCrossRepository,
     // The GitHub repository's local remote name, when the session says it.
     remote,
@@ -1212,7 +1219,13 @@ function startCreation(pr: ChosenPullRequest, key: string | null): void {
       state.creations.delete(id);
       // The Hub's list is re-read so the new checkout is a row to go to.
       hub?.refresh();
-      showReady({ branch: outcome.branch, workspaceId: outcome.workspaceId, differs: outcome.differsFromHead });
+      // Only a fork's pr/<n> is guaranteed to track the PR for `git pull`.
+      let note = "";
+      if (outcome.differsFromHead === null) note = "Couldn't verify whether the local branch matches the pull request's head.";
+      else if (outcome.differsFromHead) note = pr.isCrossRepository
+        ? "It was already here and is not at the pull request's head; pull in its terminal to update it."
+        : "The existing local branch is not at the pull request's head as last read from GitHub.";
+      showReady({ branch: outcome.branch, workspaceId: outcome.workspaceId, note });
     } else {
       state.creations.set(id, { pr, repository: key, branch, status: "failed", message: outcome.message });
       announce(`Couldn't create ${branch}. ${outcome.message}`);
@@ -1242,10 +1255,8 @@ function showReady(notice: ReadyNotice): void {
     });
     document.body.appendChild(element);
   }
-  const differs = notice.differs
-    ? ` <span class="switcher-ready-note">It was already here and is not at the pull request's head; pull in its terminal to update it.</span>`
-    : "";
-  element.innerHTML = `<span class="switcher-ready-text"><strong>${escapeHtml(notice.branch)}</strong> is ready.${differs}</span>
+  const note = notice.note ? ` <span class="switcher-ready-note">${escapeHtml(notice.note)}</span>` : "";
+  element.innerHTML = `<span class="switcher-ready-text"><strong>${escapeHtml(notice.branch)}</strong> is ready.${note}</span>
     <button type="button" class="gh-button gh-button-primary" data-ready-go aria-label="${escapeHtmlAttribute(`Go to ${notice.branch}`)}">Go to</button>
     <button type="button" class="switcher-icon-button" data-ready-dismiss aria-label="Dismiss"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>`;
   element.hidden = false;
@@ -1342,20 +1353,36 @@ function renderIfOpen(): void {
   if (state.open) renderPanel();
 }
 
+function lookupKey(number: number): string {
+  return `${pullRequestStore.state.repositoryId}#${number}`;
+}
+
 function lookUp(number: number): void {
   const repositoryId = pullRequestStore.state.repositoryId;
-  if (!repositoryId || state.lookups.has(number)) return;
-  state.lookups.set(number, { status: "loading" });
+  const key = lookupKey(number);
+  if (!repositoryId || state.lookups.has(key)) return;
+  const pending: Lookup = { status: "loading" };
+  state.lookups.set(key, pending);
+  const finish = (lookup: Lookup) => {
+    // The repository, dialog opening or Retry may have changed mid-read.
+    if (state.lookups.get(key) !== pending) return;
+    if (repositoryId !== pullRequestStore.state.repositoryId) {
+      state.lookups.delete(key);
+      return;
+    }
+    state.lookups.set(key, lookup);
+    renderIfOpen();
+  };
   githubApi.pullRequest({ repository: repositoryId, number }).then(
-    detail => { state.lookups.set(number, { status: "found", pr: detail.summary }); },
-    failure => { state.lookups.set(number, { status: "error", message: errorMessage(failure), missing: failure instanceof GithubRequestError && failure.status === 404 }); },
-  ).finally(renderIfOpen);
+    detail => finish({ status: "found", pr: detail.summary }),
+    failure => finish({ status: "error", message: errorMessage(failure), missing: failure instanceof GithubRequestError && failure.status === 404 }),
+  );
 }
 
 function foundLookup(): PullRequestSummary | null {
   const wanted = pullRequestQueryTarget(state.query);
   if (!wanted) return null;
-  const lookup = state.lookups.get(wanted.number);
+  const lookup = state.lookups.get(lookupKey(wanted.number));
   return lookup?.status === "found" ? lookup.pr : null;
 }
 
@@ -1615,7 +1642,7 @@ function currentListModel(): ListModel {
   if (waiting) notes.push({ html: `#${wanted.number} isn't in the open list. Press Enter to look it up on GitHub.` });
   let lookupRow = "";
   if (lookupNumber !== null) {
-    const lookup = state.lookups.get(lookupNumber) ?? { status: "loading" as const };
+    const lookup = state.lookups.get(lookupKey(lookupNumber)) ?? { status: "loading" as const };
     notes.push({ html: escapeHtml(lookupText(lookupNumber, lookup, listRepository)), kind: "status" });
     if (lookup.status === "found") lookupRow = lookupRowHtml(lookup.pr);
   }
@@ -1912,10 +1939,8 @@ function chosenPullRequest(number: number, key: string | null): ChosenPullReques
   const item = list?.pullRequests.find(candidate => candidate.number === number);
   if (item) return { ...item, remote: list!.remote ?? "origin" };
   if (key !== null) return null;
-  for (const lookup of state.lookups.values()) {
-    if (lookup.status === "found" && lookup.pr.number === number) return lookup.pr;
-  }
-  return null;
+  const lookup = state.lookups.get(lookupKey(number));
+  return lookup?.status === "found" ? lookup.pr : null;
 }
 
 // `repositoryKey`: another repository group's pull request, which is viewed
@@ -2015,9 +2040,18 @@ function runChoice(choice: string): void {
     return;
   }
   if (choice === "check-out") {
-    state.step = { kind: "confirm", pr, repository };
+    const source = pr.isCrossRepository ? null : worktreeSourceFor(repository);
+    const confirm: Step = { kind: "confirm", pr, repository, localBranch: source ? "checking" : null };
+    state.step = confirm;
     renderPanel();
     document.querySelector<HTMLElement>("#switcher-step [data-switcher-step-back]")?.focus({ preventScroll: true });
+    if (source) {
+      void hasLocalBranch(source.api, source.sourceId, pullRequestLocalBranch(pr)).then(local => {
+        if (state.step !== confirm) return;
+        confirm.localBranch = local;
+        renderPanel();
+      });
+    }
     return;
   }
   if (choice === "create" || choice === "retry") {
@@ -2114,7 +2148,12 @@ function renderStep(element: HTMLElement, step: Step): void {
   const mock = simulated && Boolean(list?.mock ?? true);
   if (step.kind === "confirm") {
     const remote = pr.remote ?? list?.remote ?? "origin";
-    const source = pr.isCrossRepository ? `<code>pull/${pr.number}/head</code> from the base repository (${escapeHtml(remote)})` : `<code>${escapeHtml(remote)}/${escapeHtml(pr.headRefName)}</code>`;
+    const tracking = `<code>${escapeHtml(remote)}/${escapeHtml(pr.headRefName)}</code>`;
+    const source = pr.isCrossRepository ? `<code>pull/${pr.number}/head</code> from the base repository (${escapeHtml(remote)})`
+      : step.localBranch === "checking" ? "Checking local branches…"
+      : step.localBranch === true ? "Existing local branch, as is"
+      : step.localBranch === null ? `Local branch if present, otherwise ${tracking}`
+      : tracking;
     element.innerHTML = `${head(`Check out #${pr.number}`)}
       <div class="switcher-step-body">
         <div class="switcher-facts">
@@ -2130,9 +2169,11 @@ function renderStep(element: HTMLElement, step: Step): void {
           </details>
         </div>
         ${pr.isCrossRepository ? `<p class="gh-notice gh-notice-warn switcher-fork-note">From a fork: uatu won't push back to it.</p>` : ""}
+        ${step.localBranch === true ? `<p class="gh-notice gh-notice-warn">The existing local branch will be checked out as is, without updating it.</p>` : ""}
+        ${!simulated && !pr.isCrossRepository && step.localBranch === null ? `<p class="gh-notice gh-notice-warn">Couldn't check local branches. If this branch exists locally, it will be checked out as is.</p>` : ""}
         ${mock ? `<p class="gh-notice switcher-simulated"><strong>Simulated.</strong> GitHub data is mocked here, so Create worktree shows the result without creating anything.</p>` : ""}
-        <button type="button" class="gh-button gh-button-primary switcher-create" data-choice="create">Create worktree</button>
-        <p class="switcher-step-note">You stay here and get a notice when it's ready.</p>
+        <button type="button" class="gh-button gh-button-primary switcher-create" data-choice="create"${step.localBranch === "checking" ? " disabled" : ""}>Create worktree</button>
+        <p class="switcher-step-note">${step.localBranch === "checking" ? "Checking local branches…" : "You stay here and get a notice when it's ready."}</p>
       </div>`;
     return;
   }

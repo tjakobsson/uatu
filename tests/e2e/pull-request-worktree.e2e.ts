@@ -10,7 +10,7 @@ import { expect, openWorkspaceSwitcher, test } from "./hub-fixtures";
 // Checking a pull request out as a worktree from the switcher, through a real
 // Hub and real Git (add-github-pr-review D12, task 4.4; workspace switcher
 // phase 3). The child serves the in-memory GitHub fake (#639 is a fork's
-// pull request, #636 a branch of the repository itself); the "GitHub
+// pull request, #636 and #631 branches of the repository itself); the "GitHub
 // repository" is a local bare remote whose `refs/pull/639/head` is written
 // with `git update-ref`, the ref GitHub publishes. Nothing reaches GitHub.
 
@@ -24,13 +24,17 @@ async function git(cwd: string, args: string[]): Promise<string> {
 
 // The workspace's repository gains `origin`: a bare remote holding a fork's
 // pull request head and a same-repository head branch.
-async function simulateGithub(repository: string): Promise<{ fork: string; sameRepository: string }> {
+async function simulateGithub(repository: string) {
   const remote = path.join(path.dirname(repository), "prs-github.git");
   const contributor = path.join(path.dirname(repository), "prs-contributor");
-  await git(path.dirname(repository), ["clone", "--quiet", "--bare", repository, remote]);
-  await git(repository, ["remote", "add", "origin", remote]);
-  await git(path.dirname(repository), ["clone", "--quiet", remote, contributor]);
-  const publish = async (ref: string, file: string) => {
+  // A worker keeps its Git repositories between tests. Each test publishes
+  // its own refs, whichever test first sets up the shared remote.
+  if (!(await git(repository, ["remote"]))) {
+    await git(path.dirname(repository), ["clone", "--quiet", "--bare", repository, remote]);
+    await git(repository, ["remote", "add", "origin", remote]);
+    await git(path.dirname(repository), ["clone", "--quiet", remote, contributor]);
+  }
+  return async (ref: string, file: string) => {
     await git(contributor, ["checkout", "--quiet", "--detach", "main"]);
     await mkdir(path.join(contributor, "docs"), { recursive: true });
     await writeFile(path.join(contributor, "docs", file), `# ${file}\n`);
@@ -39,9 +43,6 @@ async function simulateGithub(repository: string): Promise<{ fork: string; sameR
     await git(contributor, ["push", "--quiet", remote, `HEAD:${ref}`]);
     return git(contributor, ["rev-parse", "HEAD"]);
   };
-  const fork = await publish("refs/pull/639/head", "fork.md");
-  const sameRepository = await publish("refs/heads/fix/pane-heights", "pane-heights.md");
-  return { fork, sameRepository };
 }
 
 async function inventory(page: Page, source: string) {
@@ -60,7 +61,11 @@ async function choosePullRequest(page: Page, number: number) {
 test("a fork's and a same-repository pull request become worktrees; you stay, then Go to", async ({ hub, hubContext }, info) => {
   test.setTimeout(90_000);
   const workspace = hub.workspaces[0]!;
-  const heads = await simulateGithub(workspace.path);
+  const publish = await simulateGithub(workspace.path);
+  const heads = {
+    fork: await publish("refs/pull/639/head", "fork.md"),
+    sameRepository: await publish("refs/heads/fix/pane-heights", "pane-heights.md"),
+  };
   const page = await hubContext.newPage();
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -137,8 +142,10 @@ test("a fork's and a same-repository pull request become worktrees; you stay, th
   await choosePullRequest(page, 636);
   await step.getByRole("button", { name: "Check out #636 as a worktree…" }).click();
   await expect(step).not.toContainText("From a fork");
+  await expect(step.locator(".switcher-more")).toContainText("origin/fix/pane-heights");
   await step.getByRole("button", { name: "Create worktree" }).click();
   await expect(notice).toContainText("fix/pane-heights is ready.");
+  await expect(notice.locator(".switcher-ready-note")).toHaveCount(0);
   const same = (await inventory(page, workspace.id)).checkouts.find(checkout => checkout.branch === "fix/pane-heights")!;
   expect(same.sourceRef).toBe("origin/fix/pane-heights");
   expect(await git(same.path, ["rev-parse", "--abbrev-ref", "@{upstream}"])).toBe("origin/fix/pane-heights");
@@ -148,6 +155,33 @@ test("a fork's and a same-repository pull request become worktrees; you stay, th
   await notice.getByRole("button", { name: "Go to fix/pane-heights" }).click();
   await expect(page).toHaveURL(new RegExp(`/s/${same.workspaceId}/`), { timeout: 30_000 });
   expect(errors).toEqual([]);
+});
+
+test("an older local PR branch is confirmed, kept as is and flagged in the ready notice", async ({ hub, hubContext }) => {
+  test.setTimeout(60_000);
+  const workspace = hub.workspaces[0]!;
+  const publish = await simulateGithub(workspace.path);
+  const branch = "fix/queue-order";
+  const local = await git(workspace.path, ["rev-parse", "main"]);
+  await git(workspace.path, ["branch", branch, local]);
+  const remote = await publish(`refs/heads/${branch}`, "queue-order.md");
+  const page = await hubContext.newPage();
+  await page.goto(workspace.sessionUrl);
+  await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+  await choosePullRequest(page, 631);
+  const step = page.locator("#switcher-step");
+  await step.getByRole("button", { name: "Check out #631 as a worktree…" }).click();
+  await expect(step.getByText(/existing local branch will be checked out as is/i)).toBeVisible();
+  await expect(step.locator(".switcher-more")).not.toContainText(`origin/${branch}`);
+  await step.getByRole("button", { name: "Create worktree" }).click();
+  const notice = page.locator("#switcher-ready");
+  await expect(notice).toContainText(`${branch} is ready.`);
+  await expect(notice).toContainText("not at the pull request's head");
+  await expect(notice.getByRole("button", { name: `Go to ${branch}` })).toBeVisible();
+  const reused = (await inventory(page, workspace.id)).checkouts.find(checkout => checkout.branch === branch)!;
+  expect(await git(reused.path, ["rev-parse", "HEAD"])).toBe(local);
+  expect(await git(reused.path, ["rev-parse", `origin/${branch}`])).toBe(remote);
+  expect(remote).not.toBe(local);
 });
 
 test("a pull request whose head the remote does not have stays on its row as Couldn't create, with the reason", async ({ hub, hubContext }) => {

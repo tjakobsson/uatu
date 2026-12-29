@@ -9,7 +9,7 @@
 // Git runs in a clean environment (no global or system config, a private
 // HOME), never the one a Hub-managed development workspace projects.
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -32,7 +32,9 @@ export type PullRequestRemote = {
 };
 
 export async function createPullRequestRemote(): Promise<PullRequestRemote> {
-  const root = mkdtempSync(path.join(os.tmpdir(), "uatu-pr-remote-"));
+  // Match Git's canonical worktree paths even when TMPDIR follows a
+  // symlink, such as /var → /private/var on macOS.
+  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "uatu-pr-remote-")));
   const home = path.join(root, "home");
   await mkdir(home, { recursive: true });
   const env: Record<string, string> = {

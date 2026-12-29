@@ -5,12 +5,12 @@
 //
 // Refresh (design D6) is driven by requests, never by a timer: the browser
 // asks on branch/HEAD changes, view opens, focus (throttled) and Retry, and
-// each write answers fresh detail. Here:
+// each write answers fresh detail when available. Here:
 // - one in-flight summary per repository; concurrent asks share it;
 // - a summary younger than SUMMARY_MIN_INTERVAL_MS for the same branch facts
 //   is answered from memory (several tabs, focus bursts);
-// - detection (branch → pull request number) reruns only when the branch,
-//   HEAD, upstream or base repository changes;
+// - detection (branch → pull request number) reruns on manual refresh or
+//   when the branch, HEAD, upstream or base repository changes;
 // - `unavailable` backs off exponentially, capped at BACKOFF_MAX_MS;
 // - `rate-limited` stops every request to that host until GitHub's reset
 //   time, except a manual refresh (Retry), which also lets the reads right
@@ -95,6 +95,7 @@ import {
   type PullRequestFile,
   type PullRequestList,
   type PullRequestSummary,
+  type PullRequestWriteResult,
   type ShownPendingReview,
 } from "../shared/github-contract";
 
@@ -149,7 +150,7 @@ type RepositoryState = {
   // The last answer GitHub gave, for stale data while it can't be asked.
   lastGood: { at: number; key: string; pullRequest?: PullRequestSummary } | null;
   queriedAt: number;
-  inflight: Promise<GithubSummary> | null;
+  inflight: { manual: boolean; result: Promise<GithubSummary> } | null;
   failures: number;
   nextAttemptAt: number;
   bypassUntil: number;
@@ -209,7 +210,13 @@ export class GhGithubService implements GithubService {
     const context = await this.context(repositoryId);
     if (!context) return this.notGithub(state, this.options.repositoryRoot(repositoryId)!);
     const now = this.now();
-    if (state.inflight && state.key === context.key) return state.inflight;
+    if (state.inflight && state.key === context.key) {
+      if (!manual || state.inflight.manual) return state.inflight.result;
+      // An ordinary read can skip discovery. Do not lose an explicit
+      // Refresh behind it; coalesce simultaneous manual requests below.
+      await state.inflight.result;
+      return this.readSummary(repositoryId, true);
+    }
     if (!manual) {
       const limit = this.hostLimits.get(context.base.host) ?? 0;
       if (limit > now) return this.limitedSummary(state, context, limit);
@@ -217,10 +224,12 @@ export class GhGithubService implements GithubService {
       if (sameFacts && (state.nextAttemptAt > now || now - state.queriedAt < SUMMARY_MIN_INTERVAL_MS)) return state.summary!;
     }
     state.key = context.key;
+    // A branch can gain a PR or be reused without any local Git change.
+    if (manual) state.detectedKey = null;
     const run = this.querySummary(state, context).finally(() => {
-      if (state.inflight === run) state.inflight = null;
+      if (state.inflight?.result === run) state.inflight = null;
     });
-    state.inflight = run;
+    state.inflight = { manual, result: run };
     return run;
   }
 
@@ -493,13 +502,13 @@ export class GhGithubService implements GithubService {
 
   // --- writes ----------------------------------------------------------------
 
-  addComment(repositoryId: string, number: number, body: string): Promise<PullRequestDetail> {
+  addComment(repositoryId: string, number: number, body: string): Promise<PullRequestWriteResult> {
     return this.write(repositoryId, number, {}, async (pre, context) => {
       await this.mutate(context, ADD_COMMENT, { subjectId: pre.id, body: checkedBody(body) });
     });
   }
 
-  addReviewThread(repositoryId: string, number: number, input: NewThreadInput): Promise<PullRequestDetail> {
+  addReviewThread(repositoryId: string, number: number, input: NewThreadInput): Promise<PullRequestWriteResult> {
     return this.write(repositoryId, number, {}, async (pre, context) => {
       const body = checkedBody(input.body);
       if (input.headOid !== pre.headRefOid || (input.baseOid !== undefined && input.baseOid !== pre.baseRefOid)) {
@@ -526,7 +535,7 @@ export class GhGithubService implements GithubService {
     });
   }
 
-  replyToThread(repositoryId: string, number: number, threadId: string, body: string): Promise<PullRequestDetail> {
+  replyToThread(repositoryId: string, number: number, threadId: string, body: string): Promise<PullRequestWriteResult> {
     return this.write(repositoryId, number, {}, async (pre, context) => {
       const text = checkedBody(body);
       const reviewId = pre.pending?.id ?? await this.startReview(context, pre);
@@ -534,13 +543,13 @@ export class GhGithubService implements GithubService {
     });
   }
 
-  setThreadResolved(repositoryId: string, number: number, threadId: string, resolved: boolean): Promise<PullRequestDetail> {
+  setThreadResolved(repositoryId: string, number: number, threadId: string, resolved: boolean): Promise<PullRequestWriteResult> {
     return this.write(repositoryId, number, {}, async (_pre, context) => {
       await this.mutate(context, resolved ? RESOLVE_THREAD : UNRESOLVE_THREAD, { threadId });
     });
   }
 
-  editPendingComment(repositoryId: string, number: number, commentId: string, body: string): Promise<PullRequestDetail> {
+  editPendingComment(repositoryId: string, number: number, commentId: string, body: string): Promise<PullRequestWriteResult> {
     return this.write(repositoryId, number, {}, async (pre, context) => {
       const text = checkedBody(body);
       if (!pre.pending?.commentIds.includes(commentId)) throw new GithubError(404, "That pending comment no longer exists.");
@@ -548,17 +557,22 @@ export class GhGithubService implements GithubService {
     });
   }
 
-  deletePendingComment(repositoryId: string, number: number, commentId: string): Promise<PullRequestDetail> {
+  deletePendingComment(repositoryId: string, number: number, commentId: string): Promise<PullRequestWriteResult> {
     return this.write(repositoryId, number, {}, async (pre, context) => {
       if (!pre.pending?.commentIds.includes(commentId)) throw new GithubError(404, "That pending comment no longer exists.");
       await this.mutate(context, DELETE_PENDING_COMMENT, { id: commentId });
     });
   }
 
-  submitReview(repositoryId: string, number: number, input: SubmitReviewInput): Promise<PullRequestDetail> {
+  submitReview(repositoryId: string, number: number, input: SubmitReviewInput): Promise<PullRequestWriteResult> {
     return this.write(repositoryId, number, {}, async (pre, context) => {
       // What the dialog showed is what is published, or nothing is.
       assertShownPendingReview(input.shown, pre.pending);
+      // An existing review already names its commit. Never start a new one
+      // on a commit the reviewer hasn't seen.
+      if (!pre.pending && input.headOid !== pre.headRefOid) {
+        throw new GithubError(409, "The pull request changed. Review the latest changes before submitting.", "head-changed");
+      }
       if (pre.viewer.toLowerCase() === pre.author.toLowerCase() && input.event !== "COMMENT") {
         throw new GithubError(422, "You can't approve or request changes on your own pull request.");
       }
@@ -569,13 +583,13 @@ export class GhGithubService implements GithubService {
       if (pre.pending) {
         await this.mutate(context, SUBMIT_REVIEW, { pullRequestReviewId: pre.pending.id, event: input.event, ...(body ? { body } : {}) });
       } else {
-        await this.mutate(context, ADD_REVIEW, { pullRequestId: pre.id, commitOID: pre.headRefOid, event: input.event, ...(body ? { body } : {}) });
+        await this.mutate(context, ADD_REVIEW, { pullRequestId: pre.id, commitOID: input.headOid, event: input.event, ...(body ? { body } : {}) });
       }
     });
   }
 
   // GitHub deletes a pending review whatever the pull request's state.
-  discardReview(repositoryId: string, number: number, shown: ShownPendingReview): Promise<PullRequestDetail> {
+  discardReview(repositoryId: string, number: number, shown: ShownPendingReview): Promise<PullRequestWriteResult> {
     return this.write(repositoryId, number, { anyState: true }, async (pre, context) => {
       assertShownPendingReview(shown, pre.pending);
       if (pre.pending) await this.mutate(context, DISCARD_REVIEW, { pullRequestReviewId: pre.pending.id });
@@ -685,7 +699,7 @@ export class GhGithubService implements GithubService {
     number: number,
     options: { anyState?: boolean },
     run: (pre: WritePrecondition, context: Context) => Promise<void>,
-  ): Promise<PullRequestDetail> {
+  ): Promise<PullRequestWriteResult> {
     if (this.options.mode !== "full") throw new GithubError(403, READ_ONLY_REASON);
     // Taken before anything is awaited, so overlapping writes can't both pass.
     const state = this.state(repositoryId);
@@ -704,7 +718,15 @@ export class GhGithubService implements GithubService {
       // The write changed what every cached answer says.
       state.list = null;
       state.queriedAt = 0;
-      return await this.readDetail(state, context, number);
+      state.details.delete(number);
+      try {
+        return await this.readDetail(state, context, number);
+      } catch (error) {
+        // GitHub has already accepted the mutation. Do not invite a second
+        // submission, or return the pre-write detail as fresh.
+        this.noteFailure(state, context, this.asFailure(error, "refresh after write"));
+        return { written: true };
+      }
     } catch (error) {
       if (error instanceof GithubError || !context) throw error;
       const failure = this.asFailure(error, "write");

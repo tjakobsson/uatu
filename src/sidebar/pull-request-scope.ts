@@ -35,6 +35,7 @@ import { githubApi, GithubRequestError } from "../github/client";
 import { githubSendingPaused, staleNotice } from "../github/availability";
 import { pullRequestStore } from "../github/pull-request-store";
 import { clockTime } from "../github/present";
+import type { PullRequestTree } from "../shared/github-contract";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
 import { appState } from "../shell/state";
 import { BRANCH_GLYPH } from "../shell/switcher";
@@ -63,9 +64,18 @@ let pathsKey = "";
 let shownCount: FilesScopeCount = null;
 // Changed files only, or every file at the head (page-local).
 let scopeMode: "changed" | "all" = "changed";
-// The head's tree per pull request, read once per head.
-type TreeState = { status: "loading" } | { status: "ready"; headOid: string; paths: string[]; truncated: boolean } | { status: "not-fetched" } | { status: "failed"; message: string };
-const trees = new Map<number, TreeState & { headOid?: string }>();
+// The detail we asked for and the tree the session returned can name
+// different heads. Keep both until the detail catches up.
+type TreeRead = {
+  repositoryId: string;
+  number: number;
+  headOid: string;
+  tree?: PullRequestTree;
+  refreshing?: boolean;
+  failure?: { status: "not-fetched" } | { status: "failed" | "mismatch"; message: string };
+};
+const trees = new Map<string, TreeRead>();
+const treeKey = (repositoryId: string, number: number) => `${repositoryId}\n${number}`;
 let selectedPath: string | null = null;
 let treeMode: "changed" | "all" = "changed";
 
@@ -80,7 +90,7 @@ export function initPullRequestScope(): void {
     const row = event.composedPath().find((target): target is Element =>
       target instanceof Element && target.matches('button[data-type="item"][data-item-path]'));
     const path = row?.getAttribute("data-item-path");
-    if (path && (rows.has(path) || (scopeMode === "all" && allPaths().has(path)))) openFile(path);
+    if (path && !treeElement.hidden && tree?.getItem(path)?.isDirectory() === false) openFile(path);
   });
   switchElement.addEventListener("click", event => {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-pr-scope-mode]");
@@ -93,8 +103,10 @@ export function initPullRequestScope(): void {
     setScopeMode(scopeMode === "changed" ? "all" : "changed", true);
   });
   messageElement.addEventListener("click", event => {
-    const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-pr-scope-fetch]");
+    const target = event.target as HTMLElement;
+    const button = target.closest<HTMLButtonElement>("[data-pr-scope-fetch]");
     if (button) void fetchHead(button);
+    if (target.closest("[data-pr-scope-retry]")) retryTree();
   });
   // The file view says which file is open: its row is the selected one.
   document.addEventListener("uatu:pull-request-file-open", event => {
@@ -103,7 +115,10 @@ export function initPullRequestScope(): void {
   });
   // Fetched from the file view's consent card, or reset by the dev scenario
   // switch: the tree is read again.
-  document.addEventListener("uatu:pull-request-head-fetched", () => { trees.clear(); renderPullRequestScope(); });
+  document.addEventListener("uatu:pull-request-head-fetched", event => {
+    const { number } = (event as CustomEvent<{ number: number }>).detail;
+    if (number === pullRequestStore.scopedNumber() && selectedTree()?.failure?.status === "not-fetched") retryTree();
+  });
   document.addEventListener("uatu:github-scenario", () => { trees.clear(); renderPullRequestScope(); });
 }
 
@@ -114,39 +129,70 @@ function setScopeMode(next: "changed" | "all", focus: boolean): void {
   if (focus) switchElement.querySelector<HTMLElement>(`[data-pr-scope-mode="${next}"]`)?.focus();
 }
 
-function allPaths(): Set<string> {
+function selectedTree(): TreeRead | undefined {
   const number = pullRequestStore.scopedNumber();
-  const tree = number === null ? undefined : trees.get(number);
-  return new Set(tree?.status === "ready" ? tree.paths : []);
+  const repositoryId = pullRequestStore.state.repositoryId;
+  return repositoryId && number !== null ? trees.get(treeKey(repositoryId, number)) : undefined;
 }
 
-async function loadTree(number: number, headOid: string): Promise<void> {
-  const repositoryId = pullRequestStore.state.repositoryId;
-  if (!repositoryId) return;
-  trees.set(number, { status: "loading", headOid });
+function retryTree(): void {
+  const read = selectedTree();
+  if (!read?.failure) return;
+  // Retry just a failed detail read. If detail succeeded but disagreed,
+  // the session now knows that head, so a manual Retry can ask for its tree.
+  if (read.tree && read.failure.status === "failed") delete read.failure;
+  else trees.delete(treeKey(read.repositoryId, read.number));
+  renderPullRequestScope();
+}
+
+async function loadTree(read: TreeRead): Promise<void> {
   try {
-    const tree = await githubApi.pullRequestTree({ repository: repositoryId, number });
-    trees.set(number, { status: "ready", headOid: tree.headOid, paths: tree.paths, truncated: tree.truncated });
+    read.tree = await githubApi.pullRequestTree({ repository: read.repositoryId, number: read.number });
   } catch (error) {
-    trees.set(number, error instanceof GithubRequestError && error.state === "not-fetched"
-      ? { status: "not-fetched", headOid }
-      : { status: "failed", headOid, message: error instanceof Error ? error.message : "The request failed." });
+    read.failure = error instanceof GithubRequestError && error.state === "not-fetched"
+      ? { status: "not-fetched" }
+      : { status: "failed", message: error instanceof Error ? error.message : "The request failed." };
   }
-  if (pullRequestStore.scopedNumber() === number) renderPullRequestScope();
+  if (scopeMode === "all" && selectedTree() === read) renderPullRequestScope();
+}
+
+// Another tab may have advanced the session's head. Refresh detail once,
+// never the same tree. The store emits before loadDetail resolves, so keep
+// this read in charge through that render, even if the head moved again.
+async function refreshTreeDetail(read: TreeRead): Promise<void> {
+  read.refreshing = true;
+  try {
+    const detail = await pullRequestStore.loadDetail(read.number, read.repositoryId, { fresh: true });
+    read.headOid = detail.summary.headRefOid;
+    if (read.tree?.headOid !== read.headOid) {
+      read.failure = { status: "mismatch", message: "The file list and pull request still refer to different commits." };
+    }
+  } catch (error) {
+    read.failure = { status: "failed", message: error instanceof Error ? error.message : "The request failed." };
+  } finally {
+    read.refreshing = false;
+  }
+  if (scopeMode === "all" && selectedTree() === read) renderPullRequestScope();
 }
 
 // All files needs the head locally: the same explicit fetch as the file
 // view's consent card.
 async function fetchHead(button: HTMLButtonElement): Promise<void> {
-  const number = pullRequestStore.scopedNumber();
-  const repositoryId = pullRequestStore.state.repositoryId;
-  if (number === null || !repositoryId) return;
+  const read = selectedTree();
+  if (!read) return;
+  const { number, repositoryId } = read;
   button.disabled = true;
   button.textContent = "Fetching…";
   try {
     await githubApi.fetchHead({ repository: repositoryId, number });
+    if (selectedTree() !== read) {
+      const key = treeKey(repositoryId, number);
+      if (trees.get(key) === read) trees.delete(key);
+      return;
+    }
     document.dispatchEvent(new CustomEvent("uatu:pull-request-head-fetched", { detail: { number } }));
   } catch (error) {
+    if (!button.isConnected || selectedTree() !== read) return;
     button.disabled = false;
     button.textContent = `Fetch #${number}'s head`;
     messageElement.querySelector("[data-pr-scope-fetch-status]")!.textContent = `Couldn't fetch: ${error instanceof Error ? error.message : "the request failed."}`;
@@ -282,18 +328,25 @@ export function renderPullRequestScope(): void {
   syncSwitch(detail.files.length);
   let paths = [...rows.keys()];
   if (scopeMode === "all") {
-    const cached = trees.get(number);
-    if (!cached || (cached.headOid && cached.headOid !== detail.summary.headRefOid)) void loadTree(number, detail.summary.headRefOid);
-    const state = trees.get(number)!;
-    if (state.status !== "ready") {
+    const repositoryId = pullRequestStore.state.repositoryId;
+    if (!repositoryId) return;
+    const headOid = detail.summary.headRefOid;
+    let read = selectedTree();
+    if (!read || (!read.refreshing && read.headOid !== headOid && read.tree?.headOid !== headOid)) {
+      read = { repositoryId, number, headOid };
+      trees.set(treeKey(repositoryId, number), read);
+      void loadTree(read);
+    }
+    if (read.refreshing || read.tree?.headOid !== headOid) {
+      if (read.tree && !read.refreshing && !read.failure) void refreshTreeDetail(read);
       treeElement.hidden = true;
       messageElement.hidden = false;
-      messageElement.innerHTML = state.status === "loading" ? `Reading #${number}'s files…`
-        : state.status === "not-fetched" ? `Listing every file needs #${number}'s head on this machine: uatu fetches it into a private ref; your branch and files stay as they are. <button type="button" class="gh-button" data-pr-scope-fetch>Fetch #${number}'s head</button> <span data-pr-scope-fetch-status role="status"></span>`
-        : `Couldn't list #${number}'s files: ${escapeHtml(state.message)}`;
+      messageElement.innerHTML = !read.failure ? `Reading #${number}'s files…`
+        : read.failure.status === "not-fetched" ? `Listing every file needs #${number}'s head on this machine: uatu fetches it into a private ref; your branch and files stay as they are. <button type="button" class="gh-button" data-pr-scope-fetch>Fetch #${number}'s head</button> <span data-pr-scope-fetch-status role="status"></span>`
+        : `Couldn't list #${number}'s files: ${escapeHtml(read.failure.message)} <button type="button" class="gh-button" data-pr-scope-retry>Retry</button>`;
       return;
     }
-    paths = state.paths;
+    paths = read.tree.paths;
   }
   messageElement.hidden = paths.length > 0;
   messageElement.textContent = scopeMode === "all" ? "The pull request's head has no files." : "This pull request changes no files.";

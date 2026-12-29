@@ -62,12 +62,14 @@ export type ParsedThreads = {
   truncated: boolean;
 };
 
-// The commented line's text: the last line of GitHub's diff hunk, without
-// its +/-/space marker.
-export function lineTextFromHunk(hunk: unknown): string {
-  const lines = str(hunk).split("\n").filter(line => !line.startsWith("@@"));
-  const last = lines.at(-1) ?? "";
-  return last.length > 0 && "+- ".includes(last[0]!) ? last.slice(1) : last;
+// GitHub ends the hunk at the commented line. A trailing newline or Git's
+// "\ No newline at end of file" annotation isn't a line of code.
+export function lineFromHunk(hunk: unknown): Pick<ReviewThread, "lineText" | "lineMarker"> {
+  const last = str(hunk).split(/\r?\n/).findLast(line => line && !line.startsWith("@@") && !line.startsWith("\\")) ?? "";
+  const lineMarker = last[0];
+  return lineMarker === "+" || lineMarker === "-" || lineMarker === " "
+    ? { lineMarker, lineText: last.slice(1) }
+    : { lineText: last };
 }
 
 function side(value: unknown, notes: ParseNotes): DiffSide {
@@ -98,7 +100,7 @@ export function parseThreads(data: unknown, notes = new ParseNotes(), url = ""):
       isResolved: bool(node.isResolved),
       // A file-level thread has no line and isn't outdated for it.
       isOutdated: fileLevel ? bool(node.isOutdated) : bool(node.isOutdated) || line === null,
-      lineText: fileLevel ? "" : lineTextFromHunk(comments[0]?.diffHunk),
+      ...lineFromHunk(fileLevel ? "" : comments[0]?.diffHunk),
       comments: submitted.map(comment => githubComment(comment, url)),
       ...(fileLevel ? { subjectType: "FILE" as const } : {}),
     };

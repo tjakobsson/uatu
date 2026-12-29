@@ -178,6 +178,7 @@ export class FakeGithubService implements GithubService {
           title: summary.title,
           author: summary.author,
           headRefName: summary.headRefName,
+          headRefOid: summary.headRefOid,
           headOwner: summary.headOwner,
           isCrossRepository: summary.isCrossRepository,
           isDraft: summary.isDraft,
@@ -257,6 +258,9 @@ export class FakeGithubService implements GithubService {
   async submitReview(repositoryId: string, number: number, input: SubmitReviewInput): Promise<PullRequestDetail> {
     const record = await this.writable(repositoryId, number);
     assertShownPendingReview(input.shown, onGithub(record.pendingReview));
+    if (!record.pendingReview && input.headOid !== record.seed.headRefOid) {
+      throw new GithubError(409, "The pull request changed. Review the latest changes before submitting.", "head-changed");
+    }
     if (record.seed.author === FAKE_VIEWER && input.event !== "COMMENT") {
       throw new GithubError(422, "You can't approve or request changes on your own pull request.");
     }
@@ -277,7 +281,7 @@ export class FakeGithubService implements GithubService {
       const file = record.files.find(candidate => candidate.path === pending.path);
       const thread: ReviewThread = {
         id: this.id("thread"), path: pending.path, line: pending.line, side: pending.side, isResolved: false, isOutdated: false,
-        lineText: file ? lineAt(pending.side === "RIGHT" ? file.newContents : file.oldContents, pending.line) : "",
+        ...quotedLine(file, pending.side, pending.line),
         comments: [comment],
       };
       record.threads.push(thread);
@@ -404,7 +408,7 @@ export class FakeGithubService implements GithubService {
       const file = files.find(candidate => candidate.path === thread.path);
       return {
         id: thread.id, path: thread.path, line: thread.line, side: "RIGHT", isResolved: false, isOutdated: false,
-        lineText: file ? lineAt(file.newContents, thread.line) : "",
+        ...quotedLine(file, "RIGHT", thread.line),
         comments: thread.comments.map(comment => this.comment(comment.author, comment.body, this.seededAt - comment.hoursAgo * HOUR_MS)),
       };
     });
@@ -622,8 +626,25 @@ function lineCountOf(text: string): number {
   return splitLines(text).length;
 }
 
-function lineAt(text: string, line: number): string {
-  return splitLines(text)[line - 1] ?? "";
+// No GitHub diffHunk in the fake. Walk the same common lines as the file
+// counts so a context line still reads as context after an insertion.
+function quotedLine(file: FakeFile | undefined, side: ReviewThread["side"], line: number): Pick<ReviewThread, "lineText" | "lineMarker"> {
+  if (!file) return { lineText: "" };
+  const { a, b, lengths } = compareLines(file.oldContents, file.newContents);
+  const right = side === "RIGHT";
+  const lineText = (right ? b : a)[line - 1];
+  if (lineText === undefined) return { lineText: "" };
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      if ((right ? j : i) === line - 1) return { lineText, lineMarker: " " };
+      i++;
+      j++;
+    } else if (lengths[i + 1]![j]! >= lengths[i]![j + 1]!) i++;
+    else j++;
+  }
+  return { lineText, lineMarker: right ? "+" : "-" };
 }
 
 // Added and deleted line counts from a patch's hunks.
@@ -640,6 +661,12 @@ function patchLineChanges(patch: string): { additions: number; deletions: number
 // Added and deleted line counts between two texts, from a longest common
 // subsequence of their lines. The fake's files are small, so O(n·m) is fine.
 export function countLineChanges(before: string, after: string): { additions: number; deletions: number } {
+  const { a, b, lengths } = compareLines(before, after);
+  const common = lengths[0]![0]!;
+  return { additions: b.length - common, deletions: a.length - common };
+}
+
+function compareLines(before: string, after: string) {
   const a = splitLines(before);
   const b = splitLines(after);
   const lengths: number[][] = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
@@ -648,8 +675,7 @@ export function countLineChanges(before: string, after: string): { additions: nu
       lengths[i]![j] = a[i] === b[j] ? lengths[i + 1]![j + 1]! + 1 : Math.max(lengths[i + 1]![j]!, lengths[i]![j + 1]!);
     }
   }
-  const common = lengths[0]![0]!;
-  return { additions: b.length - common, deletions: a.length - common };
+  return { a, b, lengths };
 }
 
 // The pending review as GitHub's write check reads it: one page (100) of its

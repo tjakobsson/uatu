@@ -13,6 +13,7 @@ import { FileTree, themeToTreeStyles, type FileTreeCompositionOptions, type Cont
 
 import type { DocumentMeta, FolderEntry, RepositorySnapshot, RootGroup } from "../shared/types";
 import type { DocumentPatch } from "../shared/document-updates";
+import { repositoryRelativePath } from "../preview/pr-file-link";
 import { activeColorScheme, onColorSchemeChange, type ColorScheme } from "../shell/theme";
 import { fileKey, RecentModel, relativeWriteAge, matchesFileQuery, normalizeFileQuery } from "./recent-model";
 import { isDocumentVisible } from "../shared/file-visibility";
@@ -111,7 +112,7 @@ function isDirectoryHandle(handle: FileTreeItemHandle): handle is FileTreeDirect
 
 export class TreeView {
   private readonly recency = new RecentModel();
-  private recencyRoots: readonly RootGroup[] | null = null;
+  private roots: readonly RootGroup[] = [];
   private query = "";
   private ageTimer: ReturnType<typeof setInterval> | null = null;
   private latestPath: string | null = null;
@@ -234,9 +235,9 @@ export class TreeView {
     const visibilityChanged = this.showIgnored !== (options?.showIgnored ?? true) || this.mediaType !== (options?.mediaType ?? "all");
     this.showIgnored = options?.showIgnored ?? true;
     this.mediaType = options?.mediaType ?? "all";
-    if (this.recencyRoots !== roots) {
+    if (this.roots !== roots) {
       this.recency.reset(roots);
-      this.recencyRoots = roots;
+      this.roots = roots;
     }
     const { paths: fullPaths, mapping, rootPrefix } = buildPathInputs(roots);
     this.pathToDocumentId.clear();
@@ -725,14 +726,24 @@ export class TreeView {
       .map(path => this.documentsByPath.get(path)!).filter(Boolean);
   }
 
-  // Marks keyed by repository-relative path; like Git status they land on
-  // every watched root's copy of the path.
-  setReviewMarks(marks: ReadonlyMap<string, { threads: number; pending: number }>, label: string): void {
+  // Only the owning repository's roots can carry its marks. Strip a watched
+  // subdirectory's repository prefix before adding the tree's display prefix.
+  setReviewMarks(
+    marks: ReadonlyMap<string, { threads: number; pending: number }>,
+    label: string,
+    repository?: Pick<RepositorySnapshot, "rootPath" | "watchedRootIds">,
+  ): void {
     const next = new Map<string, { threads: number; pending: number }>();
-    for (const [relativePath, mark] of marks) {
-      for (const prefix of this.rootPrefixById.values()) next.set(`${prefix}${relativePath}`, mark);
+    for (const root of this.roots) {
+      if (!repository?.watchedRootIds.includes(root.id)) continue;
+      const prefix = this.rootPrefixById.get(root.id);
+      const directory = repositoryRelativePath(repository.rootPath, root.path, "");
+      if (prefix === undefined || directory === null) continue;
+      for (const [path, mark] of marks) {
+        if (path.startsWith(directory)) next.set(`${prefix}${path.slice(directory.length)}`, mark);
+      }
     }
-    const same = next.size === this.reviewMarks.size
+    const same = label === this.reviewMarksLabel && next.size === this.reviewMarks.size
       && [...next].every(([path, mark]) => this.reviewMarks.get(path)?.threads === mark.threads && this.reviewMarks.get(path)?.pending === mark.pending);
     this.reviewMarksLabel = label;
     if (same) return;

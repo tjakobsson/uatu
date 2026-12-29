@@ -153,7 +153,7 @@ describe("shouldLookUp", () => {
 
 describe("pull request rows", () => {
   const item = (overrides: Partial<PullRequestListItem> = {}): PullRequestListItem => ({
-    number: 639, title: "fix(terminal): keep OSC 8 links", author: "octo-cat", headRefName: "osc8", headOwner: "octo-org",
+    number: 639, title: "fix(terminal): keep OSC 8 links", author: "octo-cat", headRefName: "osc8", headRefOid: "a".repeat(40), headOwner: "octo-org",
     isCrossRepository: false, isDraft: false, reviewDecision: null, viewerReviewRequested: false,
     checks: { state: "SUCCESS", passed: 2, failed: 0, pending: 0 }, updatedAt: "2026-11-24T00:00:00Z", viewerPendingComments: 0,
     ...overrides,

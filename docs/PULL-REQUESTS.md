@@ -114,7 +114,8 @@ Nothing asks GitHub on a timer. uatu reads again when one of these happens:
 - you open a pull request view;
 - you come back to the page, at most every 15 seconds;
 - you send something;
-- you press Refresh or Retry.
+- you press Refresh or Retry. This also looks for a newly opened pull
+  request when your local branch hasn't changed.
 
 A rate limit stops requests to that host until it resets. When GitHub says
 when that is, the pane and the pull request view show the time: the pane's
@@ -155,7 +156,8 @@ pull request head's file with yours. It says **Same as your checkout** with
 **Open in workspace**, or how yours differs: `local edits`, or `checkout at
 <commit>`. When the pull request gets new commits while a file is open, the
 view says **#n has new commits since this file was read** and offers
-**Reload**.
+**Reload**. When you're reading **Base**, the facts describe the version
+on screen. If the base changes, reload to see the new version.
 
 **Since base** in Change Overview measures from the pull request's base. The
 README's [compare base](../README.md#configuration-uatujson) paragraph has the
@@ -252,6 +254,10 @@ continues here.
   with no review type chosen it moves you to the choice and says why.
 - On your own pull request, Approve and Request changes are disabled: "You
   can't approve or request changes on your own pull request."
+- If the head moves, check the new diff before choosing a verdict again.
+  Without a pending review, uatu won't publish a verdict on a different
+  commit from the one you saw. An existing pending review stays attached
+  to the commit where you started it.
 - **Discard review** removes the pending review and its comments after you
   confirm, and a short message says so.
 - Submit and Discard act only on the pending review you were shown. If it
@@ -270,6 +276,8 @@ continues here.
   it first." Replies to existing threads still work.
 - Unsent text is kept in the page per pull request and location, and
   restored after a reload. It goes once GitHub has taken it.
+- If GitHub saved your change but the page couldn't refresh, use **Refresh**
+  to see it. Don't send it again.
 
 **Who posts.** Everything is sent as the GitHub account of the workspace's
 credential. Every composer names it, for example "Goes into your pending

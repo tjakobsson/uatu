@@ -191,6 +191,7 @@ export function githubRouteHandlers(
     deletePendingComment: write((service, body, request) => service.deletePendingComment(
       repositoryParam(body.repository), numberParam(body.number), pathParam(request, "commentId"))),
     submitReview: write((service, body) => service.submitReview(repositoryParam(body.repository), numberParam(body.number), {
+      headOid: stringParam(body.headOid, "headOid"),
       event: eventParam(body.event),
       body: typeof body.body === "string" ? bodyText(body.body, true) : "",
       shown: shownParam(body.pending),

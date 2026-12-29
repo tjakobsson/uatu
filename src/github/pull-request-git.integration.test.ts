@@ -6,7 +6,6 @@
 // `url.<bare>.insteadOf`. No network, no `gh`.
 
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { realpathSync } from "node:fs";
 import path from "node:path";
 
 import { checkoutFingerprint, createPullRequestRemote, writeFileIn, type PullRequestRemote } from "../../tests/fixtures/pull-request-remote";
@@ -33,8 +32,6 @@ let main = "";
 
 beforeEach(async () => {
   remote = await createPullRequestRemote();
-  // Match Git's canonical worktree root on macOS (/var → /private/var).
-  remote.checkout = realpathSync(remote.checkout);
   main = await remote.git(remote.checkout, "rev-parse", "HEAD");
   fake = new FakeGitHub();
   service = new GhGithubService({
@@ -312,7 +309,7 @@ describe("anchoring in the document Diff view (D8, task 5.2)", () => {
     expect(fake.operations()).not.toContain("UatuAddReviewThread");
     // The pull request view's Files changed shows GitHub's diff: allowed.
     const detail = await service.addReviewThread(remote.checkout, 42, input);
-    expect(detail.pendingReview?.comments).toHaveLength(1);
+    expect(detail).toMatchObject({ pendingReview: { comments: [expect.objectContaining({ body: input.body })] } });
     await remote.git(remote.checkout, "checkout", "--quiet", "--", "docs/guide.md");
     expect(await checkoutReview(remote.checkout, "docs/guide.md", { number: 42, headOid: head, paths: new Set(["docs/guide.md"]) })).toMatchObject({ exact: true });
   });

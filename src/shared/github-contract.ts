@@ -123,6 +123,8 @@ export type ReviewThread = {
   isOutdated: boolean;
   // The commented line's text, for the conversation summary.
   lineText: string;
+  // Diff side alone can't distinguish an edit from unchanged context.
+  lineMarker?: "+" | "-" | " ";
   comments: GithubComment[];
 };
 
@@ -224,6 +226,10 @@ export type MergeReadiness = {
   deleteBranchOnMerge: boolean;
 };
 
+// A committed mutation is still a success if the follow-up read fails.
+// In that case the caller may retry the read, never the mutation.
+export type PullRequestWriteResult = PullRequestDetail | { written: true };
+
 export type PullRequestDetail = {
   mock: boolean;
   repository: GithubRepositoryRef;
@@ -248,6 +254,7 @@ export type PullRequestListItem = {
   title: string;
   author: string;
   headRefName: string;
+  headRefOid: string;
   headOwner: string;
   isCrossRepository: boolean;
   isDraft: boolean;

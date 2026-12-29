@@ -24,6 +24,7 @@ export const OPEN_PULL_REQUESTS = {
         isDraft
         isCrossRepository
         headRefName
+        headRefOid
         reviewDecision
         author { login }
         headRepositoryOwner { login }
@@ -62,6 +63,7 @@ export function parseOpenPullRequests(data: unknown, notes = new ParseNotes()): 
       title: str(node.title),
       author: login(node.author),
       headRefName: str(node.headRefName),
+      headRefOid: str(node.headRefOid),
       headOwner: login(node.headRepositoryOwner),
       isCrossRepository: bool(node.isCrossRepository),
       isDraft: bool(node.isDraft),

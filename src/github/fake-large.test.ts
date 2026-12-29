@@ -51,10 +51,11 @@ describe("the fake's generated large pull request", () => {
     const long = detail.files.find(file => file.path === LARGE_LONG_FILE)!;
     expect(long.additions).toBe(LARGE_LONG_FILE_LINES);
     const deep = detail.threads.find(thread => thread.id === LARGE_DEEP_THREAD.id)!;
-    expect(deep).toMatchObject({ path: LARGE_LONG_FILE, line: LARGE_DEEP_THREAD.line, side: "RIGHT" });
+    expect(deep).toMatchObject({ path: LARGE_LONG_FILE, line: LARGE_DEEP_THREAD.line, side: "RIGHT", lineMarker: "+" });
     // The tail thread sits on an unchanged line: a context line of its patch.
     const tail = detail.threads.find(thread => thread.id === LARGE_TAIL_THREAD.id)!;
     expect(tail.path).toBe(LARGE_TAIL_FILE);
+    expect(tail.lineMarker).toBe(" ");
     expect(detail.files.find(file => file.path === LARGE_TAIL_FILE)!.patch).toContain(`\n ${tail.lineText}\n`);
   });
 });

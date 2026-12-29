@@ -54,7 +54,7 @@ import { refreshOutline } from "./outline";
 import { preparePreviewHtml } from "./svg-images";
 import { hideViewToggle, syncViewToggle } from "./view-mode";
 import { registerPreviewViewHost } from "./view-host";
-import { blockHoldingLine, effectiveRevision, effectiveViewMode, fileViewModes, formatBytes, kindOfPath, markableAnchors, parseBlobLink } from "./pull-request-file-model";
+import { blockHoldingLine, displayedRevision, type DisplayedRevision, effectiveRevision, effectiveViewMode, fileViewModes, formatBytes, kindOfPath, markableAnchors, parseBlobLink, revisionMoved } from "./pull-request-file-model";
 
 export { kindOfPath } from "./pull-request-file-model";
 export type FileTarget = { path: string; rev: PullRequestRevision };
@@ -86,8 +86,8 @@ type State = {
   diff: FilesChangedView | null;
   // Renders under way (their content isn't in #preview yet).
   rendering: number;
-  // The head commit the content was read at (a moved head says so).
-  readAt: string | null;
+  // The file or image on screen, independent of later detail refreshes.
+  readAt: DisplayedRevision | null;
   payload: Payload | null;
   // Side by side or stacked, the other pane's payload: read on its own, so
   // possibly at another commit than `payload` if the head moved between.
@@ -95,7 +95,6 @@ type State = {
   local: Local | null;
   comparing: boolean;
   fragment: string | null;
-  notice: string | null;
 };
 
 let state: State | null = null;
@@ -129,33 +128,30 @@ export function showPullRequestFile(context: FileViewContext, target: FileTarget
     local: null,
     comparing: false,
     fragment: options.fragment ?? null,
-    notice: null,
   };
   if (switched) previewScrollRoot().scrollTo({ top: 0 });
   void render(state);
 }
 
 // The detail moved on (a write, a refresh): the bar's threads, the diff, and
-// whether the head moved past what is shown.
+// whether the displayed revision moved past what is shown.
 export function updatePullRequestFile(detail: PullRequestDetail): void {
   if (!state || detail.summary.number !== state.context.number) return;
   const before = state.detail;
   const previousFile = changedFile(state);
+  const previousRev = effectiveRev(state);
   state.detail = detail;
   // A refresh can remove the open path from Files changed, or give it a
   // different base path. Recompute the chooser and invalidate any old read.
   const file = changedFile(state);
-  if (before && (previousFile?.status !== file?.status || previousFile?.previousPath !== file?.previousPath)) {
+  if ((before && previousFile?.status !== file?.status) || previousFile?.previousPath !== file?.previousPath || previousRev !== effectiveRev(state)) {
     state.diff?.update(detail);
     state.payload = state.other = null;
     state.local = null;
-    state.readAt = state.notice = null;
+    state.readAt = null;
     showMessage(state, "Reading the file…");
     void render(state, { force: true });
     return;
-  }
-  if (state.readAt && detail.summary.headRefOid !== state.readAt) {
-    state.notice = `#${detail.summary.number} has new commits since this file was read.`;
   }
   state.diff?.update(detail);
   renderBar(state);
@@ -196,14 +192,15 @@ export function showPullRequestFileThread(threadId: string | undefined, pendingI
 let pendingReveal: (() => void) | null = null;
 
 // A rendered document's relative link under the blob route: the target's
-// file view at the same commit. anchors.ts hands these over.
+// file view on the same side, even if the base has since moved. anchors.ts
+// hands these over.
 document.addEventListener("uatu:pull-request-file-link", event => {
   const link = (event as CustomEvent<{ path: string; hash: string }>).detail;
   const parsed = parseBlobLink(link.path);
   if (!state || !parsed || parsed.number !== state.context.number) return;
   const path = parsed.path;
-  const pr = state.detail?.summary;
-  const rev: PullRequestRevision = pr && parsed.oid === pr.baseRefOid ? "base" : "head";
+  const shown = state.other?.view === "rendered" ? state.other.revision : state.readAt;
+  const rev = shown?.oid === parsed.oid ? shown.rev : parsed.oid === state.detail?.summary.baseRefOid ? "base" : "head";
   const fragment = link.hash ? link.hash.slice(1) : undefined;
   if (path === state.target.path && rev === state.target.rev) {
     if (fragment) scrollToFragment(fragment);
@@ -284,7 +281,7 @@ async function renderNow(current: State, options: { force?: boolean }): Promise<
   if (mode === "diff") {
     if (!current.detail) { showMessage(current, "Reading the pull request…"); return; }
     // Unlike a rendered document, a mounted diff follows each new detail.
-    current.readAt = current.notice = null;
+    current.readAt = null;
     current.payload = null;
     current.other = null;
     mountLayoutToolbar(false);
@@ -307,15 +304,17 @@ async function renderNow(current: State, options: { force?: boolean }): Promise<
   }
   current.diff = null;
   const target = { repository: current.context.repositoryId, number: current.context.number };
-  const headOid = rev === "base" ? current.detail?.summary.baseRefOid : current.detail?.summary.headRefOid;
-  const read = (view: "rendered" | "source") => readPayload(target, path, rev, view, headOid);
-  const cachedFirst = headOid && mode ? payloads.get(payloadKey(target, rev, headOid, path, mode === "source" ? "source" : "rendered")) : undefined;
+  const requested = current.detail?.summary;
+  const oid = rev === "base" ? requested?.baseRefOid : requested?.headRefOid;
+  const read = (view: "rendered" | "source") => readPayload(target, path, rev, view, oid);
+  const cachedFirst = oid && mode ? payloads.get(payloadKey(target, rev, oid, path, mode === "source" ? "source" : "rendered")) : undefined;
   if (!cachedFirst && current.shownKey?.split("\n")[0] !== current.target.path) showMessage(current, "Reading the file…");
   try {
     if (kind === "image") {
       // Images: the blob route serves them; the file route names the commit.
       const revision = await imageRevision(target, path, rev);
       if (!isCurrent()) return;
+      current.readAt = displayedRevision(revision, requested, current.detail?.summary);
       mountImage(current, revision, path);
       current.shownKey = key;
       return;
@@ -328,10 +327,12 @@ async function renderNow(current: State, options: { force?: boolean }): Promise<
     if (!isCurrent()) return;
     current.payload = primary;
     current.other = split ? other : null;
-    current.readAt = rev === "head" ? primary.revision.oid : current.detail?.summary.headRefOid ?? null;
-    if (current.readAt === current.detail?.summary.headRefOid) current.notice = null;
-    setBase(primary.revision, path);
+    current.readAt = displayedRevision(primary.revision, requested, current.detail?.summary);
+    current.local = null;
+    // Relative links and images belong to Rendered, even with Source first.
+    setBase(other?.view === "rendered" ? other.revision : primary.revision, path);
     setPreviewType(primary);
+    renderBar(current);
     previewElement.classList.remove("empty");
     if (split && other) {
       const source = primary.view === "source" ? primary : other;
@@ -346,12 +347,10 @@ async function renderNow(current: State, options: { force?: boolean }): Promise<
     current.shownKey = key;
     current.shownNode = previewElement.firstElementChild;
     markThreads(current);
-    renderBar(current);
     if (current.fragment) {
       scrollToFragment(current.fragment);
       current.fragment = null;
     }
-    current.local = null;
     maybeCompare(current);
   } catch (error) {
     if (!isCurrent()) return;
@@ -463,6 +462,8 @@ function showRefusal(current: State, error: unknown): void {
   current.shownNode = previewElement.firstElementChild;
   current.payload = null;
   current.other = null;
+  current.readAt = null;
+  current.local = null;
   renderBar(current);
 }
 
@@ -563,8 +564,9 @@ function onBarClick(event: Event): void {
   }
   if (target.closest("[data-pr-file-reload]")) {
     const current = state;
+    const generation = current.generation;
     void pullRequestStore.loadDetail(current.context.number, current.context.repositoryId, { fresh: true }).then(() => {
-      if (state === current) void render(current, { force: true });
+      if (state === current && current.generation === generation) void render(current, { force: true });
     }, () => undefined);
     return;
   }
@@ -581,12 +583,23 @@ function renderBar(current: State): void {
   if (!bar || state !== current) return;
   const detail = current.detail;
   const mode = effectiveMode(current);
-  const rev = effectiveRev(current);
+  const shown = mode === "diff" ? null : current.readAt;
+  const rev = shown?.rev ?? (mode === "diff" ? "head" : effectiveRev(current));
   const changed = changedFile(current);
   const pr = detail?.summary;
-  const oid = rev === "base" ? pr?.baseRefOid : pr?.headRefOid;
+  const oid = shown?.oid ?? (rev === "base" ? pr?.baseRefOid : pr?.headRefOid);
+  const baseRefName = shown?.rev === "base" ? shown.baseName : pr?.baseRefName;
+  const baseName = baseRefName ?? "the base";
+  const moved = shown && pr && revisionMoved(shown, pr, current.other?.revision);
   const facts: string[] = [];
-  if (oid) facts.push(`at <code>${escapeHtml(shortOid(oid))}</code> (${rev === "base" ? `${escapeHtml(pr!.baseRefName)}, the base` : "PR head"})`);
+  if (oid) {
+    const side = rev === "head" ? "PR head" : baseRefName ? `${escapeHtml(baseRefName)}, the base` : "the base";
+    if (shown && current.payload && current.other && current.other.revision.oid !== oid) {
+      for (const pane of [current.payload, current.other]) {
+        facts.push(`${pane.view === "source" ? "Source" : "Rendered"} at <code>${escapeHtml(shortOid(pane.revision.oid))}</code>`);
+      }
+    } else facts.push(`at <code>${escapeHtml(shortOid(oid))}</code> (${side})`);
+  }
   // Diff names what it compares against (its toolbar leaves the line out).
   if (pr && mode === "diff") facts.push(`against <code>${escapeHtml(pr.baseRefName)}@${escapeHtml(shortOid(pr.baseRefOid))}</code>`);
   if (current.payload && mode !== "diff") facts.push(escapeHtml(formatBytes(current.payload.bytes)));
@@ -596,23 +609,23 @@ function renderBar(current: State): void {
   // Head and Base, where the file has both and they differ.
   const both = changed?.status === "modified";
   const revSwitch = both && mode !== "diff" ? `<span class="view-control pr-file-rev" role="radiogroup" aria-label="Revision">
-      ${(["head", "base"] as const).map(value => `<button type="button" class="view-segment${rev === value ? " is-active" : ""}" role="radio" aria-checked="${rev === value}" data-pr-file-rev="${value}" title="${value === "head" ? "The file as the pull request leaves it" : `The file on ${escapeHtmlAttribute(pr?.baseRefName ?? "the base")} before the pull request`}">${value === "head" ? "Head" : "Base"}</button>`).join("")}
+      ${(["head", "base"] as const).map(value => `<button type="button" class="view-segment${rev === value ? " is-active" : ""}" role="radio" aria-checked="${rev === value}" data-pr-file-rev="${value}" title="${value === "head" ? "The file as the pull request leaves it" : `The file on ${escapeHtmlAttribute(baseName)} before the pull request`}">${value === "head" ? "Head" : "Base"}</button>`).join("")}
     </span>` : "";
   // Folded, the bar hides Head / Base: a badge keeps the base in view, and
   // one tap on it goes back to the head. A file the pull request deletes has
   // no head: its badge only says why the base is shown.
-  const baseName = pr?.baseRefName ?? "the base";
   const revBadge = rev !== "base" || mode === "diff" ? ""
     : changed?.status !== "removed"
       ? `<button type="button" class="pr-file-rev-badge" data-pr-file-to-head title="The file on ${escapeHtmlAttribute(baseName)} before the pull request: show the PR head">Base<span class="pr-file-rev-badge-close" aria-hidden="true">×</span><span class="sr-only"> revision: the file on ${escapeHtml(baseName)} before the pull request. Show the PR head</span></button>`
       : `<span class="pr-file-rev-badge is-static" title="Deleted by this pull request: only the file on ${escapeHtmlAttribute(baseName)} before it exists">Base<span class="sr-only"> revision: deleted by this pull request, so only the file on ${escapeHtml(baseName)} before it exists</span></span>`;
-  const local = current.local;
+  const local = moved ? null : current.local;
   const localHtml = !local || rev !== "head" || mode === "diff" ? ""
     : local.state === "same" ? `<span class="pr-file-local is-same">Same as your checkout <button type="button" class="gh-link-button" data-pr-file-open-local>Open in workspace</button></span>`
     : local.state === "differs" ? `<span class="pr-file-local">Your checkout differs (${escapeHtml(local.why)}); showing the PR head. <button type="button" class="gh-link-button" data-pr-file-open-local>Open your copy</button></span>`
     : `<span class="pr-file-local">Not in your checkout.</span>`;
   const lfs = current.payload?.lfsPointer ? `<span class="pr-file-note">Stored in Git LFS: this is its pointer. uatu never fetches LFS content.</span>` : "";
-  const notice = current.notice ? `<span class="pr-file-note is-attention" role="status">${escapeHtml(current.notice)} <button type="button" class="gh-link-button" data-pr-file-reload>Reload</button></span>` : "";
+  const change = rev === "base" ? `#${current.context.number}'s base changed` : `#${current.context.number} has new commits`;
+  const notice = moved ? `<span class="pr-file-note is-attention" role="status">${change} since this file was read. <button type="button" class="gh-link-button" data-pr-file-reload>Reload</button></span>` : "";
   const threads = threadsOn(current);
   const pending = (detail?.pendingReview?.comments ?? []).filter(comment => comment.path === current.target.path).length;
   const unresolved = threads.filter(thread => !thread.isResolved).length;
@@ -671,7 +684,7 @@ function markThreads(current: State): void {
   if (state !== current) return;
   const anchorsFor = (view: "source" | "rendered") => {
     const payload = [current.payload, current.other].find(candidate => candidate?.view === view);
-    return markableAnchors(current.detail, current.target.path, effectiveRev(current), payload?.revision.oid ?? null);
+    return markableAnchors(current.detail, current.target.path, payload?.revision.rev ?? effectiveRev(current), payload?.revision.oid ?? null);
   };
   const lines = anchorsFor("source");
   const blocks = anchorsFor("rendered");
@@ -810,12 +823,16 @@ function markThreadBlocks(threads: readonly ReviewThread[], pending: readonly Pe
 // pull request, at its head; again while the answer is "missing" (the
 // workspace's documents may not be indexed yet).
 function maybeCompare(current: State): void {
-  if (current.comparing || !current.payload || effectiveRev(current) !== "head") return;
+  if (current.comparing || !current.payload || current.payload.revision.rev !== "head") return;
   if (current.local && current.local.state !== "missing") return;
   if (pullRequestStore.branchNumber() !== current.context.number) return;
   const target = { repository: current.context.repositoryId, number: current.context.number };
   current.comparing = true;
-  void compareWithCheckout(current, target, current.payload.revision.oid).finally(() => { current.comparing = false; });
+  const oid = current.payload.revision.oid;
+  void compareWithCheckout(current, target, oid).finally(() => {
+    current.comparing = false;
+    if (state === current && current.payload?.revision.oid !== oid) maybeCompare(current);
+  });
 }
 
 async function compareWithCheckout(current: State, target: { repository: string; number: number }, oid: string): Promise<void> {
@@ -833,19 +850,19 @@ async function compareWithCheckout(current: State, target: { repository: string;
           .then(response => response.ok ? response.json() as Promise<RenderedDocument> : null),
         readPayload(target, current.target.path, "head", "source", oid),
       ]);
+      if (theirs.revision.oid !== oid) return;
       if (!mine) local = { state: "missing" };
       else if (mine.html === theirs.html) local = { state: "same", documentId };
       else {
-        const head = current.detail?.summary.headRefOid ?? "";
         const commit = repository.metadata.commitShort;
-        const why = commit && !head.startsWith(commit) ? `checkout at ${commit}` : "local edits";
+        const why = commit && !oid.startsWith(commit) ? `checkout at ${commit}` : "local edits";
         local = { state: "differs", why, documentId };
       }
     } catch {
       return;
     }
   }
-  if (state !== current) return;
+  if (state !== current || current.payload?.revision.oid !== oid) return;
   current.local = local;
   renderBar(current);
 }

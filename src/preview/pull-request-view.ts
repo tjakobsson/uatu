@@ -961,6 +961,8 @@ function threadSummaryHtml(thread: ReviewThread): string {
   const first = thread.comments[0];
   const replies = thread.comments.length - 1;
   const placed = thread.line !== null && !thread.isOutdated;
+  const marker = thread.lineMarker;
+  const tint = marker === "+" ? " is-added" : marker === "-" ? " is-deleted" : "";
   return `<div class="pr-thread-summary">
       <div class="pr-thread-summary-head">
         <code class="gh-ref">${escapeHtml(thread.path)}</code>
@@ -971,7 +973,7 @@ function threadSummaryHtml(thread: ReviewThread): string {
           ${placed ? `· <button type="button" class="gh-link-button" data-view-in-diff="${escapeHtmlAttribute(thread.id)}">View in diff →</button>` : ""}
         </span>
       </div>
-      ${thread.lineText ? `<pre class="pr-thread-summary-line"><code>${thread.side === "RIGHT" ? "+" : "−"} ${escapeHtml(thread.lineText)}</code></pre>` : ""}
+      ${marker || thread.lineText ? `<pre class="pr-thread-summary-line${tint}"><code>${marker === "-" ? "−" : marker === "+" ? "+" : " "} ${escapeHtml(thread.lineText)}</code></pre>` : ""}
       ${first ? `<div class="pr-thread-summary-comment">${avatar(first.author, "sm")}<div class="markdown-body">${first.bodyHtml}</div></div>` : ""}
     </div>`;
 }

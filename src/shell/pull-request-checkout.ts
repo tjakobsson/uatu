@@ -14,11 +14,12 @@
 // explains why), so `api` is the published family's own path from Hub state.
 
 import { pullRequestLocalBranch } from "../shared/github-contract";
-import { parseWorktreeEndpointResult, parseWorktreeRefsResponse, type WorktreeOperationResult } from "../shared/worktree-contract";
+import { parseWorktreeEndpointResult, parseWorktreeInventoryResponse, parseWorktreeRefsResponse, type WorktreeOperationResult } from "../shared/worktree-contract";
 
 export type PullRequestCheckoutTarget = {
   readonly number: number;
   readonly headRefName: string;
+  readonly headRefOid: string;
   readonly isCrossRepository: boolean;
   // The local name of the remote that is the pull request's GitHub repository.
   readonly remote: string;
@@ -29,9 +30,9 @@ export type PullRequestCheckoutOutcome =
     readonly ok: true;
     readonly branch: string;
     readonly workspaceId: string;
-    // An existing `pr/<n>` was checked out as it was, and its commit is not
-    // the pull request's head.
-    readonly differsFromHead: boolean;
+    // An existing branch was checked out as it was. Null if we could
+    // not verify its commit after creation.
+    readonly differsFromHead: boolean | null;
   }
   | { readonly ok: false; readonly message: string };
 
@@ -56,7 +57,27 @@ async function post<T>(fetchImpl: typeof fetch, url: string, body: Record<string
   }
 }
 
-function outcomeOf(result: WorktreeOperationResult): PullRequestCheckoutOutcome {
+// A local read, not a fetch. Before confirmation this tells us whether the
+// branch exists. After creation it supplies the head omitted by existing-local.
+// A failed read must never turn a completed creation into a retry.
+async function inventory(api: string, sourceWorkspaceId: string, fetchImpl: typeof fetch) {
+  try {
+    const response = await fetchImpl(`${api}?source=${encodeURIComponent(sourceWorkspaceId)}`, {
+      headers: { accept: "application/json" }, signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) return null;
+    const { inventory } = parseWorktreeInventoryResponse(await response.json());
+    return inventory.status === "ready" && inventory.sourceWorkspaceId === sourceWorkspaceId ? inventory : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function hasLocalBranch(api: string, sourceWorkspaceId: string, branch: string, fetchImpl: typeof fetch = fetch): Promise<boolean | null> {
+  return (await inventory(api, sourceWorkspaceId, fetchImpl))?.refs.local.includes(branch) ?? null;
+}
+
+function outcomeOf(result: WorktreeOperationResult, localDiffers: boolean | null = false): PullRequestCheckoutOutcome {
   if (!result.ok) {
     // Git created the checkout and registering it failed: the Hub dashboard
     // offers Retry registration for exactly that checkout.
@@ -68,7 +89,9 @@ function outcomeOf(result: WorktreeOperationResult): PullRequestCheckoutOutcome 
     ok: true,
     branch: checkout.branch ?? "",
     workspaceId: checkout.workspaceId!,
-    differsFromHead: result.pullRequestHead !== undefined && checkout.head !== undefined && checkout.head !== result.pullRequestHead,
+    // For forks the Hub has just fetched the PR head, newer than the list.
+    differsFromHead: result.pullRequestHead === undefined ? localDiffers
+      : checkout.head === undefined ? null : checkout.head !== result.pullRequestHead,
   };
 }
 
@@ -88,7 +111,14 @@ export async function checkOutPullRequest(
     if (!fetched.ok) return { ok: false, message: fetched.error.message };
     const branch = pullRequestLocalBranch(target);
     if (fetched.refs.local.includes(branch)) {
-      return outcomeOf(await create({ mode: "existing-local", base: { kind: "local", ref: branch } }));
+      const result = await create({ mode: "existing-local", base: { kind: "local", ref: branch } });
+      if (!result.ok) return outcomeOf(result);
+      const checkout = result.checkout!;
+      const head = checkout.head ?? (await inventory(api, sourceWorkspaceId, fetchImpl))?.checkouts.find(entry =>
+        entry.repositoryId === checkout.repositoryId && entry.checkoutId === checkout.checkoutId && entry.availability === "present"
+      )?.head;
+      // The Hub reports a short revision; the session has the full OID.
+      return outcomeOf(result, head && target.headRefOid ? !target.headRefOid.startsWith(head) : null);
     }
     const tracking = `${target.remote}/${branch}`;
     if (!fetched.refs.remote.includes(tracking)) {

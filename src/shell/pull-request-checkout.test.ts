@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
-import { checkOutPullRequest } from "./pull-request-checkout";
+import { checkOutPullRequest, hasLocalBranch } from "./pull-request-checkout";
 
-type Call = { url: string; body: Record<string, unknown> };
+type Call = { url: string; body?: Record<string, unknown> };
 
 const checkout = (branch: string, head: string) => ({
   checkoutId: "c1", repositoryId: "r1", workspaceId: branch.replace(/\W/g, "-"), parentWorkspaceId: "atlas",
@@ -17,9 +17,9 @@ const created = (branch: string, head = "0123456789ab", extra: Record<string, un
 function hub(answers: Record<string, unknown[]>) {
   const calls: Call[] = [];
   const fetchImpl = (async (url: string, init?: RequestInit) => {
-    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
     calls.push({ url, body });
-    const action = url.slice(url.lastIndexOf("/") + 1);
+    const action = body ? url.slice(url.lastIndexOf("/") + 1) : "inventory";
     const next = answers[action]?.shift();
     if (next === undefined) return new Response("not scripted", { status: 500 });
     return Response.json(next);
@@ -27,8 +27,12 @@ function hub(answers: Record<string, unknown[]>) {
   return { calls, fetchImpl };
 }
 
-const fork = { number: 639, headRefName: "fix-osc8", isCrossRepository: true, remote: "origin" };
-const sameRepository = { number: 636, headRefName: "fix/pane-heights", isCrossRepository: false, remote: "origin" };
+const fork = { number: 639, headRefName: "fix-osc8", headRefOid: "f".repeat(40), isCrossRepository: true, remote: "origin" };
+const sameRepository = { number: 636, headRefName: "fix/pane-heights", headRefOid: "a".repeat(40), isCrossRepository: false, remote: "origin" };
+const refs = { local: ["main", "fix/pane-heights"], remote: ["origin/fix/pane-heights"], fetchedAt: 1 };
+const inventory = (...checkouts: ReturnType<typeof checkout>[]) => ({
+  inventory: { sourceWorkspaceId: "atlas", repositoryId: "r1", status: "ready", refs, checkouts },
+});
 
 describe("checking a pull request out as a worktree", () => {
   test("a fork is one pull-request creation by number and remote", async () => {
@@ -57,13 +61,42 @@ describe("checking a pull request out as a worktree", () => {
     ]);
   });
 
-  test("a same-repository head branch that exists locally is checked out as it is", async () => {
+  test("confirmation checks the local branch list without fetching, distinguishing an unreadable list", async () => {
+    const { calls, fetchImpl } = hub({ inventory: [inventory(), inventory()] });
+    expect(await hasLocalBranch("/worktrees", "atlas", "fix/pane-heights", fetchImpl)).toBe(true);
+    expect(await hasLocalBranch("/worktrees", "atlas", "other", fetchImpl)).toBe(false);
+    expect(await hasLocalBranch("/worktrees", "atlas", "other", fetchImpl)).toBeNull();
+    expect(calls.map(call => call.url)).toEqual(Array(3).fill("/worktrees?source=atlas"));
+  });
+
+  test.each([
+    ["aaaaaaaaaaaa", false],
+    ["aaaaaaaaaaab", true],
+  ] as const)("a same-repository local branch is reused, comparing checkout %s with the full PR head", async (head, differs) => {
+    const branch = sameRepository.headRefName;
+    // The Hub's existing-local creation omits head. Inventory has it;
+    // another checkout is not the one just created, even on the same ref.
+    const result = created(branch);
     const { calls, fetchImpl } = hub({
-      fetch: [{ ok: true, refs: { local: ["main", "fix/pane-heights"], remote: ["origin/fix/pane-heights"], fetchedAt: 1 } }],
-      create: [created("fix/pane-heights")],
+      fetch: [{ ok: true, refs }],
+      create: [{ ...result, checkout: { ...result.checkout, head: undefined } }],
+      inventory: [inventory({ ...checkout(branch, "aaaaaaaaaaaa"), checkoutId: "other" }, checkout(branch, head))],
     });
-    await checkOutPullRequest("/api/hub/worktrees", "atlas", sameRepository, fetchImpl);
+    expect(await checkOutPullRequest("/api/hub/worktrees", "atlas", sameRepository, fetchImpl))
+      .toEqual({ ok: true, branch, workspaceId: "fix-pane-heights", differsFromHead: differs });
     expect(calls[1]!.body).toEqual({ sourceWorkspaceId: "atlas", mode: "existing-local", base: { kind: "local", ref: "fix/pane-heights" } });
+    expect(calls[2]!.url).toBe("/api/hub/worktrees?source=atlas");
+  });
+
+  test("failure to read the new checkout's head leaves creation successful but unverified", async () => {
+    const result = created(sameRepository.headRefName);
+    const { calls, fetchImpl } = hub({
+      fetch: [{ ok: true, refs }],
+      create: [{ ...result, checkout: { ...result.checkout, head: undefined } }],
+    });
+    expect(await checkOutPullRequest("/worktrees", "atlas", sameRepository, fetchImpl))
+      .toMatchObject({ ok: true, workspaceId: "fix-pane-heights", differsFromHead: null });
+    expect(calls.map(call => call.url)).toEqual(["/worktrees/fetch", "/worktrees/create", "/worktrees?source=atlas"]);
   });
 
   test("refusals and failures come back as one sentence, and nothing is retried", async () => {

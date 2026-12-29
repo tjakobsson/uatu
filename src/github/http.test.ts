@@ -56,11 +56,26 @@ describe("githubRouteHandlers", () => {
     const handlers = githubRouteHandlers(() => new FakeGithubService(), allow);
     expect((await handlers.comment(post("/comments", { repository: "r", number: 642, body: "  " }))).status).toBe(400);
     expect((await handlers.comment(post("/comments", { repository: "r", number: 642, body: "x".repeat(70_000) }))).status).toBe(400);
-    expect((await handlers.submitReview(post("/review/submit", { repository: "r", number: 642, event: "SHIP_IT" }))).status).toBe(400);
+    expect((await handlers.submitReview(post("/review/submit", { repository: "r", number: 642, headOid: "head", event: "SHIP_IT", pending: null }))).status).toBe(400);
     expect((await handlers.createThread(post("/review/threads", { repository: "r", number: 642, headOid: "stale", path: "README.md", line: 1, side: "RIGHT", body: "x" }))).status).toBe(409);
     const reply = await handlers.reply(post("/review/threads/x/replies", { repository: "r", number: 642, body: "hi" }, { threadId: "thread-checks-source" }));
     expect(reply.status).toBe(200);
     expect((await reply.json()).pendingReview.comments[0].threadId).toBe("thread-checks-source");
+  });
+
+  test("Submit requires the reviewed head and refuses a stale one without publishing", async () => {
+    const service = new FakeGithubService();
+    const handlers = githubRouteHandlers(() => service, allow);
+    const before = await service.pullRequest("r", 642);
+    const submit = (headOid: unknown) => handlers.submitReview(post("/review/submit", {
+      repository: "r", number: 642, headOid, event: "APPROVE", pending: null,
+    }));
+    for (const invalid of [undefined, null, 123, " "]) expect((await submit(invalid)).status).toBe(400);
+    const refused = await submit("0".repeat(40));
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ state: "head-changed" });
+    expect((await service.pullRequest("r", 642)).timeline).toEqual(before.timeline);
+    expect((await submit(before.summary.headRefOid)).status).toBe(200);
   });
 
   test("Submit and Discard must name the pending review they showed (or null), and a changed one answers 409 pending-changed", async () => {
@@ -68,15 +83,15 @@ describe("githubRouteHandlers", () => {
     const handlers = githubRouteHandlers(() => service, allow);
     const discard = (body: unknown) => handlers.discardReview(new Request("http://127.0.0.1/api/github/review", { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
     const target = { repository: "r", number: 642 };
+    const head = (await service.pullRequest("r", 642)).summary.headRefOid;
     // Missing, or not a pending review's shape: refused before the service runs.
     for (const pending of [undefined, "PRR_1", { id: "" , commentIds: [] }, { id: "PRR_1" }, { id: "PRR_1", commentIds: [1] }, { id: "PRR_1", commentIds: "c" }, { id: "PRR_1", commentIds: Array.from({ length: 101 }, (_, index) => `c${index}`) }]) {
-      expect((await handlers.submitReview(post("/review/submit", { ...target, event: "APPROVE", pending }))).status).toBe(400);
+      expect((await handlers.submitReview(post("/review/submit", { ...target, headOid: head, event: "APPROVE", pending }))).status).toBe(400);
       expect((await discard({ ...target, pending })).status).toBe(400);
     }
     // Shown none while one is pending.
-    const head = (await service.pullRequest("r", 642)).summary.headRefOid;
     const added = await service.addReviewThread("r", 642, { headOid: head, path: "README.md", line: 1, side: "RIGHT", body: "x" });
-    const refused = await handlers.submitReview(post("/review/submit", { ...target, event: "APPROVE", pending: null }));
+    const refused = await handlers.submitReview(post("/review/submit", { ...target, headOid: head, event: "APPROVE", pending: null }));
     expect(refused.status).toBe(409);
     expect(await refused.json()).toEqual({ error: PENDING_CHANGED_MESSAGE, state: PENDING_CHANGED_STATE });
     expect((await discard({ ...target, pending: null })).status).toBe(409);

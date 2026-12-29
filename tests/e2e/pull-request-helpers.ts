@@ -95,9 +95,9 @@ export async function addPendingComment(page: Page, number: number, path: string
 // threads), named as it is now, as the dialog names what it shows.
 export async function submitReview(page: Page, number: number, event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES" = "COMMENT", body = ""): Promise<void> {
   const repository = await repositoryId(page);
-  const detail = await page.request.get(`/api/github/pull-request?repository=${encodeURIComponent(repository)}&number=${number}`).then(answer => answer.json()) as { pendingReview: { id: string; comments: { id: string }[] } | null };
+  const detail = await page.request.get(`/api/github/pull-request?repository=${encodeURIComponent(repository)}&number=${number}`).then(answer => answer.json()) as { summary: { headRefOid: string }; pendingReview: { id: string; comments: { id: string }[] } | null };
   const pending = detail.pendingReview ? { id: detail.pendingReview.id, commentIds: detail.pendingReview.comments.map(comment => comment.id) } : null;
-  await githubWrite(page, "/api/github/review/submit", { repository, number, event, body, pending });
+  await githubWrite(page, "/api/github/review/submit", { repository, number, headOid: detail.summary.headRefOid, event, body, pending });
 }
 
 // The page scrolls sideways when anything is wider than the viewport (on a

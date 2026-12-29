@@ -115,7 +115,7 @@ Inputs come from the repository snapshot the child already collects (branch, HEA
 2. Upstream merge ref `refs/pull/<n>/head` → PR `<n>` (fork checkouts created by D12, and by `gh pr checkout`).
 3. Otherwise head name = upstream branch name, or the local name when there is no upstream. Head owner = the owner of the upstream remote's repository, or the base owner when there is no upstream. Query `repository.pullRequests(headRefName:, states: [OPEN, MERGED, CLOSED], orderBy: UPDATED_AT DESC, first: 10)` and keep those whose `headRepositoryOwner` matches. Prefer an OPEN one, else the most recently updated.
 
-Detection reruns only when branch, HEAD, or upstream configuration changes in the collected snapshot. Results are cached per repository root.
+Detection reruns when branch, HEAD, or upstream configuration changes, and on explicit Refresh. Results are cached per repository root; manual refresh bypasses even a cached absence.
 
 *As built (task 2.1):* the branch facts come from three local Git calls per summary request (`config --get-regexp` for remotes, `gh-resolved` and the branch's upstream; `symbolic-ref`; `rev-parse HEAD`), not from the repository snapshot. Detection is one query keyed on `headRefName`, followed by the summary query by number. An upstream of `refs/pull/<n>/head` skips the search.
 
@@ -302,7 +302,7 @@ The pending review is GitHub's own object, not a Uatu draft store. Drafts then s
 - **First comment:** `addPullRequestReview(pullRequestId, commitOID: headOid)` without `event` creates the pending review. Then `addPullRequestReviewThread(pullRequestReviewId, path, line, side, startLine?, startSide?, body)`.
 - **Reply:** `addPullRequestReviewThreadReply(pullRequestReviewThreadId, pullRequestReviewId, body)`.
 - **Delete pending comment:** `deletePullRequestReviewComment`.
-- **Submit:** `submitPullRequestReview(pullRequestReviewId, event, body)`. Submitting with no pending review creates and submits in one step with `addPullRequestReview(event, body)`.
+- **Submit:** `submitPullRequestReview(pullRequestReviewId, event, body)` publishes an existing review at its own commit. Without a pending review the client names the head it showed. The server checks that commit against GitHub and refuses a mismatch with 409 `head-changed`; `addPullRequestReview(commitOID, event, body)` pins the verdict to the reviewed commit even if the head moves after the check.
 - **Discard:** `deletePullRequestReview`.
 - **Conversation comment:** `addComment(subjectId: pullRequestId, body)`. It is immediate and never part of the review, as on GitHub.
 
@@ -313,6 +313,7 @@ Rules:
 - Summary: GitHub requires a body for Request changes, and for Comment unless the review carries line comments; Approve needs none. The review dialog, its field's `(required)` / `(optional)` guidance and placeholder, and the fake enforce that one rule.
 - Body limit: 65,536 characters, checked before calling GitHub.
 - Concurrency: one write at a time per PR in the child. Overlapping submits answer 409.
+- After GitHub accepts a change, the response is fresh detail or `{ written: true }` if the follow-up read fails. The latter clears the submitted draft and lets the client retry the read, not the mutation. An interrupted group of draft additions leaves the unsent drafts intact.
 - **Submit and Discard act on what the reviewer saw (owner decision, "Server checks what you saw").** The review dialog and the review bar send the pending review they showed: its id and its comments' ids, or `null` for none (`ShownPendingReview`, required on both routes). The write re-reads the pending review in its precondition query anyway; if the id or the comment set differs it refuses with 409 `pending-changed` before any mutation, and the dialog offers Reload. This, not the dialog's own re-read, is the guarantee: a list shown from a cached or partial detail, or Submit enabled while a re-read is in flight, can no longer publish or delete comments the reviewer didn't see. The dialog still re-reads when sending resumes, so it usually shows the current list. GitHub lists at most 100 of a review's comments and reports their total: when the total exceeds the ids listed, the set can't be checked, so Submit and Discard refuse with 409 "This pending review has more comments than uatu can check (over 100). Finish it on GitHub." (`checkPendingReview` answers `unverifiable`).
 
 ### D18. Resolving threads and editing pending comments

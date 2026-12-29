@@ -135,6 +135,7 @@ Pull request data SHALL refresh when the checked-out branch, its upstream, or HE
 #### Scenario: Manual refresh
 - **WHEN** the user asks to refresh the pull request
 - **THEN** the summary and any open pull request detail are fetched again, including while rate-limited
+- **AND** branch detection runs again, even if the last answer was no pull request and the checkout hasn't changed
 
 #### Scenario: Returning to the page
 - **WHEN** the user switches back to the Uatu window while a pull request view is open
@@ -271,6 +272,10 @@ The workspace SHALL list the resolved repository's open pull requests in the wor
 - **THEN** the list shows each open pull request as a two-line row: `#number title`, then author, `Draft` or `Fork`, checks and review state
 - **AND** a second line that doesn't fit stays inside the row, never cut at its edge and never in fragments: Fork or Draft goes whole first, then the checks, then the author ends in the line's one ellipsis; the review state (`✎ 10 pending`) stays whole
 
+#### Scenario: Switching repositories during a lookup
+- **WHEN** the reviewer changes repositories while the switcher looks up a pull request by number
+- **THEN** the late answer cannot supply a result for the new repository, even for the same number
+
 #### Scenario: Filtering the list
 - **WHEN** the user types `login` into the switcher's search field
 - **THEN** only pull requests whose number, title, author, or head branch matches remain
@@ -385,6 +390,7 @@ The pull request view SHALL render the description and the conversation in time 
 #### Scenario: A review thread's summary
 - **WHEN** a review in Conversation lists its threads
 - **THEN** each says its file, its line, Resolved or Unresolved and its reply count (`1 reply`, `2 replies`); a thread with only its first comment says no count at all, never `0 replies`
+- **AND** quoted lines distinguish additions, deletions and unchanged context using the diff hunk, not just the side of the thread
 
 #### Scenario: Hostile Markdown in a comment
 - **WHEN** a comment contains `<script>`, an `onerror` attribute, or a `javascript:` link
@@ -594,6 +600,14 @@ The pull request view SHALL have a file view (`?pr=<n>&path=<path>[&rev=base]`) 
 - **WHEN** the file view shows `?pr=639&path=docs/terminal.md`, GitHub stops answering or the credential goes (the view gives way to a card), and GitHub then answers again
 - **THEN** the file view returns to `docs/terminal.md`, so the preview, the URL and the Files pane's selected row agree; a reader who chose Conversation or Files changed meanwhile stays there
 
+#### Scenario: Only the reviewed repository's files have review marks
+- **WHEN** a workspace has `widgets/README.md` and `docs/README.md` in different repositories and only the former has a thread
+- **THEN** only the `widgets` file carries that thread's mark
+
+#### Scenario: Another client has already seen a newer head
+- **WHEN** All files receives a tree at a different head than the displayed detail
+- **THEN** the page refreshes its detail and reconciles the tree with the new head instead of repeatedly requesting the same tree
+
 #### Scenario: Every file at the head
 - **WHEN** the reviewer chooses All files in the Files pane's pull request scope
 - **THEN** the scope lists every path at #639's head (`git ls-tree`), with only the changed files' folders open and the changed files keeping their marks; the list stops at 50,000 paths
@@ -604,6 +618,10 @@ The pull request view SHALL have a file view (`?pr=<n>&path=<path>[&rev=base]`) 
 - **WHEN** the reviewer chooses Base on a file the pull request modifies
 - **THEN** the URL adds `rev=base` and the file is shown at the pull request's base commit, the facts naming the base branch; a deleted file shows its base, an added one has no Base
 - **AND** on a desktop the crumb tab carries a `Base` badge (named `File docs/terminal.md at the base`) and the chosen Base segment takes the attention colour, so the base is as plain as a phone's Base ×
+
+#### Scenario: The base moves while the file is open
+- **WHEN** a file is shown at Base and a refresh reports a new base but the same head
+- **THEN** the old contents keep their original commit and branch label with a Reload action until the new contents are shown
 
 #### Scenario: Binary and large files
 - **WHEN** the file is an image, another binary, larger than 1 MB, or a Git LFS pointer

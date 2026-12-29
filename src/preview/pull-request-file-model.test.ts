@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import type { PendingComment, ReviewThread } from "../shared/github-contract";
-import { blockHoldingLine, effectiveRevision, effectiveViewMode, fileViewModes, formatBytes, kindOfPath, markableAnchors, parseBlobLink } from "./pull-request-file-model";
+import { blockHoldingLine, displayedRevision, effectiveRevision, effectiveViewMode, fileViewModes, formatBytes, kindOfPath, markableAnchors, parseBlobLink, revisionMoved } from "./pull-request-file-model";
 
 describe("pull request file view rules", () => {
   test("a path's kind decides the modes; Diff only for a changed file", () => {
@@ -27,6 +27,32 @@ describe("pull request file view rules", () => {
     expect(effectiveRevision("added", "base")).toBe("head");
     expect(effectiveRevision("modified", "base")).toBe("base");
     expect(effectiveRevision(null, "head")).toBe("head");
+  });
+
+  test("only the shown side moving or being retargeted calls for a reload", () => {
+    const refs = { headRefOid: "head", baseRefOid: "base", baseRefName: "main" };
+    const base = displayedRevision({ rev: "base", oid: "base" }, refs);
+    const head = displayedRevision({ rev: "head", oid: "head" }, refs);
+    const pushed = { ...refs, headRefOid: "next" };
+    const advanced = { ...refs, baseRefOid: "next" };
+    expect(revisionMoved(base, pushed)).toBe(false);
+    expect(revisionMoved(head, pushed)).toBe(true);
+    expect(revisionMoved(base, advanced)).toBe(true);
+    expect(revisionMoved(head, advanced)).toBe(false);
+    expect(revisionMoved(base, { ...refs, baseRefName: "release" })).toBe(true);
+    expect(revisionMoved(base, refs)).toBe(false);
+  });
+
+  test("a refresh overtaking the file read never assigns another commit's branch name", () => {
+    const before = { headRefOid: "head", baseRefOid: "old", baseRefName: "main" };
+    const after = { ...before, baseRefOid: "new", baseRefName: "release" };
+    const read = (oid: string) => displayedRevision({ rev: "base", oid }, before, after);
+    expect(read("old").baseName).toBe("main");
+    expect(read("new").baseName).toBe("release");
+    expect(read("other").baseName).toBeUndefined();
+    expect(revisionMoved(read("old"), after)).toBe(true);
+    expect(revisionMoved(read("new"), after)).toBe(false);
+    expect(revisionMoved(read("new"), after, read("old"))).toBe(true);
   });
 
   test("sizes read in B, KB and MB", () => {

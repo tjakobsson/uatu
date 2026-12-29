@@ -15931,11 +15931,13 @@ html[data-ui-mode="touch"] .pr-merge-box > .pr-merge-box-icon { display: none; }
   margin: 0;
   padding: 0.35rem 0.7rem;
   border-radius: 0;
-  background: var(--diff-added-bg);
+  background: transparent;
   font-size: 0.82rem;
   white-space: pre-wrap;
 }
 
+#preview .pr-thread-summary-line.is-added { background: var(--diff-added-bg); }
+#preview .pr-thread-summary-line.is-deleted { background: var(--diff-deleted-bg); }
 #preview .pr-thread-summary-line code { background: none; padding: 0; white-space: inherit; overflow-wrap: anywhere; }
 
 .pr-thread-summary-comment { display: flex; gap: 0.5rem; align-items: flex-start; padding: 0.5rem 0.7rem; }

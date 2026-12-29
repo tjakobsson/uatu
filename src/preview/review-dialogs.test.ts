@@ -106,10 +106,16 @@ describe("reviewSubmitReason and the length limit", () => {
 
 describe("opening Finish review", () => {
   test("drops a whitespace-only summary, and starts with no verdict unless one was kept on this page", () => {
-    expect(reviewDialogStart(null)).toEqual({ summary: "", choice: null });
-    expect(reviewDialogStart({ text: "  \n ", at: 1 })).toEqual({ summary: "", choice: null });
-    expect(reviewDialogStart({ text: "Needs a test", at: 1 })).toEqual({ summary: "Needs a test", choice: null });
-    expect(reviewDialogStart(null, "APPROVE")).toEqual({ summary: "", choice: "APPROVE" });
+    expect(reviewDialogStart(null, "head")).toEqual({ summary: "", choice: null });
+    expect(reviewDialogStart({ text: "  \n ", at: 1 }, "head")).toEqual({ summary: "", choice: null });
+    expect(reviewDialogStart({ text: "Needs a test", at: 1 }, "head")).toEqual({ summary: "Needs a test", choice: null });
+    expect(reviewDialogStart(null, "head", { headOid: "head", event: "APPROVE" })).toEqual({ summary: "", choice: "APPROVE" });
+  });
+  test("a push while the dialog was closed keeps the summary but drops the verdict", () => {
+    for (const event of ["APPROVE", "COMMENT", "REQUEST_CHANGES"] as const) {
+      expect(reviewDialogStart({ text: "My notes", at: 1 }, "new", { headOid: "old", event }))
+        .toEqual({ summary: "My notes", choice: null });
+    }
   });
 });
 

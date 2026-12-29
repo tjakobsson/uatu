@@ -8,6 +8,11 @@ A Hub workspace SHALL be able to open any open pull request for review in a link
 - **THEN** the Hub fetches the remote and creates a worktree on local branch `feature/login` tracking `origin/feature/login`, under the existing destination and conflict rules
 - **AND** the user stays where they are, and a notice `feature/login is ready.` offers Go to
 
+#### Scenario: Reusing a local head branch
+- **WHEN** the same-repository head branch already exists locally without a checkout
+- **THEN** the confirmation describes reusing that local branch rather than starting from the remote, and creation does not move the branch
+- **AND** the ready notice warns if the checkout differs from the pull request head or the comparison is unavailable
+
 #### Scenario: Pull request from a fork
 - **WHEN** the user asks to review pull request #57, whose head is in `someone/widgets`, in a worktree
 - **THEN** the Hub fetches `refs/pull/57/head` from the base repository's remote with the parent's credentials and creates a worktree on local branch `pr/57`, whose upstream is `refs/pull/57/head` on that remote
