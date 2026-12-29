@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { fromHtml } from "hast-util-from-html";
 
 import { renderMarkdownToHtml } from "./markdown";
@@ -70,16 +70,16 @@ const adversarialSource = fc
   .map(parts => parts.join(""));
 
 describe("renderMarkdownToHtml properties", () => {
-  test("rendering arbitrary source never throws", () => {
-    fc.assert(
+  test("rendering arbitrary source never throws", async () => {
+    await fc.assert(
       fc.property(arbitraryText, source => {
         renderMarkdownToHtml(source);
       }),
     );
   });
 
-  test("no script-capable markup survives sanitization of arbitrary source", () => {
-    fc.assert(
+  test("no script-capable markup survives sanitization of arbitrary source", async () => {
+    await fc.assert(
       fc.property(adversarialSource, source => {
         const { html } = renderMarkdownToHtml(source);
         expect(collectUnsafeMarkup(html)).toEqual([]);
