@@ -230,6 +230,22 @@ describe("reading one transcript", () => {
     expect(entries.map(entry => reversibleTurnText(entry))).toEqual(["go", null, null]);
   });
 
+  test("a prompt typed while a turn ran keeps its transcript place once a page sorts by time", async () => {
+    const { workspace, projectDir } = fixture();
+    const file = path.join(projectDir, "queued-early.jsonl");
+    writeFileSync(file, [
+      userLine("u1", "go", "2026-09-09T04:47:05.000Z", { origin: { kind: "human" }, cwd: workspace }),
+      assistantLine("a1", "Working.", "2026-09-09T04:47:09.000Z"),
+      // Dated when it was sent, before even the prompt that opened the turn.
+      queuedCommandRecord({ uuid: "typed", commandMode: "prompt", prompt: "also this", timestamp: "2026-09-09T04:47:02.000Z" }),
+      assistantLine("a2", "Will do.", "2026-09-09T04:47:12.000Z"),
+    ].join(""));
+    const { items } = normalizeTranscriptEntries((await readSessionTranscript(file)).entries);
+    const inFileOrder = items.map(item => item.id);
+    expect(inFileOrder).toContain("message:typed");
+    expect(items.toSorted((left, right) => left.createdAt - right.createdAt).map(item => item.id)).toEqual(inFileOrder);
+  });
+
   test("a queued prompt another session or the CLI wrote stays out of the timeline", async () => {
     const { workspace, projectDir } = fixture();
     const file = path.join(projectDir, "injected.jsonl");

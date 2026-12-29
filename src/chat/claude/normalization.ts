@@ -7,7 +7,15 @@ import { CHAT_TEXT_BLOCKS, nativeVisualMessageIdentity, type ChatTextBlock } fro
 import type { NormalizedProviderEvent, NormalizedProviderUpdate } from "../provider";
 import { toolImageFields } from "../tool-images";
 import { LOGIN_FAILED_NOTICE_CODE as LOGIN_FAILED_CODE, PLAN_WARNING_UTILIZATION, RATE_LIMIT_ITEM_ID, REAUTHENTICATING_NOTICE_CODE as REAUTHENTICATING_CODE, type BackgroundTaskUsage, type ContextReportItem, type ConversationItem, type MessageAttachment, type ModelSelection, type StructuredQuestion, type TokenUsage } from "../types";
-import { foldCommandMarkup, parseTaskNotification, readsAsTaskNotification, readsAsWakeupPrompt, scheduledWakeupPrompt, type TranscriptEntry } from "./transcript";
+import {
+  foldCommandMarkup,
+  parseTaskNotification,
+  readsAsTaskNotification,
+  readsAsWakeupPrompt,
+  scheduledWakeupPrompt,
+  TASK_NOTIFICATION_ORIGIN,
+  type TranscriptEntry,
+} from "./transcript";
 
 type RecordValue = Record<string, unknown>;
 
@@ -886,6 +894,7 @@ export class TranscriptNormalizer {
   readonly items: ConversationItem[] = [];
   private readonly positions = new Map<string, number>();
   private readonly memory = createClaudeEventMemory();
+  private latestTimestamp = 0;
 
   constructor(
     private readonly parentSessionId?: string,
@@ -901,11 +910,17 @@ export class TranscriptNormalizer {
   }
 
   add(entry: TranscriptEntry): void {
+    // A queued prompt is dated when it was sent, but stored where the turn took
+    // it in. Pages sort by time, so the earlier date would lift it above work
+    // it followed, even into the previous turn.
+    const takenIn = entry.fromQueuedCommand && entry.origin !== TASK_NOTIFICATION_ORIGIN;
+    const timestamp = takenIn ? Math.max(entry.timestamp, this.latestTimestamp) : entry.timestamp;
+    this.latestTimestamp = Math.max(this.latestTimestamp, timestamp);
     const normalized = normalizeClaudeMessage(
       {
         type: entry.kind,
         uuid: entry.uuid,
-        timestamp: entry.timestamp,
+        timestamp,
         message: entry.message,
         ...(entry.subtype ? { subtype: entry.subtype } : {}),
         ...(entry.compactMetadata ? { compactMetadata: entry.compactMetadata } : {}),
