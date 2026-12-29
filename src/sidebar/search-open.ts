@@ -12,7 +12,7 @@
 import { applyUserRowClick } from "../shell/follow";
 import { showSourceOnce } from "../preview/view-mode";
 import { appState } from "../shell/state";
-import { countOccurrences, keepMarked, revealDiagram, revealExternalMatch, type MarkAgain } from "../find/reveal";
+import { clearExternalMatch, countOccurrences, keepMarked, revealDiagram, revealExternalMatch, type MarkAgain } from "../find/reveal";
 import { documentSource } from "../preview/mount";
 import { blockSpans } from "../preview/source-map";
 import { refreshServerStateForContext } from "../shell/events";
@@ -45,10 +45,23 @@ export type OpenOptions = {
   fromAllRoots: boolean;
 };
 
+// A file id cannot distinguish two hits in the same file. Retire pending
+// reveals as well as the visible mark when Search is cleared or hidden.
+let activation = 0;
+
+export function clearSearchReveal(): void {
+  activation++;
+  clearExternalMatch();
+}
+
 export async function openSearchResult(
   target: SearchResultTarget,
   options?: Partial<OpenOptions>,
 ): Promise<void> {
+  clearSearchReveal();
+  const owner = activation;
+  const isCurrent = () => owner === activation && appState.selectedId === target.documentId
+    && appState.previewMode.kind === "document";
   const matchText = options?.matchText ?? target.query;
   const occurrence = options?.occurrence ?? 0;
 
@@ -60,6 +73,7 @@ export async function openSearchResult(
   // the user already opted out of the scope to find this.
   if (options?.fromAllRoots && !isDocumentInScope(target.documentId)) {
     await widenSessionScope();
+    if (owner !== activation) return;
   }
 
   // Rule A: this is a user navigation, so Follow turns off and history gets an
@@ -68,14 +82,18 @@ export async function openSearchResult(
   // hit's ordinal can point at a different occurrence. Reveal nothing then.
   const presented = await applyUserRowClick(target.documentId);
 
-  if (!presented || matchText.length === 0) {
+  if (!presented || !isCurrent() || matchText.length === 0) {
     return;
   }
 
-  const revealed = await revealHere(target, matchText, occurrence, options?.sourceTotal);
-  if (revealed === null) return;
+  const reveal = (markAgain?: MarkAgain) => revealHere(target, matchText, occurrence, options?.sourceTotal, isCurrent, markAgain);
+  const keepMarkedHere = () => keepMarked(markAgain => {
+    if (isCurrent()) void reveal(markAgain);
+  });
+  const revealed = await reveal();
+  if (!isCurrent() || revealed === null) return;
   if (revealed) {
-    keepMarkedHere(target, matchText, occurrence, options?.sourceTotal);
+    keepMarkedHere();
     return;
   }
 
@@ -89,33 +107,24 @@ export async function openSearchResult(
     const mounted = nextMount();
     showSourceOnce();
     await mounted;
-    if (revealExternalMatch(matchText, occurrence)) keepMarkedHere(target, matchText, occurrence, options?.sourceTotal);
+    if (isCurrent() && revealExternalMatch(matchText, occurrence)) keepMarkedHere();
   }
 }
 
-// Another view of the document, or a reload of it, marks the same match while
-// that view shows it, without moving the reader.
-function keepMarkedHere(target: SearchResultTarget, matchText: string, occurrence: number, sourceTotal?: number): void {
-  keepMarked(markAgain => {
-    if (appState.selectedId === target.documentId && appState.previewMode.kind === "document") {
-      void revealHere(target, matchText, occurrence, sourceTotal, markAgain);
-    }
-  });
-}
-
 // Reveals the hit in the view on screen. False where that view does not show
-// it, null where another file has been opened meanwhile. With `markAgain` it only
+// it, null where the activation was superseded. With `markAgain` it only
 // marks one that was revealed before, and leaves the reader where they are.
 async function revealHere(
   target: SearchResultTarget,
   matchText: string,
   occurrence: number,
   sourceTotal: number | undefined,
+  isCurrent: () => boolean,
   markAgain?: MarkAgain,
 ): Promise<boolean | null> {
   // A diagram shows none of its source: a match in one is that diagram.
   const beside = await besideDiagrams(target, matchText);
-  if (appState.selectedId !== target.documentId) return null;
+  if (!isCurrent()) return null;
   const again = markAgain !== undefined;
   const reveal = (): boolean => {
     if (beside?.diagram) {

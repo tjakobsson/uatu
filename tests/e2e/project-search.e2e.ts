@@ -23,6 +23,7 @@ const FIXTURES = {
     "See [the docs](https://example.com/hidden-token) for more.",
   ].join("\n"),
   "beta.md": ["# Beta", "", "compare-target again, twice: compare-target."].join("\n"),
+  "race.md": ["# Race", "", "RaceProbe in prose.", "", "```mermaid", "graph TD", "RaceProbe --> End", "```"].join("\n"),
 };
 
 async function openSearch(page: import("@playwright/test").Page) {
@@ -169,6 +170,48 @@ test("the match stays marked from view to view and through a reload of the file,
   await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
   expect(await marked()).toBeNull();
 });
+
+for (const action of ["another hit", "clear", "hide"] as const) {
+  test(`a late diagram source lookup cannot reveal the old prose hit after ${action}`, async ({ page }) => {
+    await openSearch(page);
+    await page.locator("#search-query").fill("RaceProbe");
+    const hits = page.locator(".search-hit");
+    await expect(hits).toHaveCount(2);
+    // Hold only the first Source response, so a second hit can finish first.
+    const gate = await page.evaluateHandle(() => {
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      let started!: () => void;
+      const ready = new Promise<void>(resolve => { started = resolve; });
+      const json = Response.prototype.json;
+      Response.prototype.json = async function () {
+        const body = await json.call(this);
+        if (this.url.includes("/api/document?") && this.url.includes("view=source")) {
+          Response.prototype.json = json;
+          started();
+          await held;
+        }
+        return body;
+      };
+      return { ready, release };
+    });
+    await hits.first().click();
+    await gate.evaluate(g => g.ready);
+    const diagram = page.locator("#preview .mermaid.is-search-match");
+    if (action === "another hit") {
+      await hits.last().click();
+      await expect(diagram).toHaveCount(1);
+    } else {
+      await page.locator(action === "clear" ? "#search-clear" : '[data-pane-hide="search"]').click();
+    }
+    await gate.evaluate(g => {
+      g.release();
+      return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    });
+    expect(await page.evaluate(() => CSS.highlights.get("uatu-find-current")?.size ?? 0)).toBe(0);
+    expect(await diagram.count()).toBe(action === "another hit" ? 1 : 0);
+  });
+}
 
 test("a search hit whose document cannot be reloaded is not revealed in the kept render", async ({ page }) => {
   // beta.md changed on disk and its reload is failing, so the preview keeps

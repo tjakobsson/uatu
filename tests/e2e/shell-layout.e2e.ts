@@ -688,6 +688,17 @@ test.describe("phone", () => {
     await expect(html(linked)).toHaveAttribute("data-active-tab", "files");
   });
 
+  test("Skip to Terminal returns focus to the active terminal tab", async ({ page }) => {
+    test.skip(!terminal, "terminal backend unavailable");
+    await page.locator("#touch-tab-terminal").tap();
+    await waitForTerminalReady(page);
+    const skip = page.getByRole("button", { name: "Skip to Terminal", exact: true });
+    await skip.focus();
+    await expect(skip).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".terminal-pane[data-active] .xterm-helper-textarea")).toBeFocused();
+  });
+
   test("the terminal's header has 44px controls and no way out of a fullscreen it cannot leave", async ({ page }) => {
     test.skip(!terminal, "terminal backend unavailable");
     await page.locator("#touch-tab-terminal").tap();

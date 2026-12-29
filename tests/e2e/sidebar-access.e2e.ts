@@ -209,6 +209,9 @@ test("open folders are there after a reload, and in a new tab", async ({ page, r
 
 test("the changed-files count opens the changed files in Files, and the details stay a control of their own", async ({ page, request }) => {
   await boot(page, request, { git: true, dirty: { "src/auth/session.ts": "export const changed = true;\n" } });
+  await page.locator(".files-options-trigger").click();
+  await page.getByLabel("File types", { exact: true }).selectOption("audio");
+  await page.locator(".files-options-trigger").click();
   await page.locator("#files-query").fill("setup");
   await page.locator('[data-pane-collapse="files"]').click();
   const count = page.getByRole("button", { name: /^\d+ changed files$/ });
@@ -216,6 +219,7 @@ test("the changed-files count opens the changed files in Files, and the details 
   await count.click();
   await expect(page.locator("#files-pane-filter-changed")).toHaveAttribute("aria-checked", "true");
   await expect(page.locator("#files-query")).toHaveValue("");
+  await expect(page.locator("#files-media-type")).toHaveValue("all");
   await expect(page.locator("#document-count")).toHaveText(String(changed));
   await expect(page.locator("#change-overview .repo-facts")).toBeHidden();
   // The keyboard goes with it.

@@ -9,7 +9,7 @@ import { appState, type FilesPaneFilter } from "../shell/state";
 import { persistPersonalWorkspaceState } from "../shell/personal-state";
 import { focusFilesList, focusFirstFileMatch, openFirstFileMatch, renderSidebar } from "./shell";
 import { initIgnoredVisibilityControl } from "./ignored-visibility";
-import { initMediaBrowsing } from "./media-browsing";
+import { clearFilesMediaType, initMediaBrowsing } from "./media-browsing";
 import { revealPane } from "./panes";
 
 const filesPaneFilterAllButtonMaybe = document.querySelector<HTMLButtonElement>("#files-pane-filter-all");
@@ -56,9 +56,10 @@ export function applyFilesPaneFilter(next: FilesPaneFilter): void {
 // Change Overview's count: the files it counts, all of them, with the keyboard
 // in their list.
 export function showChangedFiles(): void {
-  if (filesQuery) clearFilesQuery();
   revealPane("files");
-  applyFilesPaneFilter("changed");
+  if (appState.filesPaneFilter !== "changed") setFilesPaneFilter("changed");
+  clearFilesMediaType();
+  clearFilesQuery();
   focusFirstFileMatch();
 }
 

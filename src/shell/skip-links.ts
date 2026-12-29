@@ -7,7 +7,7 @@ import { revealPane } from "../sidebar/panes";
 import { openSearchPane } from "../sidebar/search-pane";
 import { expandChatPanel, showWork } from "../chat/surface";
 import { closeSidebarDrawer, focusPreview, setSidebarCollapsed } from "./sidebar-visibility";
-import { revealPreviewSurface, setActiveTab } from "./tab-bar";
+import { activeTab, revealPreviewSurface, setActiveTab } from "./tab-bar";
 import { uiMode } from "./ui-mode";
 
 function focusFirst(...selectors: string[]): void {
@@ -38,13 +38,15 @@ const TARGETS: Record<string, () => void> = {
   },
   // The terminal's own shortcut handler lives behind its toggle.
   terminal() {
-    const shown = document.querySelector<HTMLElement>("#terminal-panel:not([hidden]):not([data-display=minimized])");
-    if (uiMode() === "touch") setActiveTab("terminal");
-    else if (shown) {
+    if (uiMode() === "touch") {
+      if (activeTab() !== "terminal") return setActiveTab("terminal");
+    } else {
+      if (!document.querySelector("#terminal-panel:not([hidden]):not([data-display=minimized])")) {
+        return document.getElementById("terminal-toggle")?.click();
+      }
       closeSidebarDrawer();
-      shown.querySelector<HTMLElement>(".terminal-pane[data-active] textarea")?.focus({ preventScroll: true });
     }
-    else document.getElementById("terminal-toggle")?.click();
+    focusFirst(".terminal-pane[data-active] textarea", "#terminal-panel");
   },
   // The switcher's own opener that is on screen, which gets the focus back
   // when it closes. Shown only on a page served through a Hub.

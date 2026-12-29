@@ -28,8 +28,7 @@ import { revealFilesSurface } from "../shell/tab-bar";
 import { attachOverflowCue, syncOverflowCue } from "../shared/overflow-cue";
 import { detectIsMac } from "../terminal/clipboard";
 import { paneCollapsed, releaseFilesRequest, revealPane, schedulePaneHeightNormalization, syncPaneDom } from "./panes";
-import { openSearchResult } from "./search-open";
-import { clearExternalMatch } from "../find/reveal";
+import { clearSearchReveal, openSearchResult } from "./search-open";
 import { presentationSessionStorage } from "../shell/presentation-storage";
 import { isDocumentVisible } from "../shared/file-visibility";
 
@@ -174,7 +173,7 @@ async function runSearch(): Promise<void> {
 
   if (!shouldDispatch(query)) {
     running = false;
-    clearExternalMatch();
+    clearSearchReveal();
     render();
     return;
   }
@@ -695,6 +694,7 @@ export function initSearchPane(): void {
     opener.addEventListener("click", () => openSearchPane());
   }
   queryInput.addEventListener("input", () => {
+    if (!shouldDispatch(queryInput.value)) clearSearchReveal();
     // Searching again: the results get their room back.
     releaseFilesRequest();
     scheduleSearch();
@@ -711,7 +711,7 @@ export function initSearchPane(): void {
   document.querySelector("#search-clear")!.addEventListener("click", clearSearch);
   // Hidden, the pane no longer explains the mark it left in the Preview.
   const pane = queryInput.closest<HTMLElement>("[data-pane-id]")!;
-  new MutationObserver(() => { if (pane.hidden) clearExternalMatch(); }).observe(pane, { attributes: true, attributeFilter: ["hidden"] });
+  new MutationObserver(() => { if (pane.hidden) clearSearchReveal(); }).observe(pane, { attributes: true, attributeFilter: ["hidden"] });
   restoreSearch();
   queryInput.addEventListener("keydown", event => {
     if (event.key === "Escape") {
