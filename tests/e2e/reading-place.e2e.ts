@@ -278,6 +278,21 @@ test.describe("desktop", () => {
     await expect(page.locator("#view-rendered")).toHaveAttribute("aria-checked", "true");
   });
 
+  test("choosing Source when search already shows it keeps Source for the next document", async ({ page, request }) => {
+    await open(page, request, { git: true, extras: { "other.md": "# Other\n\nneedle\n", "third.md": "# Third\n" },
+      dirty: { "long.md": CHANGED, "other.md": "# Other\n\nneedle again\n" } });
+    await choose(page, "both");
+    await choose(page, "diff");
+    await page.keyboard.press("ControlOrMeta+Shift+f");
+    await page.locator("#search-query").fill("needle");
+    await page.locator(".search-hit").first().click();
+    await expect(page.locator("#preview-path")).toHaveText("other.md");
+    await expect(page.locator("#view-source")).toHaveAttribute("aria-checked", "true");
+    await choose(page, "source");
+    await openTreeFile(page, "third.md");
+    await expect(page.locator("#preview > pre.uatu-source-pre")).toContainText("# Third");
+  });
+
   test("the arrow keys change the view without losing the place", async ({ page, request }) => {
     await open(page, request);
     const text = "Paragraph 3 of section 2";

@@ -27,6 +27,7 @@ export function attachLinkScroll(source: HTMLElement, rendered: HTMLElement, kin
     // pane's after a reflow: each pane keeps its own place then.
     const lead = (): void => { current.leader = pane; };
     for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) pane.addEventListener(type, lead, { passive: true, capture: true });
+    if (!current.hasHeadings) continue;
     let frame = 0;
     pane.addEventListener("scroll", () => {
       if (!linked || current.leader !== pane || frame || heldInPlace(pane)) return;

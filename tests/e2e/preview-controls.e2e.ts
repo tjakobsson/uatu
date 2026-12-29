@@ -8,6 +8,7 @@ import { expect, standardBeforeEach, test, waitForPreviewToSettle } from "./fixt
 import { expectLineAtCut } from "./overflow-helpers";
 import { DUO, PHONE, moveToDisplay, onDisplay, pageScrollTop, scrollPageTo } from "./foldable-helpers";
 import { expectViewerOpen } from "./media-viewer-helpers";
+import { afterAnimationFrames } from "./sync-helpers";
 import { openTreeFile } from "./tree-helpers";
 import { chooseLayout, chooseView, toggleWrap, type ViewName } from "./view-helpers";
 
@@ -177,6 +178,20 @@ test.describe("desktop", () => {
     expect(await rendered.evaluate(pane => pane.scrollTop)).toBe(kept);
     await page.reload();
     await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  });
+
+  test("Both scrolls independently when there are no headings to link", async ({ page, request }) => {
+    const prose = Array.from({ length: 120 }, (_, i) => `Paragraph ${i} of the guide.`).join("\n\n");
+    await open(page, request, "plain.md", { extras: { "plain.md": prose } });
+    await chooseLayout(page, "split-h");
+    const source = page.locator(".preview-pane-source"), rendered = page.locator(".preview-pane-rendered");
+    await expect(rendered.locator("p")).toHaveCount(120);
+    await expect(page.locator("#link-scroll-toggle")).toBeHidden();
+    await source.hover();
+    await page.mouse.wheel(0, 500);
+    await expect.poll(() => source.evaluate(pane => pane.scrollTop)).toBeGreaterThan(400);
+    await afterAnimationFrames(page, 3);
+    expect(await rendered.evaluate(pane => pane.scrollTop)).toBe(0);
   });
 
   test("beside the outline the reader's choice of side by side wins, and stays", async ({ page, request }) => {

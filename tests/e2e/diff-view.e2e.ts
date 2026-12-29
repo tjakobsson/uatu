@@ -606,6 +606,14 @@ test("Diff goes with the reader to changed files only", async ({ page, request }
   await expect(page.locator("[data-line]").first()).toBeVisible();
   await page.reload();
   await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
+
+  // Explicitly choosing the fallback on an unchanged file leaves Diff.
+  await openTreeFile(page, "links-demo.md");
+  await expect(page.locator("#preview h1")).toHaveText("Markdown Cross-Document Links");
+  await chooseView(page, "rendered");
+  await openTreeFile(page, "README.md");
+  await expect(page.locator("#preview-path")).toHaveText("README.md");
+  await expect(page.locator("#view-rendered")).toHaveAttribute("aria-checked", "true");
 });
 
 test("a reload in Diff keeps Source as the view for documents without changes", async ({ page, request }) => {

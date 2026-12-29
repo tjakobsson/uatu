@@ -15,6 +15,12 @@ describe("headingLines", () => {
     expect(headingLines("markdown", source, [{ level: 2, text: "Setup" }, { level: 2, text: "Setup" }])).toEqual([1, 5]);
   });
 
+  test("a TOML comment cannot take the place of a heading or paragraph", () => {
+    const source = lines("+++\n# Guide\n# Welcome\n+++\nWelcome\n\n# Guide");
+    expect(blockLines("markdown", source, [{ level: null, text: "Welcome" }, { level: 1, text: "Guide" }])).toEqual([5, 7]);
+    expect(headingLines("markdown", lines("+++\n# Guide\n---\n# Guide"), [{ level: 1, text: "Guide" }])).toEqual([2]);
+  });
+
   test("markup, closing hashes, underlines and quotes", () => {
     const source = lines("Title\n=====\n\n## The `run` [command](x.md) ##\n\n> ### Quoted\n\n<h2 align=\"center\">Raw</h2>\n\n- a\n- b\n\n---");
     const headings = [{ level: 1, text: "Title" }, { level: 2, text: "The run command" }, { level: 3, text: "Quoted" }, { level: 2, text: "Raw" }];

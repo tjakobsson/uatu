@@ -18,14 +18,17 @@ function plain(text: string): string {
     .replace(/[^\p{L}\p{N}]+/gu, "");
 }
 
+// Skip closed YAML and TOML front matter, including comments resembling headings.
+function markdownBodyStart(lines: readonly string[]): number {
+  const fence = lines[0]?.trimEnd();
+  if (fence !== "---" && fence !== "+++") return 0;
+  const closing = fence === "---" ? /^(?:---|\.\.\.)\s*$/ : /^\+\+\+\s*$/;
+  return lines.findIndex((line, index) => index > 0 && closing.test(line)) + 1;
+}
+
 function markdownHeadings(lines: readonly string[]): Candidate[] {
   const found: Candidate[] = [];
-  let from = 0;
-  // Front matter is not content: its closing `---` underlines nothing.
-  if (/^---\s*$/.test(lines[0] ?? "")) {
-    const end = lines.findIndex((line, index) => index > 0 && /^(?:---|\.\.\.)\s*$/.test(line));
-    if (end > 0) from = end + 1;
-  }
+  const from = markdownBodyStart(lines);
   let fence: string | null = null;
   for (let index = from; index < lines.length; index += 1) {
     // Inside a quote or a list item the same rules hold after its marker.
@@ -139,7 +142,7 @@ export function blockLines(kind: DocumentMeta["kind"], lines: readonly string[],
     ends[index] = end;
     end = at[index] ?? end;
   }
-  let last = 0;
+  let last = kind === "markdown" ? markdownBodyStart(lines) : 0;
   blocks.forEach((block, index) => {
     if (at[index] !== null) {
       last = at[index]!;

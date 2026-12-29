@@ -401,15 +401,14 @@ function inBoth(): boolean {
 
 export function applyViewMode(next: ViewMode): void {
   const alone = next !== "diff" && inBoth();
-  if (appState.viewMode === next && !alone) {
-    return;
-  }
   diffCarriedTo = null;
   // Diff leaves the layout as it is; another view is chosen alone.
   endLayoutOnce(next !== "diff");
   choice = chooseView(choice, next, selectedDocument()?.kind ?? null);
   storeViewChoice();
-  showView(next, alone);
+  // The chosen view may already be on screen as a search or Diff fallback.
+  // Keep the explicit choice but don't redraw the same document.
+  if (appState.viewMode !== next || alone) showView(next, alone);
 }
 
 /** Source and Rendered together, arranged as they last were. */
