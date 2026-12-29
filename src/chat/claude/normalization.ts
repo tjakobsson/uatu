@@ -912,9 +912,10 @@ export class TranscriptNormalizer {
   add(entry: TranscriptEntry): void {
     // A queued prompt is dated when it was sent, but stored where the turn took
     // it in. Pages sort by time, so the earlier date would lift it above work
-    // it followed, even into the previous turn.
+    // it followed, even into the previous turn. An equal date would leave their
+    // order to the ids.
     const takenIn = entry.fromQueuedCommand && entry.origin !== TASK_NOTIFICATION_ORIGIN;
-    const timestamp = takenIn ? Math.max(entry.timestamp, this.latestTimestamp) : entry.timestamp;
+    const timestamp = takenIn ? Math.max(entry.timestamp, this.latestTimestamp + 1) : entry.timestamp;
     this.latestTimestamp = Math.max(this.latestTimestamp, timestamp);
     const normalized = normalizeClaudeMessage(
       {

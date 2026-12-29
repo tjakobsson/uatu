@@ -238,12 +238,14 @@ describe("reading one transcript", () => {
       assistantLine("a1", "Working.", "2026-09-09T04:47:09.000Z"),
       // Dated when it was sent, before even the prompt that opened the turn.
       queuedCommandRecord({ uuid: "typed", commandMode: "prompt", prompt: "also this", timestamp: "2026-09-09T04:47:02.000Z" }),
+      queuedCommandRecord({ uuid: "later", commandMode: "prompt", prompt: "and that", timestamp: "2026-09-09T04:47:03.000Z" }),
       assistantLine("a2", "Will do.", "2026-09-09T04:47:12.000Z"),
     ].join(""));
     const { items } = normalizeTranscriptEntries((await readSessionTranscript(file)).entries);
     const inFileOrder = items.map(item => item.id);
     expect(inFileOrder).toContain("message:typed");
-    expect(items.toSorted((left, right) => left.createdAt - right.createdAt).map(item => item.id)).toEqual(inFileOrder);
+    // No two rows may share a time: the projection orders such a pair by id.
+    expect(items.toSorted((left, right) => left.createdAt - right.createdAt || left.id.localeCompare(right.id)).map(item => item.id)).toEqual(inFileOrder);
   });
 
   test("a queued prompt another session or the CLI wrote stays out of the timeline", async () => {
