@@ -92,7 +92,7 @@ Process: peak RSS 150 MiB; after GC heap 27 MiB, RSS 137 MiB. The
 attribution-change resume rereads the whole file (one extra index rebuild),
 as D1 expects until phase 2.
 
-Phase 2, `--gb 1` (1.01 GiB written) on 2026-12-29, with the machine busy with
+Phase 2, `--gb 1` (1.01 GiB written) on 2026-12-28, with the machine busy with
 other work, so only the ratio to phase 1 on the same machine minutes earlier
 means anything:
 
