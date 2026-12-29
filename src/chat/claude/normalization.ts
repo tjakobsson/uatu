@@ -944,6 +944,9 @@ export class TranscriptNormalizer {
   }
 
   position(id: string): number | undefined { return this.positions.get(id); }
+
+  /** The token replies share while no end of their turn was read. */
+  get openTurn(): ChatTurnToken | undefined { return this.memory.visualTurn; }
 }
 
 /** Stored transcript entries → timeline items, in entry order. */

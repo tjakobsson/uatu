@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { claudeHistoryWorkload } from "../../../tests/fixtures/chat-performance";
 import { HistoryChangedError } from "../history-position";
+import { executionLive } from "../turn-liveness";
 import type { ConversationItem } from "../types";
 import { TranscriptIndex, type TranscriptSource } from "./transcript-index";
 
@@ -84,6 +85,20 @@ test("a row a later turn updated is shown as it stood at the boundary", async ()
   expect(await at(1)).toMatchObject({ t0: { status: "running" }, todo: { entries: [{ status: "pending" }] }, launchers: ["tool:t1"], hidden: undefined });
   expect(await at(2)).toMatchObject({ t0: { status: "completed" }, todo: { entries: [{ status: "in_progress" }] }, launchers: ["tool:t0", "tool:t1"], hidden: { type: "assistant_message" } });
   expect(await at()).toMatchObject({ todo: { entries: [{ status: "completed" }] } });
+});
+
+test("a reply whose turn a later turn's end closed is still open at the boundary between them", async () => {
+  const reply = (uuid: string) => record("assistant", uuid, [{ type: "text", text: uuid }]);
+  const ended = (uuid: string) => record("system", uuid, "", { subtype: "turn_duration" });
+  // The first turn ends by itself; the second has no recorded end of its own.
+  const turns = [record("user", "p0", "zero") + reply("a0") + ended("e0"), record("user", "p1", "one") + reply("a1"), record("user", "p2", "steer") + reply("a2") + ended("e2")];
+  const index = new TranscriptIndex();
+  const file = transcriptFile(turns.join(""));
+  const live = async (boundary?: number) => (await index.read(source(file, { boundary }))).timeline().filter(item => item.id.startsWith("message:a")).map(executionLive);
+  expect(await live()).toEqual([false, false, false]);
+  expect(await live(2)).toEqual([false, true]);
+  expect(await live(1)).toEqual([false]);
+  expect(await shown(index, source(file, { boundary: 2 }))).toEqual(await shown(new TranscriptIndex(), source(transcriptFile(turns.slice(0, 2).join("")))));
 });
 
 test("a cursor issued over the whole timeline is refused by a view that ends before it", async () => {

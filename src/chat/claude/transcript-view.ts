@@ -1,4 +1,10 @@
 import { HistoryChangedError, type TimelinePositions } from "../history-position";
+import {
+  CHAT_TURN,
+  type ChatTurnIdentity,
+  type ChatTurnToken,
+  provisionalTurn,
+} from "../turn-liveness";
 import type { ConversationItem } from "../types";
 import { claudeModelSelection, type TranscriptAccounting } from "./normalization";
 import type { ReversibleClaudeTurn, TranscriptCron, TranscriptCronFold } from "./transcript";
@@ -56,6 +62,13 @@ const isPriced = (item: ConversationItem): boolean => item.type === "assistant_m
 type Version = { turns: number; item: ConversationItem };
 
 /**
+ * The timeline's length and accounting count when a reversible turn began,
+ * and the token its replies shared if their turn was open then: a later turn's
+ * end closes that token without writing the replies again.
+ */
+type Mark = { length: number; accounting: number; open?: { token: ChatTurnToken; then: ChatTurnToken } };
+
+/**
  * What a view needs to show the timeline as it stood when a reversible turn
  * began: how long it was, and the earlier version of each item a later turn
  * updated in place (a tool result completing an earlier turn's tool row).
@@ -66,8 +79,7 @@ export class TimelineHistory {
   readonly launchers = new Set<number>();
   readonly priced = new Set<number>();
   private accountingSequence = 0;
-  /** The timeline's length and accounting count when each turn began. */
-  private readonly marks: Array<{ length: number; accounting: number }> = [];
+  private readonly marks: Mark[] = [];
   /** Per position, the turns the file held when its item was last written. */
   private readonly written: number[] = [];
   /** Per position, the versions later turns replaced, oldest first. */
@@ -76,8 +88,8 @@ export class TimelineHistory {
   constructor(private readonly items: readonly ConversationItem[]) {}
 
   /** A reversible turn begins: its entries have not been normalized yet. */
-  beginTurn(): void {
-    this.marks.push({ length: this.items.length, accounting: this.accountingSequence });
+  beginTurn(openTurn: ChatTurnToken | undefined): void {
+    this.marks.push({ length: this.items.length, accounting: this.accountingSequence, ...(openTurn ? { open: { token: openTurn, then: provisionalTurn() } } : {}) });
   }
 
   /** An item was written at `position`, over `previous` when it had one. */
@@ -108,8 +120,13 @@ export class TimelineHistory {
   /** The item at a position inside the cut, as it stood at the boundary. */
   at(position: number, boundary: number | undefined): ConversationItem {
     const current = this.items[position]!;
-    if (boundary === undefined || this.written[position]! <= boundary) return current;
-    return this.replaced.get(position)?.findLast(version => version.turns <= boundary)?.item ?? current;
+    if (boundary === undefined) return current;
+    const item = this.written[position]! <= boundary ? current
+      : this.replaced.get(position)?.findLast(version => version.turns <= boundary)?.item ?? current;
+    const open = this.marks[boundary]?.open;
+    if (!open || (item as ChatTurnIdentity)[CHAT_TURN] !== open.token) return item;
+    const asOpen: ConversationItem & ChatTurnIdentity = { ...item, [CHAT_TURN]: open.then };
+    return asOpen;
   }
 }
 

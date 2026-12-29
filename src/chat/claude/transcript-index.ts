@@ -184,7 +184,7 @@ export class TranscriptIndex {
     reading.lastAt = entry.timestamp;
     const turnText = reversibleTurnText(entry);
     if (turnText !== null) {
-      reading.history.beginTurn();
+      reading.history.beginTurn(reading.normalizer.openTurn);
       reading.turns.push({ uuid: entry.uuid, text: turnText, entryIndex });
     }
     reading.crons.add(entry);
