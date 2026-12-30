@@ -10,6 +10,7 @@ The right pane — every renderer that mounts HTML into `#preview`: rendered / s
 - `both-panes.ts` — one pane at a time in a preview too short for two, and the pane a find match is in.
 - `busy.ts` — `aria-busy` while a load is on its way.
 - `code-block.ts` — code-block decorations.
+- `compact-header.css` — pins the filename instead of repeating a rendered document title on touch displays with a rail or status corner.
 - `diff-changes.ts` — which rows make one change.
 - `diff-navigation.ts` — previous and next change.
 - `diff-rows.ts` — the +/- marks, line numbers and spoken text added to a diff's rows.

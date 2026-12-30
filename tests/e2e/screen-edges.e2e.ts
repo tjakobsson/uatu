@@ -530,8 +530,8 @@ test.describe("a rounded corner no inset covers", () => {
     await page.locator("#touch-tab-preview").click();
     await expect(page.locator("html")).toHaveAttribute("data-split", "off");
     expect(await padding(page, ".app-shell", "Top")).toBe(0);
-    // The title is centred on the row of its controls, which is what starts at the top.
-    await expectAtTop(".preview-header", "#outline-toggle", "#preview-title");
+    // The pinned filename is on the row of its controls.
+    await expectAtTop(".preview-header", "#outline-toggle", "#preview-path");
     expect(await underInsets(page, tab, ["top", "right", "left"]), "Preview").toEqual([]);
   });
 

@@ -86,6 +86,20 @@ A turn that ended by a stop SHALL keep a visible "Stopped" marker at its end, an
 - **WHEN** a reply was stopped and the transcript shows its marker, also after a reload
 - **THEN** the composer states nothing about it and keeps no empty line for it
 
+### Requirement: Touch Chat leaves room for reading on foldable displays
+
+Chat SHALL reclaim space from the empty message field and from message spacing on a short cover display without shrinking touch targets or changing how the transcript follows replies.
+
+#### Scenario: An empty message field is at rest
+- **WHEN** the user reads Chat on the cover in portrait or in either split view on the inner display
+- **THEN** the empty, unfocused field uses one full touch target, at least 44 points high, and the actions retain their touch targets
+- **AND** focusing the field or keeping a draft restores the usual editing space within the available height
+
+#### Scenario: A short exchange fits below Today
+- **WHEN** the user follows a reply on the cover in landscape
+- **THEN** Chat uses tighter message spacing and leaves the timeline's bottom padding after the last reply instead of adding another message gap
+- **AND** when the exchange fits beneath the pinned day, the first bubble clears its rule and the end of the reply stays visible
+
 ### Requirement: The send control names what it will do
 
 The visible label of the send control, its accessible name and the keyboard hint SHALL state the same delivery for the current draft: send, queue, steer or ask. A change of label SHALL NOT move or resize the composer's controls.

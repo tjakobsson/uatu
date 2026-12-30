@@ -152,13 +152,21 @@ In a stacked split the divider SHALL stop where Chat, as the lower pane, still h
 - **AND** with a draft of four lines the transcript is still at least 96px high
 
 ### Requirement: The tab bar marks both surfaces of a split
-While two panes show, the tab bar or rail SHALL mark both surfaces: the active tab as the selected one, filled, and Preview's with an outline and a description that says what it shows with. Only the active tab SHALL be `aria-selected`.
+While two panes show, the tab bar or rail SHALL use the same accent for both surfaces: the active tab as the selected one, filled, and Preview's with an outline and a description that says what it shows with. Only the active tab SHALL be `aria-selected`.
 
 #### Scenario: Chat beside Preview
 - **WHEN** Chat is active with Preview beside or above it
 - **THEN** the Chat tab is filled and selected, and the Preview tab is outlined and described as `Shown with Chat`
 - **WHEN** the split is turned off
 - **THEN** only the active tab is marked
+
+### Requirement: A movable divider has a visible grip
+The movable divider SHALL show a centred grip with at least 3:1 contrast against both panes, without widening the 28 CSS px drag target.
+
+#### Scenario: The split turns with the display
+- **WHEN** the unfolded display shows two panes in either theme
+- **THEN** the grip is horizontal between stacked panes and vertical between side-by-side panes
+- **AND** dragging the grip moves the divider
 
 ### Requirement: Dragging the divider stays light
 While the split's divider is dragged, the panes SHALL follow it at most once per frame, without restyling the rest of the page. A terminal in the split SHALL keep its grid and be fitted once, when the drag ends or is cancelled.

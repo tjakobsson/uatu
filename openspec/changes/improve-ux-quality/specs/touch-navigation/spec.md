@@ -213,6 +213,11 @@ In touch mode the UI SHALL render a tab bar: a `<nav>` landmark holding a `role=
 - **WHEN** the bar shows its labels on a phone
 - **THEN** each label is at least 11 points and stays inside its tab at a width of 320 CSS pixels
 
+#### Scenario: Secondary labels in the dark theme
+- **WHEN** the dark theme shows Preview in touch mode
+- **THEN** the inactive tabs, file path, file type and file facts have at least 7:1 contrast against their backgrounds
+- **AND** the active and companion tab labels and the Split label have at least 4.5:1 contrast
+
 #### Scenario: Labels on a short screen
 - **WHEN** the bar shows in a viewport at most 500px high
 - **THEN** it is 40px high, and at 600px of width or more each label stands beside its icon

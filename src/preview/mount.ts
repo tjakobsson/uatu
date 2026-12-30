@@ -18,6 +18,7 @@ import { applyDiffForActiveDocument } from "./diff";
 import { renderEmptyPreview } from "./empty";
 import {
   clearPreviewType,
+  markDocumentTitle,
   previewBaseUrl,
   setFileHeading,
   setFilePath,
@@ -346,7 +347,9 @@ export async function renderSinglePayload(
   previewElement.removeAttribute("data-auto-stack");
   const cardHtml = renderMetadataCard(payload.metadata);
   mountPreviewMedia(() => {
-    previewElement.replaceChildren(preparePreviewHtml(cardHtml + replaceMermaidCodeBlocks(payload.html)));
+    const content = preparePreviewHtml(cardHtml + replaceMermaidCodeBlocks(payload.html));
+    if (payload.view === "rendered") markDocumentTitle(content, payload.title);
+    previewElement.replaceChildren(content);
     refreshImageRevisions(previewElement, appBasePath(), appState.roots, documentRevisionKey);
     return previewElement;
   });

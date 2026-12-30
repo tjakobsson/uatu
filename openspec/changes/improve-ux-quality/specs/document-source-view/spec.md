@@ -341,10 +341,10 @@ While Both shows a document with headings, choosing an outline entry SHALL bring
 - **THEN** the toggle is not offered and the panes scroll separately
 
 ### Requirement: Header controls keep their places
-Switching between Rendered, Both, Source and Diff SHALL leave the view chooser and the actions after it where they are in the header. What only some views can be set to (arrangement, Link scrolling, diff layout, the changes, Wrap) SHALL be together in one place, the view options: below the toolbar or, in a stacked header, after the view chooser. An action the view cannot use SHALL stand disabled while there is room. The title SHALL use the width the controls leave free.
+Switching views SHALL keep the view chooser in place. The actions SHALL stay with it, except where a compact touch header replaces a repeated title with the filename and uses the space for actions. View-specific options (arrangement, Link scrolling, diff layout, changes, Wrap) SHALL stay together below the toolbar or after the chooser. An unavailable action SHALL stand disabled while there is room. The title or filename SHALL use the width left.
 
 #### Scenario: From Rendered to Source in a wide preview
-- **WHEN** the reader switches from Rendered to Source, where Wrap appears
+- **WHEN** the reader switches from Rendered with a title in the header to Source, where Wrap appears
 - **THEN** the chooser, Copy and Outline have not moved, and neither has the top of the document
 - **AND** the element picker, which needs a rendered document, is disabled
 

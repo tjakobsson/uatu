@@ -57,6 +57,17 @@ const reading = (page: Page) => page.evaluate(() => {
 
 const scrollsPreview = (page: Page) => page.evaluate(() => getComputedStyle(document.querySelector(".preview-shell")!).overflowY === "auto" ? "pane" : "page");
 
+// Start on a whole heading. At a fixed pixel offset the preceding paragraph
+// can lose a line on reflow, exposing a sliver of the previous heading even
+// when the section being read has not moved at all.
+async function readSection(page: Page, section: string): Promise<void> {
+  await page.locator("#preview").getByRole("heading", { name: section, exact: true }).evaluate(heading => {
+    const shell = heading.closest(".preview-shell")!;
+    shell.scrollTop += heading.getBoundingClientRect().top - shell.querySelector(".preview-header")!.getBoundingClientRect().bottom - 12;
+  });
+  await expect.poll(() => reading(page)).toBe(section);
+}
+
 async function openLong(page: Page): Promise<void> {
   await page.locator("#touch-tab-files").click();
   await treeRow(page, "long.md").click();
@@ -166,7 +177,7 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await page.locator("#touch-tab-chat").click();
     expect(await scrollsPreview(page)).toBe("pane");
     const chat = await box(page, "#chat-surface");
-    await page.locator(".preview-shell").evaluate(shell => { shell.scrollTop = 2400; });
+    await readSection(page, "Section 17");
     const section = await reading(page);
     await page.waitForTimeout(200);
     expect(section).toMatch(/Section \d+/);
@@ -417,7 +428,7 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     expect(sheet.top).toBeGreaterThanOrEqual(usableArea(display).top - 0.5);
     expect(sheet.bottom).toBeLessThanOrEqual(pane.bottom + 0.5);
     expect(await underInsets(page, display, undefined, { overlay: true })).toEqual([]);
-    await expect(page.locator("#preview-title")).toBeVisible();
+    await expect(page.locator("#preview-path")).toBeVisible();
     await captureScreenshot(page, testInfo, "split-landscape-configuration");
   });
 
@@ -498,7 +509,7 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await openLong(page);
     await page.locator("#touch-tab-chat").click();
     expect(await scrollsPreview(page)).toBe("pane");
-    await page.locator(".preview-shell").evaluate(shell => { shell.scrollTop = 2400; });
+    await readSection(page, "Section 17");
     const section = await reading(page);
     expect(section).toMatch(/Section \d+/);
     // At rest there: the position is noted.
@@ -998,7 +1009,7 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await page.locator("#touch-tab-chat").click();
     await expect(page.locator("html")).toHaveAttribute("data-split", "side");
     // Find searches where the reader last worked: the document.
-    await page.locator("#preview-title").click();
+    await page.locator("#preview-path").click();
     await page.keyboard.press("ControlOrMeta+f");
     await expect(page.locator("#find-query")).toBeFocused();
     await page.keyboard.type("Paragraph");
@@ -1073,7 +1084,7 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await openLong(page);
     await page.locator("#touch-tab-chat").click();
     await expect(page.locator("html")).toHaveAttribute("data-split", "side");
-    await page.locator("#preview-title").click();
+    await page.locator("#preview-path").click();
     await page.keyboard.press("ControlOrMeta+f");
     await expect(page.locator("#find-query")).toBeFocused();
     await page.keyboard.type("Paragraph");
@@ -1453,7 +1464,7 @@ test.describe("unfolded iPhone Duo in portrait", () => {
     await page.locator("#outline-toggle").click();
     await expect(page.locator(".uatu-outline")).toBeVisible();
     await expect(page.locator(".uatu-outline")).toHaveAttribute("data-presentation", "rail");
-    await page.locator("#preview-title").click();
+    await page.locator("#preview-path").click();
     await page.keyboard.press("ControlOrMeta+f");
     await expect(page.locator("#preview-find-slot #find-query")).toBeFocused();
     // No control of the bar has the rail, or anything else, over its centre.
@@ -2187,7 +2198,7 @@ test.describe("unfolded iPhone Duo in portrait: working in the stacked split", (
     expect(sheet.bottom).toBeCloseTo((await box(page, "#touch-tab-bar")).bottom, 0);
     expect(sheet.left).toBeGreaterThanOrEqual(pane.left - 0.5);
     expect(sheet.right).toBeLessThanOrEqual(pane.right + 0.5);
-    await expect(page.locator("#preview-title")).toBeVisible();
+    await expect(page.locator("#preview-path")).toBeVisible();
     expect(await underInsets(page, display)).toEqual([]);
     await captureScreenshot(page, testInfo, "split-portrait-configuration");
   });

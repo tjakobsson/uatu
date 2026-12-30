@@ -1,0 +1,49 @@
+/* On a display with a rail or a status corner, let the document show
+   its title once. The filename stays pinned alongside the controls.
+   The rows never overlap the status area: the normal header owns its insets. */
+html[data-ui-mode="touch"]:is([data-tab-bar^="rail-"], [data-status-corner])
+  .preview-shell:has(> #preview > h1[data-document-title]) > .preview-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.25rem;
+  padding-block: var(--preview-header-pad) 0.45rem;
+  top: var(--surface-top);
+
+  & #preview-title { display: none; }
+  & .preview-heading, & .preview-details { display: contents; }
+  & .preview-meta { flex: 1 1 7rem; min-width: 0; }
+  & #preview-path { font-size: max(0.95rem, var(--touch-label)); }
+  & .preview-path-name { font-weight: 600; color: var(--text-strong); }
+  & .file-facts-strip { order: 2; flex: 1 0 100%; }
+  & .file-facts-uncommitted::before { content: "· "; }
+
+  /* The menu and the actions fit alongside the path; on a very narrow
+     split the actions wrap together instead of squeezing the filename. */
+  & .view-menu-slot:has(> :not([hidden])) {
+    position: static;
+    order: 1;
+    flex: none;
+    height: auto;
+  }
+  & .view-menu-button { margin-block: -3px; }
+  /* Even just above the menu breakpoint, the actions no longer overlay
+     a title row: give them their own height and share the toolbar. */
+  & #preview-action-bar {
+    order: 0;
+    flex: none;
+    position: static;
+    height: auto;
+    margin-left: auto;
+  }
+
+  /* On a short, wide display put both lines beside the toolbar. */
+  @media (max-height: 700px) and (min-width: 600px) {
+    &:not([data-width]) .preview-details {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      flex: 1 1 0;
+    }
+    &:not([data-width]) .file-facts-strip::before { content: none; }
+  }
+}

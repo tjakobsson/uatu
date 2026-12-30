@@ -2,10 +2,17 @@
 
 ### Requirement: Narrow viewports stack the preview toolbar below the heading
 
-When the preview header itself is narrow, it SHALL stack its heading above its controls, whatever the window's width or pointer type. Wider, the title SHALL share a row with the toolbar, above one row for the path, the facts under it and the view options; a short touch screen SHALL have one row in all where the view has no options. Controls MUST stay visible and tappable without crushing the title or overflowing horizontally, while the header stays pinned and opaque.
+Unless the document supplies the title in compact touch mode, a narrow preview header SHALL stack its heading above its controls. Wider, the title SHALL share a row with the toolbar, above the path, facts and view options. A short touch screen SHALL have one row where the view has no options. Controls MUST stay visible and tappable without crushing the title or overflowing horizontally, while the header stays pinned and opaque.
+
+#### Scenario: The rendered document already names itself
+- **WHEN** a touch display with a side rail or status corner shows Rendered alone and the first top-level H1 matches the title
+- **THEN** the document keeps that heading and its outline entry, and the pinned header shows the filename instead of repeating the heading
+- **AND** the path shares a row with the actions where they fit, with the file facts below
+- **WHEN** the heading differs or the reader switches to Source
+- **THEN** the header shows the title again
 
 #### Scenario: Stack at a width-based breakpoint without losing controls
-- **WHEN** the header is below the breakpoint chosen so portrait phones stack but landscape phones do not, regardless of pointer type
+- **WHEN** the header shows a title below the breakpoint chosen so portrait phones stack but landscape phones do not, regardless of pointer type
 - **THEN** the heading appears first in a column, followed by the view chooser and the view options, on one row while they fit it
 - **AND** the document's actions stand at the end of the title's row, or follow the chooser in the narrowest header of desktop mode
 - **AND** every control MUST stay visible and tappable, the toolbar MUST NOT crush or clip the title, and the header MUST NOT overflow horizontally
@@ -15,23 +22,23 @@ When the preview header itself is narrow, it SHALL stack its heading above its c
 - **THEN** the header stays pinned and opaque in both layouts
 
 #### Scenario: Portrait phone shows title and controls on separate rows
-- **WHEN** the preview header renders at a portrait-phone width with a document active
+- **WHEN** the preview header shows a title at a portrait-phone width with a document active
 - **THEN** the title shares its row with the View menu's button, and the document's actions and view options share the row below the path and the facts
 - **AND** all applicable controls are visible and tappable, the views and Wrap in the View menu
 - **AND** no horizontal page scroll is introduced
 
 #### Scenario: Landscape phone and desktop keep the single-row header
-- **WHEN** the preview header renders wider than the breakpoint
+- **WHEN** the preview header shows a title and renders wider than the breakpoint
 - **THEN** the title and the toolbar share one row, and the path and type, with the facts on a line under them, take one row below, beside the view options where the view has any
 
 #### Scenario: A short, wide touch screen
 - **WHEN** Rendered shows a document on a folded iPhone Duo or a phone in landscape
-- **THEN** the path, and the facts that have room whole, stand under the title beside the toolbar, and the header has the same height and place whether the document is scrolled or not
+- **THEN** the path and the facts that fit stand beside the toolbar, below the title if present, and the header has the same height and place whether the document is scrolled or not
 - **WHEN** a view with options, such as Source with Wrap, or a reload notice is shown
 - **THEN** these take a second row and the view chooser and actions stay where they are
 
 #### Scenario: Preview squeezed by a neighbour
-- **WHEN** the sidebar, Chat or a right-docked terminal leaves the header narrow in a wide window
+- **WHEN** the sidebar, Chat or a right-docked terminal leaves a header showing a title narrow in a wide window
 - **THEN** the title has its row to itself but for the document's actions, and nothing in the header overlaps
 
 #### Scenario: Both beside Chat in a small window

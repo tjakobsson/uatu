@@ -47,6 +47,15 @@ export function setFileHeading(title: string, relativePath: string): void {
   setFilePath(relativePath);
 }
 
+// Keep the real heading (including its anchor, links and outline entry) in
+// the document. Compact touch layouts can omit the duplicate in the chrome.
+export function markDocumentTitle(content: DocumentFragment, title: string): void {
+  const first = content.querySelector("h1, h2, h3, h4, h5, h6");
+  if (!first || first.parentNode !== content || first.tagName !== "H1") return;
+  const plain = (value: string) => value.replace(/\s+/g, " ").trim();
+  first.toggleAttribute("data-document-title", !!title && plain(first.textContent ?? "") === plain(title));
+}
+
 export function setFilePath(relativePath: string): void {
   const nameAt = relativePath.lastIndexOf("/") + 1;
   const name = relativePath.slice(nameAt);

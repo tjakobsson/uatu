@@ -1174,7 +1174,8 @@ test.describe("a short, wide touch screen", () => {
     const box = () => header.evaluate(element => { const { top, height } = element.getBoundingClientRect(); return { top: Math.round(top), height: Math.round(height) }; });
     const atTop = await box();
     expect(atTop.height).toBeLessThan(75);
-    await expect(page.locator("#preview-title")).toBeInViewport();
+    await expect(page.locator("#preview > h1")).toBeInViewport();
+    await expect(page.locator("#preview-title")).toBeHidden();
     await expect(page.locator("#preview-path")).toBeInViewport();
     const place = await page.locator("#view-control").boundingBox();
     await scrollPageTo(page, 700);

@@ -9,6 +9,7 @@
 @import "github-markdown-css/github-markdown-dark.css" (prefers-color-scheme: dark);
 @import "highlight.js/styles/github-dark.css" (prefers-color-scheme: dark);
 @import "./media/dock.css";
+@import "./preview/compact-header.css";
 
 /* Bundled Hack Nerd Font Mono. `local()` first so a user-installed copy
    short-circuits the network round-trip where the browser allows it
@@ -122,6 +123,8 @@
   --border-soft: light-dark(#e6eaef, #21262d);
   --border-medium: light-dark(#d0d7de, #30363d);
   --text-subtle: light-dark(#57606a, #8b949e);
+  /* Small touch labels on both the pane and the raised bar. */
+  --touch-secondary: light-dark(#57606a, #a6b0bb);
   /* Every field's placeholder: at least 4.5:1 on every surface a field has. */
   --placeholder-text: var(--text-subtle);
   /* The chat's activity chrome — working line, group summaries, member rows.
@@ -13439,7 +13442,12 @@ html[data-ui-mode="touch"] {
   scroll-padding-bottom: calc(var(--tab-bar-total) + 0.5rem);
 }
 
+html[data-ui-mode="touch"] :is(.touch-tab-bar, .preview-header, .chat-day-separator) {
+  --text-subtle: var(--touch-secondary);
+}
+
 html[data-ui-mode="touch"] .touch-tab-bar {
+  --tab-accent: light-dark(#0550ae, #79c0ff);
   display: flex;
   position: fixed;
   left: 0;
@@ -13506,32 +13514,24 @@ html[data-ui-mode="touch"]:is([data-active-tab="chat"], [data-active-tab="termin
   display: none;
 }
 
-.touch-tab[aria-selected="true"] {
-  color: var(--accent);
-}
-
-/* Preview, shown beside the selected tab's surface: an outline where the
-   selected tab is filled. */
-.touch-tab[data-shown] {
-  color: var(--text-strong);
+/* Both visible surfaces share an accent. Only the active one gets a fill. */
+.touch-tab:is([aria-selected="true"], [data-shown]) {
+  color: var(--tab-accent);
 }
 
 html[data-ui-mode="touch"] .touch-tab[data-shown]::after,
-html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .touch-tab[aria-selected="true"]::after {
+html[data-ui-mode="touch"]:is([data-tab-bar^="rail"], [data-split="side"], [data-split="stacked"]) .touch-tab[aria-selected="true"]::after {
   content: "";
   position: absolute;
   inset: 3px 0.5rem;
   z-index: -1;
   border-radius: 0.75rem;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
 html[data-ui-mode="touch"] .touch-tab[data-shown]::after {
-  border: 1.5px solid color-mix(in srgb, var(--text-subtle) 60%, transparent);
-}
-
-html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .touch-tab[aria-selected="true"]::after {
-  /* More takes the label under 4.5:1 in the light theme, as in the rail. */
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  background: none;
+  border: 2px solid var(--accent);
 }
 
 .touch-tab-bar :is(.touch-tab, .touch-split-toggle) > svg {
@@ -14300,11 +14300,11 @@ html[data-ui-mode="touch"] .chat-command-menu {
 }
 
 html[data-ui-mode="touch"] .chat-composer textarea {
-  /* Two lines at any text size (2.7em is 2lh at the 1.35 line-height, for
-     engines without lh), capped by the viewport controller's one cap. */
-  min-height: calc(2.7em + 0.8rem);
-  min-height: calc(2lh + 0.8rem);
-  max-height: var(--chat-input-max, 12rem);
+  /* Editing gets two lines at any text size (2.7em is 2lh at the 1.35
+     line-height, for engines without lh), subject to the viewport cap. */
+  min-height: var(--chat-empty-height, calc(2.7em + 0.8rem));
+  min-height: var(--chat-empty-height, calc(2lh + 0.8rem));
+  max-height: var(--chat-empty-height, var(--chat-input-max, 12rem));
   padding: 0.4rem 0.3rem;
   border: 0;
   outline: 0;
@@ -15824,6 +15824,24 @@ html[data-ui-mode="touch"] .chat-item {
   margin-bottom: 0.65rem;
 }
 
+/* On a short cover display, leave more of the conversation below the
+   pinned day. The timeline already pads the end of the last reply. */
+html[data-ui-mode="touch"][data-chat-low][data-tab-bar^="rail-"] #chat-items:has(> .chat-day-separator) > :where(.chat-user-message:not(:has(.chat-message-actions)), .chat-assistant-message) {
+  margin-bottom: 0.45rem;
+}
+html[data-ui-mode="touch"][data-chat-low][data-tab-bar^="rail-"] #chat-items:has(> .chat-day-separator) > .chat-assistant-message:last-child {
+  margin-bottom: 0;
+}
+
+/* In the lower pane the day is usually pinned. Keep some of its gap
+   inside the strip so scrolling messages don't touch the label. */
+html[data-ui-mode="touch"][data-status-corner][data-split="stacked"] .chat-timeline {
+  --chat-day-separator-block: 2.25rem;
+}
+html[data-ui-mode="touch"][data-status-corner][data-split="stacked"] .chat-day-separator {
+  margin-bottom: 0.25rem;
+}
+
 html[data-ui-mode="touch"] .chat-activity {
   margin-bottom: 0.05rem;
 }
@@ -17084,6 +17102,13 @@ html[data-ui-mode="touch"][data-chat-composer-row][data-chat-compact] .chat-comp
   }
 }
 html[data-ui-mode="touch"][data-chat-composer-row][data-chat-compact] .chat-attachment-count { grid-area: count; align-self: center; margin-bottom: 0; }
+/* On the cover and inner displays a blank field needs one full touch
+   target, not two lines. Release the cap on focus or with a restored draft. */
+html[data-ui-mode="touch"]:is([data-tab-bar^="rail-"], [data-status-corner]):not([data-chat-composer-row], [data-chat-input-focused], [data-chat-keyboard]) .chat-composer:has(> textarea:placeholder-shown:not(:focus)) {
+  padding-block: 4px;
+  --chat-empty-height: max(var(--touch-target), 1.35em + 0.8rem);
+}
+
 /* At rest the row is one line high, whatever the draft holds; the field takes
    its lines back with focus. */
 html[data-ui-mode="touch"][data-chat-composer-row]:not([data-chat-input-focused], [data-chat-keyboard]) .chat-composer textarea {
@@ -17619,7 +17644,7 @@ html[data-ui-mode="touch"] .touch-split-toggle:not([hidden]) {
 }
 
 html[data-ui-mode="touch"] .touch-split-toggle[aria-pressed="true"] {
-  color: var(--accent);
+  color: var(--tab-accent);
 }
 
 /* The glyph shows the arrangement this viewport takes. */
@@ -17821,16 +17846,17 @@ html[data-ui-mode="touch"][data-split="stacked"] .split-divider {
 html[data-split="side"] .split-divider::before { top: 0; bottom: 0; left: 50%; width: 1px; }
 html[data-split="stacked"] .split-divider::before { left: 0; right: 0; top: 50%; height: 1px; }
 
-/* The grip. */
+/* Keep the grip legible over either pane without widening the hit strip. */
 .split-divider::after {
   top: 50%;
   left: 50%;
   border-radius: 999px;
-  background: var(--border-medium);
+  background: var(--text-subtle);
+  box-shadow: 0 0 0 2px var(--surface);
   transform: translate(-50%, -50%);
 }
-html[data-split="side"] .split-divider::after { width: 5px; height: 2.75rem; }
-html[data-split="stacked"] .split-divider::after { width: 2.75rem; height: 5px; }
+html[data-split="side"] .split-divider::after { width: 8px; height: 56px; }
+html[data-split="stacked"] .split-divider::after { width: 56px; height: 8px; }
 
 .split-divider:is(:focus-visible, [data-dragging])::before,
 .split-divider:is(:focus-visible, [data-dragging])::after {
@@ -17893,18 +17919,6 @@ html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-l
 /* A glyph, the name and the branch. */
 html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-left"]) .touch-switcher:not([hidden]) {
   flex-basis: max(var(--rail-cell), calc(54px * var(--touch-scale)));
-}
-
-/* The selected tab's cell is filled: a colour change alone is easy to miss
-   in a column of five. More of the wash takes the label under 4.5:1 in the
-   light theme. */
-html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-left"]) .touch-tab[aria-selected="true"]::after {
-  content: "";
-  position: absolute;
-  inset: 3px 0.5rem;
-  z-index: -1;
-  border-radius: 0.75rem;
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 
 /* A short screen: each cell is its 44px tap box and no more. The bottom
