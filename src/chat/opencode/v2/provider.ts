@@ -34,6 +34,7 @@ import type { ChatAccountChange, ChatAgent, ChatCommand, ChatLoginState, ChatMod
 import { TASK_OUTPUT_TAIL_MAX_BYTES } from "../../types";
 import { catalogContextWindow } from "../context-window";
 import { SessionChanges } from "./session-changes";
+import { confirmArrival } from "./session-move";
 import type { UatuToolRegistry } from "../../uatu-tools/registry";
 import { OPENCODE_AGENT } from "../descriptor";
 import { connectOpenCodeUatuTools, type ConnectClientMcp, type OpenCodeUatuTools, type UatuToolsDiagnostic } from "./uatu-tools";
@@ -2254,6 +2255,12 @@ export class OpenCodeV2Provider implements ChatProvider {
           }
           if (streamReadSignal.aborted) break;
           normalized = this.normalize.prepared(prepared, memory);
+          if (normalized.sessionLifecycle?.kind === "arrived") {
+            normalized = await confirmArrival(normalized, streamReadSignal, async (id, signal) => {
+              const info = await this.lookupSession(id, signal);
+              return info && toSession(info);
+            }, async (id, signal) => (await this.readActiveInventory(signal))[id] !== undefined);
+          }
           // Awaited only when it has an ask to look at: an extra turn on every
           // event would reorder the stream against concurrent reads.
           if (this.uatuTools && (!evidence.directory || path.resolve(evidence.directory) === this.workspace)

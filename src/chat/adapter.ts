@@ -11,6 +11,7 @@ import { InterruptNotAppliedError, UnsupportedVariantSelectionError, type ChatPr
 import { IdempotencyReceipts } from "./receipts";
 import { CommandAttachmentsError, ConversationRenameUnsupportedError, InvalidConversationTitleError, InvalidModelSelectionError, InvalidModeSelectionError, InvalidVariantSelectionError, SideGenerationUnsupportedError, UnknownAttachmentError, UsageUnsupportedError } from "./adapter/errors";
 import { ConversationReplay, type ReplaySubscription } from "./replay";
+import { AdmissionLanes } from "./adapter/admission-lanes";
 import { Interactions } from "./adapter/interactions";
 import { ReversibleHistory } from "./adapter/reversible-history";
 import { Dock, type PromptAcceptance } from "./adapter/dock";
@@ -153,7 +154,7 @@ export class ChatAdapter {
   // projection is warm; every miss recovers through the provider seam.
   private readonly configurations = new Map<string, ConversationConfiguration>();
   private readonly configurationReads = new Map<string, Promise<ConversationConfiguration>>();
-  private readonly promptAdmissions = new Map<string, Promise<void>>();
+  private readonly promptAdmissions: AdmissionLanes;
   private readonly reversibleHistory: ReversibleHistory;
   private readonly interactions: Interactions;
   private readonly background: BackgroundRecovery;
@@ -183,6 +184,7 @@ export class ChatAdapter {
     this.projections.attach({ create: id => this.createProjection(id), evicted: id => this.forgetProjection(id) });
     this.coalesceWindowMs = options.coalesceWindowMs;
     this.taskScheduler = options.taskScheduler;
+    this.promptAdmissions = new AdmissionLanes(this.taskScheduler, () => this.dock.trimSettlements());
     this.metrics = options.metrics;
     this.id = options.id ?? randomUUID;
     const historyReadTimeoutMs = options.historyReadTimeoutMs ?? DEFAULT_HISTORY_READ_TIMEOUT_MS;
@@ -220,7 +222,7 @@ export class ChatAdapter {
       automaticBackgroundTimeoutMs: options.automaticBackgroundTimeoutMs ?? 15_000,
       interactions: this.interactions,
       receipt: (key, operation) => this.receipts.run(key, operation),
-      admit: (conversationId, operation) => this.enqueuePromptAdmission(conversationId, operation),
+      admit: (conversationId, operation) => this.promptAdmissions.admit(conversationId, operation),
       requireSession: conversationId => this.requireSession(conversationId),
       isInWorkspace: session => this.isInWorkspace(session),
       revertInFlight: conversationId => this.reversibleHistory.revertInFlight(conversationId),
@@ -235,8 +237,9 @@ export class ChatAdapter {
       steerAdmissionTimeoutMs: options.steerAdmissionTimeoutMs,
       id: () => this.id(),
       receipt: (key, operation) => this.receipts.run(key, operation),
-      admit: (conversationId, operation) => this.enqueuePromptAdmission(conversationId, operation),
+      admit: (conversationId, operation) => this.promptAdmissions.admit(conversationId, operation),
       ownsOrdering: conversationId => this.promptAdmissions.has(conversationId) || this.stoppingTurns.has(conversationId),
+      assertAdmission: conversationId => this.promptAdmissions.assertCurrent(conversationId),
       requireSession: conversationId => this.requireSession(conversationId),
       projection: conversationId => this.projection(conversationId),
       existingProjection: conversationId => this.projections.get(conversationId),
@@ -259,7 +262,7 @@ export class ChatAdapter {
       resolveAttachment: this.resolveAttachment,
       taskScheduler: this.taskScheduler,
       receipt: (key, operation) => this.receipts.run(key, operation),
-      admit: (conversationId, operation) => this.enqueuePromptAdmission(conversationId, operation),
+      admit: (conversationId, operation) => this.promptAdmissions.admit(conversationId, operation),
       requireSession: conversationId => this.requireSession(conversationId),
       projection: conversationId => this.projection(conversationId),
       turnActive: conversationId => this.turnActive(conversationId, this.projection(conversationId)),
@@ -465,6 +468,8 @@ export class ChatAdapter {
   // nothing else would ever settle its adapter-level records. If it returns,
   // its activity is re-derived from new events.
   private forgetActivity(conversationId: string): void {
+    this.promptAdmissions.retire(conversationId);
+    this.eventCoalescer?.discardPendingMirrors(conversationId);
     this.background.forgetConversation(conversationId);
     this.dock.forget(conversationId);
     this.interactions.forgetConversation(conversationId);
@@ -559,6 +564,7 @@ export class ChatAdapter {
       // unknown reference is refused while the submitting client still has
       // the draft to restore.
       const attachmentRefs = await this.validateAttachments(attachments);
+      this.promptAdmissions.assertCurrent(conversationId);
       const reversible = await this.reversibleHistory.read(conversationId);
       return { session, projection, text, model, mode, variant, variantModel, configuration: currentConfiguration, attachments: attachmentRefs, replacement: reversible?.staged === true, delivery };
     });
@@ -676,6 +682,7 @@ export class ChatAdapter {
       const page = await this.provider.listMessages(conversationId, { limit: 1, intent: "background" });
       renameToFirstPrompt = page.items.length === 0;
     }
+    this.promptAdmissions.assertCurrent(conversationId);
     let conversation: ConversationSummary | undefined;
     projection.statusUpdate("sending");
     const woke = this.dock.dispatching(conversationId);
@@ -694,9 +701,13 @@ export class ChatAdapter {
       // the queue holds references, and a reference that stopped resolving
       // while held fails the delivery like any provider refusal.
       const providerAttachments = await this.locateAttachments(input.attachments);
+      this.promptAdmissions.assertCurrent(conversationId);
       const accepted: { messageId: string; text?: string; operation?: "reload" } = slash
         ? await this.provider.command(conversationId, { id: input.messageId, name: slash.name, arguments: slash.arguments, listed: slash.command, model: input.model, mode, variant })
         : await this.provider.prompt(conversationId, { id: input.messageId, text, delivery: "queue", ...(providerAttachments.length ? { attachments: providerAttachments } : {}), model: input.model, mode, variant });
+      // Preserve the receipt but don't wake a queue in a workspace the
+      // conversation left while the provider was accepting this message.
+      if (this.promptAdmissions.retired(conversationId)) return { messageId: accepted.messageId, configuration: {} };
       // A dispatch wakes the agent, which takes its pending steers with it.
       woke();
       // "sending" ends at acceptance, BEFORE the rename side-work below —
@@ -776,22 +787,6 @@ export class ChatAdapter {
     return isLiveConversationStatus(projection.status) || this.liveTurns.has(conversationId);
   }
 
-  // OpenCode applies prompts to one conversation in admission order. Keep the
-  // matching cache commit in that same order even if provider requests settle
-  // out of order; a failed admission must not block the next request. Each
-  // admission is a named scheduler task, like the other detached work.
-  private enqueuePromptAdmission<T>(conversationId: string, operation: () => Promise<T>): Promise<T> {
-    const previous = this.promptAdmissions.get(conversationId) ?? Promise.resolve();
-    const next = this.runTask(`prompt.admission:${conversationId}`, () => previous.then(operation, operation));
-    const tail = next.then(() => undefined, () => undefined);
-    this.promptAdmissions.set(conversationId, tail);
-    void tail.then(() => {
-      if (this.promptAdmissions.get(conversationId) === tail) this.promptAdmissions.delete(conversationId);
-      this.dock.trimSettlements();
-    });
-    return next;
-  }
-
   /** The render tools' page for this conversation changed (D7). */
   publishRenderPage(conversationId: string, path: string | null): void {
     this.projection(conversationId).replay.publish({ type: "render.page", path });
@@ -853,7 +848,7 @@ export class ChatAdapter {
     };
     return this.receipts.run(`cancel:${conversationId}:${requestId}`, () => this.dock.immediateSteerInFlight(conversationId)
       ? stopNow()
-      : this.enqueuePromptAdmission(conversationId, stopNow));
+      : this.promptAdmissions.admit(conversationId, stopNow));
   }
 
   undo(conversationId: string, requestId: string): Promise<ReversibleHistoryResult> {
@@ -1032,7 +1027,7 @@ export class ChatAdapter {
           if (normalized.sessionLifecycle) {
             await this.applySessionLifecycle(normalized.sessionLifecycle);
             if (signal.aborted) break;
-            if (normalized.sessionLifecycle.kind === "deleted") continue;
+            if (normalized.sessionLifecycle.kind === "deleted" || normalized.sessionLifecycle.kind === "departed") continue;
           }
           // 5. Only a conversation's event that carries something goes on.
           const conversationId = normalized.conversationId;
@@ -1317,6 +1312,27 @@ export class ChatAdapter {
   }
 
   private async applySessionLifecycle(lifecycle: NormalizedSessionLifecycle): Promise<void> {
+    if (lifecycle.kind === "departed") {
+      // The move may be the last frame for this session. Do not query its
+      // new workspace or synthesize a turn end (which would drain the Dock).
+      const { id } = lifecycle;
+      this.eventCoalescer?.discard(id);
+      this.reversibleHistory.cancelReconciliation(id);
+      this.accounting.forgetParent(id);
+      this.forgetActivity(id);
+      const projection = this.projections.get(id);
+      if (projection) {
+        // A stream gap re-derives work from retained rows. Rebuild from
+        // scoped history instead if the conversation ever returns.
+        projection.status = "idle";
+        projection.replace([]);
+        this.forgetProjection(id);
+      }
+      const previous = this.inventorySessions.get(id);
+      this.inventorySessions.delete(id);
+      if (this.listedSessions.delete(id) || inventoryVisible(previous)) this.inventory.invalidate();
+      return;
+    }
     if (lifecycle.kind === "deleted") {
       this.reversibleHistory.cancelReconciliation(lifecycle.id);
       this.forgetActivity(lifecycle.id);
@@ -1347,6 +1363,7 @@ export class ChatAdapter {
       && previous?.deleted !== true
       && (inventoryVisible(previous) || eventDescribesVisibleSession);
     this.rememberInventorySession(lifecycle.id, next, lifecycle.kind !== "deleted");
+    if (lifecycle.kind === "arrived" && next.inWorkspace) this.background.schedule(next.parentId ?? lifecycle.id);
     if (relevantDeletion) this.inventory.invalidate();
   }
 

@@ -297,6 +297,11 @@ export class WorkerAccounting {
     boundedSet(this.sessionParents, id, parentId, SESSION_PARENT_LIMIT);
   }
 
+  /** After a move the old parent must no longer qualify a pending request. */
+  forgetParent(id: string): void {
+    this.sessionParents.delete(id);
+  }
+
   /** Read-only: the fences held for `childId` under `parentId`: its attribution
    * epoch, the live message removals and the number of arrival stamps. A
    * missing field holds nothing. */

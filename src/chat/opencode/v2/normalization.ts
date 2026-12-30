@@ -36,6 +36,7 @@ import type { InboxDelta, PendingInboxEntry } from "../../provider";
 import { BackgroundWorkers, nativeProof, prepareNotification, prepareTool, shellBirthIdentity, shellCommandFingerprint, type ShellBirthIdentity, type BackgroundControls, type LauncherEvidence, type NativeProof, type PreparedTool, type PreparedNotification } from "./background";
 import { executionEvidence } from "../../turn-liveness";
 import type { ListPrices, Pricer } from "./list-prices";
+import { sessionMove } from "./session-move";
 import { nativeVisualMessageIdentity } from "../../visual-identity";
 
 export type { NormalizedProviderEvent };
@@ -53,7 +54,7 @@ export type { NormalizedProviderEvent };
  * and content restatements. The shared core handles native step usage.
  * `session.usage.updated` is the running total, never a second carrier.
  *
- * Every event carrying a `location` for another directory yields nothing:
+ * Except for move membership, a `location` for another directory yields nothing:
  * one 2.x server serves every directory of one database, and the workspace
  * owns only its own.
  */
@@ -263,6 +264,7 @@ export function createOpenCodeV2Mapper(directory: string): GenerationMapper<Open
   }
 
   function own(event: RecordValue, data: RecordValue, context: EventContext, memory?: OpenCodeV2Memory): KnownEvent | undefined {
+    if (event.type === "session.moved") return sessionMove(data, workspace);
     if (foreign(event)) return { updates: [] };
     const { conversationId, eventId } = context;
     const createdAt = number(event.created) ?? context.createdAt;

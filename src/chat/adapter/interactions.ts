@@ -97,7 +97,9 @@ export class Interactions {
   // Pending permission and question item ids per conversation, adapter-level
   // like liveTurns: a conversation blocked on the user goes quiet and is
   // exactly the one an LRU pass evicts, and its request must still count.
-  private readonly pendingInteractions = new Map<string, Set<string>>();
+  // Keep the owner with each item id so a departing child can withdraw
+  // its mirrored request even if the parent's projection was evicted.
+  private readonly pendingInteractions = new Map<string, Map<string, string>>();
   private disposed = false;
 
   constructor(private readonly ctx: InteractionsContext) {
@@ -166,8 +168,11 @@ export class Interactions {
   private trackInteraction(conversationId: string, itemId: string, pending: boolean): void {
     const ids = this.pendingInteractions.get(conversationId);
     if (pending) {
-      if (ids) ids.add(itemId);
-      else this.pendingInteractions.set(conversationId, new Set([itemId]));
+      const item = this.ctx.projections.get(conversationId)?.get(itemId);
+      const owner = item?.type === "permission" || item?.type === "question" ? item.conversationId : undefined;
+      const pending = ids ?? new Map<string, string>();
+      pending.set(itemId, owner ?? conversationId);
+      if (!ids) this.pendingInteractions.set(conversationId, pending);
     } else if (ids) {
       ids.delete(itemId);
       if (ids.size === 0) this.pendingInteractions.delete(conversationId);
@@ -190,6 +195,18 @@ export class Interactions {
    * activity change once its own records are gone too.
    */
   forgetConversation(conversationId: string): void {
+    // A mirror is not an independent request. Drop it without answering it
+    // or removing unrelated requests in the launching conversation.
+    for (const [destination, pending] of this.pendingInteractions) {
+      if (destination === conversationId) continue;
+      for (const [itemId, owner] of pending) {
+        if (owner !== conversationId) continue;
+        const projection = this.ctx.projections.get(destination);
+        if (projection?.has(itemId)) projection.apply({ kind: "remove", itemId });
+        else pending.delete(itemId);
+      }
+      if (!pending.size) this.pendingInteractions.delete(destination);
+    }
     // Owned by it, or announced under it: a child's request appears in its
     // launching conversation, and that conversation's loss settles it too —
     // no child event is guaranteed to follow.

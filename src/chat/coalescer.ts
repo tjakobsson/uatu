@@ -103,6 +103,20 @@ export class ProviderUpdateCoalescer {
     }
   }
 
+  /** A child may leave while its request waits behind a parent's history
+   * read. Requests always flush immediately, so only queued batches can
+   * hold a mirror here. Preserve every unrelated update in the same batch. */
+  discardPendingMirrors(owner: string): void {
+    for (const [id, batches] of this.queued) {
+      if (id === owner) continue;
+      for (const batch of batches) {
+        batch.updates = batch.updates.filter(update => update.kind !== "upsert"
+          || (update.item.type !== "permission" && update.item.type !== "question")
+          || update.item.conversationId !== owner || update.item.status !== "pending");
+      }
+    }
+  }
+
   dispose(): void {
     this.flushAll();
     this.disposed = true;

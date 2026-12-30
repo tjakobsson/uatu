@@ -66,6 +66,10 @@ export type OpenCodeV2Fake = {
   readonly password: string;
   /** Forget every session and close every event stream. */
   reset(): void;
+  /** Change the authoritative record separately from delivering the move event. */
+  relocateSession(sessionId: string, directory: string): void;
+  moveSession(sessionId: string, destination: "away" | "home"): void;
+  askPermission(sessionId: string): void;
   /** A step boundary in the running turn: delivers the pending steers. */
   step(sessionId: string): { delivered: string[] };
   /** Ends the running turn with an assistant answer; null when nothing runs. */
@@ -708,6 +712,19 @@ export function startOpenCodeV2Fake(options: { directory: string; password?: str
   return {
     url: `http://127.0.0.1:${server.port}`,
     password,
+    relocateSession(sessionId, directory) {
+      sessions.get(sessionId)!.info.location = { directory };
+    },
+    moveSession(sessionID, destination) {
+      this.relocateSession(sessionID, destination === "home" ? directory : `${directory}-other`);
+      const { location, projectID } = sessions.get(sessionID)!.info;
+      emit("session.moved", { sessionID, location, projectID });
+    },
+    askPermission(sessionID) {
+      const permission: PermissionAsked["data"] = { id: mint("per"), sessionID, action: "read", resources: ["fixture"] };
+      permissions.set(permission.id, permission);
+      emit("permission.asked", permission);
+    },
     reset() {
       releaseMessageRead();
       closeStreams();
