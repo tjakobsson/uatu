@@ -38,7 +38,8 @@ import { CLAUDE_MODELS, MORE_MODELS_GROUP, claudeContextWindow, findClaudeModel,
 import { claudeToolInteraction, createClaudeEventMemory, describeSessionScopedUpdates, markTasksBackgrounded, normalizeClaudeMessage, normalizeContextUsage, claudeModelSelection, sessionScopedSuggestions, settleForegroundRuns, startsAgentRun, taskFacts, type BackgroundTaskFacts, type ClaudeEventMemory } from "./normalization";
 import { ClaudeNotificationLifecycle } from "./notification-lifecycle";
 import { claudeAccountState, claudeLoginState, parseClaudeAccountInfo } from "./account";
-import { TranscriptIndexes, type TranscriptView } from "./transcript-index";
+import { TranscriptIndexes } from "./transcript-index";
+import type { TranscriptView } from "./transcript-view";
 import {
   claudeConfigDir,
   isReversibleTurn,
@@ -1513,18 +1514,13 @@ export class ClaudeProvider implements ChatProvider {
       return this.transcripts.read(sessionId, {
         file: subagentTranscriptPath(this.workspacePath, this.nativeId(child.parentSessionId), child.agentId, this.configDir),
         sidechains: true,
-        attribution: JSON.stringify([...this.modelAliases]),
         resolveModel: id => this.modelAliases.get(id) ?? id,
       }, child.parentSessionId, intent);
     }
-    const chosen = this.live.get(sessionId)?.windowSelection ?? this.configurations.get(sessionId)?.model?.modelId;
     const view = await this.transcripts.read(sessionId, {
       file: sessionTranscriptPath(this.workspacePath, this.nativeId(sessionId), this.configDir),
       sidechains: false,
       parentSessionId: sessionId,
-      // Every input attributeModel reads, so a change renormalizes.
-      attribution: JSON.stringify([chosen ?? null, this.defaultAttribution(sessionId), this.defaultRuns?.model ?? null, [...this.modelAliases],
-        this.liveModels?.map(model => [model.selection.modelId, model.resolvesTo?.modelId ?? null, model.default === true]) ?? null]),
       resolveModel: id => this.attributeModel(id, sessionId),
       boundary: this.staged.get(sessionId)?.boundaryIndex,
     }, undefined, intent);

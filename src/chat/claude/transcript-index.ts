@@ -2,10 +2,20 @@ import fs from "node:fs/promises";
 import { TimelinePositions } from "../history-position";
 import type { TranscriptReadIntent } from "../provider";
 import { countChatWork, measureChatWork } from "../performance";
-import type { ConversationItem } from "../types";
-import { TranscriptNormalizer, type TranscriptAccounting } from "./normalization";
-import { reversibleTurnText, TranscriptCronFold, type ReversibleClaudeTurn, type TranscriptCron, type TranscriptEntry } from "./transcript";
+import { TranscriptNormalizer } from "./normalization";
+import {
+  type ReversibleClaudeTurn,
+  reversibleTurnText,
+  TranscriptCronFold,
+  type TranscriptEntry,
+} from "./transcript";
 import { EDGE_BYTES, transcriptScanner } from "./transcript-scan";
+import {
+  TimelineHistory,
+  type TranscriptView,
+  type ViewOptions,
+  viewTranscript,
+} from "./transcript-view";
 
 /**
  * The transcript index: Uatu's incrementally maintained reading of one Claude
@@ -20,66 +30,31 @@ import { EDGE_BYTES, transcriptScanner } from "./transcript-scan";
  * It starts over from byte 0 when the file stops being an extension of what
  * it read: a different file (inode or device), a shorter file, an unchanged
  * size with new modification/change times, different head/tail/pending bytes
- * (an in-place rewrite), a moved staged revert boundary, or different model
- * attribution.
+ * (an in-place rewrite). A staged revert boundary and model attribution are
+ * applied when a view is read (`transcript-view.ts`), so changing either
+ * reads nothing.
  *
  * A read reflects the file up to the size it found when the read began.
  * Bytes appended meanwhile belong to the next read; nothing waits for the
  * writer to pause.
  */
 
-/** What to read and how to normalize it. */
-export type TranscriptSource = {
+/** What to read, how to normalize it, and what of it to show. */
+export type TranscriptSource = ViewOptions & {
   file: string;
   /** Keep sidechain entries. A subagent's own transcript is all sidechain;
    * a session's transcript drops them. */
   sidechains: boolean;
   parentSessionId?: string;
-  /** Everything model attribution depends on, as one comparable key. A
-   * changed key renormalizes from the beginning with `resolveModel`. */
-  attribution: string;
-  resolveModel?: (id: string) => string;
-  /** A staged revert boundary: the reversible turn index the visible
-   * history ends before. Turns and crons still cover the whole file. */
-  boundary?: number;
 };
 
 /** Cumulative work, for tests and benchmarks. */
 export type TranscriptWork = { reads: number; rebuilds: number; bytesRead: number; entriesNormalized: number };
 
-/**
- * A consistent reading of the transcript, valid until the index is next read.
- * Use it synchronously after the read that returned it.
- */
-export type TranscriptView = {
-  /** Visible timeline entries. */
-  readonly length: number;
-  /** The page ending at a history position (the newest without a cursor). */
-  page(cursor: string | undefined, limit: number): { items: ConversationItem[]; accounting: TranscriptAccounting[]; nextCursor?: string };
-  /** The complete visible timeline. */
-  timeline(): ConversationItem[];
-  /** Tool rows that launched a subagent run, in timeline order. */
-  launchers(): ConversationItem[];
-  /** Usage carriers that carry a price, in timeline order. */
-  pricedCarriers(): ConversationItem[];
-  /** The visible row with this id, by lookup. */
-  item(id: string): ConversationItem | undefined;
-  /** Every reversible turn in the file, including any behind the boundary. */
-  turns(): ReversibleClaudeTurn[];
-  /** How many reversible turns the file holds, and those from `start` on. */
-  turnCount: number;
-  turnsFrom(start: number): ReversibleClaudeTurn[];
-  /** Admitted transcript entries, and the first and last one's time. */
-  entries: { count: number; firstAt?: number; lastAt?: number };
-  crons(now: number): { alive: TranscriptCron[]; created: Set<string> };
-};
-
 type Reading = {
   file: string;
   sidechains: boolean;
   parentSessionId: string | undefined;
-  attribution: string;
-  boundary: number | undefined;
   dev: bigint;
   ino: bigint;
   /** Bytes consumed: every complete line before this offset is applied. */
@@ -96,16 +71,11 @@ type Reading = {
   ctimeNs: bigint;
   normalizer: TranscriptNormalizer;
   positions: TimelinePositions;
-  accounting: Map<string, Array<{ sequence: number; entry: TranscriptAccounting }>>;
-  accountingSequence: number;
-  launchers: Set<number>;
-  priced: Set<number>;
+  history: TimelineHistory;
   turns: ReversibleClaudeTurn[];
   mainline: number;
   firstAt?: number;
   lastAt?: number;
-  /** The staged boundary was reached: later entries are not normalized. */
-  frozen: boolean;
   crons: TranscriptCronFold;
 };
 
@@ -136,7 +106,7 @@ export class TranscriptIndex {
         run = this.inflight = started;
       }
       await run;
-      if (this.reading && sameSource(this.reading, source)) return view(this.reading);
+      if (this.reading && sameSource(this.reading, source)) return viewTranscript(this.reading, source);
     }
   }
 
@@ -171,12 +141,10 @@ export class TranscriptIndex {
         if (check.ok) next = reading;
         else {
           next = fresh(source, stat.dev, stat.ino);
-          attachNormalizer(next, source.resolveModel);
           this.work.rebuilds++;
         }
       } else {
         next = fresh(source, stat.dev, stat.ino);
-        attachNormalizer(next, source.resolveModel);
         this.work.rebuilds++;
       }
       this.reading = null;
@@ -216,11 +184,10 @@ export class TranscriptIndex {
     reading.lastAt = entry.timestamp;
     const turnText = reversibleTurnText(entry);
     if (turnText !== null) {
-      if (reading.turns.length === reading.boundary) reading.frozen = true;
+      reading.history.beginTurn(reading.normalizer.openTurn);
       reading.turns.push({ uuid: entry.uuid, text: turnText, entryIndex });
     }
     reading.crons.add(entry);
-    if (reading.frozen) return;
     reading.normalizer.add(entry);
     this.work.entriesNormalized++;
     countChatWork("claude-transcript-entries", 1);
@@ -318,17 +285,21 @@ export class TranscriptIndexes {
 function noop(): void {}
 
 function sameSource(reading: Reading, source: TranscriptSource): boolean {
-  return reading.file === source.file && reading.sidechains === source.sidechains && reading.parentSessionId === source.parentSessionId
-    && reading.attribution === source.attribution && reading.boundary === source.boundary;
+  return reading.file === source.file && reading.sidechains === source.sidechains && reading.parentSessionId === source.parentSessionId;
 }
 
 function fresh(source: TranscriptSource, dev: bigint, ino: bigint): Reading {
+  const positions = new TimelinePositions();
+  // Models stay as the transcript names them; a view attributes them.
+  const normalizer: TranscriptNormalizer = new TranscriptNormalizer(source.parentSessionId, undefined, (item, position, previous) => {
+    if (previous === undefined) positions.push(item.id);
+    history.write(item, position, previous);
+  }, entry => history.addAccounting(entry));
+  const history = new TimelineHistory(normalizer.items);
   return {
     file: source.file,
     sidechains: source.sidechains,
     parentSessionId: source.parentSessionId,
-    attribution: source.attribution,
-    boundary: source.boundary,
     dev,
     ino,
     offset: 0,
@@ -338,32 +309,13 @@ function fresh(source: TranscriptSource, dev: bigint, ino: bigint): Reading {
     size: 0,
     mtimeNs: 0n,
     ctimeNs: 0n,
-    // Attached by attachNormalizer, which needs the reading itself.
-    normalizer: null as unknown as TranscriptNormalizer,
-    positions: new TimelinePositions(),
-    accounting: new Map(),
-    accountingSequence: 0,
-    launchers: new Set(),
-    priced: new Set(),
+    normalizer,
+    positions,
+    history,
     turns: [],
     mainline: 0,
-    frozen: false,
     crons: new TranscriptCronFold(),
   };
-}
-
-function attachNormalizer(reading: Reading, resolveModel: ((id: string) => string) | undefined): void {
-  reading.normalizer = new TranscriptNormalizer(reading.parentSessionId, resolveModel, (item, position, added) => {
-    if (added) reading.positions.push(item.id);
-    if (item.type === "tool" && item.childConversationId !== undefined) reading.launchers.add(position);
-    else reading.launchers.delete(position);
-    if (item.type === "assistant_message" && item.markdown === "" && item.usage?.costUsd !== undefined) reading.priced.add(position);
-    else reading.priced.delete(position);
-  }, entry => {
-    const entries = reading.accounting.get(entry.messageId) ?? [];
-    entries.push({ sequence: reading.accountingSequence++, entry });
-    reading.accounting.set(entry.messageId, entries);
-  });
 }
 
 /** A view of the bytes the scanner returned as a Buffer, without copying. */
@@ -404,39 +356,4 @@ async function extends_(handle: fs.FileHandle, reading: Reading): Promise<{ ok: 
     && await same(pendingHead, reading.offset)
     && await same(pendingTail, reading.offset + reading.pending.length - pendingTail.length);
   return { ok, bytesRead: total };
-}
-
-function view(reading: Reading): TranscriptView {
-  const items = reading.normalizer.items;
-  const at = (positions: Set<number>) => [...positions].sort((left, right) => left - right).map(position => items[position]!);
-  return {
-    length: items.length,
-    page(cursor, limit) {
-      const end = reading.positions.resolve(cursor);
-      const start = Math.max(0, end - Math.max(1, limit));
-      const page = items.slice(start, end);
-      // The accounting of the stored messages underlying this page's items,
-      // in transcript order.
-      const matched = new Map<number, TranscriptAccounting>();
-      for (const item of page) {
-        const messageId = item.id.startsWith("usage:") ? item.id.slice(6) : item.id.startsWith("message:") ? item.id.slice(8) : undefined;
-        for (const { sequence, entry } of messageId === undefined ? [] : reading.accounting.get(messageId) ?? []) matched.set(sequence, entry);
-      }
-      const accounting = [...matched].sort(([left], [right]) => left - right).map(([, entry]) => entry);
-      const nextCursor = reading.positions.cursor(start);
-      return { items: page, accounting, ...(nextCursor ? { nextCursor } : {}) };
-    },
-    timeline: () => items.slice(),
-    launchers: () => at(reading.launchers),
-    pricedCarriers: () => at(reading.priced),
-    item: id => {
-      const position = reading.normalizer.position(id);
-      return position === undefined ? undefined : items[position];
-    },
-    turns: () => reading.turns.slice(),
-    turnCount: reading.turns.length,
-    turnsFrom: start => reading.turns.slice(start),
-    entries: { count: reading.mainline, ...(reading.firstAt === undefined ? {} : { firstAt: reading.firstAt, lastAt: reading.lastAt }) },
-    crons: now => reading.crons.result(now),
-  };
 }
