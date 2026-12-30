@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { OpencodeClient } from "@opencode-ai/sdk/v2/client";
 import { claudeHistoryWorkload, opencodeHistoryWorkload } from "../../tests/fixtures/chat-performance";
+import { ChatAdapter } from "./adapter";
 import { ClaudeProvider } from "./claude/provider";
 import { claudeProjectDir, sessionTranscriptPath } from "./claude/transcript";
 import { RowLog } from "./claude/transcript-rows";
@@ -212,9 +213,10 @@ test("an older Claude Code page reads its own runs' launchers, not every one", a
   const root = mkdtempSync(path.join(tmpdir(), "uatu-history-launchers-"));
   roots.push(root);
   const workspace = path.join(root, "workspace"), configDir = path.join(root, "config");
+  mkdirSync(workspace, { recursive: true });
   mkdirSync(claudeProjectDir(workspace, configDir), { recursive: true });
   const record = (type: string, index: number, uuid: string, content: unknown, extra: object = {}) => JSON.stringify({ type, uuid, parentUuid: null,
-    isSidechain: false, timestamp: new Date(1_788_264_000_000 + index * 1_000).toISOString(), message: { role: type, content }, ...extra }) + "\n";
+    isSidechain: false, cwd: workspace, timestamp: new Date(1_788_264_000_000 + index * 1_000).toISOString(), message: { role: type, content }, ...extra }) + "\n";
   const runs = 300;
   // Run 0 is launched twice: by the oldest row and by the newest.
   writeFileSync(sessionTranscriptPath(workspace, "fixture", configDir), Array.from({ length: runs + 1 }, (_, index) =>
@@ -233,5 +235,14 @@ test("an older Claude Code page reads its own runs' launchers, not every one", a
     expect(older.facts!.launchers.map(item => item.id)).toEqual([...older.items.map(item => item.id), `tool:agent-${runs}`]);
     // The page's ten rows, and its runs' eleven launchers.
     expect(read).toHaveBeenCalledTimes(21);
+    // Nor does the adapter ask for the launchers it knows from the newest page.
+    const adapter = new ChatAdapter({ provider, workspacePath: workspace, generation: "g", coalesceWindowMs: 0 });
+    try {
+      const snapshot = await adapter.history("fixture", { limit: runs - 9 });
+      read.mockClear();
+      const page = await adapter.history("fixture", { limit: 10, cursor: snapshot.olderCursor });
+      expect(page.items.map(item => item.id)).toEqual(older.items.map(item => item.id));
+      expect(read.mock.calls.length).toBeLessThan(50);
+    } finally { await adapter.dispose(); }
   } finally { read.mockRestore(); await provider.dispose?.(); }
 });
