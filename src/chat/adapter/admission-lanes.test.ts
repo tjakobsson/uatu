@@ -84,9 +84,9 @@ for (const route of ["switch", "send-now"] as const) {
   });
 }
 
-for (const stage of ["validation", "steer", "held delivery"] as const) {
+for (const missing of [false, true]) for (const stage of ["validation", "steer", "held delivery"] as const) {
   for (const kind of ["departed", "deleted"] as const) {
-    test(`${kind} during ${stage} keeps attached input out of the provider`, async () => {
+    test(`${kind} during ${stage} keeps attached input out of the provider (missing: ${missing})`, async () => {
       const provider = new FakeProvider();
       const session = fixtureSession("moving");
       provider.sessions = [session];
@@ -100,6 +100,7 @@ for (const stage of ["validation", "steer", "held delivery"] as const) {
           if (++lookups === (stage === "validation" ? 1 : 2)) {
             entered.resolve();
             await release.promise;
+            if (missing) return null;
           }
           return { ...attachment, absolutePath: "/fixture/test.png" };
         },

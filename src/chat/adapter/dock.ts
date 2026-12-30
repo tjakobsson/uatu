@@ -15,7 +15,8 @@
 // its own. Inbox deltas and status reports apply as the pump delivers them.
 // The coordinator reports
 // status changes (`statusChanged`), dispatches (`dispatching`), Stop
-// (`stopping`) and conversation removal (`forget`). Removal retires the
+// (`stopping`), conversation removal (`forget`) and return (`arrived`).
+// Removal retires the
 // conversation's admission fences and unsettled immediate steers, so an
 // answer the agent gives afterwards settles nothing, and clears its
 // settlement marker and refusal notices, which nothing else would settle;
@@ -259,7 +260,10 @@ export class Dock {
   // Settlement owners survive projection eviction. A receipt may clear only
   // the owner it observed before dispatch, never a newer settlement. Identity,
   // not wall time, orders phases; queuedAt remains display metadata.
-  private readonly settledTurns = new Map<string, object>();
+  private readonly settledTurns = new Map<string, { releasesHeld: boolean }>();
+  // Only retained owners need to distinguish removal from a later return.
+  // Do not keep tombstones for every conversation that leaves.
+  private readonly detached = new WeakSet<HeldMessage | PendingSteer>();
   // Which entries were last published as paused, so a change publishes one
   // `paused` or `resumed` event per affected entry and nothing otherwise.
   private readonly publishedPaused = new Map<string, Set<string>>();
@@ -345,12 +349,28 @@ export class Dock {
     const busy = this.ctx.turnActive(conversationId, projection);
     const queue: HeldQueue = this.heldQueues.get(conversationId) ?? [];
     const epoch = queue.deliveryEpoch;
+    const before = this.settledTurns.get(conversationId);
+    const resumeSubmission = () => {
+      if (queue.deliveryEpoch !== epoch) return;
+      const settlement = this.settledTurns.get(conversationId);
+      if (!settlement) this.dormantQueues.delete(conversationId);
+      if (queue.pauseUntil === "submission") {
+        delete queue.pauseUntil;
+        // The source completion may have tried to drain while the new
+        // submission was still waiting for its acknowledgement.
+        if (settlement !== before && settlement?.releasesHeld) {
+          this.dormantQueues.delete(conversationId);
+          this.scheduleDelivery(conversationId);
+        }
+      }
+      this.publishPausedChanges(conversationId);
+    };
     const pending = busy || queue.length > 0 || (this.pendingSteers.get(conversationId)?.length ?? 0) > 0;
     if (steerable && (replacement || pending)) {
       // Replacements share the dock bound. A steer never commits the
       // composer's staged configuration or retargets the running turn.
       this.assertDockCapacity(conversationId, text);
-      const steered = await this.admitSteer(conversationId, requestId, text, attachmentRefs);
+      const steered = await this.admitSteer(conversationId, { requestId, text, attachments: attachmentRefs });
       const accepted = { messageId: steered.id, pending: true, delivery: "steer" as const, configuration: currentConfiguration };
       if (steered.retired || queue.deliveryEpoch !== epoch) return accepted;
       // A replacement commits Undo and wakes the agent with all pending
@@ -359,30 +379,9 @@ export class Dock {
         await this.ctx.reversibleHistory.reconcile(conversationId, undefined, "front").catch(() => undefined);
         if (queue.deliveryEpoch !== epoch) return accepted;
       }
-      if (!this.settledTurns.has(conversationId)) this.dormantQueues.delete(conversationId);
-      if (queue.pauseUntil === "submission") delete queue.pauseUntil;
-      this.publishPausedChanges(conversationId);
+      resumeSubmission();
       accepted.configuration = this.ctx.knownConfiguration(conversationId) ?? currentConfiguration;
       return this.followAcceptedSteer(conversationId, accepted, context);
-    }
-    if (replacement) {
-      // OpenCode commits a staged boundary when it accepts a new prompt.
-      // This submission is the replacement branch, not another held
-      // message, so it goes ahead of the queue that Undo paused.
-      const dispatched = await this.ctx.dispatch(conversationId, projection, session, {
-        messageId: this.ctx.id(),
-        text,
-        requestId,
-        ...(attachmentRefs.length ? { attachments: attachmentRefs } : {}),
-        ...(variantModel ? { model: variantModel } : {}),
-        ...(mode ? { mode } : {}),
-        ...(variant ? { variant } : {}),
-      });
-      await this.ctx.reversibleHistory.reconcile(conversationId, undefined, "front").catch(() => undefined);
-      if (!this.settledTurns.has(conversationId)) this.dormantQueues.delete(conversationId);
-      if (queue.deliveryEpoch === epoch && queue.pauseUntil === "submission") delete queue.pauseUntil;
-      this.publishPausedChanges(conversationId);
-      return { ...dispatched, pending: false, delivery: "queue" };
     }
     if (busy && immediate) {
       // Never a dock entry and never a configuration change: the steer
@@ -394,7 +393,8 @@ export class Dock {
     // Order is absolute: while anything is held, a new submission joins the
     // back of the queue even when the conversation is momentarily idle —
     // dormant after a cancellation, or between deliveries.
-    if (pending) {
+    // A replacement commits Undo ahead of the queue that Undo paused.
+    if (pending && !replacement) {
       // One bound over the whole dock: steers and held messages together,
       // whoever raised them (D11).
       this.assertDockCapacity(conversationId, text);
@@ -448,8 +448,8 @@ export class Dock {
       ...(mode ? { mode } : {}),
       ...(variant ? { variant } : {}),
     });
-    if (!this.settledTurns.has(conversationId)) this.dormantQueues.delete(conversationId);
-    this.publishPausedChanges(conversationId);
+    if (replacement && queue.deliveryEpoch === epoch) await this.ctx.reversibleHistory.reconcile(conversationId, undefined, "front").catch(() => undefined);
+    resumeSubmission();
     return { ...dispatched, pending: false, delivery: "queue" };
   }
 
@@ -462,7 +462,7 @@ export class Dock {
     // The conversation settling strands its pending steers (D3);
     // a live turn takes its inbox at its boundaries, so nothing is stranded
     // while one runs.
-    if (status === "idle" || status === "completed" || status === "interrupted") this.rememberSettlement(conversationId);
+    if (status === "idle" || status === "completed" || status === "interrupted") this.rememberSettlement(conversationId, sourceTransition && status !== "interrupted");
     else if (isLiveConversationStatus(status)) this.settledTurns.delete(conversationId);
     // A turn that ended on its own releases the next held message. Only
     // these two: an interruption leaves the queue dormant by decision, and
@@ -560,11 +560,26 @@ export class Dock {
     pauseHeld(this.heldQueues.get(conversationId), "submission");
     const projection = this.ctx.existingProjection(conversationId);
     this.admittingSteers.forget(conversationId);
+    for (const owner of this.heldQueues.get(conversationId) ?? []) this.detached.add(owner);
+    for (const owner of this.pendingSteers.get(conversationId) ?? []) this.detached.add(owner);
     for (const steer of this.unsettledImmediateSteers.get(conversationId) ?? []) steer.retired = true;
     this.unsettledImmediateSteers.delete(conversationId);
     this.settledTurns.delete(conversationId);
     this.steerRefusals.delete(conversationId);
     for (const notice of projection?.filter(item => steerRefusedRequestId(item) !== undefined) ?? []) projection!.apply({ kind: "remove", itemId: notice.id });
+  }
+
+  /** Confirmed local return, before any provider status. An unchanged inbox
+   * needs a fresh pause marker too. A live status or confirmed wake clears it. */
+  arrived(conversationId: string): void {
+    const steers = this.pendingSteers.get(conversationId) ?? [];
+    const held = this.heldQueues.get(conversationId) ?? [];
+    if (!steers.some(entry => this.detached.has(entry)) && !held.some(entry => this.detached.has(entry))) return;
+    for (const owner of [...steers, ...held]) this.detached.delete(owner);
+    if (steers.length) this.rememberSettlement(conversationId);
+    // The returning snapshot is the baseline even when no inbox read or
+    // projection precedes Send now. Do not open a projection to publish it.
+    this.rememberPaused(conversationId, this.queuedMessages(conversationId));
   }
 
   /** What the Dock retains across conversations, for its bounds. */
@@ -586,7 +601,10 @@ export class Dock {
    * once under the agent's id — the same id its inbox events will name — so
    * the dock, the bound, and the stream agree on one handle.
    */
-  private async admitSteer(conversationId: string, requestId: string, text: string, attachmentRefs: MessageAttachment[], queuedAt = Date.now(), sourceHeld?: HeldMessage): Promise<AdmittedSteer> {
+  private async admitSteer(conversationId: string, input: Pick<DockDispatchInput, "requestId" | "text" | "attachments"> | HeldMessage): Promise<AdmittedSteer> {
+    const sourceHeld = "submissionId" in input ? input : undefined;
+    const { requestId, text, attachments: attachmentRefs = [] } = input;
+    const queuedAt = sourceHeld?.queuedAt ?? Date.now();
     // Register before attachment lookup: forget() must be able to retire
     // even a steer that has not reached the provider yet.
     const identity = this.ctx.id();
@@ -601,6 +619,8 @@ export class Dock {
       requireDispatchable();
     } catch (error) {
       releaseFence();
+      // Removal outranks a concurrent lookup failure.
+      requireDispatchable();
       throw error;
     }
     const projection = this.ctx.projection(conversationId);
@@ -616,86 +636,98 @@ export class Dock {
     }
     const settledBeforeAdmission = this.settledTurns.get(conversationId);
     let accepted: { messageId: string };
-    let awaitingLateAcceptance = false;
-    let transportSettled = false;
+    let awaitingTransport = false;
     const admission = Promise.resolve().then(() => {
       requireDispatchable();
       fence.dispatched = true;
       return this.ctx.provider.prompt(conversationId, { id: nativeId, text, delivery: "steer", ...(providerAttachments.length ? { attachments: providerAttachments } : {}) });
-    })
-      .then(value => { transportSettled = true; return value; }, error => { transportSettled = true; throw error; });
-    const exposeDiscard = () => {
+    });
+    const record = (id: string, unconfirmed?: true) => this.recordPendingSteer(conversationId, {
+      id, submissionId, submissionOrder, text, queuedAt, requestId, unconfirmed,
+      ...(attachmentRefs.length ? { attachments: attachmentRefs } : {}),
+    });
+    // Transport evidence can change a retained owner after retirement, but
+    // cannot recreate one, wake a turn or open a projection to publish it.
+    const settleOwner = (outcome: "accepted" | "refused" | "unknown", messageId = nativeId) => {
       if (this.disposed || fence.terminal || fence.retired === "discarded") return;
-      const held = sourceHeld && this.heldQueues.get(conversationId)?.includes(sourceHeld) && sourceHeld.unconfirmedSteerId === nativeId ? sourceHeld : undefined;
-      if (fence.retired && !held) return;
-      const pending = this.pendingSteers.get(conversationId)?.find(entry => entry.id === nativeId && entry.unconfirmed);
+      const queue = this.heldQueues.get(conversationId);
+      const held = sourceHeld && queue?.includes(sourceHeld) && sourceHeld.unconfirmedSteerId === nativeId ? sourceHeld : undefined;
+      if (fence.retired === "capacity" && !held) return;
+      const pending = this.pendingSteers.get(conversationId)?.find(entry => entry.id === nativeId && entry.submissionId === submissionId && entry.unconfirmed);
       const owner = held ?? pending;
       if (!owner || owner.admissionUncertaintyId) return;
-      owner.admissionUncertaintyId = crypto.randomUUID();
-      if (fence.retired === "removed") return;
-      this.publishQueue(conversationId, { kind: "paused", messageId: owner.id });
+      let kind: QueueChangeKind = "paused";
+      if (outcome === "unknown") {
+        owner.admissionUncertaintyId = crypto.randomUUID();
+      } else if (outcome === "refused" && held) {
+        delete held.unconfirmedSteerId;
+      } else {
+        if (held && queue) {
+          queue.splice(queue.indexOf(held), 1);
+          if (!queue.length) this.heldQueues.delete(conversationId);
+        } else if (outcome === "refused" || fence.retired || messageId !== nativeId) {
+          this.forgetSteer(conversationId, nativeId);
+        }
+        if (outcome === "accepted" && !fence.retired) {
+          record(messageId);
+          return;
+        }
+        kind = "removed";
+      }
+      if (kind === "removed") {
+        const paused = this.publishedPaused.get(conversationId);
+        if (paused?.delete(owner.id) && !paused.size) this.publishedPaused.delete(conversationId);
+      }
+      if (this.detached.has(owner)) return;
+      const current = this.ctx.existingProjection(conversationId);
+      if (current) this.publishQueue(conversationId, { kind, messageId: owner.id }, current);
     };
     try {
       accepted = await this.boundedSteerAdmission(admission, nativeId);
+      if (fence.retired) settleOwner("accepted", accepted.messageId);
       if (!fence.retired && waking && projection.status === "sending") projection.statusUpdate("running");
     } catch (error) {
       // Restoring optimistic admission state is not a new provider idle event:
       // in particular it cannot release input deliberately kept after discard.
       if (!fence.retired && waking && projection.status === "sending") projection.statusUpdate(previousStatus, undefined, false);
-      if (fence.retired && sourceHeld?.unconfirmedSteerId === nativeId) {
-        if (!(error instanceof PrimarySteerOutcomeUnknownError)) delete sourceHeld.unconfirmedSteerId;
-        else if (transportSettled) exposeDiscard();
-        else void admission.catch(exposeDiscard);
-      }
-      if (error instanceof PrimarySteerOutcomeUnknownError && !this.disposed && !fence.terminal && !fence.retired) {
-        awaitingLateAcceptance = true;
-        if (sourceHeld && this.heldQueues.get(conversationId)?.includes(sourceHeld)) {
+      if (error instanceof PrimarySteerOutcomeUnknownError && !this.disposed && !fence.terminal) {
+        awaitingTransport = true;
+        if (!fence.retired && sourceHeld && this.heldQueues.get(conversationId)?.includes(sourceHeld)) {
           sourceHeld.unconfirmedSteerId = nativeId;
           this.publishQueue(conversationId, { kind: "paused", messageId: sourceHeld.id });
           this.publishPausedChanges(conversationId);
-        } else if (!sourceHeld && !this.pendingSteers.get(conversationId)?.some(entry => entry.id === nativeId && !entry.unconfirmed)) {
-          this.recordPendingSteer(conversationId, nativeId, submissionId, submissionOrder, requestId, text, attachmentRefs, queuedAt, true);
+        } else if (!fence.retired && !sourceHeld && !this.pendingSteers.get(conversationId)?.some(entry => entry.id === nativeId && !entry.unconfirmed)) {
+          record(nativeId, true);
         }
         // A still-running transport has not settled into an unknown outcome.
         // Its pending owner stays read-only until that transport actually ends.
-        if (transportSettled) exposeDiscard();
-        // Late acknowledgement is read-side evidence only. It must never
-        // re-enter the composite operation or initiate a delayed follow-up.
-        void admission.then(late => {
-          if (this.disposed || fence.terminal || fence.retired) return;
-          const queue = this.heldQueues.get(conversationId) ?? [];
-          const heldUnknown = sourceHeld && queue.includes(sourceHeld) && sourceHeld.unconfirmedSteerId === nativeId;
-          const pendingUnknown = this.pendingSteers.get(conversationId)?.some(entry => entry.id === nativeId && entry.unconfirmed);
-          if (!heldUnknown && !pendingUnknown) return;
-          if (heldUnknown) {
-            queue.splice(queue.indexOf(sourceHeld), 1);
-            if (!queue.length) this.heldQueues.delete(conversationId);
-          }
-          this.recordPendingSteer(conversationId, late.messageId, submissionId, submissionOrder, requestId, text, attachmentRefs, queuedAt);
-        }, exposeDiscard).finally(releaseFence).catch(() => undefined);
-      }
+        void admission.then(
+          late => settleOwner("accepted", late.messageId),
+          reason => settleOwner(fence.retired && !(reason instanceof OperationOutcomeUnknownError) ? "refused" : "unknown"),
+        ).finally(releaseFence).catch(() => undefined);
+      } else if (fence.retired) settleOwner("refused");
       throw error;
     } finally {
       delete fence.previousStatus;
-      if (!awaitingLateAcceptance) releaseFence();
+      if (!awaitingTransport) releaseFence();
     }
     // Acceptance is still receipt-keyed, but it cannot recreate terminal
     // state. The terminal queue event also fences the client's local echo.
     if (fence.terminal || fence.retired || this.disposed) return { id: accepted.messageId, submissionId, submissionOrder, text, queuedAt, requestId, tick: this.inboxClock, terminal: fence.terminal, retired: fence.retired };
     // Receipt evidence cannot undo an interruption observed during admission.
     if (this.settledTurns.get(conversationId) === settledBeforeAdmission) this.settledTurns.delete(conversationId);
-    return this.recordPendingSteer(conversationId, accepted.messageId, submissionId, submissionOrder, requestId, text, attachmentRefs, queuedAt);
+    return record(accepted.messageId);
   }
 
-  private recordPendingSteer(conversationId: string, messageId: string, submissionId: string, submissionOrder: number, requestId: string, text: string, attachmentRefs: MessageAttachment[], queuedAt: number, unconfirmed?: true): PendingSteer {
+  private recordPendingSteer(conversationId: string, input: Omit<PendingSteer, "tick">): PendingSteer {
     const steers = this.pendingSteers.get(conversationId) ?? [];
-    const existing = steers.find(entry => entry.id === messageId);
-    const steer: PendingSteer = { id: messageId, submissionId, submissionOrder, text, queuedAt: existing?.queuedAt ?? queuedAt, requestId, ...(attachmentRefs.length ? { attachments: attachmentRefs } : {}), ...(unconfirmed ? { unconfirmed } : {}), tick: ++this.inboxClock };
+    const existing = steers.find(entry => entry.id === input.id);
+    const steer: PendingSteer = { ...input, queuedAt: existing?.queuedAt ?? input.queuedAt, tick: ++this.inboxClock };
     if (existing) {
       // The stream announced it before the acceptance answered: the entry is
       // there already, restated now with the request id the client waits for.
       Object.assign(existing, steer);
-      if (!unconfirmed) { delete existing.unconfirmed; delete existing.admissionUncertaintyId; }
+      if (!input.unconfirmed) { delete existing.unconfirmed; delete existing.admissionUncertaintyId; }
     } else {
       steers.push(steer);
       this.pendingSteers.set(conversationId, steers);
@@ -845,13 +877,13 @@ export class Dock {
   private async steerHeld(conversationId: string, held: HeldMessage, context?: ChatActionContext) {
     if (held.unconfirmedSteerId) throw new PrimarySteerOutcomeUnknownError(held.unconfirmedSteerId);
     if (held.text.startsWith("/") && !held.attachments?.length && parsePromptSlashCommand(held.text, await this.ctx.provider.listCommands()) !== undefined) throw new CommandSteeringError();
-    const steer = await this.admitSteer(conversationId, held.requestId, held.text, held.attachments ?? [], held.queuedAt, held);
+    const steer = await this.admitSteer(conversationId, held);
+    const accepted = { messageId: steer.id, delivery: "steer" as const };
+    if (steer.retired) return accepted;
     const queue = this.heldQueues.get(conversationId) ?? [];
     const index = queue.indexOf(held);
     if (index >= 0) queue.splice(index, 1);
     if (queue.length === 0) this.heldQueues.delete(conversationId);
-    const accepted = { messageId: steer.id, delivery: "steer" as const };
-    if (steer.retired) return accepted;
     this.publishQueue(conversationId, { kind: steer.terminal === "delivered" ? "delivered" : steer.terminal === "cancelled" ? "removed" : "switched", messageId: steer.id });
     this.publishPausedChanges(conversationId);
     return this.followAcceptedSteer(conversationId, accepted, context);
@@ -1467,14 +1499,14 @@ export class Dock {
   // commits: the delivered event especially has no provider-side echo, so a
   // subscriber who arrived on a replacement projection would otherwise show
   // the departed head as still held until the next queue change.
-  private publishQueue(conversationId: string, change: { kind: QueueChangeKind; messageId: string }): void {
-    this.ctx.projection(conversationId).replay.publish({ type: "conversation.queue", queued: this.queuedMessages(conversationId), change });
+  private publishQueue(conversationId: string, change: { kind: QueueChangeKind; messageId: string }, projection = this.ctx.projection(conversationId)): void {
+    projection.replay.publish({ type: "conversation.queue", queued: this.queuedMessages(conversationId), change });
     this.trimSettlements();
   }
 
-  private rememberSettlement(conversationId: string): void {
+  private rememberSettlement(conversationId: string, releasesHeld = false): void {
     this.settledTurns.delete(conversationId);
-    this.settledTurns.set(conversationId, {});
+    this.settledTurns.set(conversationId, { releasesHeld });
     this.trimSettlements();
   }
 
@@ -1501,6 +1533,10 @@ export class Dock {
       else if (!entry.paused && before.has(entry.id)) this.publishQueue(conversationId, { kind: "resumed", messageId: entry.id });
     }
     // An entry that left the dock was announced by its own event.
+    this.rememberPaused(conversationId, dock);
+  }
+
+  private rememberPaused(conversationId: string, dock: QueuedMessage[]): void {
     const paused = new Set(dock.filter(entry => entry.paused).map(entry => entry.id));
     if (paused.size === 0) this.publishedPaused.delete(conversationId);
     else this.publishedPaused.set(conversationId, paused);

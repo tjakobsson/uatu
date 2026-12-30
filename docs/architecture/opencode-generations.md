@@ -567,8 +567,18 @@ The envelope may name the old directory or omit the location entirely.
 Departure withdraws local activity and invalidates the picker without a
 synthetic completion or a worker mutation. An arrival needs a matching
 `session.get` record for membership and parentage. Only a positive
-`session.active` observation restores a live turn; scoped background
-recovery checks workers separately. The move itself grants no Stop authority.
+`session.active` observation restores a live turn. Both reads share a
+one-second deadline. The adapter checks the confirmed record against its
+workspace and uses it for this frame alone, without another provider lookup.
+Scoped background recovery checks workers separately. The move itself grants
+no Stop authority.
+
+The picker can list more conversations than the adapter remembers. Once
+either 2,048-entry membership cache has evicted an id, a departure with no
+retained record can trigger an extra scoped refresh. A child's departure
+also withdraws mirrored permissions and questions, including those queued
+behind a parent flush or captured by an earlier read. A new read after
+return can establish membership again.
 
 With two independent OpenCode 2.7.0 servers sharing isolated storage in linked
 Git worktrees, both `session.get` reads saw the new location and the destination

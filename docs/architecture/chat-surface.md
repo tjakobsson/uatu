@@ -212,7 +212,14 @@ reversible history's paused-delivery predicate, and reports status changes,
 dispatch, Stop and conversation removal to it. Removal (deleted, or out of the
 workspace) clears the conversation's admission fences, settlement marker and
 refusal notices; projection eviction clears nothing, so settlement markers
-survive it within a bounded retention. Busy prompts are either queued messages
+survive it within a bounded retention. A confirmed return restores the pause
+marker for retained inbox steers before a live status can supersede it.
+While away, late transport answers can settle retained input but cannot
+open a projection or wake the conversation. After return, a subscriber
+receives those queue changes on its current replay. Uatu-held input remains
+paused until a new submission; if its turn already completed by the time
+acceptance arrives, the Dock retries the skipped drain, not the submission.
+Busy prompts are either queued messages
 Uatu holds or, on OpenCode 2.x, steers sent to the native inbox with
 `resume: true`. Queued messages deliver in submission order, one per completed
 turn, under their frozen model/mode/variant; skills, commands and `/reload`

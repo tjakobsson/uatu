@@ -24,6 +24,10 @@ export type QuestionSetRead = { conversationId: string; parentId?: string; scope
 /** Where published updates go: the pump's coalescer. */
 type UpdateSink = { push(conversationId: string, updates: NormalizedProviderUpdate[]): void };
 
+// Bound departure evidence even if a provider read never settles. Older
+// reads outside the window cannot establish pending membership.
+const DEPARTURE_LIMIT = 2_048;
+
 /** A history read's staged removals, by item id: the row it saw and what to
  * retire once the removal commits. Owned by the read. */
 export type HistoryRemovals = Map<string, { expected: ConversationItem | undefined; retired?: () => void }>;
@@ -93,6 +97,8 @@ export class Interactions {
   // request announced after the read began is pending now whatever the older
   // snapshot lists.
   private interactionClock = 0;
+  private readonly departures = new Map<string, number>();
+  private departureFloor = 0;
   private readonly announced = new Map<string, { owner: string; destination: string; tick: number }>();
   // Pending permission and question item ids per conversation, adapter-level
   // like liveTurns: a conversation blocked on the user goes quiet and is
@@ -152,6 +158,16 @@ export class Interactions {
     return this.interactionClock;
   }
 
+  /** A lookup begun before departure cannot establish a local return. */
+  departedSince(id: string, tick: number): boolean {
+    return (this.departures.get(id) ?? this.departureFloor) > tick;
+  }
+
+  private stalePending(item: ConversationItem, id: string, tick: number): boolean {
+    return (item.type === "permission" || item.type === "question") && item.status === "pending"
+      && (this.departedSince(id, tick) || this.departedSince(item.conversationId ?? id, tick));
+  }
+
   /** The hooks a conversation's projection reports its requests through. */
   projectionHooks(conversationId: string): ProjectionInteractionHooks {
     return {
@@ -195,6 +211,15 @@ export class Interactions {
    * activity change once its own records are gone too.
    */
   forgetConversation(conversationId: string): void {
+    // A parent read can already hold a mirror absent from every projection.
+    // Fence that read, not later reads if the child returns.
+    this.departures.delete(conversationId);
+    this.departures.set(conversationId, ++this.interactionClock);
+    if (this.departures.size > DEPARTURE_LIMIT) {
+      const [oldest, tick] = this.departures.entries().next().value!;
+      this.departureFloor = tick;
+      this.departures.delete(oldest);
+    }
     // A mirror is not an independent request. Drop it without answering it
     // or removing unrelated requests in the launching conversation.
     for (const [destination, pending] of this.pendingInteractions) {
@@ -312,6 +337,7 @@ export class Interactions {
     conversationId: string,
     updates: NormalizedProviderUpdate[],
     coalescer: UpdateSink,
+    readTick?: number,
   ): Promise<void> {
     // Removals mirror too: a question withdrawn in the child (answered from
     // the CLI, no longer pending) must also leave the parent's timeline.
@@ -325,8 +351,10 @@ export class Interactions {
     } catch {
       return; // Unknown parentage is not a reason to drop the child's own copy.
     }
-    if (!parentId) return;
-    coalescer.push(parentId, interactions.map(update => update.kind === "upsert"
+    if (!parentId || readTick !== undefined && (this.departedSince(parentId, readTick) || this.departedSince(conversationId, readTick))) return;
+    const current = interactions.filter(update => readTick === undefined || update.kind !== "upsert" || !this.stalePending(update.item, conversationId, readTick));
+    if (!current.length) return;
+    coalescer.push(parentId, current.map(update => update.kind === "upsert"
       ? {
         ...update,
         // Owner preserved deliberately: this is a view of the child's request,
@@ -484,6 +512,7 @@ export class Interactions {
           if (current?.type === "question" && current.status === "pending") this.questionCreatedAt.set(item.id, current.createdAt);
         }
         for (const [owner, ids] of tracking) {
+          if (this.departedSince(owner, questionTick)) continue;
           // A concurrent parent/child refresh or history owns its newer set.
           const newer = questionRead.sets.has(owner);
           const pending = new Set([...ids].filter(itemId => {
@@ -558,7 +587,21 @@ export class Interactions {
       }
     }
     return {
-      reconcileFreshness: projection => reconcileQuestionFreshness?.(projection),
+      reconcileFreshness: projection => {
+        // Outside the bounded window even an apparent absence is unknown.
+        // Do not seed or replace the timeline from that read.
+        if (questionTick < this.departureFloor) throw new HistoryReadChangedError();
+        reconcileQuestionFreshness?.(projection);
+        // Check after all awaits and the final merge. A newer projected
+        // request belongs to its own publication, not this stale read.
+        for (let index = items.length - 1; index >= 0; index--) {
+          const item = items[index]!;
+          if (!this.stalePending(item, id, questionTick)) continue;
+          const current = projection.get(item.id);
+          if (current && !this.departedSince(id, questionTick)) items[index] = current;
+          else items.splice(index, 1);
+        }
+      },
       current: () => questionTrackingCurrent?.() ?? true,
       commit: projection => commitQuestionTracking?.(projection),
     };
@@ -577,6 +620,7 @@ export class Interactions {
    * snapshots.
    */
   applyRecovered(id: string, projection: ConversationProjection, interactions: Awaited<ReturnType<Interactions["readPending"]>>, interactionTick: number, changed: (itemId: string) => boolean): void {
+    if (this.departedSince(id, interactionTick)) return;
     for (const [index, type] of (["permission", "question"] as const).entries()) {
       if (!(type === "permission" ? this.ctx.provider.listPermissions : this.ctx.provider.listQuestions)) continue;
       const result = interactions[index]!;
@@ -591,12 +635,12 @@ export class Interactions {
         else this.resolveAnnounced(known.id);
       }
       for (const item of result.value) {
-        if (changed(item.id)) continue;
+        if (changed(item.id) || this.stalePending(item, id, interactionTick)) continue;
         if ((item.type === "permission" || item.type === "question") && !this.announced.has(item.id)) {
           this.announced.set(item.id, { owner: item.conversationId ?? id, destination: id, tick: ++this.interactionClock });
         }
         projection.apply({ kind: "upsert", item });
-        this.syncRecoveredPermission(item);
+        this.syncRecoveredPermission(item, interactionTick);
       }
     }
   }
@@ -667,10 +711,11 @@ export class Interactions {
   /** Called only after the read's resolution/history fences have accepted it.
    * Whichever transcript recovered a queue head, its retained owner and
    * mirrored parent must offer the same request. Never reopen resolved copies. */
-  syncRecoveredPermission(item: ConversationItem): void {
+  syncRecoveredPermission(item: ConversationItem, readTick: number): void {
     if (item.type !== "permission" || item.status !== "pending" || !item.conversationId) return;
     const parentId = this.ctx.sessions.knownParent(item.conversationId);
     for (const [id, projection] of this.ctx.projections.entries()) {
+      if (this.stalePending(item, id, readTick)) continue;
       // An existing mirrored request also proves the destination if the
       // parent lookup is temporarily unavailable. It does not create a view.
       if (id !== item.conversationId && id !== parentId
@@ -697,11 +742,13 @@ export class Interactions {
 
   /** Publishes a conversation's own pending permissions into its projection. */
   private async seedPendingPermissions(conversationId: string): Promise<void> {
+    const tick = this.interactionClock;
     try {
       const projection = this.ctx.projections.open(conversationId);
       for (const item of await this.pendingPermissions(conversationId)) {
+        if (this.stalePending(item, conversationId, tick)) continue;
         if (!projection.has(item.id)) projection.apply({ kind: "upsert", item });
-        this.syncRecoveredPermission(item);
+        this.syncRecoveredPermission(item, tick);
       }
     } catch { /* unknown, not empty — requirePending still decides */ }
   }
@@ -744,9 +791,11 @@ export class Interactions {
 
   /** Publishes a conversation's pending questions into its projection. */
   private async seedPendingQuestions(conversationId: string): Promise<void> {
+    const tick = this.interactionClock;
     try {
       const projection = this.ctx.projections.open(conversationId);
       for (const item of await this.pendingQuestions(conversationId)) {
+        if (this.stalePending(item, conversationId, tick)) continue;
         if (!projection.has(item.id)) projection.apply({ kind: "upsert", item });
       }
     } catch { /* unknown, not empty — requirePending still decides */ }
@@ -819,15 +868,16 @@ export class Interactions {
   refreshQuestions(conversationId: string, coalescer: UpdateSink, parentId?: string): void {
     if (!this.ctx.provider.listQuestions || this.questionRefreshes.has(conversationId)) return;
     this.questionRefreshes.add(conversationId);
+    const questionTick = this.interactionClock;
     void chatTask(this.ctx.taskScheduler, `questions.refresh:${conversationId}`, async () => {
       try {
         const scope = await this.questionReadScope(conversationId, parentId);
-        const questionTick = this.interactionClock;
         for (let attempt = 0; attempt < 3; attempt++) {
           const source: QuestionSetRead = { conversationId, parentId, scope, sets: new Map(), age: ++this.questionReadClock, conflicted: false, revision: 0 };
           if (!this.disposed) this.questionReads.add(source);
           try {
             let items = await this.pendingQuestions(conversationId, false);
+            if (this.departedSince(conversationId, questionTick)) return;
             if (source.conflicted) continue;
             const projection = this.ctx.projections.open(conversationId);
             const current = projection.items().filter((item): item is QuestionRequest => item.type === "question" && item.status === "pending");
@@ -836,7 +886,7 @@ export class Interactions {
             // a child's empty set cannot exclude its parent's own question.
             if (source.sets.size && attempt < 2) continue;
             const authority = (item: QuestionRequest) => this.questionAuthority(source, item);
-            items = items.filter(item => authority(item)?.ids.has(item.id) ?? true);
+            items = items.filter(item => !this.stalePending(item, conversationId, questionTick) && (authority(item)?.ids.has(item.id) ?? true));
             // Younger history can discover a question absent from the captured
             // list. Borrow its committed row, but not a grandchild outside this
             // list's coverage. References live only for this active read.
@@ -870,13 +920,16 @@ export class Interactions {
             const age = Math.max(source.age, source.sets.get(conversationId)?.children?.age ?? 0);
             this.publishQuestionSet(conversationId, live, age, source, true);
             if (updates.length > 0) {
-              await this.observeNotifications({ conversationId, updates, outcome: "handled", eventType: "questions.refreshed" });
-              coalescer.push(conversationId, updates);
+              await this.observeNotifications({ conversationId, updates, outcome: "handled", eventType: "questions.refreshed" }, questionTick);
+              if (this.departedSince(conversationId, questionTick)) return;
+              const accepted = updates.filter(update => update.kind !== "upsert" || !this.stalePending(update.item, conversationId, questionTick));
+              if (!accepted.length) return;
+              coalescer.push(conversationId, accepted);
               // This fallback is the only path that discovers a subagent's
               // question at all (no asked event exists), and the pump's mirror
               // only sees the original tool update — so without mirroring here
               // the parent shows a task running and no sign anything is waiting.
-              await this.mirrorToParent(conversationId, updates, coalescer);
+              await this.mirrorToParent(conversationId, accepted, coalescer, questionTick);
             }
             return;
           } finally { this.questionReads.delete(source); }
@@ -911,7 +964,7 @@ export class Interactions {
     return true;
   }
 
-  async observeNotifications(event: NormalizedProviderEvent): Promise<void> {
+  async observeNotifications(event: NormalizedProviderEvent, readTick?: number): Promise<void> {
     if (!event.conversationId) return;
     if (!event.notificationTurns?.length && !event.updates.some(update =>
       update.kind === "upsert" && (update.item.type === "question" || update.item.type === "permission")
@@ -929,8 +982,10 @@ export class Interactions {
       destination = await this.ctx.requireSession(destination.parentId);
     }
     for (const update of event.updates) {
+      if (readTick !== undefined && this.departedSince(destination.id, readTick)) return;
       if (update.kind === "upsert" && (update.item.type === "question" || update.item.type === "permission")) {
         const item = update.item;
+        if (readTick !== undefined && this.stalePending(item, session.id, readTick)) continue;
         const owner = item.conversationId ?? session.id;
         if (item.status !== "pending" && this.resolveAnnounced(item.id)) continue;
         if (item.status === "pending") this.announced.set(item.id, { owner, destination: destination.id, tick: ++this.interactionClock });

@@ -102,7 +102,7 @@ function harness(provider: FakeProvider, options: { onNotification?: (event: Age
           stage.commit(current);
           for (let index = 0; index < items.length; index++) {
             const item = items[index]!;
-            interactions.syncRecoveredPermission(item);
+            interactions.syncRecoveredPermission(item, questionTick);
             if (item.type === "permission") items[index] = current.get(item.id) ?? item;
             else items[index] = preserveClosedTurn(current.get(item.id), item);
           }

@@ -12,5 +12,6 @@ The modules of the adapter coordinator, [`../adapter.ts`](../README.md).
 - `history-reader.ts` — Native history pages into the displayed conversation.
 - `interactions.ts` — permission and question requests, notifications.
 - `reversible-history.ts` — Undo, Redo, Revert, Restore.
+- `session-inventory.ts` — bounded visibility records and picker invalidation on session changes.
 - `steer-admissions.ts` — bounded native inbox admissions, dispatch checks and retirement.
 - `worker-accounting.ts` — subagent spend attributed to launcher rows.
