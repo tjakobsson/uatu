@@ -50,6 +50,22 @@ function renderForm(questions: StructuredQuestion[] = [choice()], owner = "paren
 }
 
 describe("question form interactions", () => {
+  test("a radio's preview describes only its own option and never becomes its value", () => {
+    const preview = "Before\n<input checked> & after";
+    const form = renderForm([choice({ options: [
+      { label: "A", description: "First", preview },
+      { label: "B", description: "Second" },
+    ] })]);
+    const first = form.querySelector<HTMLInputElement>('[value="A"]')!;
+    const draft = form.querySelector(".chat-question-preview")!;
+    expect(draft.textContent).toBe(preview);
+    expect(draft.children.length).toBe(0);
+    expect(first.getAttribute("aria-describedby")).toBe(draft.id);
+    expect(form.querySelector('[value="B"]')!.hasAttribute("aria-describedby")).toBe(false);
+    first.checked = true;
+    expect(collectQuestionAnswers(form)).toEqual([["A"]]);
+  });
+
   // The primary button stays enabled: an unanswered or blank step is caught
   // by the submit path, which jumps to the missing panel and says what is
   // still owed (GitHub #520 critique — a greyed button named nobody).

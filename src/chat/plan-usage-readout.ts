@@ -12,7 +12,7 @@ import { latestPlanReport, latestRateLimit, planChip, planHasRows, planName, pla
 import { resolveSessionTotals, type ConversationTotals } from "./conversation-totals";
 import { buildReceiptRows, buildReceiptTotal, parseReceiptView, receiptHeading, type ReceiptView } from "./receipt-view";
 import type { ChatModel, ContextReportItem, ConversationItem } from "./types";
-import { buildPlanRowNodes, currentUsageReport, initUsagePaneControls, noteUsageReport, onUsageChange, readStatusText, readUsageNow, refreshUsageIfStale, revealUsagePane, usageReadState, usageReadable } from "./usage-pane";
+import { buildPlanRowNodes, currentUsageReport, initUsagePaneControls, noteTimelineUsage, onUsageChange, readStatusText, readUsageNow, refreshUsageIfStale, revealUsagePane, usageReadState, usageReadable } from "./usage-pane";
 import { ESTIMATE_LABEL, formatCost } from "./usage";
 
 export interface PlanUsageContext extends ChatContext {
@@ -206,14 +206,14 @@ export function createPlanUsageReadout(context: PlanUsageContext): { sync(): voi
   const syncPlanUsage = (standing: RateLimitStanding | undefined) => {
     if (!planUsage || !planUsageSummary) return;
     const projection = context.projection();
-    const own = projection && declares("context") ? latestPlanReport(projection.items) : undefined;
+    if (projection && declares("usage")) noteTimelineUsage(projection.items);
     // The newer of the conversation's own report and the workspace's
     // last-known one: a reopened conversation, or one with only a standing,
     // still shows the windows (spec), and a read that went through another
     // session still answers the conversation that asked. The totals stay
     // the conversation's own.
-    const known = declares("usage") ? lastKnownPlanReport() : undefined;
-    const report = own && (!known || own.createdAt >= known.createdAt) ? own : known ?? own;
+    const report = declares("usage") ? lastKnownPlanReport()
+      : projection && declares("context") ? latestPlanReport(projection.items) : undefined;
     const plan = report?.plan;
     // The conversation's totals: the report's own where the agent tallies
     // them (Claude Code), else folded from the priced usage carriers
@@ -230,8 +230,6 @@ export function createPlanUsageReadout(context: PlanUsageContext): { sync(): voi
       paintedPlanReport = undefined;
       paintedTotalsKey = undefined;
       paintedStanding = undefined;
-      // An empty plan still tells the pane something: this login has none.
-      if (report?.plan) noteUsageReport({ plan: report.plan, reportedAt: report.createdAt });
       return;
     }
     const hasWindows = Boolean(plan && planHasRows(plan));
@@ -283,11 +281,10 @@ export function createPlanUsageReadout(context: PlanUsageContext): { sync(): voi
       ? `${name ?? "Plan usage"} · open for every window and its reset`
       : standing
         ? "Open for what the login reported and when it resets"
-        : "This login reports no plan limits · open for this conversation's cost and per-model usage" + (totals?.costEstimated ? " · " + ESTIMATE_LABEL.toLowerCase() : "");
+        : (plan ? "This login reports no plan limits · open" : "Open") + " for this conversation's cost and per-model usage" + (totals?.costEstimated ? " · " + ESTIMATE_LABEL.toLowerCase() : "");
     planUsageSummary.title = planSummaryBaseTitle;
     paintPlanRows();
     paintPlanSession(totals, projection?.items ?? []);
-    if (own?.plan) noteUsageReport({ plan: own.plan, reportedAt: own.createdAt });
   };
   // The read time and its age beside the plan name, and the stale mark on
   // the readout and the chip; repainted with the rows so the age moves.

@@ -30,7 +30,7 @@ import {
   type TranscriptReadIntent,
   UnsupportedVariantSelectionError,
 } from "../provider";
-import type { ContextWindowItem, ContextWindowMetadata, ConversationItem, MessageDelivery, ScheduledWakeupItem } from "../types";
+import type { ContextReportItem, ContextWindowItem, ContextWindowMetadata, ConversationItem, MessageDelivery, ScheduledWakeupItem } from "../types";
 import { claudeWindowAnswer, type ClaudeWindowAnswer, type WindowDiagnostic } from "./context-window";
 import { LOGIN_FAILED_NOTICE_CODE, TASK_OUTPUT_TAIL_MAX_BYTES, type AgentUsageReport, type BackgroundTaskOutput, type ChatAgent, type ChatLoginState, type ChatCommand, type ChatMode, type ChatModel, type ConversationConfiguration, type ModelSelection, type PermissionRequest, type PlanExtraUsage, type PlanModelWindow, type PlanUtilization, type PlanUtilizationWindow, type QuestionRequest, type ReversibleHistoryResult, type ReversibleHistoryState, type SessionModelTotals, type SessionTotals, type StructuredQuestion, type UsageReadMode, type UsageReadResult } from "../types";
 import { nextCronFire } from "./cron";
@@ -444,9 +444,6 @@ type LiveSession = {
   interrupted?: boolean;
   // The latest context probe's turn; an older probe's answer is discarded.
   reportGeneration?: number;
-  // The login answered the usage read with no windows: later reads are for
-  // the conversation's running totals only, the plan stays stated as empty.
-  planUnavailable?: boolean;
   // Results seen on this process: an unprompted turn can only follow one.
   resultsSeen: number;
   // User sends the CLI reported still queued on its last result.
@@ -458,10 +455,12 @@ type LiveSession = {
   // settles. Without it a read never retires a session it did not start —
   // another control operation may be using it.
   retireAfterRead?: boolean;
+  // An existing CLI might still use the previous login. Its costs remain
+  // the conversation's, but its limits do not belong to the new account.
+  usageLoginRetired?: boolean;
   // `/usage` answers are adopted in the order they were asked: an answer
   // a later one has overtaken is dropped, or its lower counters would read
   // as the CLI's own reset and be folded into the ledger twice.
-  usageSeq: number;
   usageAdopted: number;
   // Live background work, replaced on every background_tasks_changed level
   // signal (ambient ids excluded) and reset when the process starts (D7).
@@ -708,6 +707,7 @@ export class ClaudeProvider implements ChatProvider {
   // never on a conversation's, and again whenever Agent accounts reports a
   // change or a turn fails on its login.
   private login: ChatLoginState | null = null;
+  private subscriptionLogin = false;
   private loginRead: Promise<void> | null = null;
   private loginReadQueued = false;
   // What Claude Code itself states before any turn, read on the catalog
@@ -731,6 +731,7 @@ export class ClaudeProvider implements ChatProvider {
   private readonly windowBindings = new WeakMap<ContextWindowItem, { selection: string; resolvedModel: string; resolutionKey: string }>();
   private readonly usageContexts = new Map<string, { contextKey: string; model?: ModelSelection }>();
   private readonly latestContextUsage = new Map<string, Extract<ConversationItem, { type: "assistant_message" | "context_report" }>>();
+  private readonly latestSessionUsage = new Map<string, ContextReportItem>();
   private readonly windowDiagnosticRecords: WindowDiagnostic[] = [];
   private readonly onWindowDiagnostic?: (diagnostic: WindowDiagnostic) => void;
   // The same windows by the exact id each row resolved to: a refresh can
@@ -857,11 +858,15 @@ export class ClaudeProvider implements ChatProvider {
   // on demand, through any conversation. Per login, not per conversation,
   // and durable, so a restarted workspace answers before a session starts.
   private lastUsage: AgentUsageReport | undefined;
+  private usageRevision = 0;
+  private usageSequence = 0;
+  private latestPlanAttempt = 0;
+  private discardStoredUsage = false;
   // One on-demand read at a time. A second ask joins the first when the
   // first answers at least as much (same mode, or the second is live-only);
   // a "start" asked while a live-only read is out runs after it — joining
   // would hand it "no-live-session" for a session it asked to start.
-  private usageRead: { mode: UsageReadMode; promise: Promise<UsageReadResult> } | null = null;
+  private usageRead: { mode: UsageReadMode; epoch: number; promise: Promise<UsageReadResult> } | null = null;
   // The conversation-less probe query while its read is out, so disposal
   // ends it rather than leaving a child to run out its own timeout.
   private usageProbe: { query: ClaudeQueryHandle; queue: PushQueue<ClaudeUserEnvelope> } | null = null;
@@ -898,8 +903,28 @@ export class ClaudeProvider implements ChatProvider {
     return this.login ?? "unknown";
   }
 
+  initializeUsageRevision(revision: number, invalidateStored: boolean): void {
+    this.usageRevision = revision;
+    if (invalidateStored) this.invalidateUsage();
+  }
+
+  private invalidateUsage(): void {
+    this.lastUsage = undefined;
+    this.discardStoredUsage = true;
+    for (const [id, report] of this.latestSessionUsage) {
+      if (report.session) this.latestSessionUsage.set(id, { id: report.id, type: "context_report", createdAt: report.createdAt, session: report.session });
+      else this.latestSessionUsage.delete(id);
+    }
+    // Load the other durable fields before writing the cleared report.
+    void this.restoreDurableState().then(() => this.persistDurableState());
+  }
+
   async accountsChanged(): Promise<void> {
     this.accountEpoch += 1;
+    this.subscriptionLogin = false;
+    this.usageRevision++;
+    this.invalidateUsage();
+    for (const session of this.live.values()) session.usageLoginRetired = true;
     this.statedWindows.clear();
     this.statedByResolved.clear();
     this.windowMetadata.clear();
@@ -954,6 +979,7 @@ export class ClaudeProvider implements ChatProvider {
 
   private async performLoginRead(): Promise<void> {
     if (this.disposed) return;
+    const epoch = this.accountEpoch;
     const queue = new PushQueue<ClaudeUserEnvelope>();
     let query: ClaudeQueryHandle;
     try {
@@ -975,7 +1001,11 @@ export class ClaudeProvider implements ChatProvider {
         }),
       ]);
       const info = parseClaudeAccountInfo(answer);
-      if (info && !this.disposed) this.login = claudeLoginState(claudeAccountState(info));
+      if (info && !this.disposed && epoch === this.accountEpoch) {
+        const account = claudeAccountState(info);
+        this.login = claudeLoginState(account);
+        this.subscriptionLogin = account.source === "subscription";
+      }
     } catch {
       // Unknown stays unknown; a known state is kept rather than guessed over.
     } finally {
@@ -2121,7 +2151,7 @@ export class ClaudeProvider implements ChatProvider {
       },
     }));
     claims.query = query;
-    const session: LiveSession = { id: sessionId, contextKey: randomUUID(), windowSelection: (model ?? configuration.model)?.modelId, windowSequence: 0, windowAttempts: 0, windowAccountEpoch: this.accountEpoch, cancelSequence: 0, notificationLifecycle: new ClaudeNotificationLifecycle(), queue, query, reader: Promise.resolve(), pendingTurns: 0, backgroundTasks: new Map(), wakeups: new Map(), firedSinceStop: new Map(), cronIds: new Set(), selfPacedPrompts: new Set(), blockedFires: 0, revived: new Map(), revivedSettled: false, revivedReady: Promise.resolve(), unpromptedTurn: false, resultsSeen: 0, queuedTurns: 0, usageReads: 0, usageSeq: 0, usageAdopted: 0, children: new Map(), forkBuffers: new Map(), claims };
+    const session: LiveSession = { id: sessionId, contextKey: randomUUID(), windowSelection: (model ?? configuration.model)?.modelId, windowSequence: 0, windowAttempts: 0, windowAccountEpoch: this.accountEpoch, cancelSequence: 0, notificationLifecycle: new ClaudeNotificationLifecycle(), queue, query, reader: Promise.resolve(), pendingTurns: 0, backgroundTasks: new Map(), wakeups: new Map(), firedSinceStop: new Map(), cronIds: new Set(), selfPacedPrompts: new Set(), blockedFires: 0, revived: new Map(), revivedSettled: false, revivedReady: Promise.resolve(), unpromptedTurn: false, resultsSeen: 0, queuedTurns: 0, usageReads: 0, usageAdopted: 0, children: new Map(), forkBuffers: new Map(), claims };
     owner = session;
     session.reader = this.readSession(session);
     this.live.set(sessionId, session);
@@ -2695,7 +2725,7 @@ export class ClaudeProvider implements ChatProvider {
           }
           this.cancelledWakeups.set(id, cancelled);
         }
-        if (stored.usage && typeof stored.usage.readAt === "number" && (!this.lastUsage || stored.usage.readAt > this.lastUsage.readAt)) this.lastUsage = stored.usage;
+        if (!this.discardStoredUsage && stored.usage && typeof stored.usage.readAt === "number" && (!this.lastUsage || stored.usage.readAt > this.lastUsage.readAt)) this.lastUsage = stored.usage;
         for (const [id, configuration] of Object.entries(stored.configurations ?? {})) {
           if (!this.configurations.has(id)) this.configurations.set(id, configuration);
         }
@@ -3884,6 +3914,18 @@ export class ClaudeProvider implements ChatProvider {
   private routeSubagentFrame(session: LiveSession, message: unknown): boolean {
     if (!message || typeof message !== "object") return false;
     const record = message as Record<string, unknown>;
+    // Permission denials name the agent directly, not the launcher. Even
+    // before task_started, the notice has an owner; it is not a start edge.
+    if (record.type === "system" && record.subtype === "permission_denied" && typeof record.agent_id === "string" && record.agent_id) {
+      const childId = `sub:${session.id}:${record.agent_id}`;
+      if (!parseSubagentId(childId) || childId.length > 512) {
+        this.emit(session.id, { updates: [], outcome: "unparseable", eventType: "system.permission_denied" });
+        return true;
+      }
+      const memory = this.liveChild(childId)?.child.memory ?? createClaudeEventMemory();
+      this.emit(childId, normalizeClaudeMessage(record, memory, "live"));
+      return true;
+    }
     const parentToolUseId = typeof record.parent_tool_use_id === "string" && record.parent_tool_use_id ? record.parent_tool_use_id : undefined;
     if (!parentToolUseId || typeof record.type !== "string" || !SUBAGENT_FRAME_TYPES.has(record.type)) return false;
     const child = session.children.get(parentToolUseId);
@@ -4091,19 +4133,6 @@ export class ClaudeProvider implements ChatProvider {
   }
 
   /**
-   * The `/usage` read: the plan windows when the login has plan limits, and
-   * the session's own running totals; bounded like the context read.
-   */
-  private async readPlanUtilization(session: LiveSession, timeoutMs = this.contextReportTimeoutMs): Promise<{ plan: PlanUtilization; session?: SessionTotals } | undefined> {
-    if (this.live.get(session.id) !== session) return undefined;
-    const seq = ++session.usageSeq;
-    const answer = await this.readUsageAnswer(session.query, timeoutMs);
-    if ("failure" in answer || seq <= session.usageAdopted) return undefined;
-    session.usageAdopted = seq;
-    return this.adoptUsageAnswer(session, answer.raw);
-  }
-
-  /**
    * The raw `/usage` answer, or why there is none: the query cannot answer
    * (no such method, a rejected call) or did not in time.
    */
@@ -4127,26 +4156,17 @@ export class ClaudeProvider implements ChatProvider {
     }
   }
 
-  /**
-   * What one answer says for the session: the plan and the conversation's
-   * running totals. Answered with no windows (an API-key login): an
-   * explicit empty plan, so the report states it rather than staying silent
-   * like a timeout. That answer holds for the life of the process, so the
-   * plan is not re-read; the call still goes out, because the same answer
-   * carries the conversation's running totals, which change with every turn
-   * and are the figure such a login budgets by. Every answer is also the
-   * workspace's newest usage report.
-   */
-  private adoptUsageAnswer(session: LiveSession, raw: unknown): { plan: PlanUtilization; session?: SessionTotals } {
+  /** Costs and plan limits can arrive independently, even on one live query. */
+  private adoptUsageAnswer(session: LiveSession, raw: unknown, readAt: number, currentPlan: boolean): Pick<ContextReportItem, "plan" | "planFailure" | "session"> {
     const byModel = (raw as { session?: { model_usage?: Record<string, { contextWindow?: unknown }> } } | null)?.session?.model_usage;
     if (byModel && typeof byModel === "object") {
       session.modelCapacities = new Map(Object.entries(byModel).flatMap(([model, value]) => typeof value?.contextWindow === "number" && Number.isSafeInteger(value.contextWindow) && value.contextWindow > 0 ? [[model, value.contextWindow] as const] : []));
     }
-    const plan = session.planUnavailable ? undefined : normalizePlanUtilization(raw);
-    if (!plan) session.planUnavailable = true;
     const totals = this.accumulateSessionTotals(session, normalizeSessionTotals(raw));
-    this.noteUsage({ plan: plan ?? {}, readAt: this.now(), conversationId: session.id });
-    return { plan: plan ?? {}, ...(totals ? { session: totals } : {}) };
+    if (!currentPlan) return totals ? { session: totals } : {};
+    const plan = reportedPlan(raw, this.subscriptionLogin);
+    if (plan) this.noteUsage({ plan, readAt, conversationId: session.id });
+    return { ...(plan ? { plan } : { planFailure: "unavailable" }), ...(totals ? { session: totals } : {}) };
   }
 
   /** Newest read wins; the report is durable so a restart answers from it. */
@@ -4170,11 +4190,18 @@ export class ClaudeProvider implements ChatProvider {
    * One read at a time — a second ask joins the first.
    */
   async readUsage(mode: UsageReadMode): Promise<UsageReadResult> {
+    const epoch = this.accountEpoch;
     await this.restoreDurableState();
     const inFlight = this.usageRead;
-    if (inFlight && (inFlight.mode === mode || mode === "live-only")) return inFlight.promise;
-    const run = inFlight ? inFlight.promise.catch(() => undefined).then(() => this.performUsageRead(mode)) : this.performUsageRead(mode);
-    const entry = { mode, promise: run };
+    if (inFlight?.epoch === epoch && (inFlight.mode === mode || mode === "live-only")) return inFlight.promise;
+    const read = async (): Promise<UsageReadResult> => {
+      const unavailable = { report: null, reason: "unavailable" } as const;
+      if (epoch !== this.accountEpoch || this.disposed) return unavailable;
+      const result = await this.performUsageRead(mode);
+      return epoch === this.accountEpoch ? result : unavailable;
+    };
+    const run = inFlight ? inFlight.promise.catch(() => undefined).then(read) : read();
+    const entry = { mode, epoch, promise: run };
     entry.promise = run.finally(() => { if (this.usageRead === entry) this.usageRead = null; });
     this.usageRead = entry;
     return entry.promise;
@@ -4184,6 +4211,7 @@ export class ClaudeProvider implements ChatProvider {
     const live = this.mostActiveLiveSession();
     if (live) return this.readUsageThrough(live);
     if (mode === "live-only") return { report: null, reason: "no-live-session" };
+    if (this.live.size) return this.readUsageThroughProbe();
     const sessions = await this.listSessions();
     // A conversation with a transcript resumes; a never-prompted one would
     // start as fresh as the probe does, so it is the last resort before it.
@@ -4202,7 +4230,7 @@ export class ClaudeProvider implements ChatProvider {
 
   /** A session with work in flight first, else the most recently started. */
   private mostActiveLiveSession(): LiveSession | undefined {
-    const sessions = [...this.live.values()];
+    const sessions = [...this.live.values()].filter(session => !session.usageLoginRetired);
     return sessions.findLast(session => !this.sessionIsIdle(session)) ?? sessions.at(-1);
   }
 
@@ -4217,41 +4245,12 @@ export class ClaudeProvider implements ChatProvider {
     // The read counts as activity: a turn that ends meanwhile defers its
     // retirement to here rather than closing the query under the read.
     session.usageReads += 1;
-    const contextKey = session.contextKey;
-    const epoch = this.accountEpoch;
-    const windowSequence = ++session.windowSequence;
-    this.cancelSessionWindowRead(session);
     try {
-      const seq = ++session.usageSeq;
-      const [answer, contextRaw] = await Promise.all([
-        this.readUsageAnswer(session.query, this.usageReadTimeoutMs),
-        this.readContextAnswer(session.query, this.usageReadTimeoutMs),
-      ]);
-      if ("failure" in answer) return { report: null, reason: answer.failure };
-      if (this.live.get(session.id) !== session) return { report: null, reason: "unavailable" };
-      // Overtaken by a newer answer (a turn-end probe on the same query):
-      // that one is the report; this one would only inflate the ledger.
-      if (seq <= session.usageAdopted) return this.lastUsage ? { report: this.lastUsage } : { report: null, reason: "unavailable" };
-      session.usageAdopted = seq;
-      const usage = this.adoptUsageAnswer(session, answer.raw);
       const configured = this.configurations.get(session.id)?.model;
       const model = configured && configured.modelId !== "default" ? configured.modelId : undefined;
-      const window = claudeWindowAnswer(contextRaw);
-      const reportingModel = window?.model ? this.attributeModel(window.model, session.id) : model;
-      const item = contextRaw === undefined ? undefined : normalizeContextUsage(contextRaw, this.now(), reportingModel);
-      if (item && contextKey === session.contextKey && epoch === this.accountEpoch && windowSequence === session.windowSequence) {
-        item.contextKey = contextKey;
-        if (window) {
-          const observation = this.retainWindow(session, { ...window, model: window.model ?? model });
-          if (observation) item.window = observation.window;
-        }
-        boundedSet(this.latestContextUsage, session.id, item, 256);
-        this.emit(session.id, { updates: [{ kind: "upsert", item: { ...item, ...usage } }], outcome: "handled", eventType: "context.reported" });
-      }
-      return { report: { plan: usage.plan, readAt: this.lastUsage?.readAt ?? this.now(), conversationId: session.id } };
+      return await this.probeContextUsage(session, model, this.usageReadTimeoutMs);
     } finally {
       session.usageReads -= 1;
-      if (contextKey === session.contextKey && epoch === this.accountEpoch && windowSequence === session.windowSequence && !this.sessionIsIdle(session)) this.scheduleSessionWindowRetry(session);
       // Only what this read is answerable for retires here: a session it
       // started, or a retirement it held back. A session some other
       // control operation is using is that operation's to retire. A
@@ -4313,11 +4312,15 @@ export class ClaudeProvider implements ChatProvider {
     // Drained so the SDK's reader never blocks on an unread message.
     void (async () => { for await (const _ of query) { /* nothing to read */ } })().catch(() => undefined);
     this.usageProbe = { query, queue };
+    const epoch = this.accountEpoch;
+    const seq = ++this.usageSequence;
     try {
       const answer = await this.readUsageAnswer(query, this.usageReadTimeoutMs);
-      if (this.disposed) return { report: null, reason: "unavailable" };
+      if (this.disposed || epoch !== this.accountEpoch || seq < this.latestPlanAttempt) return { report: null, reason: "unavailable" };
+      this.latestPlanAttempt = seq;
       if ("failure" in answer) return { report: null, reason: answer.failure };
-      const plan = normalizePlanUtilization(answer.raw) ?? {};
+      const plan = reportedPlan(answer.raw, this.subscriptionLogin);
+      if (!plan) return { report: null, reason: "unavailable" };
       const report: AgentUsageReport = { plan, readAt: this.now() };
       this.noteUsage(report);
       return { report };
@@ -4516,6 +4519,13 @@ export class ClaudeProvider implements ChatProvider {
     const records: ConversationItem[] = [...(this.contextWindows.get(id)?.values() ?? [])].filter(item => !held.has(item.id));
     const usage = this.latestContextUsage.get(id);
     if (usage && !held.has(usage.id) && !page.some(item => (item.type === "assistant_message" && item.usage || item.type === "context_report") && item.createdAt > usage.createdAt)) records.push(usage);
+    const session = this.latestSessionUsage.get(id);
+    if (session && !held.has(session.id)) {
+      const index = records.findIndex(item => item.id === session.id);
+      const report = records[index];
+      if (report?.type === "context_report") records[index] = { ...report, ...session };
+      else records.push(session);
+    }
     return records;
   }
 
@@ -4646,51 +4656,69 @@ export class ClaudeProvider implements ChatProvider {
     // is returned so the caller's continuation can tell whether it is
     // still the latest probe before acting on the session.
     const generation = (session.reportGeneration = (session.reportGeneration ?? 0) + 1);
-    await this.probeContextUsage(session, model, generation);
+    if (session.query.getContextUsage || session.query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET) {
+      await this.probeContextUsage(session, model, this.contextReportTimeoutMs);
+    }
     return generation;
   }
 
-  private async probeContextUsage(session: LiveSession, model: string | undefined, generation: number): Promise<void> {
-    if (!session.query.getContextUsage || this.live.get(session.id) !== session) return;
+  private async probeContextUsage(session: LiveSession, model: string | undefined, timeoutMs: number): Promise<UsageReadResult> {
+    const unavailable = { report: null, reason: "unavailable" } as const;
+    if (this.live.get(session.id) !== session) return unavailable;
     const key = session.contextKey;
     const epoch = this.accountEpoch;
     const sequence = ++session.windowSequence;
+    const seq = ++this.usageSequence;
     // This newer full report supersedes discovery. Waiting for the old
     // summary could spend the report's entire budget on an abandoned read.
     this.cancelSessionWindowRead(session);
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      // Plan utilization rides the same report when the login reports it
-      // (claude.ai plans); an API-key session states an empty plan, and a
-      // read that failed says nothing, leaving the previous report's plan.
-      // Both reads go out together under one timer: they are independent.
-      const planRead = this.readPlanUtilization(session);
-      const raw = await Promise.race([
-        session.query.getContextUsage(),
-        new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), this.contextReportTimeoutMs); }),
+      const [answer, raw] = await Promise.all([
+        this.readUsageAnswer(session.query, timeoutMs),
+        this.readContextAnswer(session.query, timeoutMs),
       ]);
-      if (raw === null || session.reportGeneration !== generation || key !== session.contextKey || epoch !== this.accountEpoch || sequence !== session.windowSequence || this.live.get(session.id) !== session) return;
-      const answer = claudeWindowAnswer(raw);
-      const reportingModel = answer?.model ? this.attributeModel(answer.model, session.id) : model;
-      const item = normalizeContextUsage(raw, this.now(), reportingModel);
-      if (!item) return;
-      item.contextKey = key;
-      const usage = await planRead;
-      if (session.reportGeneration !== generation || key !== session.contextKey || epoch !== this.accountEpoch || sequence !== session.windowSequence || this.live.get(session.id) !== session) return;
-      if (answer) {
-        const observed = this.retainWindow(session, { ...answer, model: answer.model ?? model });
-        if (observed) item.window = observed.window;
+      if (epoch !== this.accountEpoch || this.live.get(session.id) !== session) return unavailable;
+      // An overtaken tally would look like a counter reset and be folded twice.
+      if (seq <= session.usageAdopted) return this.lastUsage ? { report: this.lastUsage } : unavailable;
+      session.usageAdopted = seq;
+      const readAt = this.now();
+      const currentPlan = !session.usageLoginRetired && seq > this.latestPlanAttempt;
+      if (currentPlan) this.latestPlanAttempt = seq;
+      const usage: Pick<ContextReportItem, "plan" | "planFailure" | "session"> = "failure" in answer
+        ? currentPlan ? { planFailure: answer.failure, session: this.accumulateSessionTotals(session, undefined) } : {}
+        : this.adoptUsageAnswer(session, answer.raw, readAt, currentPlan);
+      const fresh = key === session.contextKey && sequence === session.windowSequence;
+      const window = fresh && raw !== undefined ? claudeWindowAnswer(raw) : undefined;
+      const reportingModel = window?.model ? this.attributeModel(window.model, session.id) : model;
+      const item = fresh && raw !== undefined ? normalizeContextUsage(raw, readAt, reportingModel) : null;
+      if (item) {
+        item.contextKey = key;
+        if (window) {
+          const observed = this.retainWindow(session, { ...window, model: window.model ?? model });
+          if (observed) item.window = observed.window;
+        }
       }
-      boundedSet(this.latestContextUsage, session.id, item, 256);
-      this.emit(session.id, { updates: [{ kind: "upsert", item: usage !== undefined ? { ...item, ...usage } : item }], outcome: "handled", eventType: "context.reported" });
-    } catch {
-      // The per-message carrier stands.
+      // A missing /context answer must not swallow a usable /usage answer
+      // or overwrite the last occupancy with a made-up zero.
+      if (item || usage.plan || usage.session || (usage.planFailure && session.query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET)) {
+        const report: ContextReportItem = { ...(item ?? { type: "context_report", id: `context:report:${readAt}`, createdAt: readAt }), ...usage };
+        if (this.usageRevision && (usage.plan || usage.planFailure)) report.accountsRevision = this.usageRevision;
+        if (item) boundedSet(this.latestContextUsage, session.id, item, 256);
+        if (usage.plan || usage.planFailure || usage.session) {
+          boundedSet(this.latestSessionUsage, session.id, {
+            id: report.id, type: "context_report", createdAt: readAt, ...usage,
+            ...(report.accountsRevision !== undefined ? { accountsRevision: report.accountsRevision } : {}),
+          }, 256);
+        }
+        this.emit(session.id, { updates: [{ kind: "upsert", item: report }], outcome: "handled", eventType: "context.reported" });
+      }
+      if (usage.planFailure) return { report: null, reason: usage.planFailure };
+      return this.lastUsage ? { report: this.lastUsage } : unavailable;
     } finally {
-      if (timer !== undefined) clearTimeout(timer);
       // A full report borrowed discovery's slot. If it could not confirm a
       // window, hand the remaining retry budget back while work keeps this
       // query alive. An obsolete report must not disturb a newer attempt.
-      if (session.reportGeneration === generation && key === session.contextKey && epoch === this.accountEpoch && sequence === session.windowSequence && !this.sessionIsIdle(session)) this.scheduleSessionWindowRetry(session);
+      if (key === session.contextKey && epoch === this.accountEpoch && sequence === session.windowSequence && !this.sessionIsIdle(session)) this.scheduleSessionWindowRetry(session);
     }
   }
 
@@ -4718,6 +4746,7 @@ export class ClaudeProvider implements ChatProvider {
     if (normalized.revertLifecycle) {
       this.contextWindows.delete(conversationId);
       this.latestContextUsage.delete(conversationId);
+      this.latestSessionUsage.delete(conversationId);
     }
     this.events_.push({ ...normalized, conversationId });
   }
@@ -5050,9 +5079,9 @@ function reversibleStateOf(count: number, boundaryIndex: number | undefined, fro
  * `/usage` → everything the readout shows about the plan: the base
  * windows the composer summary reads, the per-model weekly windows, the
  * server-labelled model buckets, extra-usage credits, and the plan name.
- * Undefined when the login reports neither a window nor extra usage (an
- * API key), which the caller states as an empty plan; extra usage alone is
- * still a plan, since every time window is optional on the wire. Every field is read defensively: the
+ * Undefined when the answer supplies no displayable figure. Only
+ * reportedPlan decides whether that means no limits or an incomplete read.
+ * Enabled extra usage alone is a plan. Every field is read defensively: the
  * SDK marks this method experimental, and a shape change must cost a field,
  * not the report. `behaviors` is deliberately left behind (design D6).
  */
@@ -5074,7 +5103,7 @@ export function normalizePlanUtilization(raw: unknown): PlanUtilization | undefi
     })
     : [];
   const extraUsage = planExtraUsage(limits.extra_usage);
-  if (!fiveHour && !sevenDay && !sevenDayOpus && !sevenDaySonnet && !sevenDayOauthApps && modelScoped.length === 0 && !extraUsage) return undefined;
+  if (!fiveHour && !sevenDay && !sevenDayOpus && !sevenDaySonnet && !sevenDayOauthApps && modelScoped.length === 0 && !extraUsage?.enabled) return undefined;
   return {
     ...(typeof record.subscription_type === "string" && record.subscription_type ? { subscription: record.subscription_type } : {}),
     ...(fiveHour ? { fiveHour } : {}),
@@ -5085,6 +5114,15 @@ export function normalizePlanUtilization(raw: unknown): PlanUtilization | undefi
     ...(modelScoped.length ? { modelScoped } : {}),
     ...(extraUsage ? { extraUsage } : {}),
   };
+}
+
+/** Only the SDK's explicit non-subscription answer can clear known limits.
+ * A subscription can also report rate_limits_available=false (missing scope). */
+function reportedPlan(raw: unknown, subscriptionLogin: boolean): PlanUtilization | undefined {
+  const plan = normalizePlanUtilization(raw);
+  if (plan || subscriptionLogin || !raw || typeof raw !== "object") return plan;
+  const record = raw as Record<string, unknown>;
+  return record.subscription_type === null && record.rate_limits_available === false && record.rate_limits === null ? {} : undefined;
 }
 
 function nonNegativeNumber(value: unknown): number | undefined {

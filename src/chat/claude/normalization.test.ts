@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import type { SDKModelRefusalNoFallbackMessage, SDKPermissionDeniedMessage, SDKSessionWritesLostMessage } from "@anthropic-ai/claude-agent-sdk";
+import { parseTranscriptLine } from "./transcript";
 
-import { createClaudeEventMemory, describeSessionScopedUpdates, normalizeClaudeMessage, normalizeTranscriptEntries, sessionScopedSuggestions } from "./normalization";
+import { createClaudeEventMemory, describeSessionScopedUpdates, normalizeAskUserQuestions, normalizeClaudeMessage, normalizeTranscriptEntries, sessionScopedSuggestions } from "./normalization";
 import { latestRateLimit, planChip } from "../composer-status";
 import { PLAN_WARNING_UTILIZATION } from "../types";
 import { CHAT_TURN, type ChatTurnIdentity } from "../turn-liveness";
@@ -13,6 +15,22 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { readSessionTranscript } from "../../../tests/claude-transcript";
+
+test("AskUserQuestion keeps literal text previews and ignores malformed previews without dropping options", () => {
+  const preview = "  <draft>\n\n  second line\n";
+  const options = [
+    { label: "Draft", description: "Review", preview },
+    { label: "Plain" },
+    { label: "Object", preview: { text: "not a string" } },
+    { label: "Null", preview: null },
+  ];
+  expect(normalizeAskUserQuestions({ questions: [{ question: "Which?", options }] })?.[0]?.options).toStrictEqual([
+    { label: "Draft", description: "Review", preview },
+    { label: "Plain", description: "" },
+    { label: "Object", description: "" },
+    { label: "Null", description: "" },
+  ]);
+});
 
 describe("Claude native text-block capture identity", () => {
   test.each(["after the prefix", "before the block start"] as const)("completion %s keeps late stream events from bringing back the text", timing => {
@@ -386,14 +404,85 @@ describe("Claude normalization: what it skips, it reports", () => {
 
   test("an unmatched system subtype is unrecognized under its subtype unless deliberately ignored", () => {
     const memory = createClaudeEventMemory();
-    const noFallback = normalizeClaudeMessage({ type: "system", subtype: "model_refusal_no_fallback", uuid: "s1", timestamp: at }, memory, "live");
-    expect(noFallback.outcome).toBe("unrecognized");
-    expect(noFallback.eventType).toBe("system.model_refusal_no_fallback");
+    const unknown = normalizeClaudeMessage({ type: "system", subtype: "future_signal", uuid: "s1", timestamp: at }, memory, "live");
+    expect(unknown.outcome).toBe("unrecognized");
+    expect(unknown.eventType).toBe("system.future_signal");
     const hook = normalizeClaudeMessage({ type: "system", subtype: "hook_started", uuid: "s2", timestamp: at, hook_id: "h", hook_name: "n", hook_event: "Stop" }, memory, "live");
     expect(hook.outcome).toBe("ignored");
     expect(hook.eventType).toBe("system");
     // An init that names no model has nothing to configure; it is not new vocabulary.
     expect(normalizeClaudeMessage({ type: "system", subtype: "init", uuid: "s3", timestamp: at }, memory, "live").outcome).toBe("ignored");
+  });
+});
+
+describe("Claude session warnings", () => {
+  const session_id = "40d5e383-1554-4d4a-b2d0-822495340501";
+  const warnings = [
+    { type: "system", subtype: "session_writes_lost", uuid: "40d5e383-1554-4d4a-b2d0-822495340502", session_id,
+      error_code: "ENOSPC", lost: ["transcript"], transcript_session_ids: [session_id] },
+    { type: "system", subtype: "permission_denied", uuid: "40d5e383-1554-4d4a-b2d0-822495340503", session_id,
+      tool_name: "Bash", tool_use_id: "toolu_123", decision_reason_type: "rule", decision_reason: "private rule", message: "Denied: private command" },
+    { type: "system", subtype: "model_refusal_no_fallback", uuid: "40d5e383-1554-4d4a-b2d0-822495340504", session_id,
+      original_model: "claude-opus-5", request_id: null, api_refusal_category: null, api_refusal_explanation: "private reason", content: "private refusal" },
+  ] satisfies [SDKSessionWritesLostMessage, SDKPermissionDeniedMessage, SDKModelRefusalNoFallbackMessage];
+
+  test("live delivery and recorded replay upsert by UUID without retaining sensitive details", () => {
+    const memory = createClaudeEventMemory();
+    const timestamp = "2026-09-24T10:00:00Z";
+    const frames = [...warnings, { ...warnings[1], uuid: "another-denial" }];
+    const rows = frames.map(frame => {
+      const event = normalizeClaudeMessage({ ...frame, timestamp }, memory, "live");
+      expect(event.outcome).toBe("handled");
+      expect(event.updates).toEqual([{ kind: "upsert", item: expect.objectContaining({
+        type: "notice", level: "warning", id: `notice:warning:${frame.uuid}`,
+      }) }]);
+      expect(normalizeClaudeMessage({ ...frame, timestamp }, memory, "live")).toEqual(event);
+      const update = event.updates[0];
+      if (update.kind !== "upsert" || update.item.type !== "notice") throw new Error("expected notice");
+      return update.item;
+    });
+    expect(rows.map(row => row.code)).toEqual(["session-writes-lost", "permission-denied", "refusal-no-fallback", "permission-denied"]);
+    expect(rows[1].message).toBe(rows[3].message);
+    expect(JSON.stringify(rows)).not.toContain("private");
+    const entries = frames.map(frame => {
+      const line = parseTranscriptLine(JSON.stringify({ ...frame, timestamp }));
+      if (!line || !("entry" in line)) throw new Error("expected stored warning");
+      expect(JSON.stringify(line.entry)).not.toContain("private");
+      return line.entry;
+    });
+    expect(normalizeTranscriptEntries([...entries, ...entries]).items).toEqual(rows);
+  });
+
+  test("only the native result ends the turn; real fallback still changes attribution", () => {
+    const memory = createClaudeEventMemory();
+    const live = (frame: unknown) => normalizeClaudeMessage(frame, memory, "live");
+    live({ type: "system", subtype: "init", model: "sonnet" });
+    const reply = (uuid: string) => live({ type: "assistant", uuid, message: { id: `api-${uuid}`, content: [{ type: "text", text: uuid }] } });
+    reply("before");
+    const turn = memory.visualTurn;
+    expect(turn).toBeDefined();
+    for (const warning of warnings) expect(live(warning).updates.map(update => update.kind)).toEqual(["upsert"]);
+    expect(memory.lastModel).toBe("sonnet");
+    expect(reply("after").updates).toContainEqual({ kind: "upsert", item: expect.objectContaining({ type: "assistant_message", markdown: "after" }) });
+    expect(memory.visualTurn).toBe(turn);
+    expect(turn?.completed).not.toBe(true);
+    expect(live({ type: "result", uuid: "done", is_error: true }).updates).toEqual([{ kind: "status", status: "failed" }]);
+    expect(turn?.completed).toBe(true);
+    live({ type: "system", subtype: "model_refusal_fallback", uuid: "retry", original_model: "sonnet", fallback_model: "haiku" });
+    expect(memory.lastModel).toBe("haiku");
+  });
+
+  test("config-only loss does not imply missing history; malformed warnings produce no rows", () => {
+    const live = (frame: unknown) => normalizeClaudeMessage(frame, createClaudeEventMemory(), "live");
+    const config = live({ ...warnings[0], error_code: "EDQUOT", lost: ["global_config"], transcript_session_ids: undefined });
+    expect(config.updates).toEqual([{ kind: "upsert", item: expect.objectContaining({ message: "Claude couldn’t save changes to its global settings." }) }]);
+    const both = live({ ...warnings[0], lost: ["global_config", "transcript"] });
+    expect(both.updates).toEqual([{ kind: "upsert", item: expect.objectContaining({ message: expect.stringMatching(/global settings.*history may be incomplete/) }) }]);
+    for (const frame of [
+      ...warnings.map(frame => ({ ...frame, uuid: "" })),
+      { ...warnings[0], lost: [] }, { ...warnings[0], transcript_session_ids: [false] },
+      { ...warnings[1], tool_use_id: null }, { ...warnings[2], original_model: {} },
+    ]) expect(live(frame)).toMatchObject({ outcome: "unparseable", updates: [] });
   });
 });
 

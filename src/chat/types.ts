@@ -537,6 +537,7 @@ export type PermissionRequest = TimelineItemBase & {
 export type QuestionOption = {
   label: string;
   description: string;
+  preview?: string;
 };
 
 export type StructuredQuestion = {
@@ -704,7 +705,10 @@ export type ContextWindowItem = TimelineItemBase & {
  */
 export type ContextReportItem = TimelineItemBase & {
   type: "context_report";
-  total: number;
+  // An independent usage read can succeed without an occupancy measurement.
+  total?: number;
+  planFailure?: "timeout" | "unavailable";
+  accountsRevision?: number;
   max?: number;
   model?: ModelSelection;
   contextKey?: string;

@@ -59,8 +59,33 @@ const QUEUED_NOTIFICATION_MODE = "task-notification";
 /** The statuses a settled task's notification carries. */
 const TERMINAL_TASK_STATUSES: ReadonlySet<string> = new Set(["completed", "failed", "killed", "stopped"]);
 
+type SessionWarning = "permission-denied" | "refusal-no-fallback" | "session-writes-lost" | "config-writes-lost" | "session-and-config-writes-lost";
+
+// Keep only the outcome, never the tool input, denial reason or refusal text.
+// Undefined is other vocabulary; null is a malformed warning.
+export function claudeSessionWarning(record: Record<string, unknown>): SessionWarning | null | undefined {
+  const text = (value: unknown) => typeof value === "string" && value.trim() !== "";
+  switch (record.subtype) {
+    case "permission_denied":
+      return text(record.tool_name) && text(record.tool_use_id) && typeof record.message === "string"
+        ? "permission-denied" : null;
+    case "model_refusal_no_fallback":
+      return text(record.original_model) && typeof record.content === "string" && (record.request_id === null || text(record.request_id))
+        ? "refusal-no-fallback" : null;
+    case "session_writes_lost": {
+      const { lost, transcript_session_ids: sessions } = record;
+      if (!text(record.error_code) || !Array.isArray(lost) || !lost.length || !lost.every(text)) return null;
+      if (lost.includes("transcript")) {
+        if (sessions !== undefined && (!Array.isArray(sessions) || !sessions.length || !sessions.every(text))) return null;
+        return lost.includes("global_config") ? "session-and-config-writes-lost" : "session-writes-lost";
+      }
+      return lost.includes("global_config") ? "config-writes-lost" : null;
+    }
+  }
+}
+
 export type TranscriptEntry = {
-  // `system` is admitted for the compaction boundary,
+  // `system` is admitted for session warnings and the compaction boundary,
   // which the timeline marks (spec: the timeline marks where compaction
   // happened) and the readout resets on, live and on reload alike; and a
   // local command's output (`local_command`), which is the store's only
@@ -82,6 +107,7 @@ export type TranscriptEntry = {
   // A system record's subtype and, for a compaction boundary, the store's
   // own figures (camelCase on disk, unlike the live message's snake_case).
   subtype?: string;
+  warning?: SessionWarning;
   compactMetadata?: { trigger?: string; preTokens?: number; postTokens?: number };
   // A local command record's own text, as stored: the command's output in
   // `<local-command-stdout>` markup. The normalizer reads the output out of
@@ -142,9 +168,10 @@ function validateEntry(value: unknown): TranscriptEntry | null {
   const compaction = record.type === "system" && record.subtype === "compact_boundary";
   const localCommand = record.type === "system" && record.subtype === "local_command" && typeof record.content === "string";
   const turnComplete = record.type === "system" && record.subtype === "turn_duration";
-  if (record.type !== "user" && record.type !== "assistant" && !compaction && !localCommand && !turnComplete) return null;
+  const warning = record.type === "system" ? claudeSessionWarning(record) : undefined;
+  if (record.type !== "user" && record.type !== "assistant" && !compaction && !localCommand && !turnComplete && !warning) return null;
   if (typeof record.uuid !== "string" || !record.uuid) return null;
-  const message = compaction || localCommand || turnComplete ? (record.message ?? {}) : record.message;
+  const message = warning ? {} : record.type === "system" ? (record.message ?? {}) : record.message;
   if (!message || typeof message !== "object" || Array.isArray(message)) return null;
   const timestamp = typeof record.timestamp === "string" ? Date.parse(record.timestamp) : NaN;
   if (Number.isNaN(timestamp)) return null;
@@ -163,6 +190,7 @@ function validateEntry(value: unknown): TranscriptEntry | null {
     } : {}),
     ...(localCommand ? { subtype: "local_command", content: record.content as string } : {}),
     ...(turnComplete ? { subtype: "turn_duration" } : {}),
+    ...(warning ? { subtype: record.subtype as string, warning } : {}),
     uuid: record.uuid,
     parentUuid: typeof record.parentUuid === "string" ? record.parentUuid : null,
     timestamp,

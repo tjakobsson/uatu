@@ -526,6 +526,52 @@ describe("streaming protocol is closed", () => {
 });
 
 describe("conversation configuration", () => {
+  test("usage-only reports and question previews agree with runtime validation", async () => {
+    const { parseConversationItem } = await import("../src/chat/validation");
+    const { BUNDLED_WEB_REVISION, WORKSPACE_API_REVISION } = await import("../src/shared/version");
+    expect(BUNDLED_WEB_REVISION).toBeGreaterThanOrEqual(9);
+    expect(WORKSPACE_API_REVISION).toBeGreaterThanOrEqual(42);
+    const openapi = await readYaml<{ components: { schemas: Record<string, object> } }>("api/openapi.yaml");
+    const validate = createAjv().compile(schemaForAjv(openapi.components.schemas.ConversationItem, openapi.components.schemas));
+    const report = { id: "r", type: "context_report", createdAt: 1 };
+    const model = { id: "opus", input: 10, output: 5, cacheRead: 1, cacheWrite: 0, costUsd: 0.02 };
+    const session = { costUsd: 0.02, apiDurationMs: 2, durationMs: 3, linesAdded: 1, linesRemoved: 0, models: [model] };
+    const plan = {
+      subscription: "max", fiveHour: { utilization: 50 }, sevenDay: { resetsAt: 10 },
+      sevenDayOpus: {}, sevenDaySonnet: {}, sevenDayOauthApps: {}, futureWindow: {},
+      modelScoped: [{ label: "Fable", utilization: 12.5, resetsAt: 20 }],
+      extraUsage: { enabled: true, usedCredits: 1, monthlyLimit: 10, utilization: 10, currency: "USD" },
+    };
+    const question = (preview: unknown) => ({
+      id: "q", type: "question", createdAt: 1, requestId: "ask", status: "pending",
+      questions: [{
+        header: "Style", prompt: "Which style?", multiple: false, allowFreeForm: false,
+        options: [{ label: "A", description: "", preview }, { label: "B", description: "" }],
+      }],
+    });
+    for (const wire of [
+      question("first\nsecond"), { ...report, total: 0 }, { ...report, plan: {} }, { ...report, session },
+      { ...report, planFailure: "timeout" }, { ...report, planFailure: "unavailable", session, accountsRevision: 0 },
+      { ...report, total: 10, plan, session: { ...session, since: 0 }, accountsRevision: 2 },
+    ]) {
+      expect(validate(wire), JSON.stringify(validate.errors)).toBe(true);
+      expect(parseConversationItem(wire)).toEqual(wire);
+    }
+    for (const wire of [
+      question(null), question(1), report, { ...report, accountsRevision: 1 },
+      { ...report, total: 0, plan, planFailure: "timeout" }, { ...report, planFailure: "no-live-session" },
+      ...[-1, 0.5, Number.MAX_SAFE_INTEGER + 1].map(accountsRevision => ({ ...report, plan, accountsRevision })),
+      ...[{ subscription: "" }, { sevenDayOauthApps: { unexpected: 1 } }, { sevenDaySonnet: { utilization: -1 } },
+        { sevenDayOpus: { resetsAt: -1 } }, { modelScoped: [{}] }, { extraUsage: {} }, { extraUsage: { enabled: true, currency: 1 } },
+      ].map(plan => ({ ...report, plan })),
+      ...[{ ...session, since: -1 }, { ...session, unexpected: 1 }, { ...session, models: [{ ...model, id: "" }] },
+        { ...session, models: [{ ...model, cacheRead: -1 }] }, { ...session, models: [{ id: "opus" }] }, {},
+      ].map(session => ({ ...report, session })),
+    ]) {
+      expect(validate(wire), JSON.stringify(wire)).toBe(false);
+      expect(() => parseConversationItem(wire)).toThrow();
+    }
+  });
   test("assistant visuals agree with runtime validation", async () => {
     const { parseConversationItem } = await import("../src/chat/validation");
     const openapi = await readYaml<{ components: { schemas: Record<string, object> } }>("api/openapi.yaml");

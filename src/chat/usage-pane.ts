@@ -7,7 +7,7 @@
 // the one refresh path both the pane and the readout use.
 
 import { planName, planReadoutRows, usageAsOf, usageReadFailureLabel, usageStale, type PlanReadoutRow } from "./composer-status";
-import { PLAN_WARNING_UTILIZATION, type PlanUtilization, type UsageReadMode, type UsageReadResult } from "./types";
+import { PLAN_WARNING_UTILIZATION, type ConversationItem, type PlanUtilization, type UsageReadMode, type UsageReadResult } from "./types";
 
 export type UsageReport = { plan: PlanUtilization; reportedAt: number; conversationId?: string };
 export type UsageReadState = { reading: boolean; failure?: string };
@@ -101,7 +101,7 @@ export function renderUsagePaneBody(body: HTMLElement, report: UsageReport | und
   };
   delete body.dataset.stale;
   if (!report) {
-    empty("No usage read yet.");
+    empty(state.failure ? "Plan limits unavailable." : "No usage read yet.");
     return;
   }
   const rows = planReadoutRows(report.plan, now);
@@ -119,6 +119,8 @@ export function renderUsagePaneBody(body: HTMLElement, report: UsageReport | und
 }
 
 let current: UsageReport | undefined;
+let accountsRevision = 0;
+let lastFailureAt = -1;
 let tick: ReturnType<typeof setInterval> | undefined;
 const listeners = new Set<() => void>();
 
@@ -134,13 +136,45 @@ export function noteUsageReport(report: UsageReport): void {
   if (current && current.reportedAt >= report.reportedAt) return;
   current = report;
   // A failure described an older attempt; usage has been read since.
-  delete state.failure;
+  if (report.reportedAt > lastFailureAt) delete state.failure;
   paintLiveUsagePane();
   if (tick === undefined) tick = setInterval(paintLiveUsagePane, TICK_MS);
   notify();
   // A report seeded into a pane or readout that is already open gets the
   // same unasked refresh opening it would have given.
   if (usageSurfaceShown()) refreshUsageIfStale();
+}
+
+/** The workspace cache and conversation snapshots have different lifetimes.
+ * A snapshot from the previous login can still supply its conversation cost. */
+export function setUsageRevision(revision: number): void {
+  if (revision === accountsRevision) return;
+  accountsRevision = revision;
+  current = undefined;
+  lastFailureAt = -1;
+  state.reading = false;
+  delete state.failure;
+  inFlight = undefined;
+  paintLiveUsagePane();
+  notify();
+}
+
+/** Keep the last reading and the last failed attempt on separate clocks. */
+export function noteTimelineUsage(items: readonly ConversationItem[]): void {
+  for (let index = items.length - 1; index >= 0; index--) {
+    const item = items[index]!;
+    if (item.type !== "context_report" || (item.accountsRevision ?? 0) !== accountsRevision) continue;
+    if (item.plan) {
+      noteUsageReport({ plan: item.plan, reportedAt: item.createdAt });
+      return;
+    }
+    if (item.planFailure && item.createdAt > lastFailureAt && item.createdAt > (current?.reportedAt ?? -1)) {
+      lastFailureAt = item.createdAt;
+      state.failure = usageReadFailureLabel(item.planFailure, readAgentName);
+      paintLiveUsagePane();
+      notify();
+    }
+  }
 }
 
 /** The pane shown and expanded, or the readout open: somewhere the report is being looked at. */
@@ -217,36 +251,40 @@ export function usageReadState(): UsageReadState {
  * unasked refresh. Resolves true when a report landed.
  */
 export function readUsageNow(mode: UsageReadMode): Promise<boolean> {
+  const revision = accountsRevision;
   if (inFlight) {
     if (inFlight.mode === mode || mode === "live-only") return inFlight.promise;
-    return inFlight.promise.then(() => readUsageNow(mode));
+    return inFlight.promise.then(() => revision === accountsRevision && readUsageNow(mode));
   }
   // The agent that answers this read, captured with its handler: another
   // agent can take the reads while this one is out.
   const handler = readHandler;
+  const previous = current;
   const agentName = readAgentName;
   if (!handler) return Promise.resolve(false);
   state.reading = true;
-  delete state.failure;
   paintLiveUsagePane();
   notify();
   const promise = (async () => {
     try {
       const result = await handler(mode);
+      if (revision !== accountsRevision) return false;
       if (result.report) {
         noteUsageReport({ plan: result.report.plan, reportedAt: result.report.readAt, ...(result.report.conversationId ? { conversationId: result.report.conversationId } : {}) });
         return true;
       }
-      if (!(mode === "live-only" && result.reason === "no-live-session")) state.failure = usageReadFailureLabel(result.reason, agentName);
+      if (current === previous && !(mode === "live-only" && result.reason === "no-live-session")) state.failure = usageReadFailureLabel(result.reason, agentName);
       return false;
     } catch {
-      state.failure = usageReadFailureLabel("network");
+      if (revision === accountsRevision && current === previous) state.failure = usageReadFailureLabel("network");
       return false;
     } finally {
-      state.reading = false;
-      inFlight = undefined;
-      paintLiveUsagePane();
-      notify();
+      if (revision === accountsRevision) {
+        state.reading = false;
+        inFlight = undefined;
+        paintLiveUsagePane();
+        notify();
+      }
     }
   })();
   inFlight = { mode, promise };
@@ -291,6 +329,8 @@ export function initUsagePaneControls(root: Document = document): void {
 
 /** Test seam: forgets the held report, the read state, and the handler. */
 export function resetUsagePaneForTests(): void {
+  accountsRevision = 0;
+  lastFailureAt = -1;
   current = undefined;
   readHandler = undefined;
   readAgentName = undefined;

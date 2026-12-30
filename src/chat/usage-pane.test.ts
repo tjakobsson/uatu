@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
-import { buildPlanRowNodes, currentUsageReport, initUsagePaneControls, noteUsageReport, onRevealUsagePane, onUsageChange, onUsageRead, readUsageNow, refreshUsageIfStale, renderUsagePaneBody, resetUsagePaneForTests, revealUsagePane, usageReadState } from "./usage-pane";
+import { buildPlanRowNodes, currentUsageReport, initUsagePaneControls, noteTimelineUsage, noteUsageReport, onRevealUsagePane, onUsageChange, onUsageRead, readUsageNow, refreshUsageIfStale, renderUsagePaneBody, resetUsagePaneForTests, revealUsagePane, setUsageRevision, usageReadState } from "./usage-pane";
 import { planReadoutRows } from "./composer-status";
 import type { UsageReadMode, UsageReadResult } from "./types";
 
@@ -94,6 +94,40 @@ describe("usage pane", () => {
 
 describe("usage pane: the held report and the read", () => {
   const plan = (utilization: number) => ({ fiveHour: { utilization }, sevenDay: { utilization: 25 } });
+
+  test("a changed account rejects late reads and reselected timeline reports from the previous login", async () => {
+    resetUsagePaneForTests();
+    const old = { id: "old", type: "context_report" as const, createdAt: 20, total: 15, plan: plan(20) };
+    const pending = Promise.withResolvers<UsageReadResult>();
+    try {
+      noteTimelineUsage([old]);
+      expect(currentUsageReport()?.reportedAt).toBe(20);
+      onUsageRead(() => pending.promise);
+      const reading = readUsageNow("start");
+      setUsageRevision(1);
+      pending.resolve({ report: { plan: plan(50), readAt: 30 } });
+      expect(await reading).toBe(false);
+      noteTimelineUsage([old]);
+      expect(currentUsageReport()).toBeUndefined();
+      noteTimelineUsage([{ ...old, accountsRevision: 1, createdAt: 25 }]);
+      expect(currentUsageReport()?.reportedAt).toBe(25);
+    } finally { resetUsagePaneForTests(); }
+  });
+
+  test("a streamed failed refresh keeps the age and a newer success retires the failure", () => {
+    resetUsagePaneForTests();
+    const first = { id: "first", type: "context_report" as const, createdAt: 1, plan: plan(12) };
+    const failed = { id: "second", type: "context_report" as const, createdAt: 2, planFailure: "unavailable" as const };
+    try {
+      noteTimelineUsage([first, failed]);
+      expect(currentUsageReport()?.reportedAt).toBe(1);
+      expect(usageReadState().failure).toBeDefined();
+      noteTimelineUsage([{ ...first, createdAt: 3 }]);
+      noteTimelineUsage([failed]);
+      expect(usageReadState().failure).toBeUndefined();
+      expect(currentUsageReport()?.reportedAt).toBe(3);
+    } finally { resetUsagePaneForTests(); }
+  });
 
   test("a seeded report paints before any conversation opens, and an older report never rolls it back", () => {
     resetUsagePaneForTests();

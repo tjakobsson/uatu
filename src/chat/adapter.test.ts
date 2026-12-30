@@ -6821,12 +6821,12 @@ describe("discarded event accounting", () => {
     const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), metrics, coalesceWindowMs: 1 });
     const pump = adapter.startEventPump();
 
-    const normalized = { ...normalizeClaudeMessage({ type: "system", subtype: "model_refusal_no_fallback", uuid: "s1" }, createClaudeEventMemory(), "live"), conversationId: "local" };
+    const normalized = { ...normalizeClaudeMessage({ type: "system", subtype: "future_signal", uuid: "s1" }, createClaudeEventMemory(), "live"), conversationId: "local" };
     provider.eventQueue.push({ normalized } as never);
     provider.eventQueue.push({ id: "d1", type: "session.next.text.delta", data: { sessionID: "local", partID: "p", delta: "after" } });
     while (projections.open("local").items().length === 0) await Bun.sleep(1);
 
-    expect(metrics.values["chat.event.unrecognized.system.model_refusal_no_fallback"]).toBe(1);
+    expect(metrics.values["chat.event.unrecognized.system.future_signal"]).toBe(1);
     await adapter.stopEventPump();
     await pump;
   });

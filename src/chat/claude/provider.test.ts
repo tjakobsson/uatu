@@ -1832,6 +1832,26 @@ describe("ClaudeProvider sessions", () => {
       ];
     };
 
+    test("permission denials name their child by agent_id, independently of the launcher", async () => {
+      const { provider, queries } = fixture();
+      const { events, stop } = collect(provider);
+      try {
+        const session = await provider.createSession("x");
+        const childId = `sub:${session.id}:${AGENT_ID}`;
+        await provider.prompt(session.id, { id: "p", text: "spawn", delivery: "queue" });
+        const query = queries[0]!;
+        const denied = { type: "system", subtype: "permission_denied", session_id: session.id, tool_name: "Bash", tool_use_id: "inner", message: "private" };
+        query.push({ ...denied, uuid: "early", agent_id: AGENT_ID });
+        query.push({ type: "system", subtype: "task_started", uuid: "ts", session_id: session.id, task_id: AGENT_ID, tool_use_id: LAUNCHER, task_type: "local_agent", description: "Explore", subagent_type: "Explore", is_backgrounded: false });
+        query.push({ ...denied, uuid: "inside", agent_id: AGENT_ID });
+        query.push({ ...denied, uuid: "outside" });
+        await waitFor(() => upsertIds(events, session.id).includes("notice:warning:outside"));
+        expect(upsertIds(events, childId)).toEqual(["notice:warning:early", "notice:warning:inside"]);
+        expect(upsertIds(events, session.id).filter(id => id.startsWith("notice:warning:"))).toEqual(["notice:warning:outside"]);
+        expect(events.filter(event => event.eventType === "subagent.started")).toHaveLength(1);
+      } finally { stop(); await provider.dispose(); }
+    });
+
     test("a backgrounded agent's text, thinking, and tool frames reach its child; the parent keeps only its launching row", async () => {
       const { provider, queries } = fixture();
       const { events, stop } = collect(provider);
@@ -3474,7 +3494,7 @@ describe("ClaudeProvider sessions", () => {
     await provider.dispose();
   });
 
-  test("AskUserQuestion becomes a structured question and answers in tool shape", async () => {
+  test("AskUserQuestion recovers pending previews and answers in tool shape", async () => {
     const { provider, queries } = fixture();
     const { events, stop } = collect(provider);
     const session = await provider.createSession("x");
@@ -3484,7 +3504,7 @@ describe("ClaudeProvider sessions", () => {
     const input = {
       questions: [
         { question: "Which database?", header: "Database", multiSelect: false, options: [{ label: "SQLite", description: "embedded" }, { label: "Postgres", description: "server" }] },
-        { question: "Which features?", header: "Features", multiSelect: true, options: [{ label: "Auth", description: "" }, { label: "Sync", description: "" }] },
+        { question: "Which features?", header: "Features", multiSelect: true, options: [{ label: "Auth", description: "", preview: "Login\n<draft>" }, { label: "Sync", description: "" }] },
       ],
     };
     const decision = query.input.options.canUseTool!("AskUserQuestion", input, { signal: new AbortController().signal, toolUseID: "q1" });
@@ -3493,9 +3513,9 @@ describe("ClaudeProvider sessions", () => {
     expect(card.item.type).toBe("question");
     expect(card.item.questions).toEqual([
       { prompt: "Which database?", header: "Database", options: [{ label: "SQLite", description: "embedded" }, { label: "Postgres", description: "server" }], multiple: false, allowFreeForm: true },
-      { prompt: "Which features?", header: "Features", options: [{ label: "Auth", description: "" }, { label: "Sync", description: "" }], multiple: true, allowFreeForm: true },
+      { prompt: "Which features?", header: "Features", options: [{ label: "Auth", description: "", preview: "Login\n<draft>" }, { label: "Sync", description: "" }], multiple: true, allowFreeForm: true },
     ]);
-    expect(await provider.listQuestions!()).toEqual([expect.objectContaining({ requestId: "q1" })]);
+    expect(await provider.listQuestions!()).toEqual([expect.objectContaining({ requestId: "q1", questions: card.item.questions })]);
 
     await provider.replyQuestion(session.id, "q1", [["SQLite"], ["Auth", "Sync"]]);
     expect(await decision).toEqual({
@@ -6265,6 +6285,110 @@ describe("plan usage on demand", () => {
     const older = new ClaudeProvider({ workspacePath: workspace, stateFile: path.join(workspace, ".uatu-test-state.json"), executable: "/usr/local/bin/claude", configDir, catalogProbe: false, queryFactory: input => new FakeQuery(input) });
     expect(await older.usageReport()).toBeUndefined();
     await older.dispose();
+  });
+
+  test("one live query recovers from missing limits and accepts a smaller plan without mixing windows", async () => {
+    const { provider, queries } = fixture();
+    const session = await provider.createSession("x");
+    await provider.prompt(session.id, { id: "p", text: "go", delivery: "queue" });
+    const query = queries[0]!;
+    query.getContextUsage = async () => context;
+    const read = (raw: unknown) => {
+      query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async () => raw;
+      return provider.readUsage("live-only");
+    };
+    try {
+      expect(await read({ ...plan, rate_limits: {} })).toEqual({ report: null, reason: "unavailable" });
+      expect(await provider.usageReport()).toBeUndefined();
+      const first = (await read(plan)).report;
+      expect(first?.plan.sevenDay?.utilization).toBe(25);
+      for (const raw of [{}, { ...plan, rate_limits: { five_hour: "bad" } }, { ...plan, rate_limits: { extra_usage: { is_enabled: false } } }, { ...plan, rate_limits_available: false, rate_limits: null }]) {
+        expect(await read(raw)).toEqual({ report: null, reason: "unavailable" });
+        expect(await provider.usageReport()).toEqual(first!);
+      }
+      const next = await read({ ...plan, rate_limits: { five_hour: { utilization: 33 } } });
+      expect(next.report?.plan).toEqual({ subscription: "pro", fiveHour: { utilization: 33 } });
+      expect((await read({ subscription_type: null, rate_limits_available: false, rate_limits: null })).report?.plan).toEqual({});
+      expect((await read(plan)).report?.plan.sevenDay?.utilization).toBe(25);
+      expect(queries).toHaveLength(1);
+    } finally { await provider.dispose(); }
+  });
+
+  test("failed limits preserve the durable reading and report costs even without context", async () => {
+    let now = 100;
+    const { provider, queries, workspace, configDir } = fixture(undefined, { now: () => now });
+    const { events, stop } = collect(provider);
+    const session = await provider.createSession("x");
+    await provider.prompt(session.id, { id: "p", text: "go", delivery: "queue" });
+    const query = queries[0]!;
+    const cost = (total_cost_usd: number) => ({ total_cost_usd, model_usage: {} });
+    query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async () => ({ ...plan, session: cost(1) });
+    const first = (await provider.readUsage("live-only")).report;
+    expect(first?.readAt).toBe(100);
+    now = 200;
+    query.getContextUsage = async () => { throw new Error("no context"); };
+    query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async () => ({ ...plan, rate_limits: {}, session: cost(2) });
+    expect(await provider.readUsage("live-only")).toEqual({ report: null, reason: "unavailable" });
+    now = 300;
+    query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async () => { throw new Error("usage unavailable"); };
+    expect(await provider.readUsage("live-only")).toEqual({ report: null, reason: "unavailable" });
+    expect(await provider.usageReport()).toEqual(first!);
+    const reports = events.flatMap(event => event.updates.flatMap(update => update.kind === "upsert" && update.item.type === "context_report" ? [update.item] : []));
+    expect(reports.map(item => item.session?.costUsd)).toEqual([1, 2, 2]);
+    expect(reports[1]?.plan).toBeUndefined();
+    expect(reports[1]?.planFailure).toBe("unavailable");
+    expect(contextReadout(reports, [], undefined)).toBeUndefined();
+    const recovered = await provider.listMessages(session.id, { limit: 10 });
+    expect(recovered.items).toContainEqual(expect.objectContaining({ type: "context_report", planFailure: "unavailable", session: expect.objectContaining({ costUsd: 2 }) }));
+    stop();
+    await provider.dispose();
+    const restarted = new ClaudeProvider({ workspacePath: workspace, stateFile: path.join(workspace, ".uatu-test-state.json"), executable: "/bin/claude", configDir, catalogProbe: false, queryFactory: input => new FakeQuery(input) });
+    expect(await restarted.usageReport()).toEqual(first!);
+    await restarted.dispose();
+  });
+
+  test("an inconclusive hidden probe leaves the last plan intact", async () => {
+    let response: unknown = plan;
+    const { provider } = fixture(query => {
+      query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async () => response;
+    });
+    try {
+      const first = (await provider.readUsage("start")).report;
+      expect(first?.plan.fiveHour?.utilization).toBe(9);
+      response = { ...plan, rate_limits: null };
+      expect(await provider.readUsage("start")).toEqual({ report: null, reason: "unavailable" });
+      expect(await provider.usageReport()).toEqual(first!);
+    } finally { await provider.dispose(); }
+  });
+
+  for (const live of [true, false]) test(`changing login invalidates stored limits and a late ${live ? "live" : "probe"} answer`, async () => {
+    const held = Promise.withResolvers<unknown>();
+    let wait = false;
+    let requested = false;
+    const { provider, workspace, configDir } = fixture(query => {
+      query.getContextUsage = async () => context;
+      query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async () => {
+        if (!wait) return plan;
+        requested = true;
+        return held.promise;
+      };
+    });
+    if (live) {
+      const session = await provider.createSession("x");
+      await provider.prompt(session.id, { id: "p", text: "go", delivery: "queue" });
+    }
+    expect((await provider.readUsage("start")).report?.plan.fiveHour?.utilization).toBe(9);
+    wait = true;
+    const pending = provider.readUsage("start");
+    await waitFor(() => requested);
+    await provider.accountsChanged();
+    held.resolve(plan);
+    expect(await pending).toEqual({ report: null, reason: "unavailable" });
+    expect(await provider.usageReport()).toBeUndefined();
+    await provider.dispose();
+    const restarted = new ClaudeProvider({ workspacePath: workspace, stateFile: path.join(workspace, ".uatu-test-state.json"), executable: "/bin/claude", configDir, catalogProbe: false, queryFactory: input => new FakeQuery(input) });
+    expect(await restarted.usageReport()).toBeUndefined();
+    await restarted.dispose();
   });
 
   test("a live-only read answers from a running turn without touching it", async () => {

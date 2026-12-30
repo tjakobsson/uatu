@@ -347,6 +347,8 @@ export class ChatAdapter {
 
   /** The machine's logins changed (Agent accounts): the provider re-reads and replays. */
   async accountsChanged(change: ChatAccountChange): Promise<void> {
+    this.usageRead = null;
+    this.usageRevision++;
     await this.provider.accountsChanged?.(change);
   }
 
@@ -891,12 +893,15 @@ export class ChatAdapter {
    * it asked to start.
    */
   readUsage(clientRequestId: string, mode: UsageReadMode): Promise<UsageReadResult> {
-    return this.receipts.run(`usage-read:${clientRequestId}`, async () => {
+    const revision = this.usageRevision;
+    return this.receipts.run(`usage-read:${revision}:${clientRequestId}`, async () => {
       const provider = this.provider;
       if (!provider.readUsage || !provider.describe().capabilities.includes("usage")) throw new UsageUnsupportedError();
       const inFlight = this.usageRead;
       if (inFlight && (inFlight.mode === mode || mode === "live-only")) return inFlight.promise;
-      const run = inFlight ? inFlight.promise.catch(() => undefined).then(() => provider.readUsage!(mode)) : provider.readUsage(mode);
+      const read = (): Promise<UsageReadResult> => revision === this.usageRevision
+        ? provider.readUsage!(mode) : Promise.resolve({ report: null, reason: "unavailable" });
+      const run = inFlight ? inFlight.promise.catch(() => undefined).then(read) : read();
       const entry = { mode, promise: run };
       entry.promise = run.finally(() => { if (this.usageRead === entry) this.usageRead = null; });
       this.usageRead = entry;
@@ -904,6 +909,7 @@ export class ChatAdapter {
     });
   }
 
+  private usageRevision = 0;
   private usageRead: { mode: UsageReadMode; promise: Promise<UsageReadResult> } | null = null;
 
   stopTask(conversationId: string, taskId: string, clientRequestId: string): Promise<{ stopped: true }> {

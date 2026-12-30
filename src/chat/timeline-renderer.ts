@@ -2233,7 +2233,13 @@ function renderQuestion(item: QuestionRequest, open: boolean, active: boolean, o
   const questions = item.questions.map((question, index) => {
     const type = question.multiple ? "checkbox" : "radio";
     const customInputId = `question-${item.id}-${index}-custom`;
-    const options = question.options.map(option => `<label class="chat-question-option"><input type="${type}" name="q-${index}" value="${escapeHtmlAttribute(option.label)}" data-question-provider-option><span class="chat-question-option-text"><span class="chat-question-option-label">${escapeHtml(option.label)}</span>${option.description ? `<small>${escapeHtml(option.description)}</small>` : ""}</span></label>`).join("");
+    const options = question.options.map((option, optionIndex) => {
+      // Outside the label so selecting draft text never toggles the answer.
+      const previewId = `${panelId(index)}-preview-${optionIndex}`;
+      const preview = option.preview ? `<div class="chat-question-preview" id="${previewId}">${escapeHtml(option.preview)}</div>` : "";
+      const describedBy = preview ? ` aria-describedby="${previewId}"` : "";
+      return `<label class="chat-question-option"><input type="${type}" name="q-${index}" value="${escapeHtmlAttribute(option.label)}" data-question-provider-option${describedBy}><span class="chat-question-option-text"><span class="chat-question-option-label">${escapeHtml(option.label)}</span>${option.description ? `<small>${escapeHtml(option.description)}</small>` : ""}</span></label>${preview}`;
+    }).join("");
     const custom = question.allowFreeForm
       ? `<label class="chat-question-option chat-question-custom-option"><input type="${type}" name="${question.multiple ? `q-${index}-custom-choice` : `q-${index}`}" data-question-custom-toggle aria-controls="${escapeHtmlAttribute(customInputId)}" aria-expanded="false"><span class="chat-question-option-text"><span class="chat-question-option-label">Type your own answer</span></span></label><label class="chat-question-custom-editor" data-question-custom-editor for="${escapeHtmlAttribute(customInputId)}" hidden><span class="sr-only">Type your own answer</span><input id="${escapeHtmlAttribute(customInputId)}" name="q-${index}-custom-text" type="text" data-question-custom-input autocomplete="off"></label>`
       : "";
