@@ -17055,6 +17055,11 @@ html[data-ui-mode="touch"][data-chat-compact] :is(#chat-keyboard-hint, #chat-que
 html[data-ui-mode="touch"][data-chat-compact] .chat-composer-notices:not(:has(> :is(#chat-action-feedback, #chat-composer-error, .chat-worker-dismissal-notice[data-feedback]):not([hidden]))) { display: none; }
 /* Short bands reclaim the composer's own chrome and bound the notice band. */
 html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-composer-row]) .chat-composer { --chat-composer-pad-block: 4px; padding-block: var(--chat-composer-pad-block); }
+/* On foldable displays, opening the keyboard should grow the field, not
+   the gap between its controls and the keyboard. */
+html[data-ui-mode="touch"][data-chat-keyboard]:is([data-tab-bar^="rail-"], [data-status-corner]) .chat-composer {
+  padding-bottom: 4px;
+}
 /* Under the one-line fallback there is no room left: the padding yields
    too. The controller decides the fallback as if the padding were present,
    so dropping it cannot flip the decision back. */
