@@ -45,6 +45,7 @@ export type OpenCodeUatuToolsOptions = {
 
 export type OpenCodeUatuTools = {
   servers: string[];
+  connected?(server: string): boolean;
   /**
    * Whether an OpenCode permission ask is for a tool this connection supplies
    * to the model under a safe group, so it may be answered without a card.
@@ -87,6 +88,7 @@ export function connectOpenCodeUatuTools(options: OpenCodeUatuToolsOptions): Ope
   });
   return {
     servers: groups.map(group => uatuServerName(group)),
+    connected: server => !closing && open.has(server),
     approves(ask, configuredServers) {
       const server = approvable.get(ask.action);
       if (!server || closing || !open.has(server)) return false;

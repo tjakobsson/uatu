@@ -179,6 +179,8 @@ test("Claude history is read incrementally, survives appends and reconciles nati
   await withChatWork(async work => {
     try {
       const first = await provider.listMessages("reuse-session", { limit: 1 });
+      expect(first.firstPrompt?.text).toBe("first");
+      expect(first.historyEndCursor).toBeDefined();
       const older = await provider.listMessages("reuse-session", { limit: 1, cursor: first.nextCursor });
       expect(older.items).toMatchObject([{ text: "first" }]);
       // The older page processed nothing again.
@@ -192,6 +194,11 @@ test("Claude history is read incrementally, survives appends and reconciles nati
       expect(work.counts["claude-transcript-entries"]).toBe(3);
       // An append keeps the older-page cursor: it continues where the page stopped.
       expect((await provider.listMessages("reuse-session", { limit: 1, cursor: first.nextCursor })).items).toMatchObject([{ text: "first" }]);
+      expect((await provider.listMessages("reuse-session", { limit: 1, cursor: first.historyEndCursor })).items).toEqual(first.items);
+      expect((await provider.listMessages("reuse-session", { limit: 1, after: first.historyEndCursor })).items).toMatchObject([{ text: "third" }]);
+      expect((await provider.listMessages("reuse-session", { limit: 1, after: null })).items).toMatchObject([{ text: "first" }]);
+      writeFileSync(file, row("one", "first") + row("two", "edited"));
+      expect((await provider.listMessages("reuse-session", { limit: 1, cursor: first.historyEndCursor })).items).toMatchObject([{ text: "edited" }]);
       writeFileSync(file, row("one", "edited"));
       expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toMatchObject([{ text: "edited" }]);
       writeFileSync(file + ".replacement", row("replacement", "replaced"));
@@ -200,7 +207,10 @@ test("Claude history is read incrementally, survives appends and reconciles nati
       // The history before the cursor was rewritten: the cursor refuses.
       await expect(provider.listMessages("reuse-session", { limit: 1, cursor: first.nextCursor })).rejects.toThrow("history changed");
       writeFileSync(file, "");
-      expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toEqual([]);
+      const empty = await provider.listMessages("reuse-session", { limit: 10 });
+      expect(empty.items).toEqual([]);
+      expect(empty.historyEndCursor).toBeUndefined();
+      expect(empty.firstPrompt).toBeUndefined();
       rmSync(file);
       await expect(provider.listMessages("reuse-session", { limit: 10 })).rejects.toThrow("unknown Claude conversation");
       expect(queries).toHaveLength(0);

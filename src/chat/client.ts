@@ -98,6 +98,7 @@ const INVENTORY_INTERRUPTED = "Chat inventory connection interrupted; reconnecti
 export class ChatApiClient {
   private startupReadMs = 65_000;
   private readonly agentReady = new Map<string, boolean>();
+  private readonly bindings = new Map<string, { revision: number; agentId: string }>();
   constructor(
     private readonly fetcher: FetchLike = (input, init) => fetch(input, init),
     private readonly live: () => LiveChannel = liveChannel,
@@ -154,14 +155,23 @@ export class ChatApiClient {
     return this.mutate(appUrl("/api/chat/conversations"), agentId ? { agentId } : {}, parseConversationSnapshot);
   }
 
-  snapshot(conversationId: string, cursor?: string, signal?: AbortSignal): Promise<ConversationSnapshot> {
+  async snapshot(conversationId: string, cursor?: string, signal?: AbortSignal): Promise<ConversationSnapshot> {
     const query = new URLSearchParams({ limit: "50" });
     if (cursor) query.set("cursor", cursor);
-    const cold = this.agentReady.get(conversationId.split(":")[0]!) === false;
-    return this.get(appUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}?${query}`), parseConversationSnapshot, signal, cold ? this.coldReadBudget() : undefined);
+    const binding = this.bindings.get(conversationId);
+    // Before the first snapshot any cold agent could be the active one.
+    const cold = binding ? this.agentReady.get(binding.agentId) === false : [...this.agentReady.values()].includes(false);
+    const snapshot = await this.get(appUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}?${query}`), parseConversationSnapshot, signal, cold ? this.coldReadBudget() : undefined);
+    // Only a current projection can advance the write precondition. Inventory,
+    // older pages and stream updates can arrive before the reader sees a switch.
+    const { id, switchRevision: revision, agent } = snapshot.conversation;
+    if (!cursor && !signal?.aborted && id === conversationId && agent && revision && revision > (this.bindings.get(id)?.revision ?? 0)) {
+      this.bindings.set(id, { revision, agentId: agent.id });
+    }
+    return snapshot;
   }
 
-  prompt(conversationId: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[], delivery?: MessageDelivery): Promise<{
+  prompt(conversationId: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[], delivery?: MessageDelivery, switching?: { targetAgentId?: string; switchRevision?: number }): Promise<{
     messageId: string;
     // Accepted but not delivered yet: in the dock under `delivery`.
     pending: boolean;
@@ -172,9 +182,14 @@ export class ChatApiClient {
     // An immediate steer sent to the agent, whose confirmation comes later.
     awaitingConfirmation?: true;
   } & AutomaticBackgroundFeedback> {
-    return this.mutate(
-      appUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}/prompts`),
-      { requestId, text, ...(model ? { model } : {}), ...(mode ? { mode } : {}), ...(variant ? { variant } : {}), ...(attachments?.length ? { attachments } : {}), ...(delivery ? { delivery } : {}) },
+    return this.mutateConversation(
+      conversationId, "/prompts",
+      {
+        requestId, text, model, mode: mode || undefined, variant: variant || undefined,
+        attachments: attachments?.length ? attachments : undefined, delivery,
+        targetAgentId: switching?.targetAgentId,
+        ...(switching?.switchRevision !== undefined ? { switchRevision: switching.switchRevision } : {}),
+      },
       value => {
         const result = value as { messageId: string; pending?: unknown; delivery?: unknown; configuration?: unknown; conversation?: unknown; operation?: unknown; automaticBackground?: unknown };
         if (!result || typeof result.messageId !== "string" || !result.messageId) {
@@ -222,8 +237,8 @@ export class ChatApiClient {
   // Removes a held message, or withdraws a steer from the agent. A 409
   // carrying STEER_ALREADY_DELIVERED_CODE means the agent delivered it first.
   removeQueued(conversationId: string, messageId: string, requestId: string): Promise<{ removed: boolean }> {
-    return this.mutate(
-      appUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(messageId)}`),
+    return this.mutateConversation(
+      conversationId, `/queue/${encodeURIComponent(messageId)}`,
       { requestId },
       value => {
         if (!value || typeof value !== "object" || (value as { removed?: unknown }).removed !== true) throw new Error("Chat returned an invalid removal acknowledgement");
@@ -234,8 +249,8 @@ export class ChatApiClient {
   }
 
   discardUnconfirmedSteer(conversationId: string, messageId: string, requestId: string, uncertaintyId: string): Promise<{ discarded: true; outcomeUnconfirmed: true }> {
-    return this.mutate(
-      appUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(messageId)}/discard-unconfirmed`),
+    return this.mutateConversation(
+      conversationId, `/queue/${encodeURIComponent(messageId)}/discard-unconfirmed`,
       { requestId, uncertaintyId },
       value => {
         if (!value || typeof value !== "object" || Array.isArray(value)
@@ -251,8 +266,8 @@ export class ChatApiClient {
   // D7, D8). The answer names the entry as it now stands: a switched message
   // can come back under a new id.
   changeDelivery(conversationId: string, messageId: string, requestId: string, delivery: MessageDelivery): Promise<{ messageId: string; delivery: MessageDelivery } & AutomaticBackgroundFeedback> {
-    return this.mutate(
-      appUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(messageId)}`),
+    return this.mutateConversation(
+      conversationId, `/queue/${encodeURIComponent(messageId)}`,
       { requestId, delivery },
       parseDeliveryResult,
       "PATCH",
@@ -262,16 +277,16 @@ export class ChatApiClient {
   // Send a pending message now (D8): a steer on a steering agent, a dispatch
   // ahead of the queue on one with send-now alone.
   sendNow(conversationId: string, messageId: string, requestId: string): Promise<{ messageId: string; delivery: MessageDelivery } & AutomaticBackgroundFeedback> {
-    return this.mutate(
-      appUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(messageId)}/send-now`),
+    return this.mutateConversation(
+      conversationId, `/queue/${encodeURIComponent(messageId)}/send-now`,
       { requestId },
       parseDeliveryResult,
     );
   }
 
   renameConversation(conversationId: string, requestId: string, title: string): Promise<{ conversation: ConversationSummary }> {
-    return this.mutate(
-      appUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}`),
+    return this.mutateConversation(
+      conversationId, "",
       { requestId, title },
       value => {
         const result = value as { conversation?: unknown };
@@ -282,47 +297,47 @@ export class ChatApiClient {
   }
 
   cancel(conversationId: string, requestId: string): Promise<{ cancelled: boolean }> {
-    return this.mutate(appUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}/cancel`), { requestId }, value => value as { cancelled: boolean });
+    return this.mutateConversation(conversationId, "/cancel", { requestId }, value => value as { cancelled: boolean });
   }
 
   undo(conversationId: string, requestId: string): Promise<ReversibleHistoryResult> {
-    return this.mutate(
-      appUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}/undo`),
+    return this.mutateConversation(
+      conversationId, "/undo",
       { requestId },
       parseReversibleHistoryResult,
     );
   }
 
   redo(conversationId: string, requestId: string): Promise<ReversibleHistoryResult> {
-    return this.mutate(
-      appUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}/redo`),
+    return this.mutateConversation(
+      conversationId, "/redo",
       { requestId },
       parseReversibleHistoryResult,
     );
   }
 
   revert(conversationId: string, messageId: string, requestId: string): Promise<ReversibleHistoryResult> {
-    return this.mutate(
-      appUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}/revert`),
+    return this.mutateConversation(
+      conversationId, "/revert",
       { requestId, messageId },
       parseReversibleHistoryResult,
     );
   }
 
   restore(conversationId: string, messageId: string, requestId: string): Promise<ReversibleHistoryResult> {
-    return this.mutate(
-      appUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}/restore`),
+    return this.mutateConversation(
+      conversationId, "/restore",
       { requestId, messageId },
       parseReversibleHistoryResult,
     );
   }
 
   permission(conversationId: string, interactionId: string, requestId: string, outcome: PermissionOutcome, choiceId?: string): Promise<unknown> {
-    return this.mutate(appUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}/permissions/${encodeURIComponent(interactionId)}`), { requestId, outcome, ...(choiceId ? { choiceId } : {}) }, value => value);
+    return this.mutateConversation(conversationId, `/permissions/${encodeURIComponent(interactionId)}`, { requestId, outcome, ...(choiceId ? { choiceId } : {}) }, value => value);
   }
 
   question(conversationId: string, interactionId: string, requestId: string, outcome: QuestionOutcome): Promise<unknown> {
-    return this.mutate(appUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}/questions/${encodeURIComponent(interactionId)}`), { requestId, outcome }, value => value);
+    return this.mutateConversation(conversationId, `/questions/${encodeURIComponent(interactionId)}`, { requestId, outcome }, value => value);
   }
 
   /** The agent's last-known plan usage; null when nothing has been read yet. */
@@ -336,29 +351,29 @@ export class ChatApiClient {
   }
 
   stopTask(conversationId: string, taskId: string, requestId: string): Promise<unknown> {
-    return this.mutate(appUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}/tasks/${encodeURIComponent(taskId)}/stop`), { requestId }, value => value);
+    return this.mutateConversation(conversationId, `/tasks/${encodeURIComponent(taskId)}/stop`, { requestId }, value => value);
   }
 
   backgroundBlockingWork(conversationId: string, requestId: string): Promise<{ accepted: true }> {
-    return this.mutate(appUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}/background`), { requestId }, value => {
+    return this.mutateConversation(conversationId, "/background", { requestId }, value => {
       if (!value || typeof value !== "object" || (value as { accepted?: unknown }).accepted !== true || Object.keys(value).length !== 1) throw new Error("Invalid background acceptance");
       return { accepted: true };
     });
   }
 
   generate(conversationId: string, requestId: string, question: string): Promise<{ text: string }> {
-    return this.mutate(appUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}/aside`), { requestId, question }, value => {
+    return this.mutateConversation(conversationId, "/aside", { requestId, question }, value => {
       if (!value || typeof value !== "object" || Object.keys(value).length !== 1 || typeof (value as { text?: unknown }).text !== "string") throw new Error("Invalid side answer");
       return { text: (value as { text: string }).text };
     });
   }
 
   cancelWakeup(conversationId: string, wakeupId: string, requestId: string): Promise<unknown> {
-    return this.mutate(appUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}/wakeups/${encodeURIComponent(wakeupId)}/cancel`), { requestId }, value => value);
+    return this.mutateConversation(conversationId, `/wakeups/${encodeURIComponent(wakeupId)}/cancel`, { requestId }, value => value);
   }
 
   release(conversationId: string, requestId: string): Promise<unknown> {
-    return this.mutate(appUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}/release`), { requestId }, value => value);
+    return this.mutateConversation(conversationId, "/release", { requestId }, value => value);
   }
 
   /**
@@ -475,6 +490,11 @@ export class ChatApiClient {
     });
     try { return await Promise.race([this.request(path, { signal: combined }, parse), aborted]); }
     finally { clearTimeout(timer); combined.removeEventListener("abort", onAbort); }
+  }
+
+  private mutateConversation<T>(id: string, suffix: string, body: object, parse: (value: unknown) => T, method = "POST"): Promise<T> {
+    const path = appUrl(`/api/chat/conversations/${encodeURIComponent(id)}${suffix}`);
+    return this.mutate(path, { switchRevision: this.bindings.get(id)?.revision, ...body }, parse, method);
   }
 
   private async mutate<T>(path: string, body: unknown, parse: (value: unknown) => T, method = "POST"): Promise<T> {

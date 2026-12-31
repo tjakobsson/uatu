@@ -91,8 +91,7 @@ export type ChatCapability =
   | "send-now"
   // The agent receives Uatu's own tool groups (src/chat/uatu-tools/) as MCP
   // servers named `uatu-<group>`. Declared by Claude Code and OpenCode 2.x
-  // when at least one group is registered; not by OpenCode 1.x or
-  // Antigravity (add-html-view-and-agent-render D6).
+  // when a group is registered, and by Antigravity for thread history.
   | "uatu-tools";
 
 // Image attachment bounds, shared by the composer (intake refusal), the
@@ -195,6 +194,8 @@ export type ConversationStatus = "idle" | "sending" | "running" | "completed" | 
 
 /** Server-only, verified Hub context; never included in shared replay/DTOs. */
 export type ChatActionContext = Readonly<{
+  switching?: boolean;
+  originalText?: string;
   receiptScope: string;
   automaticBackground: "on" | "off" | "unavailable";
   /**
@@ -202,7 +203,7 @@ export type ChatActionContext = Readonly<{
    * before the agent is handed it, and never for a cached receipt's replay.
    * Returns the undo the workspace runs if the agent then refuses it.
    */
-  admit?: () => () => void;
+  admit?: (nativeId?: string) => () => void;
 }>;
 export type AutomaticBackgroundOutcome = "not-needed" | "accepted" | "unavailable" | "failed" | "unknown";
 export type AutomaticBackgroundFeedback = { automaticBackground?: AutomaticBackgroundOutcome };
@@ -315,15 +316,18 @@ export type ConversationSummary = {
   createdAt: number;
   updatedAt: number;
   status: ConversationStatus;
-  // The owning agent, fixed at creation. Always present on the wire (the
+  // The active agent. Always present on the wire (the
   // router stamps it); optional in the type because per-agent stacks below
   // the router produce summaries without knowing who they belong to.
   agent?: ChatAgentDescriptor;
+  switchRevision?: number;
 };
 
 type TimelineItemBase = {
   id: string;
   createdAt: number;
+  segment?: number;
+  sourceAgent?: string;
 };
 
 export type UserMessageItem = TimelineItemBase & {
@@ -423,6 +427,7 @@ export type ToolImage = { mimeType: string; data: string };
 
 export type ToolItem = TimelineItemBase & {
   type: "tool";
+  workerSegment?: number;
   name: string;
   status: ActivityStatus;
   // Provider-reported terminal time in epoch milliseconds; absent when unknown.
@@ -845,6 +850,7 @@ export type WorkerActivity = {
 
 export type BackgroundTaskItem = TimelineItemBase & {
   type: "background_task";
+  workerSegment?: number;
   activity?: WorkerActivity;
   // Presentation only. Native Stop still revalidates its private occurrence proof.
   control?: { available: boolean; reason?: string };
@@ -1008,6 +1014,9 @@ export type QueuedMessage = {
 export type QueueChangeKind = "held" | "steered" | "removed" | "switched" | "paused" | "resumed" | "delivered";
 
 export type ConversationSnapshot = {
+  // Native page metadata for the workspace coordinator, never on the wire.
+  historyEndCursor?: string;
+  firstPrompt?: UserMessageItem;
   conversation: ConversationSummary;
   configuration: ConversationConfiguration;
   generation: string;

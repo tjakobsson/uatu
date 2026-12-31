@@ -1,4 +1,6 @@
 import { quotedPrompt, splitQuotedPrompt } from "../preview/quote";
+import type { SwitchTarget } from "./agent-switch";
+import { publicRow } from "./thread-id";
 import { boundedSet } from "../shared/bounded-map";
 import { CHAT_PROMPT_BYTES } from "../shared/chat-limits";
 import { ChatTransportError, ChatConnectionInterruptedError, STEER_ALREADY_DELIVERED_CODE, STEER_WITHDRAWAL_UNCONFIRMED_CODE } from "./client";
@@ -8,13 +10,20 @@ import { newRequestId } from "./ids";
 import { addAcceptedDraft, confirmAcceptedDraft, dropQueuedMessage, markDraftUnconfirmed, noteQueuedMessage, projectionFromSnapshot, removeAcceptedDraft, type ChatProjection } from "./projection";
 import { localHistoryOperation, parsePromptSlashCommand, sideQuestionOperation } from "./slash-commands";
 import { CHAT_ATTACHMENT_MAX_BYTES, CHAT_ATTACHMENT_MIME_TYPES, CHAT_ATTACHMENTS_PER_MESSAGE, isLiveConversationStatus, steerRefusedRequestId } from "./types";
-import type { AutomaticBackgroundFeedback, ChatCapability, ChatCommand, ChatEvent, ConversationConfiguration, ConversationSnapshot, ConversationStatus, MessageAttachment, MessageDelivery, QueuedMessage, ReversibleHistoryResult } from "./types";
+import type { AutomaticBackgroundFeedback, ChatCapability, ChatCommand, ChatEvent, ConversationConfiguration, ConversationItem, ConversationSnapshot, ConversationStatus, MessageAttachment, MessageDelivery, QueuedMessage, ReversibleHistoryResult } from "./types";
 
 export type PendingAttachment = MessageAttachment & { id: string; previewUrl: string };
 export type PendingAction = "remove" | "edit" | "queue" | "steer" | "send-now" | "discard";
 export type HistoryOperation = "undo" | "redo" | "revert" | "restore";
 export type PendingQueueAction = { terminal?: boolean };
 const TOO_LATE = "Too late — already delivered";
+
+function refusedRequest(item: ConversationItem): string | undefined {
+  if (item.type !== "notice") return undefined;
+  const prefix = publicRow(item.segment ?? 0, "");
+  if (!item.id.startsWith(prefix)) return undefined;
+  return steerRefusedRequestId(prefix ? { ...item, id: item.id.slice(prefix.length) } : item);
+}
 
 /** Whether busy ordinary text steers: held by the agent until a step boundary
  * (`steering`), or handed to the running turn at once (`immediate-steering`).
@@ -50,6 +59,9 @@ export interface ComposerConversation {
   commandsAvailable(): boolean;
   reloadCommands(): Promise<boolean>;
   agentId(): string | undefined;
+  switchTarget?(): SwitchTarget | undefined;
+  submissionBlocker?(): string | undefined;
+  restoredRevision?(id: string, revision: number): void;
   refreshCommands(agentId: string): void;
   configuration(): { value: ConversationConfiguration; stage: unknown };
   consumeConfiguration(id: string, stage: unknown): void;
@@ -180,7 +192,7 @@ export class Composer {
     // history: it settles the draft it names now.
     const drafts = new Set(current.acceptedDrafts.map(draft => draft.requestId));
     for (const item of snapshot.items) {
-      const refused = steerRefusedRequestId(item);
+      const refused = refusedRequest(item);
       if (refused && drafts.has(refused) && item.type === "notice") this.noteSteerRefusal(current.conversationId, refused, item.message);
     }
     current = this.settleRefusedSteers(current.conversationId, current);
@@ -194,7 +206,7 @@ export class Composer {
   observe(event: ChatEvent, applied: boolean): void {
     if (event.type === "conversation.status") this.statusChanged(event.conversationId, event.status);
     // A refusal is evidence however the projection classified its event.
-    const refused = event.type === "item.upsert" ? steerRefusedRequestId(event.item) : undefined;
+    const refused = event.type === "item.upsert" ? refusedRequest(event.item) : undefined;
     if (refused && event.type === "item.upsert" && event.item.type === "notice") {
       this.noteSteerRefusal(event.conversationId, refused, event.item.message);
       this.settleRefusedSteers(event.conversationId);
@@ -241,7 +253,8 @@ export class Composer {
     if (!withdrawals) return current;
     const queued = [...current.queued];
     for (const [id, notice] of withdrawals) {
-      if (current.items.some(item => item.id === `message:${id}`) || this.converted(current, notice.entry)) this.terminal(current.conversationId, id);
+      const row = publicRow(current.conversation?.switchRevision ?? 0, `message:${id}`);
+      if (current.items.some(item => item.id === row) || this.converted(current, notice.entry)) this.terminal(current.conversationId, id);
       else if (!queued.some(entry => entry.id === id)) queued.push(notice.entry);
     }
     return { ...current, queued: queued.map(entry => withdrawals.has(entry.id) ? { ...entry, unconfirmed: true as const } : entry) };
@@ -381,6 +394,17 @@ export class Composer {
     if (!current) { this.presentation.note("Conversation history is not loaded. Nothing was sent; your draft was kept. Use Retry read or select another conversation.", true); return; }
     if (this.busy || this.conversation.cancelling() || this.disposed) return;
     const id = current.conversationId, text = this.drafts.read(id);
+    const target = this.conversation.switchTarget?.();
+    const blocker = this.conversation.submissionBlocker?.();
+    if (blocker) { this.presentation.error(blocker, id); return; }
+    if (target && target.switchRevision !== (current.conversation?.switchRevision ?? 0)) {
+      this.presentation.error("The agent changed. Choose the destination again.", id);
+      return;
+    }
+    if (target && text.trimStart().startsWith("/")) {
+      this.presentation.error("Send an ordinary message to switch agents, or cancel the switch before using a command.", id);
+      return;
+    }
     const side = sideQuestionOperation(text);
     if (side) { await this.askSide(id, text, side.question); return; }
     const history = localHistoryOperation(text, this.conversation.commands(), this.conversation.declares("reversible-history"));
@@ -422,10 +446,10 @@ export class Composer {
       this.presentation.error(`This message is too large to send: ${size(bytes)}${quotes.length ? " with its quotes" : ""}, and the limit is ${size(CHAT_PROMPT_BYTES)}. ${quotes.length ? "Remove a quote or shorten the text" : "Shorten the text"}, then send again.`, id);
       return;
     }
-    await this.send(id, quotedPrompt(text, quotes), options);
+    await this.send(id, quotedPrompt(text, quotes), options, target, current.conversation?.switchRevision ?? 0);
   }
   /** `text` is the whole prompt: the typed text with the draft's quotes. */
-  private async send(id: string, text: string, options: { delivery?: MessageDelivery; byHold?: boolean }): Promise<void> {
+  private async send(id: string, text: string, options: { delivery?: MessageDelivery; byHold?: boolean }, target: SwitchTarget | undefined, revision: number): Promise<void> {
     const refusals = this.refusals.get(id) ?? 0;
     // Clear before any yield: edits while uploads drain belong to the next draft.
     this.busy = true; this.presentation.error(null); this.drafts.write(id, ""); this.drafts.writeQuotes(id, []); this.changed("draft", id); this.changed("attachments", id);
@@ -441,17 +465,23 @@ export class Composer {
       if (!text.trim() && !this.pendingAttachments(id).length) { if (!this.drafts.read(id).trim() && text) this.drafts.write(id, text); return; }
       const support = this.conversation.imageSupport();
       if (!support.supported && this.pendingAttachments(id).length) { this.restore(id, text); this.presentation.error(`${support.modelName} cannot see images. Remove them or pick a model with image support.`); return; }
-      await this.dispatch(id, text, options);
+      const blocker = this.conversation.submissionBlocker?.();
+      if (blocker || target !== this.conversation.switchTarget?.() || revision !== (this.conversation.read()?.conversation?.switchRevision ?? 0)) {
+        this.restore(id, text);
+        this.presentation.error(blocker ?? "The destination changed. Check the agent and send again.", id);
+        return;
+      }
+      await this.dispatch(id, text, options, target, revision);
     } finally { this.busy = false; this.changed(); }
   }
-  private async dispatch(id: string, text: string, options: { delivery?: MessageDelivery; byHold?: boolean }): Promise<void> {
+  private async dispatch(id: string, text: string, options: { delivery?: MessageDelivery; byHold?: boolean }, target: SwitchTarget | undefined, revision: number): Promise<void> {
     const staged = [...this.pendingAttachments(id)], missing = [...this.unavailableAttachments(id)];
     const refs = staged.map(({ id, name, mimeType }) => ({ id, name, mimeType }));
     // Captured attachments still consume draft capacity until accepted or
     // restored; otherwise intake during a refusal could create an unsendable draft.
     this.reserves.set(id, (this.reserves.get(id) ?? 0) + staged.length);
     const releaseReserve = () => { const count = (this.reserves.get(id) ?? 0) - staged.length; if (count > 0) this.reserves.set(id, count); else this.reserves.delete(id); };
-    const key = staged.map(entry => entry.id).join("\n"), retry = this.retries.get(id);
+    const key = JSON.stringify([revision, target?.targetAgentId, staged.map(entry => entry.id)]), retry = this.retries.get(id);
     const retried = retry?.text === text && retry.attachments === key;
     const requestId = retried ? retry!.requestId : this.resources.id();
     const { value: configuration, stage } = this.conversation.configuration();
@@ -461,7 +491,7 @@ export class Composer {
     // does not renew the original attempt's permission to insert a message.
     const authority = retried ? retry!.authority : { conversationId: id, epoch, generation: current.generation };
     const declares = (capability: ChatCapability) => this.conversation.declares(capability);
-    const steers = steersWhileBusy(declares);
+    const steers = !target && steersWhileBusy(declares);
     const delivery = steers ? refs.length ? "queue" : options.delivery ?? "steer" : undefined;
     // A steer that would not reach the agent now is dispatched or held by the
     // workspace like any other submission.
@@ -479,7 +509,8 @@ export class Composer {
       if (rest.length) this.reloads.set(id, rest); else this.reloads.delete(id);
     };
     try {
-      const accepted = await this.transport.prompt(id, requestId, text, configuration.model, configuration.mode, configuration.variant, refs.length ? refs : undefined, delivery);
+      const switching = target ? { targetAgentId: target.targetAgentId, switchRevision: revision } : revision ? { switchRevision: revision } : undefined;
+      const accepted = await this.transport.prompt(id, requestId, text, configuration.model, configuration.mode, configuration.variant, refs.length ? refs : undefined, delivery, switching);
       if (this.disposed) return;
       if (accepted.awaitingConfirmation) {
         // Sent to the agent, confirmed later (D9): kept as an unconfirmed
@@ -501,7 +532,17 @@ export class Composer {
       this.retries.delete(id);
       if (accepted.delivery !== "steer") this.conversation.consumeConfiguration(id, stage);
       this.presentation.accepted(accepted);
+      if (target) {
+        // Only the new snapshot knows the boundary, row ids and live cursor.
+        this.update(id, p => removeAcceptedDraft(p, requestId));
+        for (const entry of staged) this.release(entry.previewUrl);
+        this.presentation.note(null);
+        this.changed("accepted", id);
+        await this.conversation.refresh(id).catch(() => false);
+        return;
+      }
       this.update(id, p => {
+        if ((p.conversation?.switchRevision ?? 0) !== revision) return removeAcceptedDraft(p, requestId);
         if (accepted.delivery !== "steer" && !retried && this.conversation.epoch() === epoch && p.configurationRevision === configurationRevision) p = { ...p, configuration: accepted.configuration };
         // Receipts bridge only a fresh acceptance. A replacement snapshot can
         // exclude a message without streaming its removal (bulk resync), so a
@@ -521,7 +562,7 @@ export class Composer {
     } catch (error) {
       if (this.disposed) return;
       retireReload();
-      const unknown = error instanceof ChatTransportError && error.code === "operation_outcome_unknown" || nativeSteer && (error instanceof ChatConnectionInterruptedError || error instanceof ChatTransportError && (error.status === undefined || error.status >= 500));
+      const unknown = error instanceof ChatTransportError && error.code === "operation_outcome_unknown" || (nativeSteer || target) && (error instanceof ChatConnectionInterruptedError || error instanceof ChatTransportError && (error.status === undefined || error.status >= 500));
       if (unknown) {
         // The operation may have applied. Retain original identity and refs as
         // uncertain input, not a restored draft that invites another submission.
@@ -534,12 +575,13 @@ export class Composer {
         for (const entry of staged) this.release(entry.previewUrl);
         this.settleRefusedSteers(id);
         this.dropConfirmed(id);
-        void this.checkUnknown(id, requestId, `Steer (${requestId})`, text);
+        void this.checkUnknown(id, requestId, `${target ? "Agent switch" : "Steer"} (${requestId})`, text);
       } else {
         const message = messageOf(error); this.presentation.announce(message, true);
         this.retries.set(id, { text, requestId, attachments: key, authority });
         this.putAttachments(id, [...staged, ...this.pendingAttachments(id)]); this.putUnavailable(id, [...missing, ...this.unavailableAttachments(id)]);
         this.update(id, p => removeAcceptedDraft(p, requestId)); this.merge(id, text);
+        this.conversation.restoredRevision?.(id, revision);
         this.changed("restored", id);
         this.presentation.error(`${message}. Draft restored.`, id); this.presentation.note("Message not accepted; draft restored");
       }
@@ -713,6 +755,7 @@ export class Composer {
     return operation === "undo" || operation === "redo" ? "command and attachments" : "composer and attachments";
   }
   async history(operation: HistoryOperation, id: string, messageId?: string): Promise<void> {
+    if (this.conversation.switchTarget?.()) { this.presentation.error("Cancel the switch before changing history.", id); return; }
     if (this.busy || this.disposed) return;
     const label = operation[0]!.toUpperCase() + operation.slice(1);
     this.busy = true;

@@ -42,7 +42,7 @@ const DEFAULT_PAGE_SIZE = 50;
 
 /** What a read asks for: a page (by cursor and size) or compact worker evidence.
  * `intent` says whom the read is for; absent means a background read. */
-export type HistoryReadOptions = { cursor?: string; limit?: number; workers?: true; intent?: TranscriptReadIntent };
+export type HistoryReadOptions = { cursor?: string; after?: string | null; limit?: number; workers?: true; intent?: TranscriptReadIntent };
 
 /** One covered attempt's fences and read-owned evidence, as a native stream supplies them. */
 type HistoryCoverage = { signal: AbortSignal; projection: ConversationProjection; workerSources: WorkerSourceRead; cachedAssociations: readonly CachedAssociationCounterproof[]; refreshAttribution: boolean; assertCurrent: () => void; dirty: () => boolean; revertExclusions: Set<string>; merge: (items: ConversationItem[]) => ConversationItem[]; changed: (id: string) => boolean; conversation: () => ConversationSummary | undefined; inboxReconciled: boolean; markInboxReconciled: () => void; steerCorrelations: ReadonlyMap<string, string>; questionTick: number; replacement?: true };
@@ -97,7 +97,7 @@ export class HistoryReader {
   history(id: string, options: Omit<HistoryReadOptions, "workers"> = {}): Promise<ConversationSnapshot> {
     if (!this.ctx.provider.waitForEventStream) return this.read(id, options);
     const stream = this.ctx.streamController();
-    const reusable = !options.cursor && options.limit === undefined;
+    const reusable = !options.cursor && options.after === undefined && options.limit === undefined;
     const pending = this.reusable.get(id);
     if (reusable && pending?.stream === stream && !pending.recovery.ended) return pending.promise;
     const recovery: { dirty: boolean; ended?: true } = { dirty: false };
@@ -359,7 +359,8 @@ export class HistoryReader {
     const knownVisibility = coverage?.projection.reconciledHistoryVisibility;
     const revertInPlay = coverage !== undefined && (!knownVisibility || knownVisibility.boundaryId !== null || knownVisibility.state.staged);
     const timeline = Boolean(options.workers || coverage?.replacement || revertInPlay);
-    let page = await this.ctx.provider.listMessages(id, { cursor: cursor?.provider, limit: options.limit ?? DEFAULT_PAGE_SIZE, intent: options.intent ?? "background", ...(coverage ? { signal: coverage.signal } : {}), ...(timeline ? { timeline } : {}) });
+    const after = options.after === undefined ? {} : { after: options.after === null ? null : decodeHistoryCursor(options.after).provider };
+    let page = await this.ctx.provider.listMessages(id, { cursor: cursor?.provider, ...after, limit: options.limit ?? DEFAULT_PAGE_SIZE, intent: options.intent ?? "background", ...(coverage ? { signal: coverage.signal } : {}), ...(timeline ? { timeline } : {}) });
     coverage?.assertCurrent();
     // A separate provider veto is not the guard's replaceable outcome scope.
     // Preserve it even when continuity/inventory supplies a qualified view.
@@ -376,6 +377,8 @@ export class HistoryReader {
     // outside this page. Only an actual page message establishes its frontier.
     const firstMessage = page.items.find(item => item.type === "user_message" || item.type === "assistant_message" && item.markdown !== "");
     const historyStart = firstMessage ? { id: dockStage.correlate(firstMessage).id, createdAt: firstMessage.createdAt } : undefined;
+    const latest = !cursor && options.after === undefined && !options.workers && !coverage?.replacement;
+    const firstPrompt = latest && page.firstPrompt ? dockStage.correlate(page.firstPrompt) : undefined;
     if (options.workers && !page.timeline) {
       // The compact read requires complete coverage, not a cached projection.
       // Native providers supply the timeline in one read. Legacy providers may
@@ -733,6 +736,9 @@ export class HistoryReader {
     const reconciledVisibility = projection.reconciledHistoryVisibility;
     const previousReversibleHistory = reconciledVisibility?.state ?? this.ctx.reversibleHistory.current(id);
     const visibilityChanged = changedVisibility();
+    // Keep the requested page and its recovery evidence separate from
+    // whole-projection reconciliation and concurrent appends below.
+    const sought = (cursor || options.after !== undefined) && coverage ? new Set(items.map(item => item.id)) : undefined;
     // The visibility changed after the timeline read above was decided: the
     // owner rereads, this time with the timeline.
     if (coverage && visibilityChanged && !visibleTimeline) throw new HistoryReadChangedError();
@@ -918,12 +924,14 @@ export class HistoryReader {
       // before those publications can force another full read on every event.
       // Legacy reads have no change fence and still need the earlier cursor.
       cursor: coverage ? projection.replay.latestCursor() : replayCursor,
-      items: snapshotTurns(items),
+      items: snapshotTurns(sought ? items.filter(item => sought.has(item.id)) : items),
       // A client joining or reloading mid-run gets the same held queue a
       // client that watched it build presents.
       queued: dockStage.queued(),
       ...(reversibleHistory ? { reversibleHistory } : {}),
       olderCursor: page.nextCursor ? encodeHistoryCursor({ provider: page.nextCursor }) : undefined,
+      ...(latest && page.historyEndCursor ? { historyEndCursor: encodeHistoryCursor({ provider: page.historyEndCursor }) } : {}),
+      ...(firstPrompt?.type === "user_message" ? { firstPrompt } : {}),
       ...(historyStart ? { historyStart } : {}),
       ...(replayFloor > 0 ? { replayFloor } : {}),
       ...(readThrough !== undefined ? { readThrough } : {}),

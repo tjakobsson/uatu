@@ -45,6 +45,60 @@ type Inventory = { operations: Array<{ operationId: string; domain: string; meth
 type Streaming = { channels: Record<string, unknown>; schemas: Record<string, object> };
 
 describe("API contract structure", () => {
+  test("switches keep the public ID and require new workspace and bundled-web validators", async () => {
+    const { parseChatEvent, parseConversationSummary, parseConversationItem } = await import("../src/chat/validation");
+    const { BUNDLED_WEB_REVISION, WORKSPACE_API_REVISION } = await import("../src/shared/version");
+    expect(WORKSPACE_API_REVISION).toBeGreaterThanOrEqual(42);
+    expect(BUNDLED_WEB_REVISION).toBeGreaterThanOrEqual(9);
+    const { components: { schemas } } = await readYaml<{ components: { schemas: Record<string, object> } }>("api/openapi.yaml");
+    const compile = (schema: object) => createAjv().compile(schemaForAjv(schema, schemas));
+    const summarySchema = schemas.ConversationSummary as { properties: Record<string, object> };
+    const validateSummary = compile(summarySchema);
+    const validateItem = compile(schemas.ConversationItem!);
+    const validatePrompt = compile(schemas.ChatPromptRequest!);
+    const validateConflict = compile(schemas.ChatSwitchConflict!);
+    const example = async (name: string) => {
+      const fixture = await readJson<{ data: { event: { data: unknown } } }>(`api/examples/sse/live-conversation-${name}.json`);
+      return parseChatEvent(fixture.data.event.data);
+    };
+    const updated = await example("updated");
+    const boundary = await example("switch");
+    if (updated.type !== "conversation.updated" || boundary.type !== "item.upsert") throw new Error("Unexpected switch fixtures");
+    const { conversation } = updated;
+    const { item } = boundary;
+    expect(conversation).toMatchObject({ id: "opencode:conversation-1", agent: { id: "claude" }, switchRevision: 1 });
+    expect(item).toMatchObject({ type: "notice", code: "agent-switch", segment: 1, sourceAgent: "claude" });
+    const { switchRevision: _revision, ...legacy } = conversation;
+    const { switchRevision: _field, ...properties } = summarySchema.properties;
+    const previous = compile({ ...summarySchema, properties });
+    expect(previous(legacy)).toBe(true);
+    expect(previous(conversation)).toBe(false);
+    expect(validateSummary(legacy)).toBe(true);
+    expect(validateSummary(conversation)).toBe(true);
+    expect(validateItem(item)).toBe(true);
+    const prompt = { requestId: "review", text: "Review", targetAgentId: "claude", switchRevision: 0 };
+    expect(validatePrompt(prompt)).toBe(true);
+    expect(validatePrompt({ ...prompt, nativeId: "hidden" })).toBe(false);
+    expect(validatePrompt({ ...prompt, targetAgentId: "" })).toBe(false);
+    expect(validatePrompt({ ...prompt, text: "" })).toBe(false);
+    const image = { name: "test.png", mimeType: "image/png" };
+    expect(validatePrompt({ ...prompt, text: "", attachments: [image] })).toBe(false);
+    expect(validatePrompt({ ...prompt, text: "", attachments: [{ ...image, id: "image" }] })).toBe(true);
+    expect(validateConflict({ error: "Pending interaction" })).toBe(true);
+    expect(validateConflict({ error: "Pending interaction", blocker: "interaction" })).toBe(false);
+    for (const invalid of [-1, 0.1, null, "1", Number.MAX_SAFE_INTEGER + 1]) {
+      expect(validateSummary({ ...conversation, switchRevision: invalid })).toBe(false);
+      expect(validatePrompt({ ...prompt, switchRevision: invalid })).toBe(false);
+      expect(() => parseConversationSummary({ ...conversation, switchRevision: invalid })).toThrow();
+      expect(validateItem({ ...item, segment: invalid })).toBe(false);
+      expect(() => parseConversationItem({ ...item, segment: invalid })).toThrow();
+    }
+    for (const sourceAgent of ["", null, 1, "bad\nid"]) {
+      expect(validateItem({ ...item, sourceAgent })).toBe(false);
+      expect(() => parseConversationItem({ ...item, sourceAgent })).toThrow();
+    }
+  });
+
   test("admission uncertainty remains optional, closed, and restricted to unconfirmed entries", async () => {
     const { parseQueuedMessages } = await import("../src/chat/validation");
     // Admission uncertainty shipped at workspace revision 39 and bundled-web

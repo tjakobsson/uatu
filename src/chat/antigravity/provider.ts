@@ -13,11 +13,13 @@ import { PushQueue } from "../push-queue";
 import { provisionalTurn, type ChatTurnToken } from "../turn-liveness";
 import { LOGIN_FAILED_NOTICE_CODE, type ChatAgent, type ChatCapability, type ChatCommand, type ChatLoginState, type ChatMode, type ChatModel, type ConversationConfiguration, type ConversationItem, type ConversationStatus, type MessageAttachment, type MessageDelivery, type ModelSelection, type PermissionRequest, type TokenUsage } from "../types";
 import { ConversationNotFoundError } from "../workspace";
+import type { UatuToolRegistry } from "../uatu-tools/registry";
 import { catalogFromSession, legacyModelId, variantFor, withAdvertisedLevels, type AcpCatalog } from "./catalog";
 import { AcpProcess, AUTH_REQUIRED_CODE, rpcErrorCode, type AcpSpawn } from "./connection";
 import { ANTIGRAVITY_AGENT } from "./descriptor";
 import { ANTIGRAVITY_PRICES } from "./prices";
 import { ownRatesFor, priceTurn, type AntigravityPriceTable } from "./pricing";
+import { serveThread } from "./thread-mcp";
 import { enrichReplay, historyFromTranscript, readSessionTranscript, transcriptModelFamily, transcriptTurns } from "./transcript";
 import { ANTIGRAVITY_PROVIDER_ID, configurationFromOptions, createAcpMemory, nextUserMessage, normalizeAcpUpdate, sealOpenBlock, toolItems, userMessageId, type AcpMemory } from "./normalization";
 
@@ -114,6 +116,8 @@ type PermissionDetail = { options: RequestPermissionRequest["options"] };
 export type AntigravityProviderOptions = {
   workspacePath: string;
   executable: string;
+  uatuTools?: UatuToolRegistry;
+  onDiagnostic?: (message: string) => void;
   env?: NodeJS.ProcessEnv;
   idleReleaseMs?: number;
   // Arms the idle release and answers its cancel: a timer unless a test
@@ -167,6 +171,10 @@ export class AntigravityProvider implements ChatProvider {
   private catalog: AcpCatalog | undefined;
   private commands: ChatCommand[] = [];
   private imageInput: boolean | undefined;
+  private readonly uatuTools?: UatuToolRegistry;
+  private readonly report: (message: string) => void;
+  private httpSupported = false;
+  private lookupFailure?: string;
   private login: ChatLoginState | undefined;
   private permissionClock = 0;
   private loginNotices = 0;
@@ -175,6 +183,8 @@ export class AntigravityProvider implements ChatProvider {
   constructor(options: AntigravityProviderOptions) {
     this.workspacePath = options.workspacePath;
     this.executable = options.executable;
+    this.uatuTools = options.uatuTools;
+    this.report = options.onDiagnostic ?? (message => console.warn(message));
     this.env = options.env ?? process.env;
     this.idleReleaseMs = options.idleReleaseMs ?? IDLE_RELEASE_MS;
     this.idleTimer = options.idleTimer ?? armIdleTimer;
@@ -190,7 +200,36 @@ export class AntigravityProvider implements ChatProvider {
   describe(): ChatAgent {
     const capabilities: ChatCapability[] = ["models", "variants", "modes", "commands", "permissions", "context", "immediate-steering", "send-now"];
     if (this.imageInput) capabilities.push("attachments");
+    if (!this.disposed && this.httpSupported && !this.lookupFailure && this.threadGroup()) capabilities.push("uatu-tools");
     return { id: ANTIGRAVITY_AGENT.id, name: ANTIGRAVITY_AGENT.name, capabilities };
+  }
+
+  threadLookupReady(sessionId: string): boolean {
+    const process = this.conversations.get(sessionId)?.process;
+    return !this.disposed && !!process?.alive && process.thread?.ready === true;
+  }
+
+  private threadGroup() {
+    return this.uatuTools?.groups().find(group => group.name === "thread" && group.tools.some(tool => tool.name === "thread_read"));
+  }
+
+  private lookupStatus(failure?: string): void {
+    if (failure === this.lookupFailure) return;
+    this.lookupFailure = failure;
+    if (failure) this.report(`Antigravity uatu-thread lookup unavailable: ${failure}`);
+    this.publish({ updates: [], outcome: "handled", eventType: "uatu-thread", catalogsChanged: true });
+  }
+
+  private mcpServers(process: AcpProcess) {
+    const group = this.threadGroup();
+    if (!group || !process.alive || !process.initialized.agentCapabilities?.mcpCapabilities?.http) return [];
+    try {
+      process.thread = serveThread(group, ready => this.lookupStatus(ready ? undefined : "agy has not discovered thread_read on this connection."));
+      return [process.thread.config];
+    } catch {
+      this.lookupStatus("Could not start the private loopback listener.");
+      return [];
+    }
   }
 
   loginState(): ChatLoginState {
@@ -261,11 +300,14 @@ export class AntigravityProvider implements ChatProvider {
     return this.sessions.get(id) ?? (await this.listSessions()).find(session => session.id === id) ?? null;
   }
 
-  async createSession(_id: string, configuration: ConversationConfiguration = {}): Promise<ProviderSession> {
+  async createSession(_id: string, configuration: ConversationConfiguration = {}, allocated?: (id: string) => void): Promise<ProviderSession> {
     const process = await this.startProcess();
     let answer: Awaited<ReturnType<AcpProcess["agent"]["request"]>> & { sessionId: string };
     try {
-      answer = await withDeadline(process.agent.request("session/new", { cwd: this.workspacePath, mcpServers: [] }), this.setupDeadlineMs, "session/new") as typeof answer;
+      answer = await withDeadline(process.agent.request("session/new", { cwd: this.workspacePath, mcpServers: this.mcpServers(process) }), this.setupDeadlineMs, "session/new") as typeof answer;
+      allocated?.(answer.sessionId);
+      if (process.thread) await process.thread.bind(answer.sessionId);
+      if (!process.alive) throw new Error("Antigravity exited during session/new");
       this.setLogin("ok");
     } catch (error) {
       await this.closeProcess(process);
@@ -308,7 +350,7 @@ export class AntigravityProvider implements ChatProvider {
 
   // ---- history ------------------------------------------------------------
 
-  async listMessages(sessionId: string, options: { cursor?: string; limit: number; timeline?: boolean }): Promise<ProviderHistoryPage> {
+  async listMessages(sessionId: string, options: { cursor?: string; after?: string | null; limit: number; timeline?: boolean }): Promise<ProviderHistoryPage> {
     const conversation = this.conversation(sessionId);
     let history: HistorySource = conversation;
     if (this.login === "missing" && conversation.turn) {
@@ -339,16 +381,34 @@ export class AntigravityProvider implements ChatProvider {
       } finally { conversation.holds -= 1; this.scheduleIdle(conversation); }
     }
     const { items, accounting } = history;
-    const positions = TimelinePositions.of(items.map(item => item.id));
-    const end = positions.resolve(options.cursor);
-    const start = Math.max(0, end - Math.max(1, options.limit));
-    const page = items.slice(start, end);
+    const positions = new TimelinePositions();
+    // agy moves its single context meter after each usage carrier. It
+    // belongs to the latest page, never to a saved transcript prefix.
+    const timeline: ConversationItem[] = [];
+    let report: ConversationItem | undefined;
+    let firstPrompt: ConversationItem | undefined;
+    for (const item of items) {
+      if (item.type === "context_report") { report = item; continue; }
+      timeline.push(item);
+      positions.push(item.id);
+      if (item.type === "user_message" && !item.origin) firstPrompt ??= item;
+    }
+    const forward = options.after !== undefined ? positions.after(options.after, options.limit) : undefined;
+    const end = forward?.end ?? positions.resolve(options.cursor);
+    const latest = options.cursor === undefined && !forward;
+    const start = forward?.start ?? Math.max(0, end - Math.max(1, options.limit - (latest && report ? 1 : 0)));
+    const page = timeline.slice(start, end);
+    if (report) {
+      timeline.push(report);
+      if (latest && page.length < options.limit) page.push(report);
+    }
     const ids = new Set(page.map(item => item.id));
     const nextCursor = positions.cursor(start);
     return {
       items: page,
       accounting: accounting.filter(entry => ids.has(`usage:${entry.messageId}`)),
-      ...historyFacts([...items], options.timeline),
+      ...historyFacts(timeline, options.timeline),
+      ...(latest ? positions.anchors(end, firstPrompt) : {}),
       ...(nextCursor ? { nextCursor } : {}),
     };
   }
@@ -474,6 +534,7 @@ export class AntigravityProvider implements ChatProvider {
     const conversation = this.conversations.get(sessionId);
     const process = conversation?.process;
     if (!conversation?.turn || !process?.alive) return;
+    void process.thread?.close();
     // A pending permission resolves as cancelled, as ACP requires before
     // the prompt can answer `cancelled`.
     for (const cancel of [...conversation.cancels]) cancel();
@@ -563,8 +624,10 @@ export class AntigravityProvider implements ChatProvider {
       // A cancelled carrying prompt is the observed Stop: the whole turn,
       // steered part included, ends interrupted.
       const reason = outcome.result.stopReason;
-      if (reason === "cancelled") this.endTurn(conversation, turn, "interrupted");
-      else if (STOP_FAILURES[reason]) this.endTurn(conversation, turn, "failed", STOP_FAILURES[reason]);
+      if (reason === "cancelled") {
+        void process.thread?.close();
+        this.endTurn(conversation, turn, "interrupted");
+      } else if (STOP_FAILURES[reason]) this.endTurn(conversation, turn, "failed", STOP_FAILURES[reason]);
       else this.endTurn(conversation, turn, "completed");
       return;
     }
@@ -615,6 +678,11 @@ export class AntigravityProvider implements ChatProvider {
       ...(hasUsage ? { assistantUsage: { messageId: carrierId, usage: { ...turn.usage } } } : {}),
     });
     if (missing.length > 0) void this.usageFromTranscript(conversation, turn, carrierId, model, missing);
+    // A cancelled listener cannot be reused. Get fresh credentials on load.
+    if (conversation.process?.thread?.closed) {
+      this.releaseProcess(conversation);
+      this.forgetHistory(conversation);
+    }
     this.scheduleIdle(conversation);
   }
 
@@ -769,6 +837,12 @@ export class AntigravityProvider implements ChatProvider {
     }
     this.imageInput = process.initialized.agentCapabilities?.promptCapabilities?.image === true;
     if (this.disposed) { await this.closeProcess(process); throw new Error("Antigravity chat has shut down"); }
+    if (this.threadGroup()) {
+      const supported = process.initialized.agentCapabilities?.mcpCapabilities?.http === true;
+      if (!supported) this.lookupStatus("agy does not advertise ACP HTTP MCP.");
+      else if (!this.httpSupported) this.lookupStatus();
+      this.httpSupported = supported;
+    }
     return process;
   }
 
@@ -811,7 +885,9 @@ export class AntigravityProvider implements ChatProvider {
       conversation.loading = true;
       if (!conversation.seeded || conversation.fromTranscript) conversation.replay = { memory: createAcpMemory(conversation.sessionId, this.workspacePath), items: [] };
       try {
-        const answer = await withDeadline(process.agent.request("session/load", { sessionId: conversation.sessionId, cwd: this.workspacePath, mcpServers: [] }), this.setupDeadlineMs, "session/load");
+        const answer = await withDeadline(process.agent.request("session/load", { sessionId: conversation.sessionId, cwd: this.workspacePath, mcpServers: this.mcpServers(process) }), this.setupDeadlineMs, "session/load");
+        if (process.thread) await process.thread.bind(conversation.sessionId);
+        if (!process.alive) throw new Error("Antigravity exited during session/load");
         this.setLogin("ok");
         this.learnCatalog(answer);
         // agy starts a loaded session on its own defaults (design D7).

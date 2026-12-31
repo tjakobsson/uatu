@@ -32,6 +32,7 @@ import { e2ePort, promoteRootReadme, resetE2EWorkspace, workspaceRoot } from "./
 import { OPENCODE_AGENT } from "../../src/chat/opencode/descriptor";
 import { CLAUDE_CODE_AGENT } from "../../src/chat/claude/descriptor";
 import { ANTIGRAVITY_AGENT } from "../../src/chat/antigravity/descriptor";
+import { createSwitchAgents } from "./chat-switch-fakes";
 
 // Per-process workspace root. Captured once at startup from the lazy
 // workspaceRoot() helper (which reads process.env.UATU_E2E_WORKSPACE if
@@ -218,6 +219,8 @@ const fakeRouters = E2E_FAKE_AGENTS.map((_, index) => new MultiAgentChatService(
   visualStore: fakeVisualStore,
 }));
 const singleAgentRouter = fakeRouters[0]!;
+let switchRouter: MultiAgentChatService | null = null;
+let switchAgents: ReturnType<typeof createSwitchAgents> | undefined;
 // The real 2.x stack (opencode-v2-steering D13): the real ChatAdapter and
 // OpenCodeV2Provider over a scripted fake OpenCode 2.0.28 server, selected
 // with `{ action: "agents", stack: "opencode-v2" }` and driven with
@@ -268,6 +271,14 @@ function openCodeV2Stack(backgroundPreview = true): MultiAgentChatService {
   return openCodeV2Router;
 }
 let activeChatRouter: MultiAgentChatService = singleAgentRouter;
+function activateChatRouter(next: MultiAgentChatService): void {
+  if (next === activeChatRouter) return;
+  // Existing SSE subscriptions are bound to their original router;
+  // changing the delegating proxy only affects new requests.
+  setLiveSessionRunning(false);
+  activeChatRouter = next;
+  setLiveSessionRunning(true);
+}
 const chatService = new Proxy({} as MultiAgentChatService, {
   get(_target, property) {
     const value = (activeChatRouter as unknown as Record<string | symbol, unknown>)[property];
@@ -401,6 +412,11 @@ async function handleE2EReset(request: Request): Promise<Response> {
   terminalCloseDelayMs = 0;
   terminalCloseHold?.release();
   terminalCloseHold = null;
+  if (switchRouter) {
+    await switchRouter.dispose();
+    switchRouter = null;
+    for (const fake of switchAgents!) fake.service.reset();
+  }
   for (const fake of E2E_FAKE_AGENTS) fake.service.reset();
   activeChatRouter = singleAgentRouter;
   const retiringOpenCodeV2 = openCodeV2Router;
@@ -703,7 +719,9 @@ async function handleE2EChat(request: Request): Promise<Response> {
     return Response.json({ error: `${JSON.stringify(unowned)} names no registered agent` }, { status: 400 });
   }
   const targetAgentId = body.agent ?? E2E_DEFAULT_AGENT_ID;
-  const targetFake = E2E_FAKES_BY_ID.get(targetAgentId)?.service;
+  const switchFake = activeChatRouter === switchRouter
+    ? switchAgents?.find(fake => fake.descriptor.id === targetAgentId)?.service : undefined;
+  const targetFake = switchFake ?? E2E_FAKES_BY_ID.get(targetAgentId)?.service;
   if (!targetFake) return Response.json({ error: `no e2e agent registered as ${targetAgentId}` }, { status: 400 });
   // The chat wire is agent-qualified ("<agentId>:<id>") while the fakes work
   // in bare provider ids, so specs can use the ids they see in the UI. Nested
@@ -767,6 +785,21 @@ async function handleE2EChat(request: Request): Promise<Response> {
   const summaryJson = (summary: ConversationSummary) => Response.json(qualifyAgentSummary(descriptor, summary));
   const eventJson = (event: ChatEvent) => Response.json(qualifyAgentEvent(descriptor, event));
   switch (body.action) {
+    case "switchPrompts":
+      if (switchFake) return Response.json(switchFake.prompts);
+      break;
+    case "switchAgents": {
+      switchAgents ??= createSwitchAgents();
+      switchRouter ??= new MultiAgentChatService({
+        workspacePath: E2E_WORKSPACE_ROOT,
+        agents: switchAgents,
+        threadStateRoot: ":memory:",
+        attachmentStore: fakeAttachmentStore,
+        visualStore: fakeVisualStore,
+      });
+      activateChatRouter(switchRouter);
+      return Response.json({ agents: switchAgents.length });
+    }
     case "agents": {
       // The only stack is "opencode-v2"; any other value, null included, is
       // rejected. It offers one agent, so a count beside it may only be 1.
@@ -778,14 +811,7 @@ async function handleE2EChat(request: Request): Promise<Response> {
       if (!Number.isInteger(agentCount) || agentCount < 1 || agentCount > maxCount) {
         return Response.json({ error: `count must be an integer from 1 to ${maxCount}` }, { status: 400 });
       }
-      const next = stacked ? openCodeV2Stack(body.backgroundPreview) : fakeRouters[agentCount - 1]!;
-      if (next !== activeChatRouter) {
-        // Existing SSE subscriptions are bound to their original router;
-        // changing the delegating proxy only affects new requests.
-        setLiveSessionRunning(false);
-        activeChatRouter = next;
-        setLiveSessionRunning(true);
-      }
+      activateChatRouter(stacked ? openCodeV2Stack(body.backgroundPreview) : fakeRouters[agentCount - 1]!);
       return Response.json({ agents: agentCount, ...(body.stack ? { stack: body.stack } : {}) });
     }
     case "seed":
@@ -1156,6 +1182,7 @@ const shutdown = async () => {
   liveEndpoint.endAll();
   liveBroker.dispose();
   for (const router of fakeRouters) await router.dispose().catch(() => undefined);
+  await switchRouter?.dispose();
   await openCodeV2Router?.dispose().catch(() => undefined);
   await openCodeV2Fake.stop().catch(() => undefined);
   // Every router holding the visual store is disposed above.

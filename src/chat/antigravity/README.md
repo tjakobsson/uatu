@@ -13,4 +13,24 @@ The Antigravity stack.
 - `provider.ts` — a process per live conversation and replay history.
 - `runtime.ts` — the `agy` PATH runtime.
 - `sdk-coverage.ts` — hand-kept annotations for the SDK coverage report.
+- `thread-mcp.ts` — authenticated HTTP MCP for the registry's `thread_read` only.
 - `transcript.ts` — `agy`'s own transcript, read-only, for what replay omits.
+
+## History lookup
+
+When `thread_read` is registered and ACP advertises HTTP MCP, `session/new`
+and `session/load` each receive a fresh loopback URL and bearer credential.
+Listing starts no listener. Nothing is written to `agy` settings. Discovery
+can run during setup; a read requires the successful ACP answer and uses
+only that process's `antigravity:<sessionId>`. The shared reader checks
+current ownership. A permission title is not proof of the server's identity:
+MCP requests use the same permission cards as other tools.
+
+`uatu-tools` indicates transport support, not permission or successful use.
+Before a switch, check `threadLookupReady(nativeSessionId)` for a live,
+bound process that completed MCP initialization and `tools/list`. Missing
+support or discovery produces a warning and leaves ordinary chat usable.
+Explicit disconnect revokes discovery until a new handshake. Cancellation,
+setup failure, timeout, idle release, exit and shutdown stop the listener
+and abort outstanding reads. The next load uses new credentials, never a
+replayed prompt.

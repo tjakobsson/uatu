@@ -1,6 +1,7 @@
 import { client, ndJsonStream, RequestError, type ClientConnection, type InitializeResponse, type RequestPermissionRequest, type RequestPermissionResponse } from "@agentclientprotocol/sdk";
 
 import { BoundedTextCapture, ManagedProcess, settlesWithin } from "../managed-process";
+import type { serveThread } from "./thread-mcp";
 
 /** agy's answer to a session call made without a usable login. */
 export const AUTH_REQUIRED_CODE = -32000;
@@ -62,6 +63,7 @@ const defaultSpawn: AcpSpawn = (argv, options) => Bun.spawn(argv, {
  * nothing it started is left.
  */
 export class AcpProcess {
+  thread?: ReturnType<typeof serveThread>;
   readonly exited: Promise<number | null>;
   // Resolves with agy's `initialize` answer; rejects if it never comes.
   readonly ready: Promise<InitializeResponse>;
@@ -78,7 +80,7 @@ export class AcpProcess {
 
   private constructor(options: AcpProcessOptions) {
     const spawned = (options.spawn ?? defaultSpawn)([options.executable, "acp"], { cwd: options.cwd, env: options.env ?? process.env });
-    this.capture = new BoundedTextCapture(STDERR_LIMIT_BYTES);
+    this.capture = new BoundedTextCapture(STDERR_LIMIT_BYTES, text => this.thread?.redact(text) ?? text);
     this.capture.consume(spawned.stderr);
     this.managed = new ManagedProcess(spawned, { capture: this.capture, termGraceMs: options.termGraceMs ?? TERM_GRACE_MS, escalation: "group" });
     this.stdinCloseGraceMs = options.stdinCloseGraceMs ?? STDIN_CLOSE_GRACE_MS;
@@ -97,7 +99,7 @@ export class AcpProcess {
     const reaped = this.exited.then(async () => {
       this.exitedFlag = true;
       connection.close(new Error("Antigravity exited"));
-      await this.managed.terminate();
+      await Promise.all([this.thread?.close(), this.managed.terminate()]);
     });
     this.settled = reaped.then(() => undefined, () => undefined);
     this.ready = connection.agent.request("initialize", {
@@ -134,12 +136,13 @@ export class AcpProcess {
 
   close(): Promise<void> {
     this.closing ??= (async () => {
+      const stopped = this.thread?.close();
       this.connection.close();
       try { this.stdin.end(); } catch { /* already closed */ }
       await settlesWithin(this.exited, this.stdinCloseGraceMs, milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)));
       // Whether or not agy left on its own: reap whatever is left in its
       // group, escalating only for what is still running.
-      await this.managed.terminate();
+      await Promise.all([stopped, this.managed.terminate()]);
     })();
     return this.closing;
   }

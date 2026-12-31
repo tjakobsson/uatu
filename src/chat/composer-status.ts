@@ -71,6 +71,7 @@ export type RateLimitStanding = { level: "warning" | "rejected"; message: string
 export function latestRateLimit(items: readonly ConversationItem[]): RateLimitStanding | undefined {
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
+    if (item?.type === "notice" && item.code === "agent-switch") break;
     if (!item || !isRateLimitStanding(item)) continue;
     const notice = item as NoticeItem;
     return {
@@ -159,6 +160,7 @@ export function latestPlanUtilization(items: readonly ConversationItem[]): PlanU
 export function latestPlanReport(items: readonly ConversationItem[]): ContextReportItem | undefined {
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
+    if (item?.type === "notice" && item.code === "agent-switch") break;
     if (item?.type === "context_report" && item.plan !== undefined) return item;
   }
   return undefined;

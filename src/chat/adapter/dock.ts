@@ -129,6 +129,8 @@ const STEER_REFUSALS_LIMIT = 20;
 export type DockDispatchInput = {
   messageId: string;
   text: string;
+  originalText?: string;
+  switching?: boolean;
   requestId: string;
   attachments?: MessageAttachment[];
   model?: ModelSelection;
@@ -274,6 +276,9 @@ export class Dock {
   // Immediate steers whose outcome has not settled, by conversation. Removal
   // retires them, so an answer the agent gives afterwards settles nothing.
   private readonly unsettledImmediateSteers = new Map<string, Set<{ retired: boolean }>>();
+  // Neither an immediate steer nor a directly dispatched prompt has a
+  // pending row. An ambiguous response is not evidence that the turn ended.
+  private readonly unconfirmedTurns = new Set<string>();
   private inboxClock = 0;
   // Internal held-submission order survives delivery switches and uncertain
   // admissions. Retained only on bounded pending owners/admission fences, not
@@ -295,8 +300,11 @@ export class Dock {
    * request replays the receipt and never revalidates.
    */
   accept(conversationId: string, requestId: string, context: ChatActionContext | undefined, operationReceipt: string | undefined, prepare: () => Promise<DockSubmission>): Promise<PromptAcceptance> {
-    return this.steerActionReceipt(this.actionReceiptKey("prompt", conversationId, requestId, context, operationReceipt), () =>
-      this.ctx.admit(conversationId, async () => {
+    return this.steerActionReceipt(this.actionReceiptKey("prompt", conversationId, requestId, context, operationReceipt), async () => {
+      if (context?.switching && this.ctx.ownsOrdering(conversationId)) {
+        throw new InteractionConflictError("Another action is in progress. Try switching agents again when it finishes.");
+      }
+      return this.ctx.admit(conversationId, async () => {
         const submission = await prepare();
         // Admitted: whatever runs next can start the agent, whose tool calls
         // must already see who sent this message (add-html-view-and-agent-render
@@ -310,7 +318,23 @@ export class Dock {
           if (!(error instanceof OperationOutcomeUnknownError)) undoAdmission?.();
           throw error;
         }
-      }));
+      });
+    });
+  }
+
+  /** Immediate steers have no queue row, even while confirmation is outstanding. */
+  assertSwitchIdle(id: string, projection: ConversationProjection, replacement = false): void {
+    if (replacement || this.ctx.reversibleHistory.pausesDelivery(id)) throw new InteractionConflictError("Finish the staged history change before switching agents.");
+    if (this.heldQueues.get(id)?.length || this.pendingSteers.get(id)?.length
+      || this.unsettledImmediateSteers.has(id) || this.unconfirmedTurns.has(id)
+      || [...this.admittingSteers.values()].some(entry => entry.conversationId === id && !entry.retired && !entry.terminal)) {
+      throw new InteractionConflictError("Resolve queued or unconfirmed input before switching agents.");
+    }
+    if (this.ctx.turnActive(id, projection)) throw new InteractionConflictError("Wait for the current turn to finish before switching agents.");
+  }
+
+  unconfirmedTurn(id: string): void {
+    this.unconfirmedTurns.add(id);
   }
 
   // The admission decision table (opencode-v2-steering D6, add-antigravity-chat D9).
@@ -320,15 +344,16 @@ export class Dock {
     // opencode-v2-steering D6: on a steering agent, a prompt that is not a
     // command can go to the agent's inbox as a steer — the replacement
     // under a staged revert always does, a busy submission when asked to.
-    const steerable = this.ctx.capabilities().includes("steering")
+    const steerable = !context?.switching && this.ctx.capabilities().includes("steering")
       && (replacement || delivery === "steer")
       && !(text.startsWith("/") && parsePromptSlashCommand(text, await this.ctx.provider.listCommands()) !== undefined);
     // add-antigravity-chat D9: an agent declaring `immediate-steering`
     // takes a busy steer into its running turn at once. Commands and
     // drafts with attachments stay the workspace queue's.
-    const immediate = !replacement && delivery === "steer" && attachmentRefs.length === 0
+    const immediate = !context?.switching && !replacement && delivery === "steer" && attachmentRefs.length === 0
       && this.ctx.capabilities().includes("immediate-steering") && !this.ctx.capabilities().includes("steering")
       && !(text.startsWith("/") && parsePromptSlashCommand(text, await this.ctx.provider.listCommands()) !== undefined);
+    if (context?.switching) this.assertSwitchIdle(conversationId, projection, replacement);
     if (replacement) {
       if (steerable) {
         // A replacement is another pending inbox entry, not an escape
@@ -349,6 +374,7 @@ export class Dock {
       const dispatched = await this.ctx.dispatch(conversationId, projection, session, {
         messageId: this.ctx.id(),
         text,
+        originalText: context?.originalText,
         requestId,
         ...(attachmentRefs.length ? { attachments: attachmentRefs } : {}),
         ...(variantModel ? { model: variantModel } : {}),
@@ -432,6 +458,8 @@ export class Dock {
     const dispatched = await this.ctx.dispatch(conversationId, projection, session, {
       messageId: this.ctx.id(),
       text,
+      originalText: context?.originalText,
+      switching: context?.switching,
       requestId,
       ...(attachmentRefs.length ? { attachments: attachmentRefs } : {}),
       ...(variantModel ? { model: variantModel } : {}),
@@ -449,6 +477,7 @@ export class Dock {
    * that ended on its own releases the next held message.
    */
   statusChanged(conversationId: string, status: ConversationStatus, sourceTransition: boolean): void {
+    if (sourceTransition && (status === "idle" || status === "completed" || status === "interrupted")) this.unconfirmedTurns.delete(conversationId);
     // The conversation settling strands its pending steers (D3);
     // a live turn takes its inbox at its boundaries, so nothing is stranded
     // while one runs.
@@ -551,6 +580,7 @@ export class Dock {
     }
     for (const steer of this.unsettledImmediateSteers.get(conversationId) ?? []) steer.retired = true;
     this.unsettledImmediateSteers.delete(conversationId);
+    this.unconfirmedTurns.delete(conversationId);
     this.settledTurns.delete(conversationId);
     this.steerRefusals.delete(conversationId);
     const projection = this.ctx.existingProjection(conversationId);
@@ -1340,7 +1370,7 @@ export class Dock {
         void admission.then(
           late => this.settleImmediateSteer(conversationId, steer, late, input),
           late => {
-            if (late instanceof OperationOutcomeUnknownError) this.endImmediateSteer(conversationId, steer);
+            if (late instanceof OperationOutcomeUnknownError) this.settleImmediateSteer(conversationId, steer, { outcome: "unknown" }, input);
             else this.settleImmediateSteer(conversationId, steer, { outcome: "refused", reason: errorMessage(late) }, input);
           },
         );
@@ -1390,6 +1420,7 @@ export class Dock {
       return;
     }
     this.endImmediateSteer(conversationId, steer);
+    if ("outcome" in outcome && outcome.outcome === "unknown") this.unconfirmedTurn(conversationId);
     if ("outcome" in outcome && outcome.outcome === "refused") {
       const notice = steerRefusedNotice(input.requestId, outcome.reason, Date.now());
       this.steerRefusals.set(conversationId, [...(this.steerRefusals.get(conversationId) ?? []).filter(known => known.id !== notice.id), notice].slice(-STEER_REFUSALS_LIMIT));

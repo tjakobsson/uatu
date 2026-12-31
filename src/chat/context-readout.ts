@@ -34,6 +34,7 @@ export function contextReadout(items: readonly ConversationItem[], models: reado
   let zeroUsage: Extract<ConversationItem, { type: "assistant_message" }> | undefined;
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index]!;
+    if (item.type === "notice" && item.code === "agent-switch") break;
     if (item.type === "context_report") return fromReport(item, items, models, displayedModel);
     if (item.type === "notice" && item.code === CONTEXT_COMPACTED_NOTICE_CODE) return undefined;
     if (item.type !== "assistant_message" || !item.usage) continue;
@@ -93,6 +94,7 @@ function windowFor(models: readonly ChatModel[], model: ModelSelection | undefin
   let latest: Window | undefined;
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index]!;
+    if (item.type === "notice" && item.code === "agent-switch") break;
     if (item.type !== "context_report" && item.type !== "context_window") continue;
     if (contextKey ? item.contextKey !== contextKey : !item.model || !model || !sameModel(item.model, model)) continue;
     const limit = item.type === "context_report" ? item.max : item.limit;

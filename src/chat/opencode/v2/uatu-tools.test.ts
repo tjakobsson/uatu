@@ -55,7 +55,9 @@ test("a refused connection names the server and the failure once per streak, and
   // A later success ends the streak; a drop after it is reported as a drop.
   const socket = sockets[0]!.connect();
   socket.open();
+  expect(tools.connected?.("uatu-fixture")).toBe(true);
   socket.close(1001);
+  expect(tools.connected?.("uatu-fixture")).toBe(false);
   expect(diagnostics.at(-1)).toEqual({ server: "uatu-fixture", kind: "dropped", message: expect.stringContaining("OpenCode dropped the uatu-fixture tool connection (close 1001)") });
   expect(diagnostics).toHaveLength(2);
   expect(FakeSocket.instances[0]!.init).toEqual({ headers: { authorization: "Basic x" } });

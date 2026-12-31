@@ -21,8 +21,7 @@ import { UatuToolRegistry } from "./uatu-tools/registry";
  */
 export function registeredChatAgents(options: { workspacePath: string; metrics?: ChatEventMetrics; uatuTools?: UatuToolRegistry }): RegisteredChatAgent[] {
   const { workspacePath, metrics } = options;
-  // Uatu's own tool groups reach Claude Code and OpenCode 2.x; OpenCode 1.x
-  // and Antigravity do not receive them (add-html-view-and-agent-render D6).
+  // Antigravity takes only thread_read; legacy OpenCode receives no groups.
   const uatuTools = options.uatuTools ?? new UatuToolRegistry();
   return [
     {
@@ -40,7 +39,7 @@ export function registeredChatAgents(options: { workspacePath: string; metrics?:
       descriptor: ANTIGRAVITY_AGENT,
       service: new LazyChatService({
         workspacePath, metrics, agentName: ANTIGRAVITY_AGENT.name,
-        runtime: pathAgentRuntime(new AntigravityRuntime({ workspacePath }), executable => new AntigravityProvider({ workspacePath, executable })),
+        runtime: pathAgentRuntime(new AntigravityRuntime({ workspacePath }), executable => new AntigravityProvider({ workspacePath, executable, uatuTools })),
       }),
     },
   ];

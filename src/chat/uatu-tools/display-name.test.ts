@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { parseUatuToolName, UATU_OFFERED_TOOLS, uatuToolDisplayName } from "./display-name";
 import { createRenderToolGroup } from "./render-tools";
+import { createThreadToolGroup } from "./thread-tools";
 import { uatuServerName } from "./registry";
 
 describe("Uatu tool display names", () => {
@@ -21,9 +22,13 @@ describe("Uatu tool display names", () => {
     expect(names).toEqual(["open", "screenshot", "snapshot", "click", "fill", "press", "scroll"].map(verb => [`Render: ${verb}`, `Render: ${verb}`]));
   });
 
-  test("the offered list is exactly the render group's tools", () => {
+  test("the offered list matches both registered groups", () => {
     const group = createRenderToolGroup({ requests: { request: async () => ({ data: null, page: null }) }, resolvePath: async () => ({ ok: false, error: "unused" }) });
-    expect(Object.keys(UATU_OFFERED_TOOLS)).toEqual([group.name]);
+    const thread = createThreadToolGroup(async () => ({ binding: "unused", items: [] }));
+    expect(Object.keys(UATU_OFFERED_TOOLS)).toEqual([group.name, thread.name]);
+    expect(UATU_OFFERED_TOOLS.thread).toEqual(thread.tools.map(tool => tool.name));
+    expect(uatuToolDisplayName("mcp__uatu-thread__thread_read")).toBe("Thread: read");
+    expect(uatuToolDisplayName("uatu-thread_thread_read")).toBe("Thread: read");
     expect([...UATU_OFFERED_TOOLS[group.name]!].sort()).toEqual(group.tools.map(tool => tool.name).sort());
   });
 

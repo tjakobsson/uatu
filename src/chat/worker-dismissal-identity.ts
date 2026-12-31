@@ -1,4 +1,5 @@
 import { describeToolDetail } from "./tool-detail";
+import { visitKey } from "./thread-id";
 import type { ToolItem } from "./types";
 
 /** Most occurrence aliases one worker row may claim for dismissal. */
@@ -13,6 +14,12 @@ const anchor = (kind: string, value: unknown): string[] => {
   return identifier(id) ? [id] : [];
 };
 
+// Scope the entire legacy anchor, not its value: an original native call
+// can itself be named "visit:1:call". Provider execution proofs stay opaque.
+export function ownedWorkerIdentity(owner: number, id: string): string {
+  return /^worker-dismissal:(tool|task|result):/.test(id) ? visitKey(owner, id) : id;
+}
+
 /** Immutable provider occurrence anchors, never a child id or display clock.
  * Strong provider aliases are the complete namespace when present: a native
  * call/task id alone can recur with contradictory immutable launch facts.
@@ -22,6 +29,16 @@ const anchor = (kind: string, value: unknown): string[] => {
 export function workerDismissalIdentities(value: unknown): string[] {
   const item = record(value);
   if (!item || (item.type !== "background_task" && item.type !== "tool")) return [];
+  const segment = item.segment ?? 0;
+  const owner = item.workerSegment ?? segment;
+  if (typeof segment !== "number" || !Number.isSafeInteger(segment) || typeof owner !== "number"
+    || !Number.isSafeInteger(owner) || owner < 0 || owner > segment) return [];
+  const prefix = visitKey(segment, "");
+  const native = (id: unknown) => typeof id === "string" && id.startsWith(prefix) ? id.slice(prefix.length) : undefined;
+  const owned = (kind: string, id: unknown) => {
+    const keys = anchor(kind, native(id));
+    return owner ? keys.map(key => ownedWorkerIdentity(owner, key)).filter(identifier) : keys;
+  };
   if (item.type === "tool") {
     if (!identifier(item.id) || typeof item.name !== "string" || typeof item.status !== "string"
       || (item.input !== undefined && typeof item.input !== "string")
@@ -31,7 +48,7 @@ export function workerDismissalIdentities(value: unknown): string[] {
     if (detail.kind !== "agent" && !(detail.kind === "skill" && detail.conversationId)) return [];
     // Normalized tool ids are immutable call ids; support legacy rows whose
     // provider used the call id directly instead of the tool: prefix.
-    return anchor("tool", item.id.startsWith("tool:") ? item.id.slice(5) : item.id);
+    return owned("tool", item.id.startsWith("tool:") ? item.id.slice(5) : item.id);
   }
   const activityIds: string[] = [];
   if (item.activity !== undefined) {
@@ -54,13 +71,16 @@ export function workerDismissalIdentities(value: unknown): string[] {
   // a reusable native call/result/task id can replace the missing proof.
   if (item.activity !== undefined) return [...new Set(activityIds)];
   const ids: string[] = [];
-  for (const call of launchers) ids.push(...anchor("tool", call));
-  if (item.resultId !== undefined) ids.push(...anchor("result", item.resultId));
+  for (const call of launchers) ids.push(...owned("tool", call));
+  if (item.resultId !== undefined) ids.push(...owned("result", item.resultId));
   // A task id is the native occurrence, not a reusable child session. Refuse
   // rows which expose only that child as their purported task identity.
   // Retain it even after recovering a launcher/result: an earlier page may
   // already have saved a dismissal against this native task occurrence.
-  if (item.taskId !== item.childConversationId) ids.push(...anchor("task", item.taskId));
+  const task = native(item.taskId);
+  if (task !== item.childConversationId && !(typeof item.sourceAgent === "string" && `${item.sourceAgent}:${task}` === item.childConversationId)) {
+    ids.push(...owned("task", item.taskId));
+  }
   // Compatibility for providers without the activity envelope. Public V2
   // history (including terminal rows) takes the proof-only branch above.
   return [...new Set(ids)];

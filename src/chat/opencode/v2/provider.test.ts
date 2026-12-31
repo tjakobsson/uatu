@@ -10127,6 +10127,24 @@ describe("OpenCode 2.x provider: sessions", () => {
       } finally { await provider.dispose(); }
     }
   });
+  test("queued handoffs retain uncertain responses but release a definite refusal", async () => {
+    for (const failure of ["timeout", "disconnect", 403, 503] as const) {
+      const server = fakeOpenCode({
+        "POST /api/session/ses_parent/prompt": () => {
+          if (failure === "timeout") throw new DOMException("Timed out after dispatch", "TimeoutError");
+          if (failure === "disconnect") throw new TypeError("Socket closed after dispatch");
+          return Response.json({ _tag: "UnknownError", message: "Failed" }, { status: failure });
+        },
+      });
+      const provider = server.provider();
+      try {
+        const result = provider.prompt("ses_parent", { id: "handoff", text: "review", delivery: "queue", handoff: true });
+        if (failure === 403) await expect(result).rejects.toBeInstanceOf(ClientError);
+        else await expect(result).rejects.toMatchObject({ name: "OperationOutcomeUnknownError" });
+        expect(server.requests("POST", "/api/session/ses_parent/prompt")).toHaveLength(1);
+      } finally { await provider.dispose(); }
+    }
+  });
   test("background-all is one parent-scoped native mutation, including an accepted empty no-op", async () => {
     const server = fakeOpenCode({
       "GET /api/session/ses_parent": () => session("ses_parent"),
@@ -13410,7 +13428,7 @@ test("history positions fingerprint the worker rows the history fold yields: rem
     "GET /api/session/active": () => ({}),
   });
   const taskId = "task:v2:ses_parent:call_shell";
-  const read = async (options: { cursor?: string; limit: number }) => {
+  const read = async (options: { cursor?: string; after?: string | null; limit: number }) => {
     // A fresh provider each time: the cursor alone must carry the prefix.
     const provider = server.provider();
     try { return await provider.listMessages("ses_parent", { timeline: true, ...options }); }
@@ -13418,8 +13436,19 @@ test("history positions fingerprint the worker rows the history fold yields: rem
   };
   const latest = await read({ limit: 1 });
   expect(latest.nextCursor).toBeDefined();
+  expect(latest.historyEndCursor).toBeDefined();
 
   history = [fixture.shell, user, later];
+  const tail = await read({ limit: 1 });
+  expect(tail.firstPrompt?.text).toBe("next");
+  const seek = await read({ cursor: latest.historyEndCursor, limit: 1 });
+  // Unlike a latest page, the recovery seek must not backfill the earlier
+  // live shell launcher into the admission range.
+  expect((await read({ after: latest.historyEndCursor, limit: 1 })).items.map(item => item.id)).toEqual(["message:msg_later"]);
+  expect((await read({ after: null, limit: 1 })).items.map(item => item.id)).toContain(taskId);
+  expect(seek.items.map(item => item.id)).toEqual(["message:msg_user"]);
+  expect(seek.historyEndCursor).toBeUndefined();
+  expect(seek.firstPrompt).toBeUndefined();
   const appended = await read({ cursor: latest.nextCursor, limit: 1 });
   expect(appended.items.map(item => item.id)).toContain(taskId);
 
@@ -13427,6 +13456,8 @@ test("history positions fingerprint the worker rows the history fold yields: rem
   const full = await read({ limit: 100 });
   expect(full.items.map(item => item.id)).not.toContain(taskId);
   await expect(read({ cursor: latest.nextCursor, limit: 1 })).rejects.toBeInstanceOf(HistoryChangedError);
+  await expect(read({ cursor: latest.historyEndCursor, limit: 1 })).rejects.toBeInstanceOf(HistoryChangedError);
+  await expect(read({ after: latest.historyEndCursor, limit: 1 })).rejects.toBeInstanceOf(HistoryChangedError);
 });
 
 test("an event reported while a catalog is being announced does not wait for the stream (#591)", async () => {

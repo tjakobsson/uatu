@@ -11,6 +11,7 @@ import { chatTask, chatTimeout, clearChatTimeout, type ChatTaskScheduler } from 
 import type { ConversationItem, ConversationSnapshot, MessageAttachment, RestoredDraft, ReversibleHistoryResult, ReversibleHistoryState } from "../types";
 
 export type ReversibleOperation = "undo" | "redo" | "revert" | "restore";
+export type ReversibleHistoryGuard = (items: readonly ConversationItem[], state: ReversibleHistoryState) => void;
 export type RevertLifecycle = "staged" | "committed" | "cleared";
 
 type RevertReconciliation = {
@@ -111,13 +112,13 @@ export class ReversibleHistory {
     return state;
   }
 
-  mutate(operation: ReversibleOperation, conversationId: string, requestId: string, messageId?: string): Promise<ReversibleHistoryResult> {
+  mutate(operation: ReversibleOperation, conversationId: string, requestId: string, messageId?: string, guard?: ReversibleHistoryGuard): Promise<ReversibleHistoryResult> {
     return this.ctx.receipt(`${operation}:${conversationId}:${requestId}`, () =>
       this.ctx.admit(conversationId, async () => {
         const provider = this.requireProvider();
         await this.ctx.requireSession(conversationId);
-        const before = operation === "revert" || operation === "restore"
-          ? await this.reconcile(conversationId, undefined, "front")
+        const before = guard || operation === "revert" || operation === "restore"
+          ? await this.reconcile(conversationId, undefined, "front", guard)
           : await provider.getReversibleHistoryState(conversationId);
         this.remember(conversationId, before);
         if (operation === "undo" && !before.canUndo) {
@@ -174,7 +175,7 @@ export class ReversibleHistory {
   }
 
   /** Re-reads the authoritative history and state, replacing the projection when either moved. */
-  async reconcile(conversationId: string, isCurrent: (() => boolean) | undefined, intent: TranscriptReadIntent): Promise<ReversibleHistoryState> {
+  async reconcile(conversationId: string, isCurrent: (() => boolean) | undefined, intent: TranscriptReadIntent, guard?: ReversibleHistoryGuard): Promise<ReversibleHistoryState> {
     if (this.ctx.provider.waitForEventStream) {
       const projection = this.ctx.projection(conversationId);
       const before = projection.items();
@@ -185,6 +186,8 @@ export class ReversibleHistory {
       const snapshot = await this.ctx.readCoveredHistory(conversationId, isCurrent, intent);
       const state = snapshot.reversibleHistory!;
       if (!sameReversibleHistory(previous, state) || !sameConversationItems(before, snapshot.items)) await this.ctx.rebuildChildAttribution(conversationId);
+      // Check the whole read, not a possibly evicted or partially seeded projection.
+      guard?.(snapshot.items, state);
       return state;
     }
     const provider = this.requireProvider();
@@ -213,6 +216,7 @@ export class ReversibleHistory {
       await this.ctx.rebuildChildAttribution(conversationId);
     }
     projection.reconciledHistoryVisibility = { state };
+    guard?.(items, state);
     return state;
   }
 

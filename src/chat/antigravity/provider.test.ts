@@ -1014,6 +1014,12 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
 
       const first = await provider.listMessages(session.id, { limit: 2 });
       expect(first.nextCursor).toBeDefined();
+      expect(first.historyEndCursor).toBeDefined();
+      expect(first.firstPrompt?.text).toBe("First turn");
+      const single = await provider.listMessages(session.id, { limit: 1 });
+      expect(single.items).toHaveLength(1);
+      expect(single.items[0]?.type).not.toBe("context_report");
+      expect(single.historyEndCursor).toBe(first.historyEndCursor);
       expect(first.timeline).toBeUndefined();
       expect(first.facts).toMatchObject({ launchers: expect.any(Array), pricedCarriers: expect.any(Array) });
 
@@ -1027,6 +1033,12 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       // does not mutate the previously returned timeline snapshot.
       await run(session.id, "Fourth turn");
       expect(full.timeline).toHaveLength(snapshotLength);
+      const seek = await provider.listMessages(session.id, { cursor: first.historyEndCursor, limit: 2 });
+      expect((await provider.listMessages(session.id, { after: first.historyEndCursor, limit: 1 })).items).toMatchObject([{ text: "Fourth turn" }]);
+      expect((await provider.listMessages(session.id, { after: null, limit: 1 })).items).toMatchObject([{ text: "First turn" }]);
+      expect(seek.items).toEqual(full.timeline!.filter(item => item.type !== "context_report").slice(-2));
+      expect(seek.historyEndCursor).toBeUndefined();
+      expect(seek.firstPrompt).toBeUndefined();
       const older = await provider.listMessages(session.id, { cursor: first.nextCursor, limit: 2 });
       expect(older.items.map(item => item.id)).toEqual(full.timeline!.slice(snapshotLength - 4, snapshotLength - 2).map(item => item.id));
 

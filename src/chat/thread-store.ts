@@ -1,0 +1,179 @@
+import { Database } from "bun:sqlite";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, realpathSync } from "node:fs";
+import path from "node:path";
+import { resolveAttachmentStateRoot } from "./attachment-store";
+import { InteractionConflictError } from "./adapter/errors";
+import type { ConversationConfiguration } from "./types";
+import { ConversationNotFoundError } from "./workspace";
+
+export type Segment = {
+  nativeId: string;
+  at: number;
+  // The provider position *after* this visit, fixed when the reader leaves.
+  end?: string;
+  lastItem?: string;
+  // The first user message on this visit. Returning to a session must not
+  // include that session's earlier visits in a second segment.
+  first?: string;
+  envelope?: { prefixBytes: number; digest: string };
+  replacement?: { requestId: string; prefixBytes: number; digest: string };
+};
+
+export type Thread = {
+  id: string;
+  title: string;
+  createdAt: number;
+  segments: Segment[];
+};
+
+export type SwitchIntent = {
+  key: string;
+  fingerprint: string;
+  next: Thread;
+  target: string;
+  dispatched: boolean;
+  promptDigest?: string;
+  // Validated destination position just before dispatch. Null is the start
+  // of a new, empty native history; undefined predates this evidence.
+  admissionAfter?: string | null;
+  processId?: number;
+};
+
+export type SwitchReceipt = {
+  fingerprint: string;
+  messageId: string;
+  configuration: ConversationConfiguration;
+  revision: number;
+};
+
+export function active(thread: Thread): Segment { return thread.segments[thread.segments.length - 1]!; }
+export function revision(thread?: Thread): number { return thread ? thread.segments.length - 1 : 0; }
+export function requireRevision(thread: Thread | undefined, expected: number | undefined) {
+  if ((expected ?? 0) !== revision(thread)) throw new InteractionConflictError("The conversation changed agents. Refresh and check the destination before sending.");
+}
+
+// Only bindings, native positions and receipts live here. Bodies remain in
+// the native histories. A transaction never spans a CLI call: an intent
+// reserves the revision and the destination while that call is in flight.
+export class ThreadStore {
+  private readonly db: Database;
+  constructor(workspace: string, root = path.join(resolveAttachmentStateRoot(), "..", "threads")) {
+    let file = ":memory:";
+    if (root !== ":memory:") {
+      const key = createHash("sha256").update(realpathSync(workspace)).digest("hex");
+      const directory = path.join(root, key);
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      file = path.join(directory, "threads.sqlite");
+    }
+    this.db = new Database(file, { create: true, strict: true });
+    this.db.exec(`
+      PRAGMA busy_timeout=1000;
+      CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, body TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS members (native TEXT PRIMARY KEY, root TEXT NOT NULL, agent TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS intents (id TEXT PRIMARY KEY, body TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS reservations (id TEXT NOT NULL, token TEXT NOT NULL, pid INTEGER NOT NULL, PRIMARY KEY(id, token));
+      CREATE TABLE IF NOT EXISTS receipts (key TEXT PRIMARY KEY, body TEXT NOT NULL);
+    `);
+  }
+
+  close() { this.db.close(); }
+  private read<T>(table: "threads" | "intents" | "receipts", id: string): T | undefined {
+    const row = this.db.query<{ body: string }, [string]>(`SELECT body FROM ${table} WHERE ${table === "receipts" ? "key" : "id"}=?`).get(id);
+    return row ? JSON.parse(row.body) as T : undefined;
+  }
+  thread(id: string) { return this.read<Thread>("threads", id); }
+  intent(id: string) { return this.read<SwitchIntent>("intents", id); }
+  receipt(key: string) { return this.read<SwitchReceipt>("receipts", key); }
+  owner(native: string) {
+    return this.db.query<{ root: string }, [string]>("SELECT root FROM members WHERE native=?").get(native)?.root;
+  }
+  candidate(root: string, agent: string) {
+    return this.db.query<{ native: string }, [string, string]>("SELECT native FROM members WHERE root=? AND agent=? ORDER BY rowid DESC LIMIT 1").get(root, agent)?.native;
+  }
+  inventory() {
+    const owners = new Map(this.db.query<{ native: string; root: string }, []>("SELECT native,root FROM members").all().map(row => [row.native, row.root]));
+    const threads = this.db.query<{ body: string }, []>("SELECT body FROM threads").all().map(row => JSON.parse(row.body) as Thread);
+    return { owners, threads };
+  }
+  // Ordinary actions can overlap (e.g. send and interrupt). Each holds its
+  // own reservation, admitted under the same SQLite write lock as begin.
+  reserve(id: string, expected: number | undefined): () => void {
+    const token = randomUUID();
+    this.db.transaction(() => {
+      const owner = this.owner(id);
+      if (owner && owner !== id) throw new ConversationNotFoundError();
+      requireRevision(this.thread(id), expected);
+      if (this.intent(id)) throw new InteractionConflictError("An agent switch is pending. Refresh before trying again.");
+      this.db.run("INSERT INTO reservations VALUES(?,?,?)", [id, token, process.pid]);
+    }).immediate();
+    return () => { this.db.run("DELETE FROM reservations WHERE id=? AND token=?", [id, token]); };
+  }
+  private requireIdle(id: string) {
+    const writers = this.db.query<{ pid: number }, [string]>("SELECT DISTINCT pid FROM reservations WHERE id=?").all(id);
+    for (const { pid } of writers) {
+      // Only a missing process proves abandonment. Never expire slow actions
+      // or assume a process we cannot signal has exited.
+      try { process.kill(pid, 0); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") {
+          this.db.run("DELETE FROM reservations WHERE id=? AND pid=?", [id, pid]);
+          continue;
+        }
+      }
+      throw new InteractionConflictError("Wait for the current chat action to finish before switching.");
+    }
+  }
+  private bind(root: string, native: string) {
+    const owner = this.owner(native);
+    if (owner && owner !== root || !owner && native !== root && (this.thread(native) || this.intent(native))) {
+      throw new InteractionConflictError("This agent session already belongs to a conversation.");
+    }
+    // Check both the source at begin and a newly discovered destination
+    // before hiding it from direct writes.
+    this.requireIdle(native);
+    if (!owner) this.db.run("INSERT INTO members VALUES(?,?,?)", [native, root, native.split(":")[0]!]);
+  }
+  begin(id: string, expected: number, intent: SwitchIntent) {
+    this.db.transaction(() => {
+      requireRevision(this.thread(id), expected);
+      if (this.intent(id)) throw new InteractionConflictError("An agent switch is already pending.");
+      this.bind(id, id);
+      this.db.run("INSERT INTO intents VALUES(?,?)", [id, JSON.stringify(intent)]);
+    }).immediate();
+  }
+  prepare(intent: SwitchIntent) {
+    this.db.transaction(() => {
+      const id = intent.next.id;
+      this.checkIntent(id, intent.key);
+      this.bind(id, active(intent.next).nativeId);
+      this.db.run("UPDATE intents SET body=? WHERE id=?", [JSON.stringify(intent), id]);
+    }).immediate();
+  }
+  private checkIntent(id: string, key: string) {
+    if (this.intent(id)?.key !== key) throw new InteractionConflictError("The pending switch has changed.");
+  }
+  commit(intent: SwitchIntent, receipt: SwitchReceipt) {
+    this.db.transaction(() => {
+      const { id } = intent.next;
+      this.checkIntent(id, intent.key);
+      requireRevision(this.thread(id), receipt.revision - 1);
+      this.bind(id, active(intent.next).nativeId);
+      this.db.run("INSERT OR REPLACE INTO threads VALUES(?,?)", [id, JSON.stringify(intent.next)]);
+      this.db.run("INSERT INTO receipts VALUES(?,?)", [intent.key, JSON.stringify(receipt)]);
+      this.db.run("DELETE FROM receipts WHERE rowid <= (SELECT max(rowid) FROM receipts)-1024");
+      this.db.run("DELETE FROM intents WHERE id=?", [id]);
+    }).immediate();
+  }
+  refuse(id: string, key: string) {
+    // Keep an empty, already-created target private for a subsequent retry.
+    this.db.run("DELETE FROM intents WHERE id=? AND json_extract(body,'$.key')=?", [id, key]);
+  }
+  update(thread: Thread) {
+    this.db.transaction(() => {
+      requireRevision(this.thread(thread.id), revision(thread));
+      if (this.intent(thread.id)) throw new InteractionConflictError("The conversation is switching agents.");
+      this.db.run("UPDATE threads SET body=? WHERE id=?", [JSON.stringify(thread), thread.id]);
+    }).immediate();
+  }
+}

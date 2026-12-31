@@ -7,19 +7,21 @@ import { ProviderUpdateCoalescer } from "./coalescer";
 import { chatTask, chatTimeout, clearChatTimeout, type ChatTaskScheduler } from "./task-scheduler";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
 import type { NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle, TranscriptReadIntent } from "./provider";
-import { InterruptNotAppliedError, UnsupportedVariantSelectionError, type ChatProvider, type ProviderAttachment, type ProviderSession } from "./provider";
+import { InterruptNotAppliedError, OperationOutcomeUnknownError, UnsupportedVariantSelectionError, type ChatProvider, type ProviderAttachment, type ProviderSession } from "./provider";
 import { IdempotencyReceipts } from "./receipts";
-import { CommandAttachmentsError, ConversationRenameUnsupportedError, InvalidConversationTitleError, InvalidModelSelectionError, InvalidModeSelectionError, InvalidVariantSelectionError, SideGenerationUnsupportedError, UnknownAttachmentError, UsageUnsupportedError } from "./adapter/errors";
+import { CommandAttachmentsError, ConversationRenameUnsupportedError, InteractionConflictError, InvalidConversationTitleError, InvalidModelSelectionError, InvalidModeSelectionError, InvalidVariantSelectionError, SideGenerationUnsupportedError, UnknownAttachmentError, UsageUnsupportedError } from "./adapter/errors";
 import { ConversationReplay, type ReplaySubscription } from "./replay";
 import { Interactions } from "./adapter/interactions";
-import { ReversibleHistory } from "./adapter/reversible-history";
-import { Dock, type PromptAcceptance } from "./adapter/dock";
+import { ReversibleHistory, type ReversibleHistoryGuard } from "./adapter/reversible-history";
+import { Dock, type DockDispatchInput, type PromptAcceptance } from "./adapter/dock";
 import { HistoryReader } from "./adapter/history-reader";
 import { BackgroundRecovery } from "./adapter/background-recovery";
 import { WorkerAccounting } from "./adapter/worker-accounting";
 import { ConversationProjection, LruProjectionStore, snapshotTurns, StreamProvenance, type ConversationProjectionStore } from "./adapter/conversation-projection";
 import { parsePromptSlashCommand, sideQuestionOperation } from "./slash-commands";
 import { isLiveConversationStatus } from "./types";
+import { CHAT_TURN, executionLive, isVisualTurnLive, type ChatTurnIdentity } from "./turn-liveness";
+import { workerIsActive, workerState } from "./worker-state";
 import type { ChatActionContext, AutomaticBackgroundFeedback } from "./types";
 import type {
   BackgroundTaskOutput,
@@ -29,6 +31,7 @@ import type {
   ChatCommand,
   ChatModel,
   ConversationConfiguration,
+  ConversationItem,
   ConversationSnapshot,
   ConversationStatus,
   ConversationSummary,
@@ -138,6 +141,7 @@ export class ChatAdapter {
   // survives projection eviction. This is what distinguishes "the store says
   // running because OpenCode died mid-turn" from "running right now".
   private readonly liveTurns = new Map<string, ConversationStatus>();
+  private readonly sideQuestions = new Map<string, number>();
   // Request-scoped execution fences, not inbox/activity revisions. A native
   // parent wake can overtake an interrupt response (even across projection
   // eviction); its live status makes that old response stale. Only in-flight
@@ -370,9 +374,19 @@ export class ChatAdapter {
     return [...commands.filter(command => !localNames.has(command.name)), ...REVERSIBLE_HISTORY_COMMANDS];
   }
 
-  async createConversation(): Promise<ConversationSnapshot> {
+  async createConversation(allocated?: (id: string) => void): Promise<ConversationSnapshot> {
     const configuration = this.newConversationDefaults ?? await this.provider.newConversationConfiguration();
-    const created = await this.provider.createSession(this.id(), configuration);
+    // A provisional session must stay private even if a subsequent lookup
+    // or history read fails. ACP can report the ID before its MCP handshake.
+    let recorded: string | undefined;
+    const record = allocated && ((id: string) => {
+      if (recorded === id) return;
+      if (recorded !== undefined) throw new ConversationNotFoundError();
+      allocated(id);
+      recorded = id;
+    });
+    const created = await this.provider.createSession(this.id(), configuration, record);
+    record?.(created.id);
     const session = await this.requireSession(created.id);
     this.rememberInventorySession(session.id, await this.classifyInventorySession(session), true);
     const projection = this.projection(session.id);
@@ -401,7 +415,7 @@ export class ChatAdapter {
     return { version: 1, conversationId: id, complete: true, entries: compactWorkerEvidence(snapshot.items) };
   }
 
-  async history(id: string, options: { cursor?: string; limit?: number; intent?: TranscriptReadIntent } = {}): Promise<ConversationSnapshot> {
+  async history(id: string, options: { cursor?: string; after?: string | null; limit?: number; intent?: TranscriptReadIntent } = {}): Promise<ConversationSnapshot> {
     if (this.provider.waitForEventStream && !this.pumpPromise) void this.startEventPump().catch(() => undefined);
     const read = this.historyReader.history(id, options);
     const need = options.cursor || options.limit !== undefined ? undefined : this.priceNeeds.get(id);
@@ -655,15 +669,7 @@ export class ChatAdapter {
    * on an idle conversation — a busy one holds the message instead — inside
    * the per-conversation admission lane.
    */
-  private async dispatchPrompt(conversationId: string, projection: ConversationProjection, initialSession: ProviderSession, input: {
-    messageId: string;
-    text: string;
-    requestId: string;
-    attachments?: MessageAttachment[];
-    model?: ModelSelection;
-    mode?: string;
-    variant?: string;
-  }): Promise<{ messageId: string; configuration: ConversationConfiguration; conversation?: ConversationSummary; operation?: "reload" }> {
+  private async dispatchPrompt(conversationId: string, projection: ConversationProjection, initialSession: ProviderSession, input: DockDispatchInput): Promise<{ messageId: string; configuration: ConversationConfiguration; conversation?: ConversationSummary; operation?: "reload" }> {
     let session = initialSession;
     const { text, mode, variant } = input;
     // Emptiness is checked before dispatch (afterwards the store already
@@ -677,6 +683,17 @@ export class ChatAdapter {
       renameToFirstPrompt = page.items.length === 0;
     }
     let conversation: ConversationSummary | undefined;
+    // Keep the last switch check after all asynchronous preparation. Never
+    // overwrite a turn that started during validation with our own "sending".
+    const switchAttachments = input.switching ? await this.locateAttachments(input.attachments) : undefined;
+    if (input.switching) {
+      if (text.startsWith("/") && parseSlashCommand(text, await this.provider.listCommands())) {
+        throw new InteractionConflictError("Send an ordinary prompt to switch agents.");
+      }
+      await this.checkSwitchIdle(initialSession);
+      projection = this.projection(conversationId);
+      this.checkLocalSwitchIdle(initialSession, projection);
+    }
     projection.statusUpdate("sending");
     const woke = this.dock.dispatching(conversationId);
     try {
@@ -687,16 +704,16 @@ export class ChatAdapter {
       // proved the text was no listed command, and re-parsing here could
       // reroute a held message onto the command path — which carries no
       // attachments — if the list changed while it waited.
-      const slash = text.startsWith("/") && !input.attachments?.length
+      const slash = !input.switching && text.startsWith("/") && !input.attachments?.length
         ? parseSlashCommand(text, await this.provider.listCommands())
         : undefined;
       // Stored bytes are located at dispatch, not carried by the held entry:
       // the queue holds references, and a reference that stopped resolving
       // while held fails the delivery like any provider refusal.
-      const providerAttachments = await this.locateAttachments(input.attachments);
+      const providerAttachments = switchAttachments ?? await this.locateAttachments(input.attachments);
       const accepted: { messageId: string; text?: string; operation?: "reload" } = slash
         ? await this.provider.command(conversationId, { id: input.messageId, name: slash.name, arguments: slash.arguments, listed: slash.command, model: input.model, mode, variant })
-        : await this.provider.prompt(conversationId, { id: input.messageId, text, delivery: "queue", ...(providerAttachments.length ? { attachments: providerAttachments } : {}), model: input.model, mode, variant });
+        : await this.provider.prompt(conversationId, { id: input.messageId, text, delivery: "queue", ...(input.switching ? { handoff: true } : {}), ...(providerAttachments.length ? { attachments: providerAttachments } : {}), model: input.model, mode, variant });
       // A dispatch wakes the agent, which takes its pending steers with it.
       woke();
       // "sending" ends at acceptance, BEFORE the rename side-work below —
@@ -719,7 +736,7 @@ export class ChatAdapter {
           // the stale first-prompt decision cannot overwrite that title.
           session = await this.requireSession(conversationId);
           if (isDefaultConversationTitle(session.title)) {
-            session = await this.provider.renameSession!(conversationId, deriveConversationTitle(text));
+            session = await this.provider.renameSession!(conversationId, deriveConversationTitle(input.originalText ?? text));
             const metadata = await this.classifyInventorySession(session);
             if (!metadata.inWorkspace) throw new ConversationNotFoundError();
             this.rememberInventorySession(session.id, metadata, true);
@@ -735,6 +752,7 @@ export class ChatAdapter {
         ? new InvalidVariantSelectionError(error.message)
         : error;
       if (projection.status === "sending") projection.statusUpdate("failed", errorMessage(mapped));
+      if (mapped instanceof OperationOutcomeUnknownError) this.dock.unconfirmedTurn(conversationId);
       throw mapped;
     }
   }
@@ -776,6 +794,56 @@ export class ChatAdapter {
     return isLiveConversationStatus(projection.status) || this.liveTurns.has(conversationId);
   }
 
+  async assertSwitchIdle(id: string): Promise<void> {
+    if (this.promptAdmissions.has(id)) throw new InteractionConflictError("Another action is in progress. Try switching agents again when it finishes.");
+    return this.enqueuePromptAdmission(id, async () => {
+      const session = await this.requireSession(id);
+      await this.checkSwitchIdle(session);
+      this.checkLocalSwitchIdle(session, this.projection(id));
+    });
+  }
+
+  private checkLocalSwitchIdle(session: ProviderSession, projection: ConversationProjection): void {
+    const id = session.id;
+    if (this.disposed || this.provider.threadLookupReady?.(id) === false) {
+      throw new InteractionConflictError("Conversation history lookup is unavailable for this agent.");
+    }
+    this.dock.assertSwitchIdle(id, projection);
+    if (this.sideQuestions.has(id)) throw new InteractionConflictError("Wait for the side answer before switching agents.");
+    if (this.stoppingTurns.has(id) || isVisualTurnLive(this.summary(session))) {
+      throw new InteractionConflictError("Wait for the current turn to finish before switching agents.");
+    }
+    if (projection.status === "scheduled") throw new InteractionConflictError("Resolve scheduled wakeups before switching agents.");
+    if (projection.status === "background") throw new InteractionConflictError("Wait for background work to finish before switching agents.");
+    assertIdleRows(projection.items());
+  }
+
+  /** Read native evidence without recovering, cancelling or draining any work. */
+  private async checkSwitchIdle(session: ProviderSession): Promise<void> {
+    const id = session.id;
+    const provider = this.provider;
+    const [requests, inbox, history, tasks, workers, scheduled, paused, tail] = await Promise.all([
+      this.interactions.readPending(id),
+      provider.listPendingInbox?.(id),
+      provider.getReversibleHistoryState?.(id),
+      provider.listBackgroundTasks?.(),
+      provider.reconcileBackgroundTasks?.(id, { fresh: true }),
+      provider.listScheduledWakeups?.(),
+      provider.listPausedWakeups?.(id),
+      provider.listMessages(id, { limit: 32, intent: "background" }),
+    ]);
+    for (const result of requests) {
+      if (result.status === "rejected") throw new InteractionConflictError("Could not verify outstanding requests before switching agents.");
+      if (result.value.length) throw new InteractionConflictError("Answer outstanding requests before switching agents.");
+    }
+    if (inbox?.length) throw new InteractionConflictError("Resolve pending input before switching agents.");
+    if (history?.staged || tail.revertVisibility?.state.staged) throw new InteractionConflictError("Finish the staged history change before switching agents.");
+    if (tasks?.some(task => task.conversationId === id)) throw new InteractionConflictError("Wait for background work to finish before switching agents.");
+    if (scheduled?.some(wakeup => wakeup.conversationId === id) || paused?.length) throw new InteractionConflictError("Resolve scheduled wakeups before switching agents.");
+    assertIdleRows(workers ?? tail.facts?.backgroundTasks ?? []);
+    assertIdleRows(tail.items);
+  }
+
   // OpenCode applies prompts to one conversation in admission order. Keep the
   // matching cache commit in that same order even if provider requests settle
   // out of order; a failed admission must not block the next request. Each
@@ -783,12 +851,12 @@ export class ChatAdapter {
   private enqueuePromptAdmission<T>(conversationId: string, operation: () => Promise<T>): Promise<T> {
     const previous = this.promptAdmissions.get(conversationId) ?? Promise.resolve();
     const next = this.runTask(`prompt.admission:${conversationId}`, () => previous.then(operation, operation));
-    const tail = next.then(() => undefined, () => undefined);
-    this.promptAdmissions.set(conversationId, tail);
-    void tail.then(() => {
+    const finished = () => {
       if (this.promptAdmissions.get(conversationId) === tail) this.promptAdmissions.delete(conversationId);
       this.dock.trimSettlements();
-    });
+    };
+    const tail = next.then(finished, finished);
+    this.promptAdmissions.set(conversationId, tail);
     return next;
   }
 
@@ -856,20 +924,20 @@ export class ChatAdapter {
       : this.enqueuePromptAdmission(conversationId, stopNow));
   }
 
-  undo(conversationId: string, requestId: string): Promise<ReversibleHistoryResult> {
-    return this.reversibleHistory.mutate("undo", conversationId, requestId);
+  undo(conversationId: string, requestId: string, guard?: ReversibleHistoryGuard): Promise<ReversibleHistoryResult> {
+    return this.reversibleHistory.mutate("undo", conversationId, requestId, undefined, guard);
   }
 
-  redo(conversationId: string, requestId: string): Promise<ReversibleHistoryResult> {
-    return this.reversibleHistory.mutate("redo", conversationId, requestId);
+  redo(conversationId: string, requestId: string, guard?: ReversibleHistoryGuard): Promise<ReversibleHistoryResult> {
+    return this.reversibleHistory.mutate("redo", conversationId, requestId, undefined, guard);
   }
 
-  revert(conversationId: string, messageId: string, requestId: string): Promise<ReversibleHistoryResult> {
-    return this.reversibleHistory.mutate("revert", conversationId, requestId, messageId);
+  revert(conversationId: string, messageId: string, requestId: string, guard?: ReversibleHistoryGuard): Promise<ReversibleHistoryResult> {
+    return this.reversibleHistory.mutate("revert", conversationId, requestId, messageId, guard);
   }
 
-  restore(conversationId: string, messageId: string, requestId: string): Promise<ReversibleHistoryResult> {
-    return this.reversibleHistory.mutate("restore", conversationId, requestId, messageId);
+  restore(conversationId: string, messageId: string, requestId: string, guard?: ReversibleHistoryGuard): Promise<ReversibleHistoryResult> {
+    return this.reversibleHistory.mutate("restore", conversationId, requestId, messageId, guard);
   }
 
   respondPermission(conversationId: string, requestId: string, clientRequestId: string, outcome: PermissionOutcome, choiceId?: string): Promise<{ outcome: PermissionOutcome }> {
@@ -920,12 +988,19 @@ export class ChatAdapter {
     // Independent of admission: do not wait for or interrupt a foreground turn.
     // Do not cache personal side questions in workspace-shared action receipts.
     // The initiating page guards concurrent clicks and never replays on reconnect.
-    return { text: await this.provider.generate!(conversationId, [
-      "The user is asking a quick side question about the conversation so far.",
-      "Answer directly and concisely in markdown from what you already know.",
-      "Do not call any tools and do not take any actions.",
-      "", question,
-    ].join("\n")) };
+    this.sideQuestions.set(conversationId, (this.sideQuestions.get(conversationId) ?? 0) + 1);
+    try {
+      return { text: await this.provider.generate(conversationId, [
+        "The user is asking a quick side question about the conversation so far.",
+        "Answer directly and concisely in markdown from what you already know.",
+        "Do not call any tools and do not take any actions.",
+        "", question,
+      ].join("\n")) };
+    } finally {
+      const remaining = this.sideQuestions.get(conversationId)! - 1;
+      if (remaining) this.sideQuestions.set(conversationId, remaining);
+      else this.sideQuestions.delete(conversationId);
+    }
   }
 
   cancelWakeup(conversationId: string, wakeupId: string, clientRequestId: string): Promise<{ cancelled: true }> {
@@ -1408,6 +1483,28 @@ export class ChatAdapter {
     const summary = { id: session.id, title: session.title, createdAt: session.createdAt, updatedAt: session.updatedAt, status };
     const projection = this.projections.get(session.id);
     return projection?.status === status ? projection.withVisualStatus(summary) : summary;
+  }
+}
+
+function assertIdleRows(items: readonly ConversationItem[]): void {
+  for (const item of items) {
+    if ((item.type === "question" || item.type === "permission") && item.status === "pending") {
+      throw new InteractionConflictError("Answer outstanding requests before switching agents.");
+    }
+    if (item.type === "background_task" && workerIsActive(workerState(item.status, item.stateUncertain, item.activity))) {
+      throw new InteractionConflictError("Background work is running or its status is unknown.");
+    }
+    if (item.type === "scheduled_wakeup" && (item.status === "pending" || item.status === "paused")) {
+      throw new InteractionConflictError("Resolve scheduled wakeups before switching agents.");
+    }
+    // A provisional text token is sealed by the ordered status stream.
+    // Claude's stored messages have no matching result frame, so replay
+    // alone leaves that token open even after the session finished.
+    const authoritative = (item as ChatTurnIdentity)[CHAT_TURN]?.authority === "authoritative";
+    if (authoritative && executionLive(item) || item.type === "turn_status" && isLiveConversationStatus(item.status)
+      || (item.type === "tool" || item.type === "command" || item.type === "reasoning") && (item.status === "pending" || item.status === "running")) {
+      throw new InteractionConflictError("Wait for the current turn to finish before switching agents.");
+    }
   }
 }
 

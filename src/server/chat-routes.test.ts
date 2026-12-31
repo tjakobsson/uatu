@@ -30,6 +30,7 @@ import { ChatApiClient } from "../chat/client";
 import { applyChatEvent, projectionFromSnapshot } from "../chat/projection";
 import { createLiveChannel, type LiveChannelSource } from "../shell/live-channel";
 import { OPENCODE_AGENT } from "../chat/opencode/descriptor";
+import { CLAUDE_CODE_AGENT } from "../chat/claude/descriptor";
 
 const TOKEN = "chat-test-token";
 // The conversation route opens with an `open` event naming the cursor its
@@ -266,12 +267,12 @@ class FakeChatService implements WorkspaceChatService {
   private require(id: string) { if (id !== "local") throw new ConversationNotFoundError(); }
 }
 
-function routes(chatService = new FakeChatService(), basePath = "/", chatKeepaliveMs?: number, metrics?: MetricsRegistry, childPolicy?: ReturnType<typeof readChildPolicyBootstrap>, visualStore?: VisualStore, renderRequests?: RenderRequests) {
+function routes(chatService = new FakeChatService(), basePath = "/", chatKeepaliveMs?: number, metrics?: MetricsRegistry, childPolicy?: ReturnType<typeof readChildPolicyBootstrap>, visualStore?: VisualStore, renderRequests?: RenderRequests, router?: MultiAgentChatService) {
   const repo = path.resolve(import.meta.dir, "..", "..");
   // The real router over the single-agent fake: route tests exercise the
   // qualifying seam exactly as production does. The fake keeps owning the
   // attachment behavior through the store adapter.
-  const routed = new MultiAgentChatService({
+  const routed = router ?? new MultiAgentChatService({
     workspacePath: repo,
     ...(visualStore ? { visualStore } : {}),
     agents: [{ descriptor: OPENCODE_AGENT, service: chatService }],
@@ -323,6 +324,41 @@ function request(pathname: string, init: RequestInit = {}, params?: Record<strin
 describe("render request routes", () => {
   const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
   type Post = { POST(request: Request): Promise<Response> };
+
+  test("a signed switch binds the prompter to the native receiver and fences stale or foreign writes", async () => {
+    const authority = createChildPolicyAuthority("project", "/s/project/");
+    const render = new RenderRequests();
+    const agents = [OPENCODE_AGENT, CLAUDE_CODE_AGENT].map(descriptor => {
+      const service = new FakeChatService();
+      service.status = async () => ({ state: "ready", version: "2", agent: { ...descriptor, capabilities: ["uatu-tools"] } });
+      return { descriptor, service };
+    });
+    const router = new MultiAgentChatService({ workspacePath: process.cwd(), agents, threadStateRoot: ":memory:" });
+    try {
+      const table = routes(agents[0]!.service, "/s/project/", undefined, undefined, readChildPolicyBootstrap(authority.bootstrap()), undefined, render, router);
+      const base = "/s/project/api/chat/conversations/";
+      const post = (id: string, action: string, payload: object, origin = "http://127.0.0.1:4711") => {
+        const path = `${base}${id}/${action}`;
+        const handler = table[`${base}:conversationId/${action}`] as Post;
+        const body = JSON.stringify(payload);
+        const headers: Record<string, string> = { origin, "content-type": "application/json" };
+        if (action === "prompts") headers[CHILD_POLICY_HEADER] = authority.sign({ method: "POST", pathname: path, body }, { principal: "alice", revision: 1, autoBackgroundOnSteer: false });
+        return handler.POST(request(path, { method: "POST", headers, body }, { conversationId: id }));
+      };
+      const prompt = { requestId: "switch", text: "review", targetAgentId: "claude", switchRevision: 0 };
+      expect((await post("opencode:local", "prompts", prompt, "https://other.invalid")).status).toBe(403);
+      expect((await post("opencode:foreign", "prompts", prompt)).status).toBe(404);
+      expect((await post("opencode:local", "prompts", { ...prompt, switchRevision: -1 })).status).toBe(400);
+      expect((await post("opencode:local", "prompts", prompt)).status).toBe(202);
+      expect((await post("opencode:local", "prompts", prompt)).status).toBe(202);
+      expect(agents[1]!.service.actionContexts).toHaveLength(1);
+      expect(render.prompters.latest("claude:local")).toBe("alice");
+      expect(render.prompters.latest("opencode:local")).toBeNull();
+      expect((await post("opencode:local", "cancel", { requestId: "stale" })).status).toBe(409);
+      expect((await post("claude:local", "cancel", { requestId: "alias", switchRevision: 1 })).status).toBe(404);
+      expect((await post("opencode:local", "cancel", { requestId: "active", switchRevision: 1 })).status).toBe(200);
+    } finally { await router.dispose(); }
+  });
 
   test("a verified prompt records its Hub user as the conversation's prompter; an unsigned one records nobody", async () => {
     const authority = createChildPolicyAuthority("project", "/s/project/");

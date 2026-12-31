@@ -42,7 +42,14 @@ channels:
           byte-bounded per conversation. `conversation.configuration`
           publishes a newly effective model, mode, or variant after prompt
           acceptance or an agent-side change. `conversation.updated` publishes
-          summary changes such as a persisted rename. `conversation.queue`
+          summary changes such as a persisted rename. The key stays stable
+          across agent switches. Use the summary's `agent`, not the key prefix.
+          On switch, resync from a fresh snapshot and its cursor; never merge
+          late events from the previous binding. `switchRevision` counts
+          accepted switches (absent means zero), not event sequence numbers.
+          Items may identify their `segment` and `sourceAgent`; an `agent-switch`
+          notice marks a new segment even on return to a previous agent.
+          `conversation.queue`
           restates the workspace-held message queue after a message is held,
           removed, or delivered, so every client shows the same queue at the
           same point in the stream. All three are ordered, replayable,

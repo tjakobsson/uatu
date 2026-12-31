@@ -4,6 +4,7 @@ import type { LiveSubscription, LiveSubscriptionKey } from "../shared/live-proto
 import type { LiveChannel, LiveTopicConsumer } from "../shell/live-channel";
 import { ChatApiClient, ChatConnectionInterruptedError, ChatTransportError } from "./client";
 import { OPENCODE_AGENT } from "./opencode/descriptor";
+import { CLAUDE_CODE_AGENT } from "./claude/descriptor";
 
 const originalDocument = Reflect.get(globalThis, "document");
 
@@ -13,6 +14,74 @@ afterEach(() => {
 });
 
 describe("chat API client", () => {
+  test("only a fresh current snapshot advances the public conversation's write revision", async () => {
+    const id = "opencode:c/1";
+    const channel = new FakeChannel();
+    const bodies: unknown[] = [];
+    let revision = 1;
+    const summary = () => ({ ...snapshot().conversation, id, agent: CLAUDE_CODE_AGENT, switchRevision: revision });
+    const client = new ChatApiClient(async (url, init) => {
+      if (init?.body) {
+        bodies.push(JSON.parse(String(init.body)));
+        return Response.json({ messageId: "m", configuration: {}, conversation: summary() });
+      }
+      if (String(url).endsWith("/conversations")) return Response.json({ conversations: [summary()] });
+      return Response.json({ ...snapshot(), conversation: summary() });
+    }, () => channel);
+    const switchTo = { targetAgentId: "claude", switchRevision: 0 };
+    await client.prompt(id, "first", "Review", undefined, undefined, undefined, undefined, "queue", switchTo);
+    await client.cancel(id, "before-snapshot");
+    await client.snapshot(id);
+    revision = 3;
+    await client.conversations();
+    client.stream(id, "cursor", { event() {}, resync() {}, error(error) { throw error; } });
+    channel.deliver(id, { type: "conversation.updated", conversationId: id, generation: "g", sequence: 1, conversation: summary() }, "next");
+    await client.snapshot(id, "older-page");
+    await client.prompt(id, "ordinary", "Continue");
+    await client.snapshot(id);
+    revision = 1;
+    await client.snapshot(id);
+    await client.cancel(id, "current");
+    await client.cancel("claude:c/1", "other");
+    await client.prompt(id, "first", "Review", undefined, undefined, undefined, undefined, "queue", switchTo);
+    expect(bodies).toEqual([
+      { requestId: "first", text: "Review", delivery: "queue", ...switchTo },
+      { requestId: "before-snapshot" },
+      { requestId: "ordinary", text: "Continue", switchRevision: 1 },
+      { requestId: "current", switchRevision: 3 },
+      { requestId: "other" },
+      { requestId: "first", text: "Review", delivery: "queue", ...switchTo },
+    ]);
+  });
+
+  test("each linked JSON write sends its precondition and surfaces a blocker without retry", async () => {
+    const id = "c/1";
+    const calls: unknown[] = [];
+    const client = new ChatApiClient(async (_, init) => {
+      if (!init?.body) return Response.json({ ...snapshot(), conversation: { ...snapshot().conversation, switchRevision: 2 } });
+      calls.push(JSON.parse(String(init.body)));
+      return Response.json({ error: "Refresh this conversation" }, { status: 409 });
+    });
+    await client.snapshot(id);
+    const writes = [
+      () => client.prompt(id, "r", "Review", undefined, undefined, undefined, undefined, undefined, { targetAgentId: "claude" }),
+      () => client.cancel(id, "r"), () => client.renameConversation(id, "r", "Title"),
+      () => client.undo(id, "r"), () => client.redo(id, "r"),
+      () => client.revert(id, "m", "r"), () => client.restore(id, "m", "r"),
+      () => client.removeQueued(id, "m", "r"), () => client.sendNow(id, "m", "r"),
+      () => client.discardUnconfirmedSteer(id, "m", "r", "token"), () => client.changeDelivery(id, "m", "r", "queue"),
+      () => client.permission(id, "i", "r", "rejected"), () => client.question(id, "i", "r", { kind: "rejected" }),
+      () => client.stopTask(id, "t", "r"), () => client.backgroundBlockingWork(id, "r"),
+      () => client.generate(id, "r", "Why?"), () => client.cancelWakeup(id, "w", "r"), () => client.release(id, "r"),
+    ];
+    for (const write of writes) {
+      await expect(write()).rejects.toMatchObject({ status: 409, message: "Refresh this conversation" });
+    }
+    expect(calls).toHaveLength(writes.length);
+    for (const body of calls) expect(body).toMatchObject({ requestId: "r", switchRevision: 2 });
+    expect(calls[0]).toMatchObject({ targetAgentId: "claude" });
+  });
+
   test("discard posts only the scoped uncertainty token and requires an explicit unknown-outcome acknowledgement", async () => {
     Reflect.set(globalThis, "document", { querySelector: () => ({ getAttribute: () => "/s/work/" }) });
     resetAppBasePathForTests();

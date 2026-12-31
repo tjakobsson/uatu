@@ -5,6 +5,12 @@ import { VISUAL_MAX_COUNT } from "./visual-types";
 import { CHAT_STATUS_REPEAT, executionLive, isReplyLive, isTextSealed, isVisualTurnLive, type ChatStatusLiveness } from "./turn-liveness";
 import { visualAdmissionIdentity, visualCaptureIdentity } from "./visual-identity";
 import { decodeReplayCursor } from "./replay";
+import { ConversationThreads, type SwitchSelection } from "./threads";
+import { active, revision, ThreadStore } from "./thread-store";
+import { guardHistory, nativeRow, publicSnapshot, threadEvent, threadHistory, threadState, threadSummary, toNativeCursor, toPublicCursor } from "./thread-history";
+import { stripHandoff } from "./handoff-context";
+import { HistoryChangedError } from "./history-position";
+import { threadWorkerEvidence } from "./thread-workers";
 import type { TranscriptReadIntent } from "./provider";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
 import { NotificationFeed } from "./notification-feed";
@@ -12,7 +18,7 @@ import type { ChatActionContext, AutomaticBackgroundFeedback } from "./types";
 import { qualifyNotificationEvent } from "./notifications";
 import type { WorkspaceChatService } from "./service";
 import { ConversationNotFoundError } from "./workspace";
-import { BackgroundTasksUnsupportedError, SideGenerationUnsupportedError } from "./adapter/errors";
+import { BackgroundTasksUnsupportedError, InteractionConflictError, SideGenerationUnsupportedError } from "./adapter/errors";
 import type {
   AgentChatStatus,
   BackgroundTaskOutput,
@@ -63,7 +69,7 @@ export class UnknownAgentError extends Error {
 }
 
 /**
- * `<agentId>:<conversationId>` — the wire form of a conversation id (D3).
+ * `<agentId>:<conversationId>` — the identity of a native session (D3).
  * Agent ids never contain a colon (the registry enforces it), so the first
  * colon is always the boundary. Provider ids pass through untouched behind
  * it, which is what keeps existing OpenCode conversations addressable.
@@ -80,6 +86,9 @@ export function parseQualifiedConversationId(qualified: string): { agentId: stri
 
 export type MultiAgentChatServiceOptions = {
   workspacePath: string;
+  // The workspace session supplies a private root. Isolated test routers
+  // can opt into a transient store without touching the user's state.
+  threadStateRoot?: string;
   // Presentation order; the first entry is the server's default agent.
   agents: RegisteredChatAgent[];
   attachmentStore?: AttachmentStore;
@@ -125,7 +134,8 @@ export interface MultiAgentWorkspaceChatService {
     /** Internal transport hint: a visual resync is owed at this native cursor. */
     replayVisualResyncCursor?: string;
   }>;
-  prompt(id: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[], delivery?: MessageDelivery, context?: ChatActionContext, operationReceipt?: string): Promise<{
+  withMutation?<T>(id: string, expected: number | undefined, run: () => Promise<T>): Promise<T>;
+  prompt(id: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[], delivery?: MessageDelivery, context?: ChatActionContext, operationReceipt?: string, selection?: SwitchSelection): Promise<{
     messageId: string;
     pending: boolean;
     delivery: MessageDelivery;
@@ -144,6 +154,8 @@ export interface MultiAgentWorkspaceChatService {
   // Publishes `render.page` on the conversation's stream (render tools, D7).
   // Starts nothing: a conversation whose agent is not running hears nothing.
   publishRenderPage?(id: string, path: string | null): void;
+  renderOwner?(nativeId: string): string | null;
+  renderSession?(publicId: string): string;
   cancel(id: string, requestId: string): Promise<{ cancelled: true }>;
   undo(id: string, requestId: string): Promise<ReversibleHistoryResult>;
   redo(id: string, requestId: string): Promise<ReversibleHistoryResult>;
@@ -163,16 +175,15 @@ export interface MultiAgentWorkspaceChatService {
 }
 
 /**
- * The workspace's chat surface over N agents: a thin router (D3). Every
- * conversation-scoped call parses the qualified id, delegates to the owning
- * agent's stack with the bare id, and re-qualifies every conversation id in
- * the result. Status and inventory fan out and merge; one agent failing
- * affects only its own entries.
+ * The workspace router resolves public conversations before delegating
+ * qualified native IDs. Only the native stack sees its own bare IDs.
  */
 // Conversations whose render page is remembered for snapshots, newest kept.
 const RENDER_PAGES_MAX = 1024;
 
 export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
+  private readonly threads?: ConversationThreads;
+  private readonly switchListeners = new Map<string, Set<() => void>>();
   readonly notificationFeed = new NotificationFeed();
   private readonly notificationUnsubscribes: Array<() => void> = [];
   private readonly agentsById = new Map<string, RegisteredChatAgent>();
@@ -227,10 +238,28 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
       this.agentsById.set(agent.descriptor.id, agent);
     }
     this.order = [...options.agents];
+    if (options.threadStateRoot !== undefined) {
+      this.threads = new ConversationThreads(new ThreadStore(options.workspacePath, options.threadStateRoot), {
+        agent: id => this.requireAgent(id),
+        create: (id, allocated) => this.createConversation(id, allocated),
+        read: (id, cursor, limit) => this.nativeHistory(id, { cursor, limit, intent: "front" }),
+        send: input => this.nativePrompt(input.id, input.requestId, input.text, input.model, input.mode, input.variant,
+          input.attachments, input.delivery, input.context, input.operationReceipt),
+        changed: id => {
+          this.inventoryHub.tick();
+          for (const notify of this.switchListeners.get(id) ?? []) notify();
+        },
+      });
+    }
     for (const agent of this.order) {
       const feed = agent.service.notificationFeed;
       if (!feed) continue;
-      const publish = (event: import("./notifications").AgentNotificationEvent) => this.notificationFeed.publish(qualifyNotificationEvent(agent.descriptor.id, event));
+      const publish = (event: import("./notifications").AgentNotificationEvent) => {
+        const qualified = qualifyNotificationEvent(agent.descriptor.id, event);
+        const address = qualified.type === "notification" ? qualified.notification : qualified;
+        address.conversationId = this.threads?.store.owner(address.conversationId) ?? address.conversationId;
+        this.notificationFeed.publish(qualified);
+      };
       for (const notification of feed.snapshot()) publish({ type: "notification", notification });
       this.notificationUnsubscribes.push(feed.listen(publish));
     }
@@ -309,6 +338,10 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
    * (spec: a failing agent does not empty the chooser).
    */
   async listConversations(): Promise<AgentConversationSummary[]> {
+    return this.threads ? this.threads.list(() => this.nativeList()) : this.nativeList();
+  }
+
+  private async nativeList(): Promise<AgentConversationSummary[]> {
     const lists = await Promise.all(this.order.map(async agent => {
       const id = agent.descriptor.id;
       const late = this.lateLists.get(id);
@@ -401,9 +434,9 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
     return merged;
   }
 
-  async createConversation(agentId?: string): Promise<AgentConversationSnapshot> {
+  async createConversation(agentId?: string, allocated?: (nativeId: string) => void): Promise<AgentConversationSnapshot> {
     const agent = this.requireAgent(agentId ?? this.defaultAgentId());
-    const created = await agent.service.createConversation();
+    const created = await agent.service.createConversation(allocated && (nativeId => allocated(qualifyConversationId(agent.descriptor.id, nativeId))));
     this.invalidateLateList(agent.descriptor.id);
     return qualifyAgentSnapshot(agent.descriptor, created);
   }
@@ -433,7 +466,19 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
   }
 
   async history(id: string, options?: { cursor?: string; limit?: number; intent?: TranscriptReadIntent }): Promise<AgentConversationSnapshot> {
-    const { agent, conversationId } = this.resolve(id);
+    if (!this.threads) return publicSnapshot(await this.nativeHistory(id, options));
+    await this.threads.recover(id);
+    const thread = this.threads.resolve(id);
+    const page = thread
+      ? await threadHistory(thread, await this.nativeHistory(active(thread).nativeId, { ...options, cursor: undefined }),
+        (nativeId, cursor, limit) => this.nativeHistory(nativeId, { ...options, cursor, limit }), options)
+      : publicSnapshot(await this.nativeHistory(id, options));
+    if (revision(thread) !== revision(this.threads.resolve(id))) throw new HistoryChangedError();
+    return page;
+  }
+
+  private async nativeHistory(id: string, options?: { cursor?: string; limit?: number; intent?: TranscriptReadIntent }): Promise<AgentConversationSnapshot> {
+    const { agent, conversationId } = this.resolveNative(id);
     const page = agent.service.history(conversationId, options).then(snapshot =>
       this.enrichSnapshot(qualifyAgentSnapshot(agent.descriptor, snapshot), !options?.cursor));
     const read = { id, page };
@@ -444,7 +489,15 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
   }
 
   async workerEvidence(id: string): Promise<import("./worker-dismissal-evidence").WorkerEvidenceSnapshot> {
-    const { agent, conversationId } = this.resolve(id);
+    const thread = this.threads?.resolve(id);
+    if (!thread) return this.nativeWorkerEvidence(id);
+    const result = await threadWorkerEvidence(thread, nativeId => this.nativeWorkerEvidence(nativeId));
+    if (revision(this.threads?.resolve(id)) !== revision(thread)) throw new HistoryChangedError();
+    return result;
+  }
+
+  private async nativeWorkerEvidence(id: string) {
+    const { agent, conversationId } = this.resolveNative(id);
     if (!agent.service.workerEvidence) throw new Error("authoritative worker evidence unavailable");
     const snapshot = await agent.service.workerEvidence(conversationId);
     if (snapshot.conversationId !== conversationId) throw new Error("authoritative conversation identity mismatch");
@@ -456,7 +509,55 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
     events: ChatEventSubscription;
     replayVisualResyncCursor?: string;
   }> {
-    const { agent, conversationId } = this.resolve(id);
+    if (!this.threads) return this.nativeSubscribe(id, options);
+    const thread = this.threads.resolve(id);
+    const source = await this.nativeSubscribe(thread ? active(thread).nativeId : id, {
+      ...options, cursor: thread ? toNativeCursor(thread, options?.cursor) : options?.cursor,
+    });
+    let snapshot: AgentConversationSnapshot;
+    try {
+      snapshot = thread ? await threadHistory(thread, source.snapshot,
+        (nativeId, cursor, limit) => this.nativeHistory(nativeId, { cursor, limit })) : publicSnapshot(source.snapshot);
+    } catch (error) { source.events.cancel(); throw error; }
+    const listeners = this.switchListeners.get(id) ?? new Set();
+    this.switchListeners.set(id, listeners);
+    let switched = false;
+    const notify = () => { switched = true; source.events.cancel(); };
+    listeners.add(notify);
+    const cancel = () => {
+      listeners.delete(notify);
+      if (!listeners.size) this.switchListeners.delete(id);
+      source.events.cancel();
+    };
+    const threads = this.threads;
+    const events = {
+      cancel,
+      async *[Symbol.asyncIterator](): AsyncIterator<ChatEvent> {
+        try {
+          for await (const event of source.events) {
+            if (switched) break;
+            // Do not parse the entire binding journal on each text delta.
+            // Only a replacement can update a visit's envelope in place.
+            const current = thread && (event.type === "conversation.queue" ||
+              event.type === "item.upsert" && event.item.type === "user_message") ? threads.resolve(id) : thread;
+            if (revision(current) !== revision(thread)) { switched = true; break; }
+            yield current ? threadEvent(current, event) : event;
+          }
+          if (switched) yield {
+            type: "resync", reason: "conversation-rewritten", conversationId: id,
+            generation: snapshot.generation, sequence: (decodeReplayCursor(snapshot.cursor)?.sequence ?? 0) + 1,
+          };
+        } finally { cancel(); }
+      },
+    };
+    if (revision(this.threads.resolve(id)) !== revision(thread)) notify();
+    return { snapshot, events, ...(source.replayVisualResyncCursor ? {
+      replayVisualResyncCursor: thread ? toPublicCursor(thread, source.replayVisualResyncCursor) : source.replayVisualResyncCursor,
+    } : {}) };
+  }
+
+  private async nativeSubscribe(id: string, options?: { cursor?: string; signal?: AbortSignal; reconnect?: boolean }) {
+    const { agent, conversationId } = this.resolveNative(id);
     if (this.disposed) throw new Error("Chat service is disposed");
     let boundary: ReturnType<typeof decodeReplayCursor> = null;
     type Assistant = Extract<ConversationItem, { type: "assistant_message" }>;
@@ -763,8 +864,23 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
       ...(replayNeedsVisualResync || initialVisualResync ? { replayVisualResyncCursor: snapshot.cursor } : {}) };
   }
 
-  async prompt(id: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[], delivery?: MessageDelivery, context?: ChatActionContext, operationReceipt?: string) {
-    const { agent, conversationId } = this.resolve(id);
+  withMutation<T>(id: string, expected: number | undefined, run: () => Promise<T>) {
+    return this.threads ? this.threads.mutation(id, expected, run) : run();
+  }
+
+  async readThread(callerId: string, cursor?: string) {
+    if (!this.threads) throw new ConversationNotFoundError();
+    return this.threads.readThread(callerId, cursor);
+  }
+
+  async prompt(id: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[], delivery?: MessageDelivery, context?: ChatActionContext, operationReceipt?: string, selection?: SwitchSelection) {
+    if (this.threads) return this.threads.send({ id, requestId, text, model, mode, variant, attachments, delivery, context, operationReceipt }, selection);
+    if (selection?.targetAgentId || selection?.switchRevision) throw new UnknownAgentError(selection.targetAgentId ?? "unavailable");
+    return this.nativePrompt(id, requestId, text, model, mode, variant, attachments, delivery, context, operationReceipt);
+  }
+
+  private async nativePrompt(id: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[], delivery?: MessageDelivery, context?: ChatActionContext, operationReceipt?: string) {
+    const { agent, conversationId } = this.resolveNative(id);
     const { conversation, ...accepted } = await agent.service.prompt(conversationId, requestId, text, model, mode, variant, attachments, delivery, context, operationReceipt);
     return {
       ...accepted,
@@ -859,9 +975,22 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
     return enriched;
   }
 
+  // The tab tracks the public conversation; claims and page operations
+  // remain with exactly the native session that opened the page.
+  renderOwner(nativeId: string): string | null {
+    const root = this.threads?.store.owner(nativeId);
+    if (!root) return nativeId;
+    return this.renderSession(root) === nativeId ? root : null;
+  }
+
+  renderSession(publicId: string): string {
+    const thread = this.threads?.store.thread(publicId);
+    return thread ? active(thread).nativeId : publicId;
+  }
+
   publishRenderPage(id: string, path: string | null): void {
     let resolved: { agent: RegisteredChatAgent; conversationId: string };
-    try { resolved = this.resolve(id); } catch { return; }
+    try { resolved = this.resolveNative(id); } catch { return; }
     // Remembered for snapshots first, so a snapshot taken after this event's
     // cursor carries the page and one taken before it is followed by it.
     this.renderPages.delete(id);
@@ -876,7 +1005,14 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
     const { agent, conversationId } = this.resolve(id);
     const renamed = await agent.service.renameConversation(conversationId, requestId, title);
     this.invalidateLateList(agent.descriptor.id);
-    return { conversation: qualifyAgentSummary(agent.descriptor, renamed.conversation) };
+    const summary = qualifyAgentSummary(agent.descriptor, renamed.conversation);
+    const thread = this.threads?.resolve(id);
+    if (!thread) return { conversation: summary };
+    thread.title = summary.title;
+    this.threads!.store.update(thread);
+    this.inventoryHub.tick();
+    for (const notify of this.switchListeners.get(id) ?? []) notify();
+    return { conversation: threadSummary(thread, summary) };
   }
 
   async cancel(id: string, requestId: string) {
@@ -885,23 +1021,35 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
   }
 
   async undo(id: string, requestId: string): Promise<ReversibleHistoryResult> {
-    const { agent, conversationId } = this.resolve(id);
-    return agent.service.undo(conversationId, requestId);
+    return this.changeHistory(id, "undo", requestId);
   }
 
   async redo(id: string, requestId: string): Promise<ReversibleHistoryResult> {
-    const { agent, conversationId } = this.resolve(id);
-    return agent.service.redo(conversationId, requestId);
+    return this.changeHistory(id, "redo", requestId);
   }
 
   async revert(id: string, messageId: string, requestId: string): Promise<ReversibleHistoryResult> {
-    const { agent, conversationId } = this.resolve(id);
-    return agent.service.revert(conversationId, messageId, requestId);
+    return this.changeHistory(id, "revert", requestId, messageId);
   }
 
   async restore(id: string, messageId: string, requestId: string): Promise<ReversibleHistoryResult> {
+    return this.changeHistory(id, "restore", requestId, messageId);
+  }
+
+  private async changeHistory(id: string, action: "undo" | "redo" | "revert" | "restore", requestId: string, messageId?: string) {
     const { agent, conversationId } = this.resolve(id);
-    return agent.service.restore(conversationId, messageId, requestId);
+    const thread = this.threads?.resolve(id);
+    const nativeId = thread && messageId ? nativeRow(thread, messageId) : messageId;
+    const guard = thread ? guardHistory(thread, action, nativeId) : undefined;
+    const result = action === "undo" || action === "redo"
+      ? await agent.service[action](conversationId, requestId, guard)
+      : await agent.service[action](conversationId, nativeId!, requestId, guard);
+    if (!thread) return result;
+    const visit = active(thread);
+    const draft = result.restoredDraft;
+    return { ...result, state: threadState(thread, result.state),
+      ...(draft && visit.envelope && result.state.revertedMessages[0]?.id === visit.first
+        ? { restoredDraft: { ...draft, text: stripHandoff(draft.text, visit.envelope) } } : {}) };
   }
 
   async respondPermission(id: string, interactionId: string, requestId: string, outcome: PermissionOutcome, choiceId?: string) {
@@ -916,7 +1064,8 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
 
   async stopTask(id: string, taskId: string, requestId: string) {
     const { agent, conversationId } = this.resolve(id);
-    return agent.service.stopTask(conversationId, taskId, requestId);
+    const thread = this.threads?.resolve(id);
+    return agent.service.stopTask(conversationId, thread ? nativeRow(thread, taskId) : taskId, requestId);
   }
 
   async backgroundBlockingWork(id: string, requestId: string) {
@@ -941,8 +1090,12 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
   }
 
   async taskOutput(id: string, taskId: string, options: { tailBytes: number }) {
-    const { agent, conversationId } = this.resolve(id);
-    return agent.service.taskOutput(conversationId, taskId, options);
+    const thread = this.threads?.resolve(id);
+    const match = thread && /^visit:(\d+):(.+)$/.exec(taskId);
+    const segment = thread?.segments[match ? Number(match[1]) : 0];
+    if (thread && !segment) throw new InteractionConflictError("Unknown task segment.");
+    const { agent, conversationId } = this.resolveNative(segment?.nativeId ?? id);
+    return agent.service.taskOutput(conversationId, match ? match[2]! : taskId, options);
   }
 
   async usage(agentId: string): Promise<AgentUsageReport | null> { return this.requireAgent(agentId).service.usage(); }
@@ -959,6 +1112,7 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
     }
     this.visualHistoryReads.clear();
     await Promise.all(this.order.map(agent => agent.service.dispose().catch(() => undefined)));
+    this.threads?.store.close();
   }
 
   private requireAgent(agentId: string): RegisteredChatAgent {
@@ -974,6 +1128,11 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
    * agent's stack to be answered by coincidence.
    */
   private resolve(id: string): { agent: RegisteredChatAgent; conversationId: string } {
+    const thread = this.threads?.resolve(id);
+    return this.resolveNative(thread ? active(thread).nativeId : id);
+  }
+
+  private resolveNative(id: string): { agent: RegisteredChatAgent; conversationId: string } {
     const parsed = parseQualifiedConversationId(id);
     if (!parsed) throw new ConversationNotFoundError();
     const agent = this.agentsById.get(parsed.agentId);

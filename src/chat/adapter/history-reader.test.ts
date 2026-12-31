@@ -192,6 +192,34 @@ function coordinator(provider: FakeProvider & { waitForEventStream?: (signal: Ab
 }
 
 describe("history cursor", () => {
+  test("the latest page wraps its native end like an older cursor without adding the first prompt to the page", async () => {
+    const provider = Object.assign(new FakeProvider(), { waitForEventStream: async (_signal: AbortSignal) => {} });
+    provider.sessions = [fixtureSession("session")];
+    const firstPrompt = { type: "user_message" as const, id: "message:first", createdAt: 1, text: "original" };
+    const last = { ...firstPrompt, id: "message:last", createdAt: 2, text: "latest" };
+    const appended = { ...last, id: "message:later", createdAt: 3, text: "concurrent" };
+    const adapter = coordinator(provider);
+    const reads: Array<string | undefined> = [];
+    provider.listMessages = async (_, { cursor }) => {
+      reads.push(cursor);
+      if (cursor) adapter.projection("session").apply({ kind: "upsert", item: appended });
+      return { items: [last], accounting: [], nextCursor: "before", historyEndCursor: "after", firstPrompt };
+    };
+    try {
+      const page = await adapter.history("session", { limit: 1 });
+      expect(page.items).toEqual([last]);
+      expect(page.firstPrompt).toEqual(firstPrompt);
+      expect(page.historyEndCursor).toBe(encodeHistoryCursor({ provider: "after" }));
+      const seek = await adapter.history("session", { cursor: page.historyEndCursor, limit: 1 });
+      expect(seek.items).toEqual([last]);
+      expect(adapter.projection("session").get(appended.id)).toEqual(appended);
+      expect(seek.olderCursor).toBe(page.olderCursor);
+      expect(seek.firstPrompt).toBeUndefined();
+      expect(seek.historyEndCursor).toBeUndefined();
+      expect(reads).toEqual([undefined, "after"]);
+    } finally { await adapter.dispose(); }
+  });
+
   test("round-trips the provider's cursor opaquely and refuses anything else", () => {
     const encoded = encodeHistoryCursor({ provider: "page:2" });
     expect(encoded).not.toContain("page:2");

@@ -12,6 +12,7 @@
 import { ChatTransportError, type ChatApiClient } from "./client";
 import {
   applyChatEvent,
+  conversationOrder,
   type ChatEventLog,
   type ChatProjection,
   type LoadedRange,
@@ -57,7 +58,7 @@ export async function readLoadedConversationRange({ api, events: log, current, l
   // A removed boundary is covered once paging passes its timestamp. If the
   // reader reached the beginning, recover through the beginning again.
   const boundary = current.items.filter(item => hasTranscriptContent(item) && !["background_task", "scheduled_wakeup", "permission", "question", "context_window", "context_report"].includes(item.type))
-    .reduce<ConversationItem | undefined>((oldest, item) => !oldest || item.createdAt < oldest.createdAt ? item : oldest, undefined);
+    .reduce<ConversationItem | undefined>((oldest, item) => !oldest || conversationOrder(item, oldest) < 0 ? item : oldest, undefined);
   // Inventory may replace only the summary wrapper while this read is
   // pending. Live events may advance content too; the final snapshot
   // must cover their cursor. Local changes without that evidence still
@@ -96,8 +97,15 @@ export async function readLoadedConversationRange({ api, events: log, current, l
     // visible answer can be backfilled by a concurrent native update. Older
     // producers without a frontier conservatively page to the beginning,
     // within the same read budget, rather than trusting arbitrary items.
-    const covered = () => current.olderCursor !== undefined && (!boundary || range.historyStart !== undefined
-      && (range.historyStart.id === boundary.id || range.historyStart.createdAt < boundary.createdAt));
+    const covered = () => {
+      if (current.olderCursor === undefined) return false;
+      if (!boundary) return true;
+      const start = range.historyStart;
+      if (!start) return false;
+      if (!head.conversation.switchRevision) return start.id === boundary.id || start.createdAt < boundary.createdAt;
+      const row = range.items.find(item => item.id === start.id);
+      return !!row && (row.id === boundary.id || conversationOrder(row, boundary) < 0 || range.items.some(item => item.id === boundary.id));
+    };
     while (range.olderCursor && !covered()) {
       if (pageReads >= 1_000 || cursors.has(range.olderCursor)) return null;
       const cursor = range.olderCursor;

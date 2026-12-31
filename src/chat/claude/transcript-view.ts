@@ -1,4 +1,4 @@
-import { HistoryChangedError, type TimelinePositions } from "../history-position";
+import { HistoryChangedError, type HistoryAnchors, type TimelinePositions } from "../history-position";
 import {
   CHAT_TURN,
   type ChatTurnIdentity,
@@ -36,7 +36,7 @@ export type TranscriptView = {
   /** Visible timeline entries. */
   readonly length: number;
   /** The page ending at a history position (the newest without a cursor). */
-  page(cursor: string | undefined, limit: number): { items: ConversationItem[]; accounting: TranscriptAccounting[]; nextCursor?: string };
+  page(cursor: string | undefined, limit: number, after?: string | null): HistoryAnchors & { items: ConversationItem[]; accounting: TranscriptAccounting[]; nextCursor?: string };
   /** The complete visible timeline. */
   timeline(): ConversationItem[];
   /** Tool rows that launched a subagent run, in timeline order. */
@@ -78,6 +78,7 @@ export class TimelineHistory {
   /** Positions that ever held a launcher or a priced carrier. */
   readonly launchers = new Set<number>();
   readonly priced = new Set<number>();
+  firstPromptPosition?: number;
   private accountingSequence = 0;
   private readonly marks: Mark[] = [];
   /** Per position, the turns the file held when its item was last written. */
@@ -102,6 +103,7 @@ export class TimelineHistory {
       else this.replaced.set(position, [{ turns: before, item: previous }]);
     }
     this.written[position] = turns;
+    if (item.type === "user_message" && !item.origin) this.firstPromptPosition ??= position;
     if (isLauncher(item)) this.launchers.add(position);
     if (isPriced(item)) this.priced.add(position);
   }
@@ -170,11 +172,12 @@ export function viewTranscript(reading: ViewedReading, { boundary, resolveModel 
     [...candidates].filter(position => position < cut.length).sort((left, right) => left - right).map(at).filter(matches);
   return {
     length: cut.length,
-    page(cursor, limit) {
-      const end = cursor === undefined ? cut.length : positions.resolve(cursor);
+    page(cursor, limit, after) {
+      const forward = after !== undefined ? positions.after(after, limit, cut.length) : undefined;
+      const end = forward?.end ?? (cursor === undefined ? cut.length : positions.resolve(cursor));
       // Issued over a longer view than this one.
       if (end > cut.length) throw new HistoryChangedError();
-      const start = Math.max(0, end - Math.max(1, limit));
+      const start = forward?.start ?? Math.max(0, end - Math.max(1, limit));
       const page = range(start, end);
       // The accounting of the stored messages underlying this page's items,
       // in transcript order.
@@ -187,7 +190,11 @@ export function viewTranscript(reading: ViewedReading, { boundary, resolveModel 
       }
       const accounting = [...matched].sort(([left], [right]) => left - right).map(([, entry]) => entry);
       const nextCursor = positions.cursor(start);
-      return { items: page, accounting, ...(nextCursor ? { nextCursor } : {}) };
+      const first = history.firstPromptPosition;
+      return {
+        items: page, accounting, ...(nextCursor ? { nextCursor } : {}),
+        ...(cursor === undefined && !forward ? positions.anchors(end, first !== undefined && first < end ? at(first) : undefined) : {}),
+      };
     },
     timeline: () => range(0, cut.length),
     launchers: () => matching(history.launchers, isLauncher),

@@ -147,13 +147,30 @@ export function conversationTotals(items: readonly ConversationItem[]): Conversa
     tasks.push(line);
   };
 
+  // Session reports are cumulative across visits. Take only the latest per
+  // CLI, in place of (not in addition to) that CLI's individual carriers.
+  const sessions = new Map<string, SessionTotals>();
   for (const item of items) {
+    if (item.type !== "context_report" || !item.sourceAgent) continue;
+    if (item.session) sessions.set(item.sourceAgent, item.session);
+    else if (item.plan) sessions.delete(item.sourceAgent);
+  }
+  for (const [source, session] of sessions) {
+    const id = `session:${source}`;
+    const line: ReceiptLine = { ...amount(), id, kind: "main", depth: 0, agent: source, label: source, description: source, models: [] };
+    mains.set(id, line);
+    for (const model of session.models) count(line, model.id, model);
+    if (!session.models.length) count(line, undefined, { costUsd: session.costUsd });
+    line.costUsd = session.costUsd;
+  }
+  for (const item of items) {
+    if (item.sourceAgent && sessions.has(item.sourceAgent)) continue;
     if (item.type === "assistant_message") {
       // Unpriced carriers (an agent that prices nothing) are not the main
       // agent's spend to list; the context meter reads them separately.
       if (item.usage?.costUsd === undefined) continue;
-      const key = item.agent ?? "";
-      const label = item.agent ?? "This agent";
+      const key = item.sourceAgent ? JSON.stringify([item.sourceAgent, item.agent]) : item.agent ?? "";
+      const label = [item.sourceAgent, item.agent].filter(Boolean).join(" · ") || "This agent";
       const line = mains.get(key) ?? { ...amount(), id: `main:${key}`, kind: item.agent === SUMMARY_AGENT ? "summary" as const : "main" as const, depth: 0, ...(item.agent === undefined ? {} : { agent: item.agent }), description: label, label, models: [] };
       mains.set(key, line);
       count(line, item.model?.modelId, item.usage);
@@ -239,6 +256,7 @@ export function subagentSpend(items: readonly ConversationItem[], conversationId
  * the plan at all, the carriers are folded (OpenCode).
  */
 export function resolveSessionTotals(items: readonly ConversationItem[]): ConversationTotals | undefined {
+  if (items.at(-1)?.segment !== undefined) return conversationTotals(items);
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
     if (item?.type === "context_report" && (item.plan !== undefined || item.session !== undefined)) return item.session;

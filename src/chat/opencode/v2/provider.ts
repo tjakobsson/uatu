@@ -30,7 +30,7 @@ import type {
 import { pendingPermissionFields, number as numberField, remember } from "../normalization";
 import { BackgroundControls, BackgroundWorkers, launcherChanged, nativeLauncherTaskId, nativeNotificationTaskId, retainLauncherEvidence, sameLauncherIdentity, shellBirthIdentity, shellCommandFingerprint, workerExecutionIds, type ControlRead, type LauncherEvidence, type WorkerOccurrenceEvidence, type WorkerHistoryOutcome } from "./background";
 import { createOpenCodeV2Memory, createOpenCodeV2Normalizer, formPresentation, modelSelection, normalizeStoredMessage, pendingInboxEntry, prepareStoredMessage, storedAccounting, storedExecutionLiveness, storedPromptId, supportedFormFields, type V2Evidence } from "./normalization";
-import type { ChatAccountChange, ChatAgent, ChatCommand, ChatLoginState, ChatMode, ChatModel, ConversationConfiguration, MessageDelivery, ModelSelection, RestoredDraft, ReversibleHistoryResult, ReversibleHistoryState } from "../../types";
+import type { ChatAccountChange, ChatAgent, ChatCommand, ChatLoginState, ChatMode, ChatModel, ConversationConfiguration, ConversationItem, MessageDelivery, ModelSelection, RestoredDraft, ReversibleHistoryResult, ReversibleHistoryState } from "../../types";
 import { TASK_OUTPUT_TAIL_MAX_BYTES } from "../../types";
 import { catalogContextWindow } from "../context-window";
 import { SessionChanges } from "./session-changes";
@@ -251,6 +251,10 @@ export class OpenCodeV2Provider implements ChatProvider {
   /** Holds the Uatu tool connection for this server: declared, and closed on dispose. */
   attachUatuTools(connection: OpenCodeUatuTools): void {
     this.uatuTools = connection;
+  }
+
+  threadLookupReady(): boolean {
+    return this.uatuTools?.connected?.("uatu-thread") === true;
   }
 
   /**
@@ -516,7 +520,7 @@ export class OpenCodeV2Provider implements ChatProvider {
    * newest user record before it (2.x names no prompt on an assistant
    * record either).
    */
-  async listMessages(sessionId: string, options: { cursor?: string; limit: number; signal?: AbortSignal; timeline?: boolean }): Promise<ProviderHistoryPage> {
+  async listMessages(sessionId: string, options: { cursor?: string; after?: string | null; limit: number; signal?: AbortSignal; timeline?: boolean }): Promise<ProviderHistoryPage> {
     const sourceRead = this.beginWorkerSourceRead(sessionId, options.signal);
     const workerSource = sourceRead.guard;
     const controlRead = this.beginControlRead(sessionId);
@@ -526,13 +530,19 @@ export class OpenCodeV2Provider implements ChatProvider {
     // One catalog for the whole read: the receipt's carriers and the worker's
     // accounting price every step alike, however long the read takes.
     const prices = this.listPrices?.snapshot();
-    const { complete, info, boundaryId, visible, normalized, allNormalized, excludedItemIds, positions, end } = await this.readHistoryVisibility(sessionId, signal, controlRead, options.cursor, true, sourceRead.source, prices);
-    const start = Math.max(0, end - Math.max(1, options.limit));
+    const { complete, info, boundaryId, visible, normalized, allNormalized, excludedItemIds, positions, end: tail } = await this.readHistoryVisibility(sessionId, signal, controlRead, options.cursor, true, sourceRead.source, prices);
+    const forward = options.after !== undefined ? positions.after(options.after, options.limit) : undefined;
+    const end = forward?.end ?? tail;
+    const start = forward?.start ?? Math.max(0, end - Math.max(1, options.limit));
     const page = visible.slice(start, end);
     const reversible = reversibleContext(complete, info);
     signal.throwIfAborted();
-    const projected = [...normalized.values()].map(entry => ({ ...entry, item: entry.item.type === "background_task"
-      ? this.projectInferredOutcome(sourceRead.source, entry.item) : entry.item }));
+    let firstPrompt: ConversationItem | undefined;
+    const projected = [...normalized.values()].map(entry => {
+      if (entry.item.type === "user_message" && !entry.item.origin) firstPrompt ??= entry.item;
+      return { ...entry, item: entry.item.type === "background_task"
+        ? this.projectInferredOutcome(sourceRead.source, entry.item) : entry.item };
+    });
     const liveLaunches = new Set(projected.flatMap(({ item }) => item.type === "background_task" && item.status === "running"
       ? [...(item.toolUseIds ?? []), ...(item.toolUseId ? [item.toolUseId] : [])].map(id => `tool:${id}`) : []));
     const accounting: StoredMessageAccounting[] = [];
@@ -548,10 +558,11 @@ export class OpenCodeV2Provider implements ChatProvider {
     completeRead = true;
     return {
       items: projected.filter(({ item, index }) => index >= start && index < end
-        || options.cursor === undefined && (item.type === "background_task" && item.status === "running" || liveLaunches.has(item.id))).map(({ item }) => item),
+        || !forward && options.cursor === undefined && (item.type === "background_task" && item.status === "running" || liveLaunches.has(item.id))).map(({ item }) => item),
       accounting,
       ...(typeof info?.cost === "number" && Number.isFinite(info.cost) && info.cost >= 0 ? { sessionCostUsd: info.cost } : {}),
       ...historyFacts(projected.map(({ item }) => item), options.timeline),
+      ...(!forward && options.cursor === undefined ? positions.anchors(end, firstPrompt) : {}),
       isWorkerSourceCurrent: workerSource.isCurrent,
       workerSource,
       hiddenWorkerResultIds: complete.slice(visible.length).flatMap(message => message.type === "synthetic" && prepareStoredMessage(message).notification?.status ? [messageIdentity(message)] : []),
@@ -2621,7 +2632,7 @@ export class OpenCodeV2Provider implements ChatProvider {
 
   promptIdentity(identity: string): string { return stableProviderId("msg", identity); }
 
-  async prompt(sessionId: string, input: { id: string; text: string; delivery: MessageDelivery; attachments?: ProviderAttachment[]; model?: ModelSelection; mode?: string; variant?: string }): Promise<{ messageId: string }> {
+  async prompt(sessionId: string, input: { id: string; text: string; delivery: MessageDelivery; handoff?: true; attachments?: ProviderAttachment[]; model?: ModelSelection; mode?: string; variant?: string }): Promise<{ messageId: string }> {
     this.nativeHistory.invalidate(sessionId);
     // Session-level, not prompt fields: the prompt input carries neither a
     // model nor an agent. Applied only for a queue delivery — a steer runs
@@ -2650,7 +2661,10 @@ export class OpenCodeV2Provider implements ChatProvider {
       delivery: input.delivery,
       resume: true,
     });
-    const admitted = input.delivery === "steer" ? await this.backgroundMutation(dispatch) : await dispatch();
+    // A switch goes through the queue endpoint but, like a steer, must
+    // retain its receipt if the response disappears after application.
+    // Model and mode preparation above have not yet sent the prompt.
+    const admitted = input.delivery === "steer" || input.handoff ? await this.backgroundMutation(dispatch) : await dispatch();
     if (admitted.id !== messageId) this.rememberPromptId(admitted.id);
     return { messageId: admitted.id };
   }

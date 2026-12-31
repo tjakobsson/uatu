@@ -18,11 +18,12 @@
           "createdAt": 1724100000000,
           "updatedAt": 1724100300000,
           "status": "idle",
+          "switchRevision": 1,
           "agent": {
-            "id": "opencode",
-            "name": "OpenCode",
+            "id": "claude",
+            "name": "Claude Code",
             "login": {
-              "command": "opencode auth login",
+              "command": "claude auth login",
               "hubManaged": true
             }
           }

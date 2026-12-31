@@ -270,13 +270,14 @@ export function parseAgentChatStatuses(value: unknown): AgentChatStatus[] {
 
 export function parseConversationSummary(value: unknown): ConversationSummary {
   const record = expectRecord(value, "conversation summary");
-  expectKeys(record, ["id", "title", "createdAt", "updatedAt", "status", "agent"], "conversation summary");
+  expectKeys(record, ["id", "title", "createdAt", "updatedAt", "status", "agent", "switchRevision"], "conversation summary");
   expectIdentity(record.id, "conversation id");
   expectString(record.title, "conversation title");
   expectTimestamp(record.createdAt, "createdAt");
   expectTimestamp(record.updatedAt, "updatedAt");
   parseConversationStatus(record.status);
-  // Required on the wire: every conversation names its owner.
+  expectOptionalCount(record.switchRevision, "switchRevision");
+  // The active agent can differ from the original ID prefix.
   parseChatAgentDescriptor(record.agent);
   return value as ConversationSummary;
 }
@@ -290,7 +291,7 @@ export function parseInteractionRequest(value: unknown): InteractionRequest {
 
 export function parsePermissionRequest(value: unknown): PermissionRequest {
   const record = expectRecord(value, "permission request");
-  expectKeys(record, [
+  expectTimelineKeys(record, [
     "action",
     "alwaysPatterns",
     "choiceId",
@@ -352,7 +353,7 @@ export function parsePermissionRequest(value: unknown): PermissionRequest {
 
 export function parseQuestionRequest(value: unknown): QuestionRequest {
   const record = expectRecord(value, "question request");
-  expectKeys(record, [
+  expectTimelineKeys(record, [
     "conversationId",
     "createdAt",
     "id",
@@ -478,7 +479,7 @@ export function parseConversationItem(value: unknown): ConversationItem {
 
   switch (type) {
     case "user_message":
-      expectKeys(record, [
+      expectTimelineKeys(record, [
         "attachments",
         "createdAt",
         "id",
@@ -495,7 +496,7 @@ export function parseConversationItem(value: unknown): ConversationItem {
       if (record.attachments !== undefined) parseMessageAttachments(record.attachments, "user message attachment");
       break;
     case "assistant_message":
-      expectKeys(record, ["id", "type", "createdAt", "markdown", "completedAt", "usage", "model", "agent", "contextKey", "visuals"], type);
+      expectTimelineKeys(record, ["id", "type", "createdAt", "markdown", "completedAt", "usage", "model", "agent", "contextKey", "visuals"], type);
       if (record.visuals !== undefined) {
         if (!Array.isArray(record.visuals) || record.visuals.length > VISUAL_MAX_COUNT) throw new Error("invalid assistant visuals");
         const indices = new Set<number>();
@@ -519,7 +520,7 @@ export function parseConversationItem(value: unknown): ConversationItem {
       if (record.agent !== undefined) expectNonEmptyString(record.agent, "assistant agent");
       break;
     case "reasoning":
-      expectKeys(record, ["id", "type", "createdAt", "text", "status", "durationMs", "label"], type);
+      expectTimelineKeys(record, ["id", "type", "createdAt", "text", "status", "durationMs", "label"], type);
       expectString(record.text, "reasoning text");
       parseActivityStatus(record.status);
       // A duration validates like a timestamp: finite, non-negative number.
@@ -527,7 +528,8 @@ export function parseConversationItem(value: unknown): ConversationItem {
       if (record.label !== undefined) expectNonEmptyString(record.label, "reasoning label");
       break;
     case "tool":
-      expectKeys(record, ["id", "type", "createdAt", "name", "status", "completedAt", "input", "output", "error", "images", "imagesOmitted", "childConversationId", "model", "usage", "descendants", "elapsedMs", "workerSession"], type);
+      expectTimelineKeys(record, ["id", "type", "createdAt", "name", "status", "completedAt", "input", "output", "error", "images", "imagesOmitted", "childConversationId", "model", "usage", "descendants", "elapsedMs", "workerSession", "workerSegment"], type);
+      expectOptionalCount(record.workerSegment, "workerSegment");
       expectWorkerSession(record.workerSession);
       expectOptionalTimestamp(record.completedAt, "completedAt");
       expectNonEmptyString(record.name, "tool name");
@@ -544,7 +546,7 @@ export function parseConversationItem(value: unknown): ConversationItem {
       if (record.imagesOmitted !== undefined && record.imagesOmitted !== true) throw new Error("invalid tool imagesOmitted");
       break;
     case "command":
-      expectKeys(record, ["id", "type", "createdAt", "command", "status", "completedAt", "output", "exitCode"], type);
+      expectTimelineKeys(record, ["id", "type", "createdAt", "command", "status", "completedAt", "output", "exitCode"], type);
       expectOptionalTimestamp(record.completedAt, "completedAt");
       expectNonEmptyString(record.command, "command");
       parseActivityStatus(record.status);
@@ -552,14 +554,14 @@ export function parseConversationItem(value: unknown): ConversationItem {
       if (record.exitCode !== undefined && !Number.isSafeInteger(record.exitCode)) throw new Error("exitCode must be an integer");
       break;
     case "file_change":
-      expectKeys(record, ["id", "type", "createdAt", "path", "operation", "additions", "deletions"], type);
+      expectTimelineKeys(record, ["id", "type", "createdAt", "path", "operation", "additions", "deletions"], type);
       expectNonEmptyString(record.path, "file path");
       expectOneOf(record.operation, ["create", "update", "delete"], "file operation");
       expectOptionalCount(record.additions, "additions");
       expectOptionalCount(record.deletions, "deletions");
       break;
     case "task_progress": {
-      expectKeys(record, ["id", "type", "createdAt", "entries"], type);
+      expectTimelineKeys(record, ["id", "type", "createdAt", "entries"], type);
       if (!Array.isArray(record.entries)) throw new Error("task entries must be an array");
       for (const entry of record.entries) {
         const task = expectRecord(entry, "task entry");
@@ -571,19 +573,19 @@ export function parseConversationItem(value: unknown): ConversationItem {
       break;
     }
     case "turn_status":
-      expectKeys(record, ["id", "type", "createdAt", "status", "message"], type);
+      expectTimelineKeys(record, ["id", "type", "createdAt", "status", "message"], type);
       parseConversationStatus(record.status);
       expectOptionalString(record.message, "turn status message");
       break;
     case "notice":
-      expectKeys(record, ["id", "type", "createdAt", "level", "message", "code", "resetsAt"], type);
+      expectTimelineKeys(record, ["id", "type", "createdAt", "level", "message", "code", "resetsAt"], type);
       expectOneOf(record.level, ["info", "warning", "error"], "notice level");
       expectNonEmptyString(record.message, "notice message");
       if (record.code !== undefined) expectIdentity(record.code, "notice code");
       expectOptionalTimestamp(record.resetsAt, "notice resetsAt");
       break;
     case "context_report": {
-      expectKeys(record, ["id", "type", "createdAt", "total", "max", "model", "categories", "plan", "session", "contextKey", "window"], type);
+      expectTimelineKeys(record, ["id", "type", "createdAt", "total", "max", "model", "categories", "plan", "session", "contextKey", "window"], type);
       expectOptionalIdentity(record.contextKey, "report contextKey");
       if (record.window !== undefined) expectContextWindow(record.window);
       if (record.plan !== undefined) expectPlanUtilization(record.plan, "context report plan");
@@ -632,14 +634,14 @@ export function parseConversationItem(value: unknown): ConversationItem {
       break;
     }
     case "context_window":
-      expectKeys(record, ["id", "type", "createdAt", "model", "contextKey", "limit", "window"], type);
+      expectTimelineKeys(record, ["id", "type", "createdAt", "model", "contextKey", "limit", "window"], type);
       expectModelSelection(record.model);
       expectOptionalIdentity(record.contextKey, "window contextKey");
       expectPositiveLimit(record.limit, "window limit");
       expectContextWindow(record.window);
       break;
     case "background_task":
-      expectKeys(record, [
+      expectTimelineKeys(record, [
         "activity",
         "childConversationId",
         "control",
@@ -664,7 +666,9 @@ export function parseConversationItem(value: unknown): ConversationItem {
         "type",
         "usage",
         "workerSession",
+        "workerSegment",
       ], type);
+      expectOptionalCount(record.workerSegment, "workerSegment");
       if (record.activity !== undefined) {
         const activity = expectRecord(record.activity, "worker activity");
         expectKeys(activity, [
@@ -735,7 +739,7 @@ export function parseConversationItem(value: unknown): ConversationItem {
       stripUnless(record, "foreground", value => value === true);
       break;
     case "scheduled_wakeup":
-      expectKeys(record, [
+      expectTimelineKeys(record, [
         "createdAt",
         "firedTurnId",
         "id",
@@ -758,7 +762,7 @@ export function parseConversationItem(value: unknown): ConversationItem {
       expectOptionalString(record.message, "scheduled wakeup message");
       break;
     case "compaction":
-      expectKeys(record, ["id", "type", "createdAt", "trigger", "preTokens", "postTokens"], type);
+      expectTimelineKeys(record, ["id", "type", "createdAt", "trigger", "preTokens", "postTokens"], type);
       if (record.trigger !== undefined) expectOneOf(record.trigger, ["manual", "auto"], "compaction trigger");
       expectOptionalCount(record.preTokens, "compaction preTokens");
       expectOptionalCount(record.postTokens, "compaction postTokens");
@@ -973,7 +977,13 @@ function parseQuestionOutcome(value: unknown): QuestionOutcome {
   return value as QuestionOutcome;
 }
 
+function expectTimelineKeys(record: Record<string, unknown>, allowed: string[], field: string): void {
+  expectKeys(record, [...allowed, "segment", "sourceAgent"], field);
+}
+
 function expectTimelineBase(record: Record<string, unknown>, type: string): void {
+  expectOptionalCount(record.segment, "segment");
+  expectOptionalIdentity(record.sourceAgent, "sourceAgent");
   expectIdentity(record.id, `${type} item id`);
   if (record.type !== type) throw new Error(`expected ${type} item`);
   expectTimestamp(record.createdAt, `${type} createdAt`);

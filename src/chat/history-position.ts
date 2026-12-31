@@ -9,6 +9,16 @@
  * with 409 and the client answers by refreshing.
  */
 
+import type { ConversationItem, UserMessageItem } from "./types";
+
+export type HistoryAnchors = {
+  /** Latest page only. Same format as nextCursor, but immediately after
+   * the visible prefix (absent for an empty history). */
+  historyEndCursor?: string;
+  /** First visible human prompt, even when it predates the latest page. */
+  firstPrompt?: UserMessageItem;
+};
+
 export class HistoryChangedError extends Error {
   constructor() { super("Conversation history changed. Reload the conversation before loading older messages."); }
 }
@@ -53,6 +63,23 @@ export class TimelinePositions {
   /** The cursor for a page that starts at `start`; none at the beginning. */
   cursor(start: number): string | undefined {
     return start > 0 ? Buffer.from(JSON.stringify({ end: start, at: this.at(start) })).toString("base64url") : undefined;
+  }
+
+  /** The visible end may precede the stored end during a staged revert. */
+  anchors(end: number, prompt: ConversationItem | undefined): HistoryAnchors {
+    if (!end) return {};
+    return {
+      historyEndCursor: this.cursor(end),
+      ...(prompt?.type === "user_message" && !prompt.origin ? { firstPrompt: prompt } : {}),
+    };
+  }
+
+  /** Internal recovery read: start immediately after a verified admission
+   * position, independent of how much work has since reached the tail. */
+  after(cursor: string | null, limit: number, visibleEnd = this.length) {
+    const start = cursor === null ? 0 : this.resolve(cursor);
+    if (start > visibleEnd) throw new HistoryChangedError();
+    return { start, end: Math.min(visibleEnd, start + limit) };
   }
 
   /**

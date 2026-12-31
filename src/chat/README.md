@@ -4,7 +4,7 @@ The agent chat surface — shared seam + machinery at the root; agent-specific s
 
 ## Rules across modules
 
-- One conversation is owned by one agent for life; ids are agent-qualified on the wire (`<agentId>:<providerId>`).
+- Each native session belongs to one agent for life. The public conversation keeps its original ID across switches; use the summary's `agent` and `switchRevision`, not the ID prefix, for the current destination. Only the router resolves a public ID to the active native session.
 - Agent-specific code lives below the seam, in `opencode/`, `claude/` and `antigravity/`, each with a `descriptor.ts` (the agent's id, name and declared login, which `cli.ts` registers; the Hub's Agent accounts read those whose login the Hub manages).
 - Each agent's `sdk-coverage.ts` holds the hand-kept annotations for the SDK coverage report (`bun run coverage:agents`, `scripts/agent-coverage.ts` → the dashboard issue #480, published by the `agent-coverage` workflow).
 - Keyboard submission steers by default, with Alt/Option+Enter queuing while a steering conversation is busy — the dock is one list, steers in OpenCode's inbox first, then the Uatu-held queue; an immediate-steering agent gets the same keys, but its steer goes to the running turn at once and never enters the dock.
@@ -13,6 +13,8 @@ The agent chat surface — shared seam + machinery at the root; agent-specific s
 
 - `adapter.ts` — the adapter coordinator: the provider handle, the event pump's one dispatch order, the admission lane, receipts, live turns, configurations and the activity signal, over its modules in [`adapter/`](./adapter/README.md).
 - `agents.ts` — the multi-agent registry + router: qualified conversation ids, per-agent status, merged inventory.
+- `agent-switch.ts` — the header picker's staged destination and reasons the current conversation cannot switch yet.
+- `threads.ts`, `thread-store.ts` and `thread-history.ts` — switch admission, workspace-local links and ordered visits, including the Undo boundary. `handoff-context.ts` filters context for both the automatic handoff and `uatu-tools/thread-tools.ts`'s read-only MCP lookup.
 - `ansi.ts` — renders tool output as terminal text against the terminal's palette.
 - `antigravity/` — the Antigravity stack; see [its README](./antigravity/README.md).
 - `attachment-view.ts` — the one contract for the attributes that let an attachment open in the media viewer.

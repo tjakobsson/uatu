@@ -239,6 +239,7 @@ export const CLAUDE_SUPPORTED_DIALOG_KINDS = ["refusal_fallback_prompt"];
 
 export type ClaudeUserEnvelope = {
   type: "user";
+  uuid?: string;
   message: { role: "user"; content: Array<Record<string, unknown>> };
   parent_tool_use_id: null;
   session_id: string;
@@ -1457,7 +1458,7 @@ export class ClaudeProvider implements ChatProvider {
     return this.configurations.get(sessionId) ?? {};
   }
 
-  async listMessages(sessionId: string, options: { cursor?: string; limit: number; timeline?: boolean; intent?: TranscriptReadIntent }): Promise<ProviderHistoryPage> {
+  async listMessages(sessionId: string, options: { cursor?: string; after?: string | null; limit: number; timeline?: boolean; intent?: TranscriptReadIntent }): Promise<ProviderHistoryPage> {
     await this.restoreDurableState();
     // A catalog can enrich later reads. Native history remains readable while
     // the optional probe is pending; unresolved model readouts stay unknown.
@@ -1486,17 +1487,16 @@ export class ClaudeProvider implements ChatProvider {
       const context = this.usageContexts.get(`${sessionId}:${item.id}`);
       return context ? { ...item, ...context } : item;
     };
-    const page = reading.page(options.cursor, options.limit);
+    const page = reading.page(options.cursor, options.limit, options.after);
     const items = page.items.map(withContext);
     return {
+      ...page,
       items: [...items, ...(!options.cursor ? this.recoveredWindows(sessionId, items) : [])],
-      accounting: page.accounting,
       facts: { launchers: reading.launchers(), pricedCarriers: reading.pricedCarriers().map(withContext), item: id => {
         const item = reading.item(id);
         return item && withContext(item);
       } },
       ...(options.timeline ? { timeline: reading.timeline().map(withContext) } : {}),
-      ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     };
   }
 
@@ -1759,6 +1759,9 @@ export class ClaudeProvider implements ChatProvider {
     }
     const envelope: ClaudeUserEnvelope = {
       type: "user",
+      // Keep the accepted row's identity when the SDK writes its transcript.
+      // Synthetic command IDs and test-provider labels are not SDK UUIDs.
+      ...(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(input.id) ? { uuid: input.id } : {}),
       message: { role: "user", content },
       parent_tool_use_id: null,
       session_id: sessionId,

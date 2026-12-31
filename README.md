@@ -327,6 +327,24 @@ heartbeat, snapshot, optional debug ring-buffer, and forensic dumps on
 freeze. With `UATU_DEBUG` set, `GET /s/<workspace-id>/debug/metrics` returns
 a session's live counters.
 
+### Switch agents in Chat
+
+Select the active agent’s name above the conversation picker, then choose
+OpenCode 2.x, Claude Code or Antigravity. Check the recipient and settings,
+then **Send** an ordinary message. **Cancel switch** keeps your draft and
+returns to the current agent. Use **New conversation** for a separate chat.
+
+On Send, the destination receives selected conversation text, notes and
+activity outcomes. It can read more eligible history with `thread_read`.
+Earlier attachment files, reasoning, raw tool output and private drafts
+aren’t shared. Finish outstanding work and resolve pending requests, queued
+messages, wakeups and reverts first. A blocked switch won’t send later on
+its own.
+
+The title and timeline stay together. Each switch marks where the next
+agent took over. Undo and Revert stop at that marker, even when you return
+to a previous agent.
+
 ### Chat startup
 
 Chat history and inventory reads have a 30-second client deadline. Cold agent

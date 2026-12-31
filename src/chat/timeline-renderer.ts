@@ -107,7 +107,7 @@ export class TimelineRenderer {
     finally { selection(); finish(); }
   }
 
-  private renderTimeline(target: HTMLElement, projection: ChatProjection | null, expanded: Set<string>, allowSubagents: boolean, allowRevert: boolean, turnStartedAt?: number): HTMLElement[] {
+  private renderTimeline(target: HTMLElement, projection: ChatProjection | null, expanded: Set<string>, allowSubagents: boolean, reversible: boolean, turnStartedAt?: number): HTMLElement[] {
     if (!projection) {
       this.reset(true);
       clearChildren(target);
@@ -195,6 +195,7 @@ export class TimelineRenderer {
       // load), and the card must fill in when it does.
       const linkedTool = item.type === "permission" ? linkedToolRow(item, toolRows) : undefined;
       const worker = workers.get(item.id);
+      const allowRevert = reversible && (item.segment ?? 0) === (projection.conversation?.switchRevision ?? 0);
       const variant = [JSON.stringify(worker ?? null), todo?.label ?? "", todo?.task ?? "", duration === undefined ? "" : String(duration), origin?.conversationId ?? "", origin?.label ?? "", String(allowSubagents), String(allowRevert), String(completedAssistant), this.permissionScopeNote ?? "", String(confirming), linkedTool?.id ?? "", linkedTool?.input ?? "", this.loginAction ? `${this.loginAction.agentName}\u0002${this.loginAction.href ?? ""}\u0002${this.loginAction.command}` : ""].join("\u0001");
       if (entry?.shellVariant !== undefined && entry.item === item && entry.active === active && entry.variant === variant
         && entry.shellVariant === this.shellVariant(entry.node, item.id)) {
