@@ -226,8 +226,76 @@ async function runRepro(page: Page, request: APIRequestContext, testInfo: TestIn
   console.log("question readability measurements:", JSON.stringify(evidence, null, 2));
 }
 
+async function compareDrafts(page: Page, request: APIRequestContext, touch: boolean): Promise<void> {
+  const draft = `<img src="draft" onerror="throw 1">\n\n  **Literal** & ${"abc".repeat(150)}\nEnd of draft`;
+  const id = await seedConversation(request);
+  await request.post("/__e2e/chat", { data: { action: "item", conversationId: id, item: {
+    id: "question:q-drafts", type: "question", createdAt: 1, requestId: "q-drafts", status: "pending",
+    questions: [{
+      header: "Drafts", prompt: "Which drafts?", multiple: true, allowFreeForm: true,
+      options: [
+        { label: "Original", description: "" },
+        { label: "First", description: "Long version", preview: draft },
+        { label: "Second", description: "", preview: "Short draft" },
+      ],
+    }],
+  } } });
+  const { token } = await request.get("/__e2e/terminal-token").then(r => r.json());
+  await page.goto(`/?t=${encodeURIComponent(token)}`);
+  await openChat(page);
+  await expect(page.locator("#chat-conversation-select")).toHaveValue(id);
+  const card = page.locator('[data-chat-item-id="question:q-drafts"]');
+  const original = card.getByRole("checkbox", { name: "Original" });
+  const first = card.getByRole("checkbox", { name: "First Long version", exact: true });
+  const second = card.getByRole("checkbox", { name: "Second", exact: true });
+  const previews = card.locator(".chat-question-preview");
+  await expect(previews).toHaveCount(2);
+  await expect(previews.first()).toBeHidden();
+  if (touch) {
+    await first.tap();
+  } else {
+    await original.focus();
+    await page.keyboard.press("Tab");
+    await expect(first).toBeFocused();
+    await expect(first).not.toBeChecked();
+    await expect(previews.first()).toBeVisible();
+    await page.keyboard.press("Space");
+  }
+  await expect(first).toBeChecked();
+  await expect(previews.first()).toBeVisible();
+  await expect(previews.last()).toBeHidden();
+  expect(await previews.first().textContent()).toBe(draft);
+  await expect(previews.first().locator("*")).toHaveCount(0);
+  await expect(previews.first()).toHaveCSS("white-space", "pre-wrap");
+  expect(await previews.first().evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(true);
+  if (touch) {
+    await second.tap();
+  } else {
+    await page.keyboard.press("Tab");
+    await expect(second).toBeFocused();
+    await expect(previews.last()).toBeVisible();
+    await expect(second).not.toBeChecked();
+    await page.keyboard.press("Space");
+  }
+  await expect(second).toBeChecked();
+  await card.locator("[data-question-custom-toggle]").check();
+  await card.locator("[data-question-custom-input]").fill("Appendix");
+  await expect(previews.first()).toBeVisible();
+  await expect(previews.last()).toBeVisible();
+  await expect(previews.last()).toHaveText("Short draft");
+  await expect(original).not.toBeChecked();
+  const response = page.waitForResponse(r => new URL(r.url()).pathname.endsWith("/questions/q-drafts"));
+  const answer = card.locator("[data-question-primary]");
+  if (touch) await answer.tap();
+  else await answer.click();
+  expect((await response).request().postDataJSON().outcome).toEqual({ kind: "answered", answers: [["First", "Second", "Appendix"]] });
+  await expect(card.locator(".chat-request-trace")).toHaveText("Answered");
+}
+
 test.describe("touch (narrow, mobile emulation)", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("tapping options reveals their drafts without submitting", ({ page, request }) => compareDrafts(page, request, true));
 
   test("an agent's long four-question form reads whole and its ticks state real choices", ({ page, request }, testInfo) =>
     runRepro(page, request, testInfo, [{ name: "narrow", width: 390, height: 844 }], "touch"));
@@ -235,6 +303,8 @@ test.describe("touch (narrow, mobile emulation)", () => {
 
 test.describe("desktop", () => {
   test.use({ viewport: { width: 1400, height: 900 } });
+
+  test("keyboard focus previews drafts independently of selection", ({ page, request }) => compareDrafts(page, request, false));
 
   test("an agent's long four-question form reads whole and its ticks state real choices", ({ page, request }, testInfo) =>
     runRepro(page, request, testInfo, [{ name: "wide", width: 1400, height: 900 }], "desktop"));

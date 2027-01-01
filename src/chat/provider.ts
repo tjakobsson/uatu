@@ -626,6 +626,8 @@ export interface ChatProvider {
    * only an agent declaring `usage`.
    */
   usageReport?(): Promise<AgentUsageReport | undefined>;
+  /** Match the service's login revision when a provider starts after a change. */
+  initializeUsageRevision?(revision: number, invalidateStored: boolean): void;
   /**
    * Read plan usage now. The provider chooses the session: a live one
    * answers without interruption; with "start" an idle conversation is

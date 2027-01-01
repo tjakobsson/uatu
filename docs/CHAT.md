@@ -213,6 +213,23 @@ conversation holds no process. Conversations resume from Claude Code's
 own session storage (`~/.claude/projects/...`), which uatu reads but
 never writes.
 
+**Usage.** If Claude can report the conversation's cost but not your plan
+limits, the cost still updates. The Usage pane keeps the last limits it
+read for this login, with their original time, and reports the failed
+refresh. Select **Read now** to retry without sending a prompt. The next
+successful read replaces those figures. If your login has no plan limits,
+you'll see just the reported cost, not a failed refresh.
+
+**Question previews.** Focus or select an option to read its draft or
+code sample before answering. The preview is plain text. Selecting text
+in it won't toggle the option, and the preview isn't part of your answer.
+
+**Warnings.** A lost history write means part of the conversation may
+be missing when reopened, not that edits to workspace files were lost.
+Chat distinguishes this from a failed settings write. It also tells you
+when a tool was denied permission or a model declined without a fallback.
+These notices aren't new approval requests.
+
 uatu reads a Claude Code transcript once and then only what was appended
 since, so reopening or paging a long conversation does not reread it, and
 a conversation opens while the agent is still writing to it. The workspace

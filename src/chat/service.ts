@@ -168,6 +168,7 @@ export class LazyChatService implements WorkspaceChatService {
   // Bumped on every login change reported by the Hub, so clients know to
   // re-read this agent's catalogs.
   private accountsRevision = 0;
+  private invalidateStoredUsage = false;
   // Outlives any one adapter: a watcher stays attached while the adapter is
   // built, retried, or replaced — and each of those is itself a change.
   private readonly activityChanges = new ConversationInventoryBroadcaster();
@@ -233,6 +234,7 @@ export class LazyChatService implements WorkspaceChatService {
 
   async accountsChanged(change: ChatAccountChange): Promise<void> {
     this.accountsRevision += 1;
+    if (!this.adapter) this.invalidateStoredUsage = true;
     await this.adapter?.accountsChanged(change).catch(() => undefined);
   }
 
@@ -396,6 +398,8 @@ export class LazyChatService implements WorkspaceChatService {
         await adapter.dispose().catch(() => undefined);
         throw new ChatUnavailableError();
       }
+      provider.initializeUsageRevision?.(this.accountsRevision, this.invalidateStoredUsage);
+      this.invalidateStoredUsage = false;
       this.adapter = adapter;
       this.activityChanges.invalidate();
       this.superviseEventPump(adapter);

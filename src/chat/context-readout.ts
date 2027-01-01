@@ -34,7 +34,7 @@ export function contextReadout(items: readonly ConversationItem[], models: reado
   let zeroUsage: Extract<ConversationItem, { type: "assistant_message" }> | undefined;
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index]!;
-    if (item.type === "context_report") return fromReport(item, items, models, displayedModel);
+    if (item.type === "context_report" && item.total !== undefined) return fromReport(item, item.total, items, models, displayedModel);
     if (item.type === "notice" && item.code === CONTEXT_COMPACTED_NOTICE_CODE) return undefined;
     if (item.type !== "assistant_message" || !item.usage) continue;
     if (meter === "total") {
@@ -145,14 +145,14 @@ function usageRows(rows: ContextReadout["rows"], usage: TokenUsage): void {
   if (usage.output !== undefined) rows.push(["Output", usage.output]);
 }
 
-function fromReport(source: Extract<ConversationItem, { type: "context_report" }>, items: readonly ConversationItem[], models: readonly ChatModel[], displayedModel: ModelSelection | undefined): ContextReadout {
+function fromReport(source: Extract<ConversationItem, { type: "context_report" }>, total: number, items: readonly ConversationItem[], models: readonly ChatModel[], displayedModel: ModelSelection | undefined): ContextReadout {
   const model = source.model ?? displayedModel;
   // A compaction report states the total only; the window comes from the
   // last report that stated one for this model, else the catalog.
   const known = windowFor(models, model, items, source.contextKey);
   const own = source.max !== undefined ? { limit: source.max, stated: source.window?.source !== "estimate", metadata: source.window } : undefined;
-  const { limit, fraction, window } = measured(source.total, known?.observedAt !== undefined ? known : own ?? known);
-  const rows: Array<[string, number]> = [["In context", source.total]];
+  const { limit, fraction, window } = measured(total, known?.observedAt !== undefined ? known : own ?? known);
+  const rows: Array<[string, number]> = [["In context", total]];
   limitRows(rows, limit, window);
   // The agent's own categories, used rows only: they are what occupies the
   // window and they sum to the total. Free space and deferred schemas are
@@ -160,5 +160,5 @@ function fromReport(source: Extract<ConversationItem, { type: "context_report" }
   for (const category of source.categories ?? []) {
     if (category.kind === "used" && category.tokens > 0) rows.push([category.name, category.tokens]);
   }
-  return { source, used: source.total, ...(limit === undefined ? {} : { limit, fraction: fraction!, ...(window ? { window } : {}) }), ...(model ? { model } : {}), rows };
+  return { source, used: total, ...(limit === undefined ? {} : { limit, fraction: fraction!, ...(window ? { window } : {}) }), ...(model ? { model } : {}), rows };
 }

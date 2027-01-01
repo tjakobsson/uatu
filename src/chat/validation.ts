@@ -583,7 +583,12 @@ export function parseConversationItem(value: unknown): ConversationItem {
       expectOptionalTimestamp(record.resetsAt, "notice resetsAt");
       break;
     case "context_report": {
-      expectKeys(record, ["id", "type", "createdAt", "total", "max", "model", "categories", "plan", "session", "contextKey", "window"], type);
+      expectKeys(record, ["id", "type", "createdAt", "total", "max", "model", "categories", "plan", "session", "contextKey", "window", "planFailure", "accountsRevision"], type);
+      expectOptionalCount(record.accountsRevision, "report accountsRevision");
+      if (record.planFailure !== undefined) {
+        expectOneOf(record.planFailure, ["timeout", "unavailable"], "plan failure");
+        if (record.plan !== undefined) throw new Error("a failed refresh cannot supply a new plan");
+      }
       expectOptionalIdentity(record.contextKey, "report contextKey");
       if (record.window !== undefined) expectContextWindow(record.window);
       if (record.plan !== undefined) expectPlanUtilization(record.plan, "context report plan");
@@ -615,7 +620,7 @@ export function parseConversationItem(value: unknown): ConversationItem {
         }
       }
       expectOptionalCount(record.total, "context report total");
-      if (record.total === undefined) throw new Error("context report total must be a non-negative integer");
+      if (record.total === undefined && record.plan === undefined && record.session === undefined && record.planFailure === undefined) throw new Error("context report requires total or usage");
       if (record.max !== undefined && (!Number.isSafeInteger(record.max) || (record.max as number) < 1)) throw new Error("context report max must be a positive integer");
       if (record.model !== undefined) expectModelSelection(record.model);
       if (record.categories !== undefined) {
@@ -945,9 +950,10 @@ function parseStructuredQuestion(value: unknown): StructuredQuestion {
   if (!Array.isArray(record.options)) throw new Error("question options must be an array");
   for (const option of record.options) {
     const optionRecord = expectRecord(option, "question option");
-    expectKeys(optionRecord, ["label", "description"], "question option");
+    expectKeys(optionRecord, ["label", "description", "preview"], "question option");
     expectNonEmptyString(optionRecord.label, "option label");
     expectString(optionRecord.description, "option description");
+    expectOptionalString(optionRecord.preview, "option preview");
   }
   if (typeof record.multiple !== "boolean" || typeof record.allowFreeForm !== "boolean") {
     throw new Error("question flags must be boolean");

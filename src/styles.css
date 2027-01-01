@@ -12058,6 +12058,17 @@ html[data-ui-mode="touch"] .chat-queued-action {
   color: var(--text-strong);
 }
 
+.chat-question-preview {
+  display: none;
+  margin: 0 0 0.75rem 2rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-question-option:has(input:is(:focus, :checked)) + .chat-question-preview {
+  display: block;
+}
+
 .chat-question-custom-editor {
   display: block;
   margin: -0.05rem 0 0.55rem 2rem;

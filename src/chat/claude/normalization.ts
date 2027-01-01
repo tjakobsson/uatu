@@ -7,7 +7,7 @@ import { CHAT_TEXT_BLOCKS, nativeVisualMessageIdentity, type ChatTextBlock } fro
 import type { NormalizedProviderEvent, NormalizedProviderUpdate } from "../provider";
 import { toolImageFields } from "../tool-images";
 import { LOGIN_FAILED_NOTICE_CODE as LOGIN_FAILED_CODE, PLAN_WARNING_UTILIZATION, RATE_LIMIT_ITEM_ID, REAUTHENTICATING_NOTICE_CODE as REAUTHENTICATING_CODE, type BackgroundTaskUsage, type ContextReportItem, type ConversationItem, type MessageAttachment, type ModelSelection, type StructuredQuestion, type TokenUsage } from "../types";
-import { foldCommandMarkup, parseTaskNotification, readsAsTaskNotification, readsAsWakeupPrompt, scheduledWakeupPrompt, type TranscriptEntry } from "./transcript";
+import { claudeSessionWarning, foldCommandMarkup, parseTaskNotification, readsAsTaskNotification, readsAsWakeupPrompt, scheduledWakeupPrompt, type TranscriptEntry } from "./transcript";
 
 type RecordValue = Record<string, unknown>;
 
@@ -287,7 +287,11 @@ export function normalizeAskUserQuestions(input: Record<string, unknown>): Struc
         if (!option || typeof option !== "object") return [];
         const optionRecord = option as Record<string, unknown>;
         if (typeof optionRecord.label !== "string") return [];
-        return [{ label: optionRecord.label, description: typeof optionRecord.description === "string" ? optionRecord.description : "" }];
+        return [{
+          label: optionRecord.label,
+          description: typeof optionRecord.description === "string" ? optionRecord.description : "",
+          ...(typeof optionRecord.preview === "string" ? { preview: optionRecord.preview } : {}),
+        }];
       })
       : [];
     questions.push({
@@ -306,6 +310,14 @@ export function normalizeAskUserQuestions(input: Record<string, unknown>): Struc
 export function claudeModelSelection(modelId: string): ModelSelection {
   return { providerId: "anthropic", modelId };
 }
+
+const sessionWarnings = {
+  "session-writes-lost": "Claude couldn’t save part of the conversation. Reopened history may be incomplete.",
+  "session-and-config-writes-lost": "Claude couldn’t save some conversation history and global settings. Reopened history may be incomplete.",
+  "config-writes-lost": "Claude couldn’t save changes to its global settings.",
+  "permission-denied": "Permission to run a tool was denied.",
+  "refusal-no-fallback": "The model declined this request. Claude didn’t retry with another model.",
+};
 
 /**
  * One SDK stream message → the shared provider-event envelope, minus the
@@ -343,6 +355,16 @@ function normalizeMessage(
   if (!type) return { ...base, outcome: "unparseable" };
 
   if (type === "system") {
+    const warning = source === "stored" && typeof record.warning === "string" && Object.hasOwn(sessionWarnings, record.warning)
+      ? record.warning as keyof typeof sessionWarnings : claudeSessionWarning(record);
+    if (warning !== undefined) {
+      const envelope = envelopeIdentity(record);
+      if (!warning || !envelope?.uuid.trim()) return { ...base, outcome: "unparseable" };
+      return { ...base, outcome: "handled", updates: [{ kind: "upsert", item: {
+        id: `notice:warning:${envelope.uuid}`, type: "notice", createdAt: envelope.createdAt,
+        level: "warning", code: warning, message: sessionWarnings[warning],
+      } }] };
+    }
     if (record.subtype === "turn_duration") {
       completeVisualTurn(memory);
       return { ...base, outcome: "handled", updates: [] };
@@ -910,6 +932,7 @@ export class TranscriptNormalizer {
         timestamp: entry.timestamp,
         message: entry.message,
         ...(entry.subtype ? { subtype: entry.subtype } : {}),
+        ...(entry.warning ? { warning: entry.warning } : {}),
         ...(entry.compactMetadata ? { compactMetadata: entry.compactMetadata } : {}),
         ...(entry.content !== undefined ? { content: entry.content } : {}),
         ...(entry.toolUseResult ? { toolUseResult: entry.toolUseResult } : {}),

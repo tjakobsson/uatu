@@ -48,8 +48,8 @@ import { renderChatMarkdown } from "./markdown";
 import { chatMediaKind, openChatMedia } from "./media-viewer";
 import { decorateChatVisuals } from "./visual-ui";
 import { SHELL_WORKER_STOP_WARNING, SilentRunFollower, TaskInspectionPanel, formatTaskElapsed, taskForChild, taskById, taskInspection, type OpenTaskInspection } from "./task-inspection";
-import { composerRoutineState, latestPlanReport } from "./composer-status";
-import { noteUsageReport, onUsageRead, usageReadable } from "./usage-pane";
+import { composerRoutineState } from "./composer-status";
+import { noteTimelineUsage, noteUsageReport, onUsageRead, setUsageRevision, usageReadable } from "./usage-pane";
 import { createPlanUsageReadout } from "./plan-usage-readout";
 import { isLiveConversationStatus } from "./types";
 import type { BackgroundTaskItem } from "./types";
@@ -574,6 +574,14 @@ export function initChat(api = new ChatApiClient()): void {
       const revision = status.availability.accountsRevision ?? 0;
       const known = accountsRevisions.get(status.agent.id);
       accountsRevisions.set(status.agent.id, revision);
+      if (status.availability.agent?.capabilities.includes("usage") && known !== revision) {
+        setUsageRevision(revision);
+        if (known !== undefined || revision !== 0) {
+          seededUsage.delete(status.agent.id);
+          usageSeeds.delete(status.agent.id);
+          void seedUsage(status.agent.id);
+        }
+      }
       if (known === undefined || known === revision) continue;
       if (contextAgentId === status.agent.id && agentCatalogs.has(status.agent.id)) void refreshBankedCommands(status.agent.id, { acceptEmpty: true });
       else agentCatalogs.delete(status.agent.id);
@@ -3683,8 +3691,7 @@ export function initChat(api = new ChatApiClient()): void {
     if (drilldownOlder) drilldownOlder.hidden = !child?.projection?.olderCursor;
     // A subagent's report is the same login's plan: the Usage pane follows
     // it like the parent's (newest wins, by the report's own time).
-    const childReport = child?.projection && declares("context") ? latestPlanReport(child.projection.items) : undefined;
-    if (childReport?.plan) noteUsageReport({ plan: childReport.plan, reportedAt: childReport.createdAt });
+    if (child?.projection && declares("usage")) noteTimelineUsage(child.projection.items);
     childScroll?.request(newContent);
     for (const node of dirty) {
       decorateFileLinks(node);
@@ -4765,6 +4772,7 @@ export function initChat(api = new ChatApiClient()): void {
     // Inside the chain: a client without the read (an older fake) rejects
     // like a failed read instead of throwing through the caller's bootstrap.
     const seed = Promise.resolve().then(() => api.usage(agentId)).then(report => {
+      if (usageSeeds.get(agentId) !== seed) return;
       seededUsage.add(agentId);
       // The agent that holds a report answers the reads; an agent that
       // answered with nothing only takes them while no one else has. Which
@@ -4772,8 +4780,8 @@ export function initChat(api = new ChatApiClient()): void {
       if (report || !usageReadable()) onUsageRead(mode => api.readUsage(agentId, newRequestId(), mode), agentStatusFor(agentId)?.agent.name);
       if (report) noteUsageReport({ plan: report.plan, reportedAt: report.readAt, ...(report.conversationId ? { conversationId: report.conversationId } : {}) });
     }, error => {
-      if (error instanceof ChatTransportError && error.status === 409) usageUnsupported.add(agentId);
-    }).finally(() => { usageSeeds.delete(agentId); });
+      if (usageSeeds.get(agentId) === seed && error instanceof ChatTransportError && error.status === 409) usageUnsupported.add(agentId);
+    }).finally(() => { if (usageSeeds.get(agentId) === seed) usageSeeds.delete(agentId); });
     usageSeeds.set(agentId, seed);
     return seed;
   };

@@ -119,6 +119,47 @@ async function bootClaude(page: Page, request: APIRequestContext, title: string,
   return seeded.conversation.id;
 }
 
+for (const touch of [false, true]) test.describe(`Claude plan recovery on ${touch ? "touch" : "desktop"}`, () => {
+  test.use(touch ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } : { viewport: { width: 1400, height: 1000 } });
+
+  test("an incomplete refresh retains old windows, shows new cost and recovers after reload", async ({ page, request }) => {
+    const now = Date.now();
+    const id = await bootClaude(page, request, "Plan recovery", [
+      { id: "prompt", type: "user_message", createdAt: 1, text: "Check usage" },
+      { id: "before", type: "context_report", createdAt: now - 12 * 60_000, total: 30_000, max: 200_000, plan: fullPlan(now, 47) },
+      { id: "notice:rate-limit", type: "notice", createdAt: now - 5, level: "warning", code: "rate-limit-warning", message: "Approaching your 5-hour rate limit (91% used)." },
+    ], {}, touch);
+    const summary = page.locator("#chat-plan-usage-summary");
+    const status = page.locator("#chat-plan-readout-status");
+    const cost = page.locator("#chat-plan-session-cost");
+    await expect(summary).toHaveText("Session 9% · Week 25%");
+    await control(request, { action: "item", conversationId: id, item: {
+      id: "incomplete", type: "context_report", createdAt: now, session: sessionTotals, planFailure: "unavailable",
+    } });
+    await summary.click();
+    await expect(status).toContainText("Couldn't read usage");
+    await expect(cost).toContainText("$1.23");
+    await expect(page.locator("#chat-plan-readout-age")).toContainText("12 min ago");
+    await expect(page.locator("#chat-plan-readout-standing")).toContainText("Approaching");
+    await expect(page.locator("#usage-pane .usage-pane-status")).toContainText("Couldn't read usage");
+    await expect(page.locator("#usage-pane .plan-row")).toHaveCount(6);
+    await page.reload();
+    if (touch) await page.locator("#touch-tab-chat").click();
+    else await openChatPanel(page);
+    await page.locator("#chat-conversation-select").selectOption(id);
+    await expect(summary).toHaveText("Session 9% · Week 25%");
+    await summary.click();
+    await expect(status).toContainText("Couldn't read usage");
+    await control(request, { action: "usageRead", agent: "claude", outcome: { outcome: "ok", plan: { fiveHour: { utilization: 42 } } } });
+    await page.locator("#chat-plan-read").click();
+    await expect(summary).toHaveText("Session 42%");
+    await expect(status).toBeHidden();
+    await expect(page.locator("#usage-pane .plan-row-figure")).toHaveText(["42%"]);
+    await expect(page.locator("#usage-pane .usage-pane-status")).toHaveCount(0);
+    await expect(cost).toContainText("$1.23");
+  });
+});
+
 test.describe("Claude Code chat polish (fixture-driven)", () => {
   test.use({ viewport: { width: 1400, height: 1000 } });
 
