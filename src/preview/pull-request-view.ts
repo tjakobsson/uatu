@@ -346,7 +346,8 @@ pullRequestStore.subscribe(() => {
   // The summary moved past the detail we show: re-read it (design D5).
   if (detail && summary && summary.number === mounted.number && !mounted.loading
     && (summary.updatedAt !== detail.summary.updatedAt || !sameDiff(summary, detail.summary)
-      || summary.reviewDecision !== detail.summary.reviewDecision || summary.checks.pending !== detail.summary.checks.pending)) {
+      || summary.reviewDecision !== detail.summary.reviewDecision || summary.checks.pending !== detail.summary.checks.pending
+      || summary.checks.state !== detail.summary.checks.state || summary.checks.totalCount !== detail.summary.checks.totalCount)) {
     void load(mounted, { fresh: true });
     return;
   }

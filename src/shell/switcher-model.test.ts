@@ -173,6 +173,12 @@ describe("pull request rows", () => {
     expect(pullRequestLine2(item({ reviewDecision: "APPROVED" }), 0).at(-1)).toEqual({ text: "approved", tone: "success" });
   });
 
+  test("the switcher shows and speaks the aggregate even when all visible checks passed", () => {
+    const counts = { passed: 100, failed: 0, pending: 0, totalCount: 101 };
+    expect(pullRequestLine2(item({ checks: { ...counts, state: "FAILURE" } }), 0)[1]).toMatchObject({ text: "✗ checks", spoken: "checks failing" });
+    expect(pullRequestLine2(item({ checks: { ...counts, state: "PENDING" } }), 0)[1]).toMatchObject({ text: "◷ checks running", spoken: "checks running" });
+  });
+
   test("short of room, Fork or Draft gives way before the checks; the author and the review state never do", () => {
     const drops = (parts: LinePart[]) => parts.map(part => `${part.text}:${part.drop ?? "-"}`);
     expect(drops(pullRequestLine2(item({ isCrossRepository: true }), 10))).toEqual(["octo-cat:-", "Fork:1", "✓ checks:2", "✎ 10 pending:-"]);

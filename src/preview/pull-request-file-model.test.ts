@@ -1,9 +1,17 @@
 import { describe, expect, test } from "bun:test";
 
 import type { PendingComment, ReviewThread } from "../shared/github-contract";
-import { blockHoldingLine, displayedRevision, effectiveRevision, effectiveViewMode, fileViewModes, formatBytes, kindOfPath, markableAnchors, parseBlobLink, revisionMoved } from "./pull-request-file-model";
+import { blockHoldingLine, displayedRevision, effectiveRevision, effectiveViewMode, fileViewModes, formatBytes, imagePreview, kindOfPath, markableAnchors, parseBlobLink, revisionMoved } from "./pull-request-file-model";
 
 describe("pull request file view rules", () => {
+  test("only LFS images keep their source payload instead of using the revision's blob", () => {
+    const revision = { number: 42, rev: "base", oid: "abcdef0", blobBase: "api/github/pr-blob/k/42/abcdef0/" } as const;
+    const pointer = { revision, lfsPointer: true, html: "<pre>pointer</pre>" };
+    expect(imagePreview(pointer).pointer).toBe(pointer);
+    expect(imagePreview({ revision, lfsPointer: false, html: "<pre>svg</pre>" })).toEqual({ revision, pointer: null });
+    expect(imagePreview({ revision })).toEqual({ revision, pointer: null });
+  });
+
   test("a path's kind decides the modes; Diff only for a changed file", () => {
     expect(kindOfPath("docs/a.md")).toBe("markdown");
     expect(kindOfPath("docs/A.ADOC")).toBe("asciidoc");

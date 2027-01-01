@@ -1,22 +1,32 @@
 import { expect, spyOn, test } from "bun:test";
 
-import { PULL_REQUEST_FETCH_TIMEOUT_MS } from "../shared/pull-request-fetch-timeouts";
+import { FILES_PAGE_LIMIT, GITHUB_READ_TIMEOUT_MS, GITHUB_WRITE_TIMEOUT_MS, PULL_REQUEST_FETCH_TIMEOUT_MS } from "../shared/github-limits";
 import { githubApi } from "./client";
 
-test("only explicit head fetches outlast Git and the surrounding detail reads", async () => {
+test("head fetches and writes cover their server work, then refresh with a separate read deadline", async () => {
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   Object.defineProperty(globalThis, "window", { configurable: true, value: { location: { origin: "https://workspace.test" } } });
   const timeout = spyOn(AbortSignal, "timeout").mockImplementation(() => new AbortController().signal);
-  const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (_input: RequestInfo | URL) => Response.json({})) as typeof fetch);
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (_input: RequestInfo | URL, init?: RequestInit) =>
+    Response.json(init?.method === "GET" ? { mock: false } : { written: true })) as typeof fetch);
   const target = { repository: "repo", number: 639 };
   try {
     await githubApi.pullRequest(target);
-    await githubApi.comment(target, "Looks good");
+    await githubApi.markdown("Preview");
     await githubApi.fetchHead(target);
+    expect(await githubApi.comment(target, "Looks good")).toMatchObject({ mock: false });
+    await githubApi.createThread(target, { headOid: "head", baseOid: "base", body: "Line", path: "a", line: 1, side: "RIGHT" });
     expect(PULL_REQUEST_FETCH_TIMEOUT_MS).toBe(120_000);
     expect(timeout.mock.calls[0]).toEqual([15_000]);
     expect(timeout.mock.calls[1]).toEqual([30_000]);
     expect(timeout.mock.calls[2]![0]).toBeGreaterThan(PULL_REQUEST_FETCH_TIMEOUT_MS + 2 * 15_000);
+    expect(timeout.mock.calls[3]![0]).toBeGreaterThan(GITHUB_READ_TIMEOUT_MS + GITHUB_WRITE_TIMEOUT_MS);
+    expect(timeout.mock.calls[4]).toEqual([15_000]);
+    expect(timeout.mock.calls[5]![0]).toBeGreaterThan((1 + FILES_PAGE_LIMIT) * GITHUB_READ_TIMEOUT_MS + 2 * GITHUB_WRITE_TIMEOUT_MS);
+    expect(timeout.mock.calls[6]).toEqual([15_000]);
+    fetcher.mockResolvedValueOnce(Response.json({ written: true })).mockRejectedValueOnce(new DOMException("Slow read", "TimeoutError"));
+    expect(await githubApi.submitReview(target, "head", "COMMENT", "Done", null)).toEqual({ written: true });
+    expect(fetcher.mock.calls.slice(-2).map(([, init]) => init?.method)).toEqual(["POST", "GET"]);
   } finally {
     fetcher.mockRestore();
     timeout.mockRestore();

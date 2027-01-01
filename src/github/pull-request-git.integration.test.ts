@@ -308,7 +308,8 @@ describe("anchoring in the document Diff view (D8, task 5.2)", () => {
     await expect(service.addReviewThread(remote.checkout, 42, { ...input, fromCheckout: true })).rejects.toMatchObject({ httpStatus: 409, message: expect.stringContaining("local-changes") });
     expect(fake.operations()).not.toContain("UatuAddReviewThread");
     // The pull request view's Files changed shows GitHub's diff: allowed.
-    const detail = await service.addReviewThread(remote.checkout, 42, input);
+    expect(await service.addReviewThread(remote.checkout, 42, input)).toEqual({ written: true });
+    const detail = await service.pullRequest(remote.checkout, 42);
     expect(detail).toMatchObject({ pendingReview: { comments: [expect.objectContaining({ body: input.body })] } });
     await remote.git(remote.checkout, "checkout", "--quiet", "--", "docs/guide.md");
     expect(await checkoutReview(remote.checkout, "docs/guide.md", { number: 42, headOid: head, paths: new Set(["docs/guide.md"]) })).toMatchObject({ exact: true });

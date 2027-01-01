@@ -631,7 +631,7 @@ function summaryHtml(pr: PullRequestSummary): string {
   const open_ = detailsOpen();
   const float = detailsFloat();
   const inline = !float ? " data-pane-rows" : "";
-  const checkCount = pr.checks.runs.length || pr.checks.passed + pr.checks.failed + pr.checks.pending;
+  const checkCount = pr.checks.totalCount ?? (pr.checks.passed + pr.checks.failed + pr.checks.pending);
   const disclosure = detailsDisclosureText(readiness.tone, checkCount, reviewers.length);
   const approved = reviewers.filter(reviewer => reviewer.state === "APPROVED").length;
   return `<div class="pr-pane${stale ? " is-stale" : ""}${scoped ? " is-viewed" : ""}" data-pane-rows>
@@ -664,7 +664,7 @@ function summaryHtml(pr: PullRequestSummary): string {
         </section>
         <section class="pr-pane-section" aria-labelledby="pr-pane-checks-head"${inline}>
           <h4 id="pr-pane-checks-head" class="pr-pane-section-head"><span>Checks</span><span class="pr-pane-section-value">${checksSummaryHtml(pr.checks)}</span></h4>
-          <ul class="pr-pane-list pr-pane-checks"${inline}>${pr.checks.runs.length ? pr.checks.runs.map(run => `<li>${checkGlyph(run.state)}<span class="pr-pane-check-name">${escapeHtml(run.name)}</span><span class="pr-pane-row-value">${escapeHtml(run.detail)}</span></li>`).join("") : `<li class="pr-muted">No checks reported.</li>`}</ul>
+          <ul class="pr-pane-list pr-pane-checks"${inline}>${pr.checks.runs.length ? pr.checks.runs.map(run => `<li>${checkGlyph(run.state)}<span class="pr-pane-check-name">${escapeHtml(run.name)}</span><span class="pr-pane-row-value">${escapeHtml(run.detail)}</span></li>`).join("") : `<li class="pr-muted">${checkCount ? "Check details unavailable." : "No checks reported."}</li>`}</ul>
         </section>
         <section class="pr-pane-section" aria-labelledby="pr-pane-reviewers-head"${inline}>
           <h4 id="pr-pane-reviewers-head" class="pr-pane-section-head"><span>Reviewers</span>${reviewers.length ? `<span class="pr-pane-section-value">${approved} of ${reviewers.length} approved</span>` : ""}</h4>
@@ -723,7 +723,7 @@ function syncDetail(): void {
     ensureTreeView().setReviewMarks(new Map(), "");
     return;
   }
-  const key = `${pr.number}\n${pr.updatedAt}\n${pr.viewerPendingComments}\n${pr.checks.pending}`;
+  const key = `${pr.number}\n${pr.updatedAt}\n${pr.viewerPendingComments}\n${pr.checks.pending}\n${pr.checks.state}\n${pr.checks.totalCount}`;
   const detail = pullRequestStore.detail(pr.number);
   const repositoryId = pullRequestStore.state.repositoryId;
   const repository = appState.repositories.find(candidate => candidate.id === repositoryId);

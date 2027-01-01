@@ -83,6 +83,24 @@ describe("conversation", () => {
 });
 
 describe("checks", () => {
+  test("Conversation and the list keep the aggregate beyond the first 100 successful runs", () => {
+    const nodes = Array.from({ length: 100 }, (_, i) => ({ __typename: "CheckRun", name: `job ${i}`, status: "COMPLETED", conclusion: "SUCCESS" }));
+    for (const [raw, state] of [
+      ["FAILURE", "FAILURE"], ["ERROR", "FAILURE"], ["PENDING", "PENDING"],
+      ["EXPECTED", "PENDING"], [null, "PENDING"], ["SUCCESS", "SUCCESS"],
+    ] as const) {
+      const statusCheckRollup = { state: raw, contexts: { totalCount: 105, nodes } };
+      const pr = { ...pr42, lastCommit: { nodes: [{ commit: { statusCheckRollup } }] } };
+      const expected = { state, passed: 100, failed: 0, pending: 0, totalCount: 105 };
+      const conversation = parseConversation(answer(pr))!;
+      expect(conversation.parsed.summary.checks).toMatchObject(expected);
+      expect(conversation.parsed.summary.checks.runs).toHaveLength(100);
+      expect(conversation.parsed.checks.requiredFailing).toEqual([]);
+      expect(conversation.parsed.checks.requiredPending).toEqual([]);
+      expect(parseOpenPullRequests({ repository: { pullRequests: { nodes: [pr] } } })!.items[0]!.checks).toEqual(expected);
+    }
+  });
+
   test("counts runs and statuses, treats unknown conclusions as pending, and keeps requiredness", () => {
     const notes = new ParseNotes();
     const facts = checksFrom(pr42 as never, notes);
@@ -202,7 +220,7 @@ describe("open pull requests and detection", () => {
     const open = seed.pullRequests.filter(pr => pr.state === "OPEN");
     const parsed = parseOpenPullRequests({ viewer: { login: "octo-reviewer" }, repository: { pullRequests: { totalCount: 140, nodes: open } } })!;
     expect(parsed.totalCount).toBe(140);
-    expect(parsed.items).toEqual([expect.objectContaining({ number: 42, viewerReviewRequested: true, checks: { state: "FAILURE", passed: 2, failed: 2, pending: 1 } })]);
+    expect(parsed.items).toEqual([expect.objectContaining({ number: 42, viewerReviewRequested: true, checks: { state: "FAILURE", passed: 2, failed: 2, pending: 1, totalCount: 6 } })]);
   });
 
   test("detection keeps the head owner's pull requests, open first", () => {

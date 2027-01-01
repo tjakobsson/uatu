@@ -24,6 +24,7 @@
 //   never forwarded to a client.
 
 import { GitHubFailure, type GitHubResponse } from "./classify";
+import { GITHUB_READ_TIMEOUT_MS, GITHUB_WRITE_TIMEOUT_MS } from "../shared/github-limits";
 import { providerCliVersionSupported } from "../shared/provider-cli-version";
 
 export type GitHubRequest =
@@ -59,8 +60,6 @@ export interface GitHubTransport {
 // github.com and ghe.com get the current version, GitHub Enterprise Server
 // keeps gh's default because older servers refuse versions they don't know.
 export const REST_API_VERSION = "2026-03-10";
-export const READ_TIMEOUT_MS = 15_000;
-export const WRITE_TIMEOUT_MS = 30_000;
 // A page of 100 changed files with their patches stays well under this.
 export const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 export const GH_PROCESS_CONCURRENCY = 4;
@@ -176,7 +175,7 @@ export class GhTransport implements GitHubTransport {
   async request(request: GitHubRequest): Promise<GitHubResponse> {
     await this.ensureVersion();
     const write = request.kind === "graphql" && request.write === true;
-    const timeoutMs = write ? this.options.timeouts?.writeMs ?? WRITE_TIMEOUT_MS : this.options.timeouts?.readMs ?? READ_TIMEOUT_MS;
+    const timeoutMs = write ? this.options.timeouts?.writeMs ?? GITHUB_WRITE_TIMEOUT_MS : this.options.timeouts?.readMs ?? GITHUB_READ_TIMEOUT_MS;
     const result = await this.gate.run(() => this.spawn(ghArgs(request), ghStdin(request), timeoutMs));
     const response = result.stdout.trim() ? parseIncludeOutput(result.stdout) : null;
     if (response) return response;
@@ -191,7 +190,7 @@ export class GhTransport implements GitHubTransport {
       answer = (async () => {
         try {
           await this.ensureVersion();
-          const result = await this.gate.run(() => this.spawn(["auth", "status", "--hostname", host], null, READ_TIMEOUT_MS));
+          const result = await this.gate.run(() => this.spawn(["auth", "status", "--hostname", host], null, GITHUB_READ_TIMEOUT_MS));
           return result.exitCode === 0;
         } catch {
           return false;

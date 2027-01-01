@@ -50,7 +50,6 @@ export function applyReviewWrite(repositoryId: string, before: PullRequestDetail
     // The mutation succeeded. Neither a stale snapshot nor a failed GET
     // should restore an already-sent draft or offer to send it again.
     if (announceReceipt) showToast(`GitHub saved your change to #${before.summary.number}. Refresh to see the latest details.`);
-    void pullRequestStore.loadDetail(before.summary.number, repositoryId, { fresh: true }).catch(() => undefined);
     return false;
   }
   const held = pullRequestStore.detail(before.summary.number);

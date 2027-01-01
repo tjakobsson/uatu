@@ -1,4 +1,4 @@
-import { PULL_REQUEST_FETCH_TIMEOUT_MS } from "../../src/shared/pull-request-fetch-timeouts";
+import { PULL_REQUEST_FETCH_TIMEOUT_MS } from "../../src/shared/github-limits";
 import { expect, test } from "./fixtures";
 import { resetGithub } from "./pull-request-helpers";
 

@@ -1,9 +1,9 @@
 // Browser-side wrapper for the session's `/api/github/*` routes. Every URL
 // goes through appUrl() so the session stays relocatable under the Hub's
-// base path. A write can be acknowledged without refreshed detail.
+// base path. Read fresh detail separately after a write is acknowledged.
 
 import { appUrl, hubWorkspaceAppUrl } from "../shared/app-url";
-import { PULL_REQUEST_FETCH_REQUEST_TIMEOUT_MS } from "../shared/pull-request-fetch-timeouts";
+import { GITHUB_READ_TIMEOUT_MS, GITHUB_WRITE_TIMEOUT_MS, NEW_THREAD_TIMEOUT_MS, PULL_REQUEST_FETCH_REQUEST_TIMEOUT_MS, REVIEW_WRITE_TIMEOUT_MS } from "../shared/github-limits";
 import type {
   DiffSide,
   GithubAvailability,
@@ -29,13 +29,10 @@ export class GithubRequestError extends Error {
   }
 }
 
-const READ_TIMEOUT_MS = 15_000;
-const WRITE_TIMEOUT_MS = 30_000;
-
 // `path` is already relocated by appUrl() at each call site.
 async function request<T>(
   method: string, path: string, query: Record<string, string | number> | null, body?: unknown,
-  timeoutMs = method === "GET" ? READ_TIMEOUT_MS : WRITE_TIMEOUT_MS,
+  timeoutMs = method === "GET" ? GITHUB_READ_TIMEOUT_MS : GITHUB_WRITE_TIMEOUT_MS,
 ): Promise<T> {
   const url = new URL(path, window.location.origin);
   for (const [key, value] of Object.entries(query ?? {})) url.searchParams.set(key, String(value));
@@ -59,11 +56,27 @@ async function request<T>(
 
 type Target = { repository: string; number: number };
 
+function pullRequest(target: Target): Promise<PullRequestDetail> {
+  return request("GET", appUrl("/api/github/pull-request"), target);
+}
+
+async function write(
+  target: Target, method: "POST" | "PATCH" | "DELETE", path: string, fields?: object,
+  timeoutMs = REVIEW_WRITE_TIMEOUT_MS,
+): Promise<PullRequestWriteResult> {
+  const result = await request<PullRequestWriteResult>(method, path, null, { ...target, ...fields }, timeoutMs);
+  // The fake (and older sessions) may already have returned fresh detail.
+  if (!("written" in result)) return result;
+  // Even a timeout or interrupted response on this GET must not tell the
+  // reviewer to send the same text twice.
+  return pullRequest(target).catch(() => result);
+}
+
 export const githubApi = {
   availability: () => request<GithubAvailability>("GET", appUrl("/api/github/availability"), null),
   summary: (repository: string) => request<GithubSummary | GithubOff>("GET", appUrl("/api/github/summary"), { repository }),
   refresh: (repository: string) => request<GithubSummary>("POST", appUrl("/api/github/refresh"), null, { repository }),
-  pullRequest: (target: Target) => request<PullRequestDetail>("GET", appUrl("/api/github/pull-request"), target),
+  pullRequest,
   pullRequests: (repository: string) => request<PullRequestList>("GET", appUrl("/api/github/pull-requests"), { repository }),
   // Another workspace's open pull requests (its own pull request repository's),
   // through the Hub, with that workspace's credential: the switcher's lists
@@ -73,22 +86,22 @@ export const githubApi = {
   // cache and any rate-limit gate, as the current repository's Retry does.
   workspaceRefresh: (workspaceId: string) => request<GithubSummary>("POST", hubWorkspaceAppUrl(workspaceId, "/api/github/refresh"), null, {}),
   markdown: (body: string) => request<{ html: string }>("POST", appUrl("/api/github/markdown"), null, { body }),
-  comment: (target: Target, body: string) => request<PullRequestWriteResult>("POST", appUrl("/api/github/comments"), null, { ...target, body }),
+  comment: (target: Target, body: string) => write(target, "POST", appUrl("/api/github/comments"), { body }),
   createThread: (target: Target, input: { headOid: string; baseOid: string; path: string; line: number; side: DiffSide; body: string; fromCheckout?: boolean }) =>
-    request<PullRequestWriteResult>("POST", appUrl("/api/github/review/threads"), null, { ...target, ...input }),
+    write(target, "POST", appUrl("/api/github/review/threads"), input, NEW_THREAD_TIMEOUT_MS),
   reply: (target: Target, threadId: string, body: string) =>
-    request<PullRequestWriteResult>("POST", appUrl(`/api/github/review/threads/${encodeURIComponent(threadId)}/replies`), null, { ...target, body }),
+    write(target, "POST", appUrl(`/api/github/review/threads/${encodeURIComponent(threadId)}/replies`), { body }),
   resolve: (target: Target, threadId: string, resolved: boolean) =>
-    request<PullRequestWriteResult>("POST", appUrl(`/api/github/review/threads/${encodeURIComponent(threadId)}/resolution`), null, { ...target, resolved }),
+    write(target, "POST", appUrl(`/api/github/review/threads/${encodeURIComponent(threadId)}/resolution`), { resolved }),
   editPendingComment: (target: Target, commentId: string, body: string) =>
-    request<PullRequestWriteResult>("PATCH", appUrl(`/api/github/review/comments/${encodeURIComponent(commentId)}`), null, { ...target, body }),
+    write(target, "PATCH", appUrl(`/api/github/review/comments/${encodeURIComponent(commentId)}`), { body }),
   deletePendingComment: (target: Target, commentId: string) =>
-    request<PullRequestWriteResult>("DELETE", appUrl(`/api/github/review/comments/${encodeURIComponent(commentId)}`), null, target),
+    write(target, "DELETE", appUrl(`/api/github/review/comments/${encodeURIComponent(commentId)}`)),
   // `pending`: the pending review the reviewer was shown; a changed one is
   // refused (`pending-changed`).
   submitReview: (target: Target, headOid: string, event: ReviewEvent, body: string, pending: ShownPendingReview) =>
-    request<PullRequestWriteResult>("POST", appUrl("/api/github/review/submit"), null, { ...target, headOid, event, body, pending }),
-  discardReview: (target: Target, pending: ShownPendingReview) => request<PullRequestWriteResult>("DELETE", appUrl("/api/github/review"), null, { ...target, pending }),
+    write(target, "POST", appUrl("/api/github/review/submit"), { headOid, event, body, pending }),
+  discardReview: (target: Target, pending: ShownPendingReview) => write(target, "DELETE", appUrl("/api/github/review"), { pending }),
   // The pull request file view (design D5).
   pullRequestFile: (target: Target, input: { path: string; rev: PullRequestRevision; view: "rendered" | "source" }) =>
     request<RenderedDocument & PullRequestFileFacts>("GET", appUrl("/api/github/pull-request/file"), { ...target, ...input }),

@@ -54,7 +54,7 @@ import { refreshOutline } from "./outline";
 import { preparePreviewHtml } from "./svg-images";
 import { hideViewToggle, syncViewToggle } from "./view-mode";
 import { registerPreviewViewHost } from "./view-host";
-import { blockHoldingLine, displayedRevision, type DisplayedRevision, effectiveRevision, effectiveViewMode, fileViewModes, formatBytes, kindOfPath, markableAnchors, parseBlobLink, revisionMoved } from "./pull-request-file-model";
+import { blockHoldingLine, displayedRevision, type DisplayedRevision, effectiveRevision, effectiveViewMode, fileViewModes, formatBytes, imagePreview, kindOfPath, markableAnchors, parseBlobLink, revisionMoved } from "./pull-request-file-model";
 
 export { kindOfPath } from "./pull-request-file-model";
 export type FileTarget = { path: string; rev: PullRequestRevision };
@@ -310,23 +310,30 @@ async function renderNow(current: State, options: { force?: boolean }): Promise<
   const cachedFirst = oid && mode ? payloads.get(payloadKey(target, rev, oid, path, mode === "source" ? "source" : "rendered")) : undefined;
   if (!cachedFirst && current.shownKey?.split("\n")[0] !== current.target.path) showMessage(current, "Reading the file…");
   try {
-    if (kind === "image") {
-      // Images: the blob route serves them; the file route names the commit.
-      const revision = await imageRevision(target, path, rev);
-      if (!isCurrent()) return;
-      current.readAt = displayedRevision(revision, requested, current.detail?.summary);
-      mountImage(current, revision, path);
-      current.shownKey = key;
-      return;
-    }
     const split = appState.viewLayout !== "single" && (kind === "markdown" || kind === "asciidoc");
-    const [primary, other] = await Promise.all([
-      read(mode === "source" ? "source" : "rendered"),
-      split ? read(mode === "source" ? "rendered" : "source") : Promise.resolve(null),
-    ]);
-    if (!isCurrent()) return;
+    let primary: Payload;
+    let other: Payload | null = null;
+    if (kind === "image") {
+      const { revision, pointer } = imagePreview(await readImage(target, path, rev));
+      if (!isCurrent()) return;
+      if (!pointer) {
+        current.readAt = displayedRevision(revision, requested, current.detail?.summary);
+        current.payload = current.other = null;
+        current.local = null;
+        mountImage(current, revision, path);
+        current.shownKey = key;
+        return;
+      }
+      primary = pointer;
+    } else {
+      [primary, other] = await Promise.all([
+        read(mode === "source" ? "source" : "rendered"),
+        split ? read(mode === "source" ? "rendered" : "source") : Promise.resolve(null),
+      ]);
+      if (!isCurrent()) return;
+    }
     current.payload = primary;
-    current.other = split ? other : null;
+    current.other = other;
     current.readAt = displayedRevision(primary.revision, requested, current.detail?.summary);
     current.local = null;
     // Relative links and images belong to Rendered, even with Source first.
@@ -334,7 +341,7 @@ async function renderNow(current: State, options: { force?: boolean }): Promise<
     setPreviewType(primary);
     renderBar(current);
     previewElement.classList.remove("empty");
-    if (split && other) {
+    if (other) {
       const source = primary.view === "source" ? primary : other;
       const rendered = primary.view === "source" ? other : primary;
       await renderSplitPayloads(source, rendered, isCurrent, PULL_REQUEST_FILE_MOUNT);
@@ -343,7 +350,7 @@ async function renderNow(current: State, options: { force?: boolean }): Promise<
     }
     if (!isCurrent()) return;
     // PR HTML is source-only, unlike a local workspace's HTML preview.
-    syncViewToggle({ kind }, { diff: changed !== null });
+    if (kind !== "image") syncViewToggle({ kind }, { diff: changed !== null });
     current.shownKey = key;
     current.shownNode = previewElement.firstElementChild;
     markThreads(current);
@@ -371,12 +378,13 @@ async function readPayload(target: { repository: string; number: number }, path:
   return payload;
 }
 
-async function imageRevision(target: { repository: string; number: number }, path: string, rev: PullRequestRevision): Promise<PullRequestFileRevision> {
+async function readImage(target: { repository: string; number: number }, path: string, rev: PullRequestRevision): Promise<Payload | { revision: PullRequestFileRevision }> {
   try {
-    return (await githubApi.pullRequestFile(target, { path, rev, view: "source" })).revision;
+    return await githubApi.pullRequestFile(target, { path, rev, view: "source" });
   } catch (error) {
-    const revision = error instanceof GithubRequestError ? error.body?.revision as PullRequestFileRevision | undefined : undefined;
-    if (revision && (error as GithubRequestError).state === "binary") return revision;
+    if (error instanceof GithubRequestError && error.state === "binary" && error.body?.revision) {
+      return { revision: error.body.revision as PullRequestFileRevision };
+    }
     throw error;
   }
 }
@@ -823,7 +831,7 @@ function markThreadBlocks(threads: readonly ReviewThread[], pending: readonly Pe
 // pull request, at its head; again while the answer is "missing" (the
 // workspace's documents may not be indexed yet).
 function maybeCompare(current: State): void {
-  if (current.comparing || !current.payload || current.payload.revision.rev !== "head") return;
+  if (current.comparing || !current.payload || current.payload.revision.rev !== "head" || kindOfPath(revisionPath(current)) === "image") return;
   if (current.local && current.local.state !== "missing") return;
   if (pullRequestStore.branchNumber() !== current.context.number) return;
   const target = { repository: current.context.repositoryId, number: current.context.number };

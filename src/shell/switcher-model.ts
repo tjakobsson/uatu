@@ -119,9 +119,9 @@ export function sortPullRequests(items: readonly PullRequestListItem[], pending:
 export type LinePart = { text: string; tone?: "attention" | "danger" | "success" | "progress"; spoken?: string; drop?: number };
 
 export function pullRequestChecksPart(checks: PullRequestListItem["checks"]): LinePart | null {
-  if (checks.failed > 0) return { text: "✗ checks", spoken: "checks failing" };
-  if (checks.pending > 0) return { text: "◷ checks running", spoken: "checks running" };
-  if (checks.passed > 0) return { text: "✓ checks", spoken: "checks passed" };
+  if (checks.state === "FAILURE") return { text: "✗ checks", spoken: "checks failing" };
+  if (checks.state === "PENDING") return { text: "◷ checks running", spoken: "checks running" };
+  if (checks.totalCount || checks.passed > 0) return { text: "✓ checks", spoken: "checks passed" };
   return null;
 }
 

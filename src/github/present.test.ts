@@ -34,13 +34,23 @@ describe("check glyphs", () => {
     expect(checkGlyph("PENDING", true)).not.toContain("aria-label");
   });
   test("the summary names each state once", () => {
-    expect(spoken(checksSummaryHtml({ passed: 4, failed: 0, pending: 1 }))).toBe("4 passed, 1 running");
-    expect(spoken(checksSummaryHtml({ passed: 3, failed: 0, pending: 0 }))).toBe("3 of 3 passed");
-    expect(spoken(checksSummaryHtml({ passed: 1, failed: 2, pending: 0 }))).toBe("1 passed, 2 failing");
+    expect(spoken(checksSummaryHtml({ state: "PENDING", passed: 4, failed: 0, pending: 1 }))).toBe("4 passed, 1 running");
+    expect(spoken(checksSummaryHtml({ state: "SUCCESS", passed: 3, failed: 0, pending: 0 }))).toBe("3 of 3 passed");
+    expect(spoken(checksSummaryHtml({ state: "FAILURE", passed: 1, failed: 2, pending: 0 }))).toBe("1 passed, 2 failing");
   });
   test("what shows says each state in words, as the spoken summary does", () => {
-    expect(shown(checksSummaryHtml({ passed: 1, failed: 0, pending: 1 }))).toBe("✓ 1 passed, ● 1 running");
-    expect(shown(checksSummaryHtml({ passed: 5, failed: 0, pending: 0 }))).toBe("✓ 5 of 5 passed");
+    expect(shown(checksSummaryHtml({ state: "PENDING", passed: 1, failed: 0, pending: 1 }))).toBe("✓ 1 passed, ● 1 running");
+    expect(shown(checksSummaryHtml({ state: "SUCCESS", passed: 5, failed: 0, pending: 0 }))).toBe("✓ 5 of 5 passed");
+  });
+  test("a partial page names the aggregate and how many checks are shown", () => {
+    const counts = { passed: 100, failed: 0, pending: 0, totalCount: 105 };
+    const failure = checksSummaryHtml({ ...counts, state: "FAILURE" });
+    expect(shown(failure)).toBe("✕ Checks failing (100 of 105 shown)");
+    expect(spoken(failure)).toBe("Checks failing (100 of 105 shown)");
+    expect(shown(checksSummaryHtml({ ...counts, state: "PENDING" }))).toBe("● Checks pending (100 of 105 shown)");
+    expect(shown(checksSummaryHtml({ ...counts, state: "SUCCESS" }))).toBe("✓ Checks passed (100 of 105 shown)");
+    expect(shown(checksSummaryHtml({ ...counts, passed: 99, pending: 1, state: "FAILURE" }))).toBe("✕ Checks failing (100 of 105 shown)");
+    expect(spoken(checksSummaryHtml({ passed: 100, failed: 0, pending: 0, state: "FAILURE" }))).toBe("Checks failing (partial counts)");
   });
 });
 

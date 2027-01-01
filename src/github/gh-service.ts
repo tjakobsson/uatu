@@ -5,7 +5,7 @@
 //
 // Refresh (design D6) is driven by requests, never by a timer: the browser
 // asks on branch/HEAD changes, view opens, focus (throttled) and Retry, and
-// each write answers fresh detail when available. Here:
+// each successful write is acknowledged before the browser reads detail. Here:
 // - one in-flight summary per repository; concurrent asks share it;
 // - a summary younger than SUMMARY_MIN_INTERVAL_MS for the same branch facts
 //   is answered from memory (several tabs, focus bursts);
@@ -754,14 +754,9 @@ export class GhGithubService implements GithubService {
       state.list = null;
       state.queriedAt = 0;
       state.details.delete(number);
-      try {
-        return await this.readDetail(state, context, number);
-      } catch (error) {
-        // GitHub has already accepted the mutation. Do not invite a second
-        // submission, or return the pre-write detail as fresh.
-        this.noteFailure(state, context, this.asFailure(error, "refresh after write"));
-        return { written: true };
-      }
+      // Do not hold this HTTP response or the write lock for another
+      // network round trip. A slow detail read cannot undo a mutation.
+      return { written: true };
     } catch (error) {
       if (error instanceof GithubError || !context) throw error;
       const failure = this.asFailure(error, "write");

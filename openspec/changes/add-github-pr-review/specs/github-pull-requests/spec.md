@@ -157,6 +157,10 @@ When a repository has a detected pull request, the workspace SHALL show it witho
 - **WHEN** a pull request is detected with two passing checks, one failing check, and review decision Changes requested
 - **THEN** the workspace shows the number, title, `Open`, `Changes requested`, a checks rollup naming the failing check, the requested reviewers, and an Open on GitHub link
 
+#### Scenario: Check results outside the returned page
+- **WHEN** all listed checks pass but GitHub reports more checks and an aggregate failure or pending state
+- **THEN** the pane and Conversation report the aggregate state and how many checks were shown, and the switcher does not show success
+
 #### Scenario: Local checkout is behind the pull request
 - **WHEN** the checkout's HEAD is not the pull request's head commit
 - **THEN** the workspace says the checkout differs from the pull request head and shows the head commit's short id
@@ -631,6 +635,7 @@ The pull request view SHALL have a file view (`?pr=<n>&path=<path>[&rev=base]`) 
 #### Scenario: Binary and large files
 - **WHEN** the file is an image, another binary, larger than 1 MB, or a Git LFS pointer
 - **THEN** an image shows from the blob route; another binary or a large file says why it isn't shown, with Open on GitHub ↗; an LFS pointer shows as its pointer text with a note, and no LFS fetch runs
+- **AND** an image stored in Git LFS shows that same pointer text and note, not a broken image
 
 #### Scenario: The head isn't fetched yet
 - **WHEN** the reviewer opens a file of #639 and #639's head commit is not local

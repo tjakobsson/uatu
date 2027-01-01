@@ -36,6 +36,8 @@ export type DiffSide = "LEFT" | "RIGHT";
 export type CheckRun = { name: string; state: CheckState; detail: string };
 export type ChecksRollup = {
   state: CheckState;
+  // GitHub's full count when the runs and per-state counts cover only a subset.
+  totalCount?: number;
   passed: number;
   failed: number;
   pending: number;
@@ -226,8 +228,9 @@ export type MergeReadiness = {
   deleteBranchOnMerge: boolean;
 };
 
-// A committed mutation is still a success if the follow-up read fails.
-// In that case the caller may retry the read, never the mutation.
+// The session acknowledges a real write before the browser refreshes.
+// The fake can supply fresh detail directly. A failed refresh leaves
+// the receipt intact: the caller may retry the read, never the mutation.
 export type PullRequestWriteResult = PullRequestDetail | { written: true };
 
 export type PullRequestDetail = {
@@ -260,7 +263,7 @@ export type PullRequestListItem = {
   isDraft: boolean;
   reviewDecision: ReviewDecision;
   viewerReviewRequested: boolean;
-  checks: Pick<ChecksRollup, "state" | "passed" | "failed" | "pending">;
+  checks: Omit<ChecksRollup, "runs">;
   updatedAt: string;
   // Comments in the viewer's pending review on this PR (0 without one).
   viewerPendingComments: number;

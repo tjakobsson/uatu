@@ -734,6 +734,44 @@ test.describe("the branch's own pull request", () => {
     await expect(page.locator("#preview h1").first()).toHaveText("Uatu");
   });
 
+  test("a linked LFS image shows its pointer until Reload reads a real image", async ({ page, request }) => {
+    const digest = "a".repeat(64);
+    const { head } = await ownPullRequest(page, request, {
+      files: ["guide.md", "diagram.svg"],
+      commit: {
+        "guide.md": "[Open diagram](./diagram.svg)\n",
+        "diagram.svg": `version https://git-lfs.github.com/spec/v1\noid sha256:${digest}\nsize 12345\n`,
+      },
+    });
+    const blobs: string[] = [];
+    page.on("request", request => {
+      if (request.url().includes("/api/github/pr-blob/")) blobs.push(request.url());
+    });
+    await openFile(page, "pr=42&path=guide.md");
+    await chooseMode(page, "rendered");
+    await page.locator("#preview a", { hasText: "Open diagram" }).click();
+    const source = page.locator("#preview pre.uatu-source-pre");
+    await expect(source).toContainText(`oid sha256:${digest}`);
+    await expect(facts(page)).toContainText("Stored in Git LFS: this is its pointer.");
+    await expect(page.locator("#preview img")).toHaveCount(0);
+    expect(blobs).toEqual([]);
+
+    const next = await pushPullRequestHead(request, {
+      "diagram.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="24"><rect width="48" height="24"/></svg>',
+    });
+    await refreshPullRequest(page);
+    const reload = facts(page).locator("[data-pr-file-reload]");
+    await expect(reload).toBeVisible();
+    await expect(facts(page)).toContainText(`at ${head.slice(0, 7)} (PR head)`);
+    await expect(source).toContainText(`oid sha256:${digest}`);
+    await reload.click();
+    await page.locator("[data-pr-file-fetch]").click();
+    const image = page.locator("#preview .image-preview img");
+    await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(48);
+    await expect(facts(page)).toContainText(`at ${next.slice(0, 7)} (PR head)`);
+    await expect(facts(page)).not.toContainText("Stored in Git LFS");
+  });
+
   test("PR HTML is readable as source and diff, never a rendered page", async ({ page, request }) => {
     await ownPullRequest(page, request, { files: ["sample.html"], commit: { "sample.html": "<h1>PR HTML</h1>\n<script>window.fromPR = true</script>\n" } });
     await openFile(page, "pr=42&path=sample.html");

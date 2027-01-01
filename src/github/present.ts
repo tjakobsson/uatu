@@ -6,6 +6,7 @@
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
 import { formatCommitAge } from "../shared/relative-time";
 import type {
+  ChecksRollup,
   CheckState,
   GithubSummary,
   PullRequestDetail,
@@ -70,9 +71,16 @@ export function checkGlyph(state: CheckState, decorative = false): string {
 // The checks in words, the same way everywhere (the pane, Details, the
 // merge box): "✓ 5 of 5 passed", or each state with its count, "✓ 1 passed,
 // ● 1 running".
-export function checksSummaryHtml(checks: { passed: number; failed: number; pending: number }): string {
+export function checksSummaryHtml(checks: Omit<ChecksRollup, "runs">): string {
   const parts: string[] = [];
   const total = checks.passed + checks.failed + checks.pending;
+  // A page of green runs can hide a failure. Never infer the missing counts.
+  const countedState = checks.failed ? "FAILURE" : checks.pending ? "PENDING" : "SUCCESS";
+  if (checks.totalCount !== undefined || checks.state !== countedState) {
+    const label = checks.state === "FAILURE" ? "Checks failing" : checks.state === "PENDING" ? "Checks pending" : "Checks passed";
+    const coverage = checks.totalCount === undefined ? "partial counts" : `${total} of ${checks.totalCount} shown`;
+    return `${checkGlyph(checks.state, true)} ${label} (${coverage})`;
+  }
   if (checks.failed === 0 && checks.pending === 0) return `${checkGlyph("SUCCESS", true)} ${checks.passed} of ${total} passed`;
   if (checks.passed > 0) parts.push(`${checkGlyph("SUCCESS", true)} ${checks.passed} passed`);
   if (checks.failed > 0) parts.push(`${checkGlyph("FAILURE", true)} ${checks.failed} failing`);

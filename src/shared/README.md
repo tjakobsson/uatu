@@ -9,13 +9,13 @@ Cross-cutting helpers.
 - `document-updates.ts` — versioned snapshots/patches and the keyed reducer used by Hub and browser.
 - `git-fetch-failure.ts` — what a failed `git fetch` said, for Hub and child.
 - `github-contract.ts` — the pull request wire types shared by child and browser.
+- `github-limits.ts` — GitHub request deadlines, file page limit and explicit Git fetch budget.
 - `html.ts` — html escape.
 - `hub-return.ts` — the Back location's storage key and record, `createHubReturnRules` (its URL, label and credential rules) and `writeWhileShown` (when to write it, shared by the session page and the stopped-session page).
 - `license-check.ts` — license check.
 - `link-click.ts` — whether a link click carries a modifier, shared by inline zoom and the preview's anchors.
 - `page-scroller.ts` — which element scrolls the page: the body in an installed app in touch mode, the document's scroller anywhere else.
 - `provider-cli-version.ts` — CLI version floors shared by the Hub and session.
-- `pull-request-fetch-timeouts.ts` — Git and browser deadlines for an explicit pull request fetch.
 - `render-viewport.ts` — Viewport choices and bounds for `render_open`.
 - `render-wrapper-url.ts` — Wrapper URL rules for the token route, bridge and performer.
 - `review-comments.ts` — Comment shape and limits shared by the Hub and review panel.

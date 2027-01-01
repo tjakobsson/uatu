@@ -57,7 +57,7 @@ export function parseOpenPullRequests(data: unknown, notes = new ParseNotes()): 
   const items = nodes(connection).flatMap(node => {
     const number = typeof node.number === "number" ? node.number : 0;
     if (number < 1) return [];
-    const checks = checksFrom(node, notes).rollup;
+    const { runs: _runs, ...checks } = checksFrom(node, notes).rollup;
     return [{
       number,
       title: str(node.title),
@@ -69,7 +69,7 @@ export function parseOpenPullRequests(data: unknown, notes = new ParseNotes()): 
       isDraft: bool(node.isDraft),
       reviewDecision: reviewDecision(node.reviewDecision, notes),
       viewerReviewRequested: requestedLogins(node, notes).some(reviewer => reviewer.toLowerCase() === viewer.toLowerCase()),
-      checks: { state: checks.state, passed: checks.passed, failed: checks.failed, pending: checks.pending },
+      checks,
       updatedAt: str(node.updatedAt),
       viewerPendingComments: viewerPendingCount(node),
     }];

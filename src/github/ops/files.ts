@@ -13,7 +13,7 @@ import type { PullRequestFile } from "../../shared/github-contract";
 import { arr, enumValue, int, obj, ParseNotes, str } from "./parse";
 
 export const FILES_PER_PAGE = 100;
-export const FILES_PAGE_LIMIT = 30;
+export { FILES_PAGE_LIMIT } from "../../shared/github-limits";
 export const PATCH_BYTES_LIMIT = 4 * 1024 * 1024;
 
 export const PULL_REQUEST_FILES = "UatuPullRequestFiles";

@@ -23,7 +23,7 @@
 import { spawn } from "node:child_process";
 
 import { classifyGitFetchFailure } from "../shared/git-fetch-failure";
-import { PULL_REQUEST_FETCH_TIMEOUT_MS } from "../shared/pull-request-fetch-timeouts";
+import { PULL_REQUEST_FETCH_TIMEOUT_MS } from "../shared/github-limits";
 import { pullRequestHeadRef } from "../shared/worktree-branches";
 import { safeGit } from "./git-base-ref";
 import { isObjectId } from "./git-objects";

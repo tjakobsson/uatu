@@ -165,13 +165,18 @@ export function checksFrom(pullRequest: JsonObject, notes: ParseNotes): CheckFac
   const failed = runs.filter(run => run.state === "FAILURE").length;
   const pending = runs.filter(run => run.state === "PENDING").length;
   // More checks than were read: GitHub's own rollup state decides.
-  const truncated = totalCount(contexts) > runs.length;
+  const total = totalCount(contexts);
+  const truncated = total > runs.length;
   const rollupState = str(rollupNode?.state);
   const state: CheckState = truncated && rollupState
     ? (rollupState === "SUCCESS" ? "SUCCESS" : rollupState === "FAILURE" || rollupState === "ERROR" ? "FAILURE" : "PENDING")
-    : failed > 0 ? "FAILURE" : pending > 0 ? "PENDING" : "SUCCESS";
+    : failed > 0 ? "FAILURE" : pending > 0 || truncated ? "PENDING" : "SUCCESS";
   return {
-    rollup: { state, passed, failed, pending, runs: runs.map(({ name, state: runState, detail }) => ({ name, state: runState, detail })) },
+    rollup: {
+      state, passed, failed, pending,
+      ...(truncated ? { totalCount: total } : {}),
+      runs: runs.map(({ name, state: runState, detail }) => ({ name, state: runState, detail })),
+    },
     requiredFailing: runs.filter(run => run.required && run.state === "FAILURE").map(run => run.name),
     requiredPending: runs.filter(run => run.required && run.state === "PENDING").map(run => run.name),
   };

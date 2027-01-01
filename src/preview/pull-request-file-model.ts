@@ -2,11 +2,17 @@
 // what kind of file a path is, which view modes it offers, which commit is
 // shown, and how a relative link under the blob route maps back to a file.
 
-import type { PendingComment, PullRequestDetail, PullRequestFile, PullRequestFileRevision, PullRequestRevision, PullRequestSummary, ReviewThread } from "../shared/github-contract";
+import type { PendingComment, PullRequestDetail, PullRequestFile, PullRequestFileFacts, PullRequestFileRevision, PullRequestRevision, PullRequestSummary, ReviewThread } from "../shared/github-contract";
 import type { ViewMode } from "../shared/types";
 import { isViewableImageName } from "../shared/viewable-image";
 
 export type FileKind = "markdown" | "asciidoc" | "text" | "image";
+
+// A binary refusal names only the revision. A readable image (e.g. SVG)
+// still uses the blob route unless the source is a Git LFS pointer.
+export function imagePreview<T extends Pick<PullRequestFileFacts, "revision" | "lfsPointer">>(file: T | { revision: PullRequestFileRevision }) {
+  return { revision: file.revision, pointer: "lfsPointer" in file && file.lfsPointer ? file : null };
+}
 
 export function kindOfPath(path: string): FileKind {
   const lower = path.toLowerCase();
