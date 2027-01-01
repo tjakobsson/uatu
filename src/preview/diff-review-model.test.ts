@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import { BACKGROUND_ROWS, DIFF_ROW_PX, DIFF_SEPARATOR_PX, diffFindText, diffShape, intrinsicBodyHeight, LOAD_CARD_PX, LARGE_DIFF_ROWS, PLAIN_DIFF_ROWS, placeholderHeight, rendersPlain, waitsForLoad } from "./diff-review-model";
+import type { PullRequestFile } from "../shared/github-contract";
+import { BACKGROUND_ROWS, DIFF_ROW_PX, DIFF_SEPARATOR_PX, diffFindText, diffShape, intrinsicBodyHeight, LOAD_CARD_PX, LARGE_DIFF_ROWS, PLAIN_DIFF_ROWS, placeholderHeight, rendersPlain, reviewFilesMatch, waitsForLoad } from "./diff-review-model";
 
 const patch = [
   "diff --git a/a.ts b/a.ts",
@@ -23,6 +24,44 @@ const patch = [
 const counts = { additions: 4, deletions: 3 };
 
 const added = (rows: number) => ({ additions: rows, deletions: 0, patch: `--- /dev/null\n+++ b/x.ts\n@@ -0,0 +1,${rows} @@\n${"+line\n".repeat(rows)}` });
+
+describe("Files changed at the same head and base", () => {
+  const a: PullRequestFile = { path: "a.ts", status: "modified", ...counts };
+  const b: PullRequestFile = { ...a, path: "b.ts", oldContents: "", newContents: "added" };
+  const slots = (...files: PullRequestFile[]) => new Map(files.map(file => [file.path, { file }]));
+
+  test("an empty read can recover, and files can be removed or replaced at the same count", () => {
+    expect(reviewFilesMatch(slots(), [])).toBe(true);
+    expect(reviewFilesMatch(slots(), [a])).toBe(false);
+    expect(reviewFilesMatch(slots(a, b), [a])).toBe(false);
+    expect(reviewFilesMatch(slots(a), [b])).toBe(false);
+  });
+
+  test("fresh objects and API order don't change the tree; header facts do", () => {
+    expect(reviewFilesMatch(slots(a, b), [{ ...b }, { ...a }])).toBe(true);
+    for (const change of [{ additions: 2 }, { deletions: 1 }, { status: "added" as const }, { previousPath: "old.ts" }]) {
+      expect(reviewFilesMatch(slots(a), [{ ...a, ...change }])).toBe(false);
+    }
+  });
+
+  test("compare the patch and both sides, distinguishing an empty side from a missing one", () => {
+    const patched = { ...a, patch };
+    expect(reviewFilesMatch(slots(a), [patched])).toBe(false);
+    expect(reviewFilesMatch(slots(patched), [a])).toBe(false);
+    expect(reviewFilesMatch(slots(patched), [{ ...a, patch: patch.replace("+new", "+NEW") }])).toBe(false);
+    expect(reviewFilesMatch(slots({ ...a, path: b.path, newContents: b.newContents }), [b])).toBe(false);
+    expect(reviewFilesMatch(slots(b), [{ ...b, oldContents: "old" }])).toBe(false);
+    expect(reviewFilesMatch(slots(b), [{ ...b, newContents: "other" }])).toBe(false);
+  });
+
+  test("a single-file Diff only follows its own path, including absence and recovery", () => {
+    expect(reviewFilesMatch(slots(a), [b, { ...a }], a.path)).toBe(true);
+    expect(reviewFilesMatch(slots(a), [b, { ...a, patch }], a.path)).toBe(false);
+    expect(reviewFilesMatch(slots(a), [b], a.path)).toBe(false);
+    expect(reviewFilesMatch(slots(), [b], a.path)).toBe(true);
+    expect(reviewFilesMatch(slots(), [b, a], a.path)).toBe(false);
+  });
+});
 
 describe("Files changed's lazy rendering rules", () => {
   test("a patch's rows: hunk lines in Unified; in Split a run of changes takes its longer side", () => {

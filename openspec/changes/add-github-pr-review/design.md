@@ -117,6 +117,8 @@ Inputs come from the repository snapshot the child already collects (branch, HEA
 
 Detection reruns when branch, HEAD, or upstream configuration changes, and on explicit Refresh. Results are cached per repository root; manual refresh bypasses even a cached absence.
 
+The session orders Git lookups separately from the GitHub request shared by tabs on the same checkout. A new context supersedes the older request: a late success or failure cannot update detection, the summary, or the comparison base. Files changed checks the file list and patches as well as both commits on refresh, since a previously unavailable file list may recover without a push.
+
 *As built (task 2.1):* the branch facts come from three local Git calls per summary request (`config --get-regexp` for remotes, `gh-resolved` and the branch's upstream; `symbolic-ref`; `rev-parse HEAD`), not from the repository snapshot. Detection is one query keyed on `headRefName`, followed by the summary query by number. An upstream of `refs/pull/<n>/head` skips the search.
 
 ### D5. Data contract: a summary on the snapshot, detail on demand

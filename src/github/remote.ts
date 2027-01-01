@@ -97,10 +97,11 @@ export function detectionInput(
   return { kind: "head", headRefName: upstreamBranch || facts.branch, headOwner };
 }
 
-// One key for everything detection depends on: a change in any of them
-// re-detects, nothing else does.
-export function detectionKey(facts: RepositoryGitFacts, base: RemoteRepository | null): string {
-  return [base ? `${base.host}/${base.owner}/${base.name}` : "", facts.branch ?? "", facts.detached ? "detached" : "", facts.headOid ?? "", facts.upstreamRemote ?? "", facts.upstreamMerge ?? ""].join("\n");
+// Include which remote supplies the base and which owner supplies the head:
+// changing the upstream's URL need not change its local name.
+export function detectionKey(facts: RepositoryGitFacts, base: RemoteRepository, upstream: GithubRepositoryRef | null): string {
+  return JSON.stringify([base.host, base.owner, base.name, base.remote, facts.branch, facts.detached, facts.headOid,
+    facts.upstreamRemote, facts.upstreamMerge, upstream?.host, upstream?.owner]);
 }
 
 // Reads the facts with three local Git calls (no network).

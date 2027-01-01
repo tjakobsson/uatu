@@ -142,6 +142,10 @@ function filesKey(number: number, comparison: Pick<PullRequestSummary, "headRefO
 }
 
 type RepositoryState = {
+  // Order the Git lookups separately from the GitHub request they may
+  // share: another caller for the same checkout must not cancel that read.
+  latestFacts: number;
+  summaryOwner: number;
   key: string | null;
   detectedKey: string | null;
   number: number | null;
@@ -164,6 +168,7 @@ type RepositoryState = {
 
 function newState(): RepositoryState {
   return {
+    latestFacts: 0, summaryOwner: 0,
     key: null, detectedKey: null, number: null, viewer: null, summary: null, lastGood: null, queriedAt: 0, inflight: null,
     failures: 0, nextAttemptAt: 0, bypassUntil: 0, details: new Map(), files: new Map(), list: null, writing: new Set(),
     commits: new Map(), fetching: new Map(),
@@ -207,34 +212,59 @@ export class GhGithubService implements GithubService {
 
   private async readSummary(repositoryId: string, manual: boolean): Promise<GithubSummary> {
     const state = this.state(repositoryId);
+    const readId = ++this.readId;
     const context = await this.context(repositoryId);
+    const key = context?.key ?? null;
+    if (readId < state.latestFacts && state.key !== key) return this.currentSummary(state);
+    state.latestFacts = Math.max(state.latestFacts, readId);
+    if (state.key !== key) {
+      state.key = key;
+      state.summaryOwner = readId;
+      state.inflight = null;
+      state.summary = null;
+      state.lastGood = null;
+      state.detectedKey = null;
+      state.number = null;
+      state.viewer = null;
+      state.failures = state.nextAttemptAt = 0;
+    }
     if (!context) return this.notGithub(state, this.options.repositoryRoot(repositoryId)!);
     const now = this.now();
-    if (state.inflight && state.key === context.key) {
+    if (state.inflight) {
       if (!manual || state.inflight.manual) return state.inflight.result;
       // An ordinary read can skip discovery. Do not lose an explicit
       // Refresh behind it; coalesce simultaneous manual requests below.
-      await state.inflight.result;
+      const owner = state.summaryOwner;
+      const result = await state.inflight.result;
+      if (state.summaryOwner !== owner) return result;
       return this.readSummary(repositoryId, true);
     }
     if (!manual) {
       const limit = this.hostLimits.get(context.base.host) ?? 0;
-      if (limit > now) return this.limitedSummary(state, context, limit);
-      const sameFacts = state.key === context.key && state.summary !== null;
-      if (sameFacts && (state.nextAttemptAt > now || now - state.queriedAt < SUMMARY_MIN_INTERVAL_MS)) return state.summary!;
+      if (limit > now) {
+        state.summary = this.limitedSummary(state, context, limit);
+        if (!state.summary.stale) this.setBase(context, undefined);
+        return state.summary;
+      }
+      if (state.summary && (state.nextAttemptAt > now || now - state.queriedAt < SUMMARY_MIN_INTERVAL_MS)) return state.summary;
     }
-    state.key = context.key;
+    state.summaryOwner = readId;
     // A branch can gain a PR or be reused without any local Git change.
     if (manual) state.detectedKey = null;
-    const run = this.querySummary(state, context).finally(() => {
+    const run = this.querySummary(state, context, readId).finally(() => {
       if (state.inflight?.result === run) state.inflight = null;
     });
     state.inflight = { manual, result: run };
     return run;
   }
 
-  private async querySummary(state: RepositoryState, context: Context): Promise<GithubSummary> {
-    const readId = ++this.readId;
+  // A superseded call follows the winning request, including an A → B → A
+  // switch. Each accepted Git lookup leaves either a result or a live read.
+  private currentSummary(state: RepositoryState): GithubSummary | Promise<GithubSummary> {
+    return state.inflight?.result ?? state.summary!;
+  }
+
+  private async querySummary(state: RepositoryState, context: Context, readId: number): Promise<GithubSummary> {
     const { base } = context;
     const repository = { host: base.host, owner: base.owner, name: base.name };
     const variables = { owner: base.owner, name: base.name };
@@ -248,6 +278,7 @@ export class GhGithubService implements GithubService {
           state.number = input.number;
         } else {
           const answer = await this.options.api.graphql(base.host, DETECT_PULL_REQUEST, { ...variables, head: input.headRefName });
+          if (state.summaryOwner !== readId) return this.currentSummary(state);
           const detected = pickDetected(answer.data, input.headOwner);
           if (!detected.repositoryFound) throw new GitHubFailure("not-found", `${base.owner}/${base.name} wasn't found on ${base.host}.`);
           state.viewer = detected.viewer;
@@ -258,6 +289,7 @@ export class GhGithubService implements GithubService {
       let pullRequest: PullRequestSummary | undefined;
       if (state.number !== null) {
         const answer = await this.options.api.graphql(base.host, PULL_REQUEST_SUMMARY, { ...variables, number: state.number });
+        if (state.summaryOwner !== readId) return this.currentSummary(state);
         const root = answer.data as Record<string, unknown>;
         const repositoryNode = root.repository as Record<string, unknown> | null;
         if (!repositoryNode) throw new GitHubFailure("not-found", `${base.owner}/${base.name} wasn't found on ${base.host}.`);
@@ -283,6 +315,7 @@ export class GhGithubService implements GithubService {
       };
       return state.summary;
     } catch (error) {
+      if (state.summaryOwner !== readId) return this.currentSummary(state);
       const failure = this.asFailure(error, "summary");
       // Detect again next time unless GitHub only couldn't be asked.
       if (statusForFailure(failure) !== "rate-limited" && statusForFailure(failure) !== "unavailable") state.detectedKey = null;
@@ -842,7 +875,7 @@ export class GhGithubService implements GithubService {
     const base: RemoteRepository = { ...parsed, remote: remoteName };
     const upstreamUrl = facts.upstreamRemote ? facts.remotes.get(facts.upstreamRemote) : undefined;
     const upstream = upstreamUrl ? parseRemoteUrl(upstreamUrl) : null;
-    return { root, facts, base, upstream, key: detectionKey(facts, base) };
+    return { root, facts, base, upstream, key: detectionKey(facts, base, upstream) };
   }
 
   private async isGithubHost(host: string): Promise<boolean> {

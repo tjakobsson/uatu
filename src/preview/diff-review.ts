@@ -69,7 +69,7 @@ import { anchorLabel, filePathHtml, filterJumpPaths, firstCommentLine, inlineCom
 import { inTreeOrder } from "../shared/tree-order";
 import { presentationLocalStorage } from "../shell/presentation-storage";
 import { loadSidesFindText, renderReviewDiff, revealRangeInColumn, type DiffAnnotationSide, type DiffReviewAnnotation, type DiffReviewHandle } from "./diff-view";
-import { BACKGROUND_ROWS, diffFindText, diffShape, intrinsicBodyHeight, placeholderHeight, rendersPlain, waitsForLoad } from "./diff-review-model";
+import { BACKGROUND_ROWS, diffFindText, diffShape, intrinsicBodyHeight, placeholderHeight, rendersPlain, reviewFilesMatch, waitsForLoad } from "./diff-review-model";
 import { setFindStandIn } from "../find/stand-in";
 
 type AnnotationData =
@@ -1560,21 +1560,24 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
   const view: FilesChangedView = {
     update(next) {
       if (next.summary.number !== target.number || !currentRepository(repositoryId)) return;
-      const changed = !sameDiff(detail.summary, next.summary);
+      const revisionChanged = !sameDiff(detail.summary, next.summary);
+      const rebuild = revisionChanged || !reviewFilesMatch(slots, next.files, options.only);
       detail = next;
-      if (changed) {
+      if (revisionChanged) {
         loadedLarge.clear();
         for (const key of composers.keys()) unrenderedText.delete(key);
         composers.clear();
         composerBoxes.clear();
         composerOpeners.clear();
         composerFocus = null;
-        restoreLineDrafts();
       }
+      // Drafts for missing files couldn't reopen on the first read. Keep
+      // existing composers and their focus when only the files recovered.
+      if (rebuild) restoreLineDrafts();
       dropTakenComposers();
       renderBar();
       renderSummary();
-      if (changed) renderFiles();
+      if (rebuild) renderFiles();
       else refreshAnnotations();
     },
     syncAvailability() {

@@ -131,6 +131,7 @@ Pull request data SHALL refresh when the checked-out branch, its upstream, or HE
 #### Scenario: Switching branches re-detects
 - **WHEN** the checkout switches from `feature/login` to `main`
 - **THEN** detection reruns and the summary reflects `main`'s pull request or `no-pull-request`
+- **AND** an older Git lookup, detection or summary response cannot replace the new branch's summary or comparison base, even after switching back
 
 #### Scenario: Manual refresh
 - **WHEN** the user asks to refresh the pull request
@@ -140,6 +141,10 @@ Pull request data SHALL refresh when the checked-out branch, its upstream, or HE
 #### Scenario: Returning to the page
 - **WHEN** the user switches back to the Uatu window while a pull request view is open
 - **THEN** the summary and that pull request are read again, and what changed on GitHub meanwhile shows
+
+#### Scenario: An incomplete file list recovers
+- **WHEN** Files changed could not load files or patches and a later read supplies them without changing either commit
+- **THEN** the open view shows the recovered diffs and restores applicable drafts without requiring the reviewer to reopen the pull request
 
 #### Scenario: Leaving the page open
 - **WHEN** a pull request view stays open and nobody interacts with it

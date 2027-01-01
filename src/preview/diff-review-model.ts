@@ -5,6 +5,27 @@
 
 import type { PullRequestFile } from "../shared/github-contract";
 
+// Files are read separately from the commits. A retry can supply missing
+// files or patches at the same revision. Compare the mounted slots by path:
+// tree order doesn't depend on response order, and a one-file Diff doesn't
+// depend on the other files. No sorting or serializing large patches here.
+export function reviewFilesMatch(
+  slots: ReadonlyMap<string, { file: PullRequestFile }>,
+  files: readonly PullRequestFile[],
+  only?: string,
+): boolean {
+  let count = 0;
+  for (const file of files) {
+    if (only !== undefined && file.path !== only) continue;
+    count++;
+    const mounted = slots.get(file.path)?.file;
+    if (!mounted || mounted.status !== file.status || mounted.previousPath !== file.previousPath
+      || mounted.additions !== file.additions || mounted.deletions !== file.deletions
+      || mounted.patch !== file.patch || mounted.oldContents !== file.oldContents || mounted.newContents !== file.newContents) return false;
+  }
+  return count === slots.size;
+}
+
 // Pierre's row and hunk separator heights (--diffs-line-height and the
 // separator height styles.css gives it).
 export const DIFF_ROW_PX = 20;
