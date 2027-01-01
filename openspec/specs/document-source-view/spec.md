@@ -6,7 +6,7 @@ Define the per-document Source / Rendered view toggle and layout chooser in the 
 
 ### Requirement: Per-document Source/Rendered view toggle in the preview header
 
-The preview header SHALL expose a per-document segmented radio chooser using the existing Mode toggle's visual language: Rendered/Source/Diff for Markdown and AsciiDoc, and Source/Diff only for text/source files. The chooser SHALL remain usable in split layouts and respect the preview-kind and preference-fallback rules below.
+The preview header SHALL expose a per-document segmented radio chooser using the existing Mode toggle's visual language: Rendered/Source/Diff for Markdown, AsciiDoc and HTML, and Source/Diff only for text/source files. The chooser SHALL remain usable in split layouts and respect the preview-kind and preference-fallback rules below.
 
 #### Scenario: View segments reflect document kind and preview context
 - **WHEN** the active document is text/source (for example `.ts`, `.py`, `.json`)
@@ -18,7 +18,7 @@ The preview header SHALL expose a per-document segmented radio chooser using the
 
 #### Scenario: An unavailable view preference falls back for any document kind
 - **WHEN** a document kind cannot provide the persisted preferred view
-- **THEN** it SHALL fall back to the first segment (Source for text/source, Rendered for Markdown/AsciiDoc) without overwriting the preference
+- **THEN** it SHALL fall back to the first segment (Source for text/source, Rendered for Markdown/AsciiDoc/HTML) without overwriting the preference
 
 #### Scenario: A split view keeps Diff and future single-view choices reachable
 - **WHEN** side-by-side or stacked layout is active
@@ -34,6 +34,11 @@ The preview header SHALL expose a per-document segmented radio chooser using the
 - **WHEN** the active preview is an AsciiDoc document
 - **AND** the active layout is single
 - **THEN** the preview header displays the view chooser with Rendered, Source, and Diff segments
+
+#### Scenario: Chooser appears with three segments for HTML documents
+- **WHEN** the active preview is an HTML document (`.html` or `.htm`)
+- **THEN** the preview header displays the view chooser with Rendered, Source, and Diff segments
+- **AND** the layout chooser is not shown, so HTML documents use the single layout
 
 #### Scenario: Chooser appears with Source and Diff for text / source files
 - **WHEN** the active preview is a text or source file (for example `.ts`, `.py`, `.json`)
@@ -366,3 +371,34 @@ Activating a layout segment MUST NOT change selected document, push history, alt
 - **WHEN** the Source / Rendered preference is Rendered
 - **AND** the user activates side-by-side, then returns to single layout
 - **THEN** the document is shown in Rendered view (the preference is unchanged)
+
+### Requirement: Narrow preview headers replace the segmented view control with a View menu
+
+At viewport widths of 640px and narrower (a width rule, independent of touch or desktop mode), the preview header SHALL replace the segmented view control and the Wrap button with one icon button in its top-right corner that opens a View menu of the same views and the Wrap preference.
+
+#### Scenario: A narrow header shows one corner button instead of the segmented control
+- **WHEN** the viewport is 640px wide or narrower and the active preview offers a view chooser
+- **THEN** the segmented control and the Wrap button are not shown
+- **AND** an icon button of at least 44px sits in the header's top-right corner, named "View: " followed by the current view
+- **AND** at wider viewports the button is not shown and the segmented control works as before
+
+#### Scenario: Choosing a view from the menu
+- **WHEN** the user opens the View menu on a Markdown document
+- **THEN** it lists Rendered, Source and Diff as radio items with the current view checked
+- **AND** choosing Source applies it, closes the menu and returns focus to the button
+- **AND** a text or source file's menu lists only Source and Diff
+
+#### Scenario: Wrap lives in the menu for views that wrap
+- **WHEN** the current view is Source or Diff
+- **THEN** the menu ends with a "Wrap long lines" checkbox item reflecting the wrap preference, and choosing it toggles wrapping and closes the menu
+- **AND** in Rendered the item is absent
+
+#### Scenario: The menu is keyboard- and tap-dismissible
+- **WHEN** the menu is open
+- **THEN** the arrow, Home and End keys move between items
+- **AND** Escape or a tap outside closes it, and Escape returns focus to the button
+- **AND** a tap inside a rendered HTML page's sandboxed frame, which this page never sees, closes it too
+
+#### Scenario: No chooser, no button
+- **WHEN** the segmented control would be hidden (commit, empty, binary or image previews)
+- **THEN** the menu button is hidden too
