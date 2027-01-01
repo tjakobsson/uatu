@@ -226,7 +226,7 @@ describe("no ambient or unselected credential can take part", () => {
 
   test("a pull request's head is fetched alone, with the same credential arguments", () => {
     const narrow = buildWorktreeFetchArguments("/srv/atlas", { name: "origin", url: "https://example.test/a.git" }, httpsSelection, "refs/pull/57/head:refs/uatu/worktree-pull-request/op");
-    expect(narrow.slice(narrow.indexOf("fetch"))).toEqual(["fetch", "--no-tags", "--no-write-fetch-head", "--", "origin", "refs/pull/57/head:refs/uatu/worktree-pull-request/op"]);
+    expect(narrow.slice(narrow.indexOf("fetch"))).toEqual(["fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "--", "origin", "refs/pull/57/head:refs/uatu/worktree-pull-request/op"]);
     expect(narrow.filter(argument => argument.startsWith("credential.https://")).length).toBe(1);
     expect(narrow).not.toContain("--prune");
     expect(() => buildWorktreeFetchArguments("/srv/atlas", { name: "origin", url: "https://example.test/a.git" }, undefined, "--upload-pack=evil")).toThrow();

@@ -171,10 +171,10 @@ export function buildWorktreeFetchArguments(
     args.push("-c", `credential.https://${selection.process.host}.helper=${helper}`);
   }
   if (refspec !== undefined) {
-    // One ref into one destination: no tags, no pruning, and FETCH_HEAD left
-    // alone, so a session fetching in the same checkout is not disturbed.
+    // An explicit refspec alone still lets remote.<name>.fetch update a
+    // second destination, which can be the local pr/<n> branch itself.
     assertGitArgumentSafe(refspec, "refspec");
-    args.push("fetch", "--no-tags", "--no-write-fetch-head", "--", remote.name, refspec);
+    args.push("fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "--", remote.name, refspec);
     return args;
   }
   // --prune is what lets a disappeared remote branch disappear from the

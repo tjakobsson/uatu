@@ -25,6 +25,7 @@ A Hub workspace SHALL be able to open any open pull request for review in a link
 #### Scenario: Local pull request branch exists without a checkout
 - **WHEN** local branch `pr/57` exists, is not checked out, and has upstream `refs/pull/57/head`
 - **THEN** the worktree is created on that branch without resetting or fast-forwarding it, and any difference from the pull request head is reported
+- **AND** even if the remote maps `refs/pull/*/head` into `refs/heads/pr/*`, the scratch fetch leaves local commits on `pr/57` intact
 
 #### Scenario: Name taken by an unrelated branch
 - **WHEN** local branch `pr/57` exists with a different upstream, or none

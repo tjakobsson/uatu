@@ -285,6 +285,24 @@ describe("a pull request becomes a worktree", () => {
     expect(created.checkout?.sourceRef).toBeUndefined();
   });
 
+  test("a configured PR fetch mapping cannot reset a local-only commit before checkout", async () => {
+    const head = await publish("refs/pull/65/head", "pr65.md");
+    const local = await git(atlas, ["commit-tree", "main^{tree}", "-p", "main", "-m", "Local review work"]);
+    await git(atlas, ["branch", "--no-track", "pr/65", local]);
+    await git(atlas, ["remote", "add", "mapped", remote]);
+    await git(atlas, ["config", "remote.mapped.fetch", "+refs/pull/*/head:refs/heads/pr/*"]);
+    await git(atlas, ["config", "branch.pr/65.remote", "mapped"]);
+    await git(atlas, ["config", "branch.pr/65.merge", "refs/pull/65/head"]);
+
+    const created = await checkOut(65, "mapped");
+    if (!created.ok) throw new Error(created.error.message);
+    expect(await git(atlas, ["rev-parse", "pr/65"])).toBe(local);
+    expect(await git(created.checkout!.path, ["rev-parse", "HEAD"])).toBe(local);
+    expect(created.checkout?.head).toBe(local.slice(0, 12));
+    expect(created.pullRequestHead).toBe(head.slice(0, 12));
+    expect(await git(atlas, ["for-each-ref", "refs/uatu/"])).toBe("");
+  });
+
   test("an existing pr/<n> with other history is refused, and nothing is touched", async () => {
     await publish("refs/pull/62/head", "pr62.md");
     await git(atlas, ["branch", "pr/62", "main"]);

@@ -124,7 +124,8 @@ remotes; the Hub never calls GitHub. Inside the repository's fence,
 alone, with the parent's credential policy and the same prompt-free
 environment as Fetch remote branches. The fetch writes into an
 operation-scoped scratch ref under `refs/uatu/`, which is read back and
-deleted; it writes no branch and no `FETCH_HEAD`. A ref the remote does not
+deleted. `--refmap=` prevents a configured fetch mapping from also updating
+a local branch. The fetch writes no `FETCH_HEAD`. A ref the remote does not
 publish is `ref-unavailable` (a wrong number, or a remote that is not the pull
 request's GitHub repository), and nothing is journaled. The checkout is on
 local branch `pr/<n>` (`pullRequestWorktreeBranch` in
