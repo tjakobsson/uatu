@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import type { GithubSummary, PullRequestDetail, PullRequestSummary } from "../shared/github-contract";
+import { githubApi } from "../github/client";
 import { pullRequestStore } from "../github/pull-request-store";
 import { applyReviewWrite, caretAtEnd, checkLineRevision, createLeftAsDrafts, reviewActionLabel, reviewDialogStart, reviewSubmitReason, submitReviewLabel, submitShortcutLabel, summaryGuidance, unsentReviewDrafts } from "./review-dialogs";
 
@@ -18,20 +19,41 @@ test("the summary alone blocks writes against the previous base while its new di
   }
 });
 
-test("a write completed after changing repositories cannot replace the same-numbered pull request", () => {
+test("a write completed after changing repositories cannot replace the same-numbered pull request", async () => {
   const state = pullRequestStore.state;
   const number = 42;
   const held = pullRequestStore.detail(number);
   try {
     pullRequestStore.state = { ...state, repositoryId: "second" };
     const old = { summary: { number, title: "first repository" } } as PullRequestDetail;
-    expect(applyReviewWrite("first", old, old)).toBe(false);
+    expect(await applyReviewWrite("first", old, old)).toBeNull();
     expect(pullRequestStore.detail(number)).toBe(held);
     expect(pullRequestStore.state.summary).toBe(state.summary);
   } finally {
     pullRequestStore.state = state;
   }
 });
+
+for (const field of ["host", "owner", "name"] as const) {
+  test(`a post-write GET from a different ${field} at the same local path is not applied`, async () => {
+    const state = pullRequestStore.state;
+    const read = githubApi.pullRequest;
+    const before = {
+      repository: { host: "github.com", owner: "octo", name: "widgets" },
+      summary: { number: 642, headRefOid: "head", baseRefOid: "base" },
+    } as PullRequestDetail;
+    const held = pullRequestStore.detail(642);
+    try {
+      pullRequestStore.state = { ...state, repositoryId: "checkout", summary: null };
+      githubApi.pullRequest = async () => ({ ...before, repository: { ...before.repository, [field]: "other" } });
+      expect(await applyReviewWrite("checkout", before, { written: true })).toBeNull();
+      expect(pullRequestStore.detail(642)).toBe(held);
+    } finally {
+      githubApi.pullRequest = read;
+      pullRequestStore.state = state;
+    }
+  });
+}
 
 describe("submitShortcutLabel", () => {
   test("names the platform's submit shortcut", () => {

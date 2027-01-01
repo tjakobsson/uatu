@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import type { GithubSummary, PullRequestDetail, PullRequestSummary } from "../shared/github-contract";
-import { GithubRequestError } from "./client";
+import { githubApi, GithubRequestError } from "./client";
 import { PullRequestStore, pullRequestMissing, pullRequestPreviewParams, pullRequestRepository, retryAfterSummary, scopedPullRequestNumber } from "./pull-request-store";
 
 function withBranchPullRequest(store: PullRequestStore, number: number | null): void {
@@ -631,6 +631,95 @@ describe("PullRequestStore repository choice", () => {
       expect(asked).toEqual(["/docs"]);
     } finally {
       githubApi.summary = original;
+    }
+  });
+});
+
+describe("confirmed writes and detail reads share one clock", () => {
+  const receipt = { written: true } as const;
+  const detail = (count: number) => ({
+    summary: { number: 642, headRefOid: "head", baseRefOid: "base", viewerPendingComments: count },
+    pendingReview: { comments: Array.from({ length: count }, (_, i) => ({ id: `c${i}` })) },
+  }) as PullRequestDetail;
+
+  function controlled() {
+    const store = new PullRequestStore();
+    withBranchPullRequest(store, 642);
+    store.applyDetail(detail(0), "repo");
+    const original = githubApi.pullRequest;
+    const reads: PromiseWithResolvers<PullRequestDetail>[] = [];
+    githubApi.pullRequest = () => {
+      const read = Promise.withResolvers<PullRequestDetail>();
+      reads.push(read);
+      return read.promise;
+    };
+    const write = (result: PullRequestDetail | typeof receipt = receipt) => store.applyWrite("repo", 642, result, () => true);
+    return { store, reads, write, restore: () => { githubApi.pullRequest = original; } };
+  }
+
+  for (const newer of ["write", "ordinary read", "embedded detail"] as const) {
+    test(`a late post-write GET cannot undo a newer ${newer} on unchanged commits`, async () => {
+      const { store, reads, write, restore } = controlled();
+      try {
+        const counts: number[] = [];
+        store.subscribe(() => counts.push(store.pendingCount(642)));
+        const older = write();
+        const both = detail(2);
+        const latest = newer === "ordinary read" ? store.loadDetail(642) : write(newer === "embedded detail" ? both : receipt);
+        expect(reads.length).toBe(newer === "embedded detail" ? 1 : 2);
+        reads[1]?.resolve(both);
+        expect(await latest).toBe(both);
+        reads[0]!.resolve(detail(1));
+        expect(await older).toBeNull();
+        expect(store.detail(642)).toBe(both);
+        expect(store.state.summary?.pullRequest).toBe(both.summary);
+        expect(store.pendingElsewhere([])).toEqual([{ number: 642, count: 2 }]);
+        expect(counts).toEqual([2]);
+      } finally {
+        restore();
+      }
+    });
+  }
+
+  test("a receipt supersedes a prior ordinary read but not a later read still in flight", async () => {
+    const { store, reads, write, restore } = controlled();
+    try {
+      const earlier = store.loadDetail(642);
+      const first = write();
+      const kept = detail(1);
+      reads[1]!.resolve(kept);
+      expect(await first).toBe(kept);
+      reads[0]!.resolve(detail(0));
+      expect(await earlier).toBe(kept);
+      const second = write();
+      const later = store.loadDetail(642);
+      reads[2]!.resolve(detail(2));
+      expect(await second).toBe(store.detail(642)!);
+      const newest = detail(3);
+      reads[3]!.resolve(newest);
+      expect(await later).toBe(newest);
+      expect(store.detail(642)).toBe(newest);
+    } finally {
+      restore();
+    }
+  });
+
+  test("a failed new GET keeps its receipt and does not let an older snapshot win", async () => {
+    const { store, reads, write, restore } = controlled();
+    try {
+      const older = write();
+      const newer = write();
+      reads[1]!.reject(new DOMException("Slow read", "TimeoutError"));
+      expect(await newer).toEqual(receipt);
+      reads[0]!.resolve(detail(1));
+      expect(await older).toBeNull();
+      expect(store.pendingCount(642)).toBe(0);
+      const recovery = store.loadDetail(642);
+      reads[2]!.resolve(detail(2));
+      await recovery;
+      expect(store.pendingCount(642)).toBe(2);
+    } finally {
+      restore();
     }
   });
 });

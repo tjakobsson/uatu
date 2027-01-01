@@ -866,7 +866,7 @@ function mountConversation(view: Mounted, detail: PullRequestDetail): void {
     send: async body => {
       const before = view.detail ?? detail;
       const next = await githubApi.comment({ repository: view.repositoryId, number: view.number }, body);
-      return () => { applyReviewWrite(view.repositoryId, before, next); };
+      return async () => { await applyReviewWrite(view.repositoryId, before, next); };
     },
   });
   panel.querySelector<HTMLElement>("[data-pr-composer]")!.append(composer.element);

@@ -44,23 +44,28 @@ export function checkLineRevision(pr: PullRequestDetail["summary"]): void {
 // A response can arrive after switching repositories (PR numbers repeat),
 // or after a refresh already showed another revision. In the latter case
 // re-read the result rather than rolling the diff back.
-export function applyReviewWrite(repositoryId: string, before: PullRequestDetail, next: PullRequestWriteResult, announceReceipt = true): next is PullRequestDetail {
-  if (pullRequestStore.state.repositoryId !== repositoryId) return false;
-  if ("written" in next) {
-    // The mutation succeeded. Neither a stale snapshot nor a failed GET
-    // should restore an already-sent draft or offer to send it again.
-    if (announceReceipt) showToast(`GitHub saved your change to #${before.summary.number}. Refresh to see the latest details.`);
+export async function applyReviewWrite(repositoryId: string, before: PullRequestDetail, result: PullRequestWriteResult, announceReceipt = true): Promise<PullRequestWriteResult | null> {
+  const { number } = before.summary;
+  const next = await pullRequestStore.applyWrite(repositoryId, number, result, detail => {
+    const held = pullRequestStore.detail(number);
+    const summary = pullRequestStore.state.summary;
+    // The local repository id can survive a remote change. Neither a
+    // response from the new remote nor a late one from the old remote
+    // belongs to the other, even with identical numbers and commits.
+    const matches = (repo: PullRequestDetail["repository"]) =>
+      repo.host === before.repository.host && repo.owner === before.repository.owner && repo.name === before.repository.name;
+    if (detail.summary.number !== number || !matches(detail.repository)
+      || (held && !matches(held.repository)) || (summary?.repository && !matches(summary.repository))) return false;
+    const branch = summary?.pullRequest;
+    const moved = (pr: PullRequestDetail["summary"]) => !sameDiff(pr, before.summary) && !sameDiff(pr, detail.summary);
+    if (!(held && moved(held.summary)) && !(branch?.number === number && moved(branch))) return true;
+    void pullRequestStore.loadDetail(number, repositoryId, { fresh: true }).catch(() => undefined);
     return false;
+  });
+  if (next && "written" in next && announceReceipt) {
+    showToast(`GitHub saved your change to #${number}. Refresh to see the latest details.`);
   }
-  const held = pullRequestStore.detail(before.summary.number);
-  const branch = pullRequestStore.state.summary?.pullRequest;
-  const moved = (pr: PullRequestDetail["summary"]) => !sameDiff(pr, before.summary) && !sameDiff(pr, next.summary);
-  if ((held && moved(held.summary)) || (branch?.number === before.summary.number && moved(branch))) {
-    void pullRequestStore.loadDetail(before.summary.number, repositoryId, { fresh: true }).catch(() => undefined);
-    return false;
-  }
-  pullRequestStore.applyDetail(next, repositoryId);
-  return true;
+  return next;
 }
 
 type DialogOptions = {
@@ -788,19 +793,22 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
         savingEdit = id;
         button.disabled = true;
         try {
-          const next = await githubApi.editPendingComment({ repository: target.repositoryId, number: pr.number }, id, text);
-          const applied = applyReviewWrite(target.repositoryId, detail, next);
+          const result = await githubApi.editPendingComment({ repository: target.repositoryId, number: pr.number }, id, text);
+          const location = { kind: "edit", commentId: id } as const;
+          if (prDrafts.text(draftTarget, location) === text) prDrafts.clear(draftTarget, location);
+          const next = await applyReviewWrite(target.repositoryId, detail, result);
           if (!active()) return;
           // Save acknowledges only the submitted snapshot. A newer draft
           // stays open, compared against the body GitHub now holds.
           const savedHere = editing === id && editText === text;
           if (savedHere) {
-            stopEdit();
-            if (!applied) close();
+            stopEdit(false);
+            if (!next) rerender(pullRequestStore.detail(pr.number) ?? shown!.detail);
+            else if ("written" in next) close();
           } else if (editing === id) {
             editOriginal = text;
           }
-          if (!applied) return;
+          if (!next || "written" in next) return;
           if (savedHere) render(next, "list");
           else rerender(next);
         } catch (error) {
@@ -813,13 +821,11 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
       row.querySelector("[data-pending-discard]")?.addEventListener("click", async () => {
         if (!(await confirmDiscardPendingComment(anchorLabel(comment), pr.number)) || !active()) return;
         try {
-          const next = await githubApi.deletePendingComment({ repository: target.repositoryId, number: pr.number }, id);
-          if ("written" in next && active()) {
-            if (editing === id) stopEdit();
-            close();
-          }
-          if (!applyReviewWrite(target.repositoryId, detail, next) || !active()) return;
+          const result = await githubApi.deletePendingComment({ repository: target.repositoryId, number: pr.number }, id);
+          const next = await applyReviewWrite(target.repositoryId, detail, result);
+          if (!next || !active()) return;
           if (editing === id) stopEdit();
+          if ("written" in next) return close();
           render(next, "list");
         } catch (error) { showError(errorLine, error); }
       });
@@ -832,13 +838,11 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
     body.querySelector("[data-review-discard]")?.addEventListener("click", async () => {
       if (!(await confirmDiscardReview(comments.length, pr.number)) || !active()) return;
       try {
-        const next = await githubApi.discardReview({ repository: target.repositoryId, number: pr.number }, shownPendingReview(detail.pendingReview));
-        if ("written" in next && active()) {
-          stopEdit();
-          close();
-        }
-        if (!applyReviewWrite(target.repositoryId, detail, next) || !active()) return;
+        const result = await githubApi.discardReview({ repository: target.repositoryId, number: pr.number }, shownPendingReview(detail.pendingReview));
+        const next = await applyReviewWrite(target.repositoryId, detail, result);
+        if (!next || !active()) return;
         stopEdit();
+        if ("written" in next) return close();
         render(next, "summary");
         showToast(reviewDiscardedMessage(pr.number, comments.length));
       } catch (error) { showError(errorLine, error, reload); }
@@ -861,25 +865,29 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
           if (location.kind === "inline") checkLineRevision(pr);
           // Marked first, as a composer's send is: a reload mid-way drops it.
           prDrafts.markSending(draftTarget, location, draft.text, matchingComments(location, draft.text, latest));
-          const next = location.kind === "inline"
+          const result = location.kind === "inline"
             ? await githubApi.createThread(where, { headOid: pr.headRefOid, baseOid: pr.baseRefOid, path: location.path, line: location.line, side: location.side, body: draft.text })
             : await githubApi.reply(where, location.threadId, draft.text);
           if (prDrafts.isSending(draftTarget, location, draft.text)) prDrafts.clear(draftTarget, location);
+          const next = await applyReviewWrite(target.repositoryId, latest, result);
+          if (!next) {
+            // A newer read owns the list. Never send the rest against the
+            // old one or leave the button stuck on “Adding…”.
+            if (active() && button.isConnected) rerender(pullRequestStore.detail(pr.number) ?? shown!.detail);
+            return;
+          }
           if ("written" in next) {
             // Stop the batch. The remaining drafts were never sent.
             if (active()) close();
-            applyReviewWrite(target.repositoryId, detail, next);
             return;
           }
           latest = next;
         }
-        if (latest !== detail && !applyReviewWrite(target.repositoryId, detail, latest)) return;
         if (!active()) return;
         render(latest, "unsent");
       } catch (error) {
-        if (latest !== detail && !applyReviewWrite(target.repositoryId, detail, latest)) return;
         if (!active() || shown?.detail !== detail) return;
-        render(latest, "unsent");
+        render(pullRequestStore.detail(pr.number) ?? latest, "unsent");
         showError(body.querySelector<HTMLElement>(".gh-dialog-error")!, error);
       }
     });
@@ -892,11 +900,14 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
       const submittedDraft = keptChoices.get(choiceKey);
       const submittedSummary = summary;
       try {
-        const next = await githubApi.submitReview({ repository: target.repositoryId, number: pr.number }, pr.headRefOid, submittedChoice, submittedSummary, shownPendingReview(detail.pendingReview));
+        const result = await githubApi.submitReview({ repository: target.repositoryId, number: pr.number }, pr.headRefOid, submittedChoice, submittedSummary, shownPendingReview(detail.pendingReview));
         if (prDrafts.text(draftTarget, { kind: "review" }) === submittedSummary) prDrafts.clear(draftTarget, { kind: "review" });
         if (keptChoices.get(choiceKey) === submittedDraft) keptChoices.delete(choiceKey);
-        applyReviewWrite(target.repositoryId, detail, next, false);
+        const next = await applyReviewWrite(target.repositoryId, detail, result, false);
         if (!active()) return;
+        // The confirmation describes the submitted snapshot, not the
+        // follow-up read. A newer read can supersede it without undoing
+        // the review GitHub already accepted.
         const verdict = REVIEW_CHOICES.find(item => item.event === submittedChoice)!.label;
         // Every entry point (the pane, the review bar, the tabs row) and
         // every device: the outcome is announced, and focus
@@ -904,7 +915,7 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
         // review bar or the tabs row, the pane's review button), without
         // scrolling the page.
         closeTo(() => {
-          const refresh = "written" in next ? " Refresh to see the changes." : "";
+          const refresh = next && "written" in next ? " Refresh to see the changes." : "";
           showToast(`Review submitted on #${pr.number}: ${verdict}${comments.length ? `, ${plural(comments.length, "comment", "comments")} published` : ""}.${refresh}`);
           returnTarget()?.focus({ preventScroll: true });
         });

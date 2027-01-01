@@ -142,6 +142,10 @@ function filesKey(number: number, comparison: Pick<PullRequestSummary, "headRefO
 }
 
 type RepositoryState = {
+  // The checkout path can stay put while its GitHub remote changes.
+  repositoryId: string;
+  identity: string | null;
+  identityRead: number;
   // Order the Git lookups separately from the GitHub request they may
   // share: another caller for the same checkout must not cancel that read.
   latestFacts: number;
@@ -161,26 +165,32 @@ type RepositoryState = {
   details: Map<number, PullRequestDetail>;
   files: Map<string, { files: PullRequestFile[]; truncated: boolean }>;
   list: { at: number; value: PullRequestList } | null;
-  writing: Set<number>;
   commits: Map<number, KnownCommits>;
   fetching: Map<number, Promise<{ headOid: string }>>;
 };
 
-function newState(): RepositoryState {
+function newState(repositoryId: string, identity: string | null): RepositoryState {
   return {
+    repositoryId, identity, identityRead: 0,
     latestFacts: 0, summaryOwner: 0,
     key: null, detectedKey: null, number: null, viewer: null, summary: null, lastGood: null, queriedAt: 0, inflight: null,
-    failures: 0, nextAttemptAt: 0, bypassUntil: 0, details: new Map(), files: new Map(), list: null, writing: new Set(),
+    failures: 0, nextAttemptAt: 0, bypassUntil: 0, details: new Map(), files: new Map(), list: null,
     commits: new Map(), fetching: new Map(),
   };
 }
 
 const FILES_CACHE_LIMIT = 20;
 
+function repositoryChanged(): GithubError {
+  return new GithubError(409, "The GitHub repository changed. Refresh the pull request.");
+}
+
 export class GhGithubService implements GithubService {
   readonly mock = false;
   private readId = 0;
   private readonly states = new Map<string, RepositoryState>();
+  // Writes are serialized by checkout path even while the remote changes.
+  private readonly writing = new Set<string>();
   // host → when its rate limit lifts.
   private readonly hostLimits = new Map<string, number>();
   private readonly now: () => number;
@@ -204,18 +214,20 @@ export class GhGithubService implements GithubService {
   }
 
   refresh(repositoryId: string): Promise<GithubSummary> {
-    const state = this.state(repositoryId);
-    state.bypassUntil = this.now() + MANUAL_BYPASS_MS;
-    state.list = null;
     return this.readSummary(repositoryId, true);
   }
 
   private async readSummary(repositoryId: string, manual: boolean): Promise<GithubSummary> {
-    const state = this.state(repositoryId);
     const readId = ++this.readId;
     const context = await this.context(repositoryId);
     const key = context?.key ?? null;
-    if (readId < state.latestFacts && state.key !== key) return this.currentSummary(state);
+    const previous = this.states.get(repositoryId);
+    if (previous && readId < previous.latestFacts && previous.key !== key) return this.currentSummary(previous);
+    const state = this.bindRepository(repositoryId, context, readId);
+    if (manual) {
+      state.bypassUntil = this.now() + MANUAL_BYPASS_MS;
+      state.list = null;
+    }
     state.latestFacts = Math.max(state.latestFacts, readId);
     if (state.key !== key) {
       state.key = key;
@@ -260,8 +272,11 @@ export class GhGithubService implements GithubService {
 
   // A superseded call follows the winning request, including an A → B → A
   // switch. Each accepted Git lookup leaves either a result or a live read.
-  private currentSummary(state: RepositoryState): GithubSummary | Promise<GithubSummary> {
-    return state.inflight?.result ?? state.summary!;
+  private currentSummary(previous: RepositoryState): GithubSummary | Promise<GithubSummary> {
+    const state = this.states.get(previous.repositoryId);
+    const result = state?.inflight?.result ?? state?.summary;
+    if (!result) throw repositoryChanged();
+    return result;
   }
 
   private async querySummary(state: RepositoryState, context: Context, readId: number): Promise<GithubSummary> {
@@ -379,8 +394,12 @@ export class GhGithubService implements GithubService {
   // --- detail ----------------------------------------------------------------
 
   async pullRequest(repositoryId: string, number: number): Promise<PullRequestDetail> {
-    const context = await this.requireContext(repositoryId);
-    const state = this.state(repositoryId);
+    const { state, context } = await this.requireContext(repositoryId);
+    return this.detailFor(state, context, number);
+  }
+
+  private async detailFor(state: RepositoryState, context: Context, number: number): Promise<PullRequestDetail> {
+    this.assertCurrent(state);
     const cached = state.details.get(number);
     const gate = this.readGate(state, context);
     if (gate) {
@@ -388,8 +407,11 @@ export class GhGithubService implements GithubService {
       throw gate;
     }
     try {
-      return await this.readDetail(state, context, number);
+      const detail = await this.readDetail(state, context, number);
+      this.assertCurrent(state);
+      return detail;
     } catch (error) {
+      this.assertCurrent(state);
       if (error instanceof GithubError) throw error;
       const failure = this.asFailure(error, "pull request");
       this.noteFailure(state, context, failure);
@@ -491,8 +513,8 @@ export class GhGithubService implements GithubService {
   // --- list ------------------------------------------------------------------
 
   async pullRequests(repositoryId: string): Promise<PullRequestList> {
-    const context = await this.requireContext(repositoryId);
-    const state = this.state(repositoryId);
+    const { context, state } = await this.requireContext(repositoryId);
+    this.assertCurrent(state);
     const now = this.now();
     if (state.list && now - state.list.at < LIST_CACHE_MS) return state.list.value;
     const gate = this.readGate(state, context);
@@ -502,6 +524,7 @@ export class GhGithubService implements GithubService {
     }
     try {
       const answer = await this.options.api.graphql(context.base.host, OPEN_PULL_REQUESTS, { owner: context.base.owner, name: context.base.name });
+      this.assertCurrent(state);
       const parsed = parseOpenPullRequests(answer.data, new ParseNotes());
       if (!parsed) throw new GithubError(404, `${context.base.owner}/${context.base.name} wasn't found on ${context.base.host}.`);
       const value: PullRequestList = {
@@ -517,6 +540,7 @@ export class GhGithubService implements GithubService {
       state.list = { at: this.now(), value };
       return value;
     } catch (error) {
+      this.assertCurrent(state);
       // Only a passing failure answers the last list, as stale. A refusal
       // (the credential, its access, the repository gone) forgets it, so a
       // later outage can't answer a list this credential may not read.
@@ -544,7 +568,7 @@ export class GhGithubService implements GithubService {
   }
 
   addReviewThread(repositoryId: string, number: number, input: NewThreadInput): Promise<PullRequestWriteResult> {
-    return this.write(repositoryId, number, {}, async (pre, context) => {
+    return this.write(repositoryId, number, {}, async (pre, context, state) => {
       const body = checkedBody(input.body);
       if (input.headOid !== pre.headRefOid || (input.baseOid !== undefined && input.baseOid !== pre.baseRefOid)) {
         throw new GithubError(409, "The pull request changed since this diff was loaded. Reload it before commenting.");
@@ -552,7 +576,7 @@ export class GhGithubService implements GithubService {
       if (!Number.isInteger(input.line) || input.line < 1) throw new GithubError(422, `Line ${input.line} is outside ${input.path}.`);
       // Reuse the potentially paginated list only for the exact comparison
       // GitHub just confirmed, never for a previous target of this head.
-      const files = this.state(repositoryId).files.get(filesKey(number, pre)) ?? await this.readFiles(context, number, 0);
+      const files = state.files.get(filesKey(number, pre)) ?? await this.readFiles(context, number, 0);
       if (!files.truncated && !files.files.some(file => file.path === input.path)) throw new GithubError(422, `${input.path} is not part of this pull request.`);
       if (input.fromCheckout) {
         // The document Diff view showed the checkout: it must still be the
@@ -565,6 +589,7 @@ export class GhGithubService implements GithubService {
       if (pre.pending && pre.pending.commitOid !== pre.headRefOid) {
         throw new GithubError(409, "Your pending review was started on an older commit. Submit or discard it first.");
       }
+      this.assertCurrent(state);
       const reviewId = pre.pending?.id ?? await this.startReview(context, pre);
       await this.mutate(context, ADD_REVIEW_THREAD, { pullRequestReviewId: reviewId, path: input.path, line: input.line, side: input.side, body });
     });
@@ -634,27 +659,28 @@ export class GhGithubService implements GithubService {
   // --- the file view (design D17) and anchoring (D8) ------------------------
 
   async pullRequestCommits(repositoryId: string, number: number): Promise<PullRequestCommits> {
-    const known = await this.commitsOf(repositoryId, number);
+    const { state, known } = await this.commitsOf(repositoryId, number);
+    this.assertCurrent(state);
     return { headOid: known.headOid, baseOid: known.baseOid };
   }
 
   async pullRequestBlob(repositoryId: string, number: number, input: { path: string; rev: "head" | "base" }): Promise<PullRequestBlob> {
-    const root = this.rootOf(repositoryId);
-    const known = await this.commitsOf(repositoryId, number);
+    const { root, state, known } = await this.commitsOf(repositoryId, number);
     const oid = input.rev === "base" ? known.baseOid : known.headOid;
     if (!(await commitPresent(root, oid))) return { state: "not-fetched" };
     const read = await readBlob(root, oid, input.path, { maxBytes: BLOB_READ_LIMIT });
+    this.assertCurrent(state);
     if (read.kind === "missing") throw new GithubError(404, `${input.path} isn't in #${number} at its ${input.rev} (${oid.slice(0, 7)}).`);
     if (read.kind === "too-large") return { state: "too-large", oid, size: read.size };
     return { oid, bytes: read.bytes };
   }
 
   async pullRequestTree(repositoryId: string, number: number): Promise<PullRequestTreeAnswer> {
-    const root = this.rootOf(repositoryId);
-    const { headOid } = await this.commitsOf(repositoryId, number);
+    const { root, state, known: { headOid } } = await this.commitsOf(repositoryId, number);
     if (!(await commitPresent(root, headOid))) return { state: "not-fetched" };
     // One over the route's cap, so it can say the list stops there.
     const tree = await listTree(root, headOid, { limit: PULL_REQUEST_TREE_READ_LIMIT });
+    this.assertCurrent(state);
     if (!tree) throw new GithubError(500, `#${number}'s files couldn't be listed.`);
     return { headOid, paths: tree.entries.map(entry => entry.path), truncated: tree.truncated };
   }
@@ -664,21 +690,22 @@ export class GhGithubService implements GithubService {
   // branch into its remote-tracking ref. A head that is local (the branch's
   // own pull request, usually) fetches nothing. One fetch per pull request
   // at a time.
-  fetchPullRequestHead(repositoryId: string, number: number): Promise<{ headOid: string }> {
-    const state = this.state(repositoryId);
+  async fetchPullRequestHead(repositoryId: string, number: number): Promise<{ headOid: string }> {
+    const { state, context } = await this.requireContext(repositoryId);
+    this.assertCurrent(state);
     const running = state.fetching.get(number);
     if (running) return running;
-    const run = this.fetchHead(repositoryId, number, state).finally(() => state.fetching.delete(number));
+    const run = this.fetchHead(context, number, state).finally(() => state.fetching.delete(number));
     state.fetching.set(number, run);
     return run;
   }
 
-  private async fetchHead(repositoryId: string, number: number, state: RepositoryState): Promise<{ headOid: string }> {
-    const context = await this.requireContext(repositoryId);
+  private async fetchHead(context: Context, number: number, state: RepositoryState): Promise<{ headOid: string }> {
     // The reviewer asked: read where the pull request is now.
-    const detail = await this.pullRequest(repositoryId, number);
+    const detail = await this.detailFor(state, context, number);
     const { headRefOid: headOid, baseRefOid: baseOid, baseRefName } = detail.summary;
     const [headLocal, baseLocal] = await Promise.all([commitPresent(context.root, headOid), commitPresent(context.root, baseOid)]);
+    this.assertCurrent(state);
     if (headLocal && baseLocal) return { headOid };
     const outcome = await fetchPullRequestRefs({
       repoRoot: context.root,
@@ -689,6 +716,7 @@ export class GhGithubService implements GithubService {
       env: this.options.gitEnv,
       timeoutMs: this.options.fetchTimeoutMs,
     });
+    this.assertCurrent(state);
     if (!outcome.ok) {
       this.log(`fetch #${number}: ${outcome.failure}`);
       const status = outcome.failure === "missing-ref" ? 404
@@ -703,11 +731,12 @@ export class GhGithubService implements GithubService {
     // Merged or closed pull requests' refs go first, then the oldest.
     const closed = [...state.commits].filter(([, known]) => known.state !== "OPEN").map(([candidate]) => candidate);
     await prunePullRequestRefs(context.root, { protect: [number], closed });
+    this.assertCurrent(state);
     if (outcome.headOid && outcome.headOid !== headOid) {
       // It moved on GitHub since the detail was read: read it again, so the
       // view and the cache name the fetched head.
       state.details.delete(number);
-      return { headOid: (await this.pullRequest(repositoryId, number)).summary.headRefOid };
+      return { headOid: (await this.detailFor(state, context, number)).summary.headRefOid };
     }
     return { headOid };
   }
@@ -733,23 +762,26 @@ export class GhGithubService implements GithubService {
     repositoryId: string,
     number: number,
     options: { anyState?: boolean },
-    run: (pre: WritePrecondition, context: Context) => Promise<void>,
+    run: (pre: WritePrecondition, context: Context, state: RepositoryState) => Promise<void>,
   ): Promise<PullRequestWriteResult> {
     if (this.options.mode !== "full") throw new GithubError(403, READ_ONLY_REASON);
     // Taken before anything is awaited, so overlapping writes can't both pass.
-    const state = this.state(repositoryId);
-    if (state.writing.has(number)) throw new GithubError(409, `Another change to #${number} is still being sent.`);
-    state.writing.add(number);
-    let context: Context | null = null;
+    const key = `${repositoryId}\n${number}`;
+    if (this.writing.has(key)) throw new GithubError(409, `Another change to #${number} is still being sent.`);
+    this.writing.add(key);
+    let scope: { state: RepositoryState; context: Context } | undefined;
     try {
-      context = await this.requireContext(repositoryId);
+      scope = await this.requireContext(repositoryId);
+      const { state, context } = scope;
+      this.assertCurrent(state);
       const limit = this.hostLimits.get(context.base.host) ?? 0;
       if (limit > this.now()) throw this.githubError(new GitHubFailure("rate-limited", "", { retryAt: limit }), context);
       const answer = await this.options.api.graphql(context.base.host, WRITE_PRECONDITION, { owner: context.base.owner, name: context.base.name, number });
+      this.assertCurrent(state);
       const pre = parseWritePrecondition(answer.data, new ParseNotes());
       if (!pre) throw new GithubError(404, `There's no pull request #${number} in ${context.base.owner}/${context.base.name}.`, "missing");
       if (pre.state !== "OPEN" && !options.anyState) throw new GithubError(422, `Pull request #${number} is ${pre.state.toLowerCase()}.`);
-      await run(pre, context);
+      await run(pre, context, state);
       // The write changed what every cached answer says.
       state.list = null;
       state.queriedAt = 0;
@@ -758,12 +790,13 @@ export class GhGithubService implements GithubService {
       // network round trip. A slow detail read cannot undo a mutation.
       return { written: true };
     } catch (error) {
-      if (error instanceof GithubError || !context) throw error;
+      if (error instanceof GithubError || !scope) throw error;
+      const { state, context } = scope;
       const failure = this.asFailure(error, "write");
       this.noteFailure(state, context, failure);
       throw this.githubError(failure, context);
     } finally {
-      state.writing.delete(number);
+      this.writing.delete(key);
     }
   }
 
@@ -782,11 +815,14 @@ export class GhGithubService implements GithubService {
   }
 
   // A pull request's commits from memory, else from a detail read.
-  private async commitsOf(repositoryId: string, number: number): Promise<PullRequestCommits> {
-    const known = this.state(repositoryId).commits.get(number);
-    if (known) return known;
-    const detail = await this.pullRequest(repositoryId, number);
-    return this.state(repositoryId).commits.get(number) ?? { headOid: detail.summary.headRefOid, baseOid: detail.summary.baseRefOid };
+  private async commitsOf(repositoryId: string, number: number) {
+    const { state, context } = await this.requireContext(repositoryId);
+    this.assertCurrent(state);
+    if (!state.commits.has(number)) await this.detailFor(state, context, number);
+    this.assertCurrent(state);
+    const known = state.commits.get(number);
+    if (!known) throw repositoryChanged();
+    return { root: context.root, state, known };
   }
 
   private rootOf(repositoryId: string): string {
@@ -840,19 +876,35 @@ export class GhGithubService implements GithubService {
     return failure;
   }
 
-  private state(repositoryId: string): RepositoryState {
+  private assertCurrent(state: RepositoryState): void {
+    if (this.states.get(state.repositoryId) !== state) throw repositoryChanged();
+  }
+
+  // Replace rather than clear the cache: late replies still reference the
+  // old object and can never repopulate the new repository's maps.
+  private bindRepository(repositoryId: string, context: Context | null, readId: number): RepositoryState {
+    const base = context?.base;
+    const identity = base ? JSON.stringify([base.host, base.owner, base.name, base.remote]) : null;
     let state = this.states.get(repositoryId);
-    if (!state) {
-      state = newState();
+    if (state?.identity !== identity) {
+      if (state && readId < state.identityRead) throw repositoryChanged();
+      if (state) {
+        state.summaryOwner = -1;
+        setPullRequestBase(this.rootOf(repositoryId), null);
+      }
+      state = newState(repositoryId, identity);
       this.states.set(repositoryId, state);
     }
+    state.identityRead = Math.max(readId, state.identityRead);
     return state;
   }
 
-  private async requireContext(repositoryId: string): Promise<Context> {
+  private async requireContext(repositoryId: string) {
+    const readId = ++this.readId;
     const context = await this.context(repositoryId);
+    const state = this.bindRepository(repositoryId, context, readId);
     if (!context) throw new GithubError(404, "This repository isn't on GitHub.", "not-github");
-    return context;
+    return { state, context };
   }
 
   // The repository's GitHub identity and branch facts, from local Git (no

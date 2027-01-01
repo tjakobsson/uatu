@@ -51,7 +51,7 @@ export type ComposerOptions = {
   rows?: number;
   // Sends the text; resolves once GitHub took it, with what to apply to the
   // page then (after the draft is gone). A rejection keeps text and draft.
-  send: (body: string) => Promise<(() => void) | void>;
+  send: (body: string) => Promise<() => Promise<void>>;
   // Called once the composer may close: empty, or the discard was confirmed.
   onCancel?: () => void;
   // Disables submitting, with the reason shown in place of the note.
@@ -171,7 +171,12 @@ export function createComposer(options: ComposerOptions): Composer {
     // GitHub takes it, the reloaded draft is recognised as sent.
     if (draft && options.sentAgainst) prDrafts.markSending(draft.target, draft.location, body, matchingComments(draft.location, body, options.sentAgainst()));
     try {
-      await sendThenClearDraft(() => options.send(body), () => {
+      await sendThenClearDraft(async () => {
+        const refresh = await options.send(body);
+        // The receipt frees the composer. Don't hold the draft (or the next
+        // send) hostage to the GET, or treat a rendering error as a refusal.
+        return () => { void refresh().catch(error => console.error(error)); };
+      }, () => {
         if (draft && prDrafts.isSending(draft.target, draft.location, body)) prDrafts.clear(draft.target, draft.location);
         if (textarea.value === body) textarea.value = "";
         sent = true;

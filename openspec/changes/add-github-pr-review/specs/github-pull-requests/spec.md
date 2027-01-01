@@ -133,6 +133,11 @@ Pull request data SHALL refresh when the checked-out branch, its upstream, or HE
 - **THEN** detection reruns and the summary reflects `main`'s pull request or `no-pull-request`
 - **AND** an older Git lookup, detection or summary response cannot replace the new branch's summary or comparison base, even after switching back
 
+#### Scenario: A checkout's remote now names a different GitHub repository
+- **WHEN** the base repository's host, owner or name changes while the local directory stays the same
+- **THEN** the session forgets the previous repository's pull request list, details, files, commits and base override
+- **AND** late reads from the old repository cannot restore them or answer a request for the new one
+
 #### Scenario: Manual refresh
 - **WHEN** the user asks to refresh the pull request
 - **THEN** the summary and any open pull request detail are fetched again, including while rate-limited

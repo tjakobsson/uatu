@@ -371,8 +371,8 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
   const pendingComments = () => detail.pendingReview?.comments ?? [];
   const write = async (run: () => Promise<PullRequestWriteResult>) => {
     const before = detail;
-    const next = await run();
-    return applyReviewWrite(repositoryId, before, next) && active();
+    const next = await applyReviewWrite(repositoryId, before, await run());
+    return next !== null && !("written" in next) && active();
   };
   // The one review button, in the preview header's tabs row; else the bar.
   const focusBar = () => {
@@ -659,10 +659,12 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       },
       send: async body => {
         const before = detail;
-        const next = await githubApi.reply(target, thread.id, body);
-        return () => {
-          if (!applyReviewWrite(repositoryId, before, next) || replyBoxes.get(thread.id) !== reply || reply?.value()) return;
-          closeReply(thread.id);
+        const result = await githubApi.reply(target, thread.id, body);
+        return async () => {
+          const own = replyBoxes.get(thread.id) === reply && !reply?.value();
+          if (own && active()) closeReply(thread.id);
+          const next = await applyReviewWrite(repositoryId, before, result);
+          if (!next || "written" in next || !own || openReplies.has(thread.id)) return;
           focusLater(`[data-thread-id="${CSS.escape(thread.id)}"] [data-thread-reply-open]`);
         };
       },
@@ -875,14 +877,16 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       onCancel: close,
       send: async body => {
         const before = detail;
-        const next = await githubApi.editPendingComment(target, comment.id, body);
-        return () => {
+        const result = await githubApi.editPendingComment(target, comment.id, body);
+        return async () => {
           const own = editBoxes.get(comment.id) === box && box?.value() === "";
           if (own) {
             openEdits.delete(comment.id);
             editBoxes.delete(comment.id);
+            if (active()) refreshAnnotations();
           }
-          if (!applyReviewWrite(repositoryId, before, next) || !own) return;
+          const next = await applyReviewWrite(repositoryId, before, result);
+          if (!next || "written" in next || !own || openEdits.has(comment.id)) return;
           focusLater(`[data-pending-id="${CSS.escape(comment.id)}"] [data-pending-edit]`);
         };
       },
@@ -1001,14 +1005,12 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       send: async body => {
         const before = detail;
         checkLineRevision(revision);
-        const next = await githubApi.createThread(target, { headOid: revision.headRefOid, baseOid: revision.baseRefOid, path: file.path, line: position.line, side: position.side, body, ...(options.fromCheckout ? { fromCheckout: true } : {}) });
-        return () => {
+        const result = await githubApi.createThread(target, { headOid: revision.headRefOid, baseOid: revision.baseRefOid, path: file.path, line: position.line, side: position.side, body, ...(options.fromCheckout ? { fromCheckout: true } : {}) });
+        return async () => {
           const own = composerBoxes.get(key)?.box === box && box.value() === "";
-          if (own) {
-            composers.delete(key);
-            composerBoxes.delete(key);
-          }
-          if (!applyReviewWrite(repositoryId, before, next) || !own || !sameDiff(revision, next.summary)) return;
+          if (own && active()) closeComposer(key);
+          const next = await applyReviewWrite(repositoryId, before, result);
+          if (!next || "written" in next || !own || composers.has(key) || !sameDiff(revision, next.summary)) return;
           // Focus the comment just added (the newest pending one on that line).
           const added = next.pendingReview?.comments.filter(comment => comment.path === file.path && comment.line === position.line && comment.side === position.side && !comment.threadId).at(-1);
           if (added) focusLater(`[data-pending-id="${CSS.escape(added.id)}"]`);
@@ -1847,8 +1849,9 @@ export function renderReviewBar(bar: HTMLElement, detail: PullRequestDetail, rep
     if (!(await confirmDiscardReview(count, pr.number)) || !bar.isConnected || !currentRepository(repositoryId)) return;
     // The bar's pending review, as counted; a changed one is refused, and
     // the bar is read again so it shows GitHub's.
-    await githubApi.discardReview(target, shownPendingReview(detail.pendingReview)).then(next => {
-      if (!applyReviewWrite(repositoryId, detail, next) || !bar.isConnected) return;
+    await githubApi.discardReview(target, shownPendingReview(detail.pendingReview)).then(async result => {
+      const next = await applyReviewWrite(repositoryId, detail, result);
+      if (!next || "written" in next || !bar.isConnected) return;
       showToast(reviewDiscardedMessage(pr.number, count));
       // The bar may have moved (touch: the header copy goes with the review).
       if (bar.contains(document.activeElement)) return;

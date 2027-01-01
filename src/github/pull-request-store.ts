@@ -11,7 +11,7 @@
 // write answers the pull request's fresh detail. The pull requests on screen
 // (`watch`) are re-read with it. Never on file-content events.
 
-import type { GithubOff, GithubSummary, PullRequestDetail, PullRequestList, PullRequestRevision } from "../shared/github-contract";
+import type { GithubOff, GithubSummary, PullRequestDetail, PullRequestList, PullRequestRevision, PullRequestWriteResult } from "../shared/github-contract";
 import type { RepositorySnapshot } from "../shared/types";
 import { githubApi, GithubRequestError } from "./client";
 import { pullRequestRepository } from "../shared/github-contract";
@@ -440,11 +440,11 @@ export class PullRequestStore {
     return read;
   }
 
-  // When each kept detail was read or written, on one clock: a read that
-  // started before the kept detail arrived (an older read, or one under way
-  // when a write answered) answers older data and is not kept.
+  // One clock for ordinary reads and write receipts. A receipt immediately
+  // invalidates older reads, even if its own follow-up fails. An ordinary
+  // read only supersedes earlier reads once it succeeds.
   private detailClock = 0;
-  private readonly detailStamps = new Map<number, number>();
+  private readonly detailStamps = new Map<number, { started: number; awaitingWriteDetail?: boolean }>();
 
   private async readDetail(number: number, repositoryId: string | null): Promise<PullRequestDetail> {
     if (!repositoryId) throw new GithubRequestError(404, "No repository is loaded yet.");
@@ -464,9 +464,19 @@ export class PullRequestStore {
     if (!this.holds(repositoryId)) return detail;
     const kept = this.details.get(number);
     // Something newer is kept: its caller gets that instead.
-    if (kept && (this.detailStamps.get(number) ?? 0) > started) return kept;
+    const stamp = this.detailStamps.get(number);
+    if (kept && stamp && stamp.started > started) return kept;
+    // A newer ordinary read can get there first (e.g. opening Finish
+    // review). It also owns the pending count the write would have updated.
+    if (stamp?.awaitingWriteDetail && this.state.repositoryId === repositoryId) {
+      const branch = this.state.summary?.pullRequest;
+      if (branch?.number !== number || (branch.headRefOid === detail.summary.headRefOid && branch.baseRefOid === detail.summary.baseRefOid)) {
+        this.applyDetail(detail, repositoryId, started);
+        return detail;
+      }
+    }
     this.details.set(number, detail);
-    this.detailStamps.set(number, started);
+    this.detailStamps.set(number, { started });
     this.emit();
     return detail;
   }
@@ -480,13 +490,36 @@ export class PullRequestStore {
     return this.state.repositoryId === null || this.state.repositoryId === repositoryId;
   }
 
+  // A confirmed write needs its own read, never one shared with a caller
+  // that asked before the mutation. Do not serialize it behind a slow read.
+  // null means superseded: the caller still owns its sent draft, but not
+  // the displayed detail, focus or a Refresh notice.
+  async applyWrite(
+    repositoryId: string, number: number, result: PullRequestWriteResult,
+    accept: (detail: PullRequestDetail) => boolean,
+  ): Promise<PullRequestWriteResult | null> {
+    if (this.state.repositoryId !== repositoryId) return null;
+    const stamp = { started: ++this.detailClock, awaitingWriteDetail: true };
+    this.detailStamps.set(number, stamp);
+    // The fake and older sessions may already have returned fresh detail.
+    // A failed read leaves the receipt intact: never retry the mutation.
+    const next = "written" in result
+      ? await githubApi.pullRequest({ repository: repositoryId, number }).catch(() => result)
+      : result;
+    if (this.detailStamps.get(number) !== stamp) return null;
+    if ("written" in next) return next;
+    if (!accept(next)) return null;
+    this.applyDetail(next, repositoryId, stamp.started);
+    return next;
+  }
+
   // A write answered with fresh detail: keep it, and refresh the summary when
   // it is the summary's pull request (pending count, reviewers, state).
   // The caller must pass the repository captured before starting the write.
-  applyDetail(detail: PullRequestDetail, repositoryId: string): void {
+  applyDetail(detail: PullRequestDetail, repositoryId: string, started = ++this.detailClock): void {
     if (this.state.repositoryId !== repositoryId) return;
     this.details.set(detail.summary.number, detail);
-    this.detailStamps.set(detail.summary.number, ++this.detailClock);
+    this.detailStamps.set(detail.summary.number, { started });
     this.knownPending.set(detail.summary.number, detail.pendingReview?.comments.length ?? 0);
     if (this.state.summary?.pullRequest?.number === detail.summary.number) {
       this.state = { ...this.state, summary: { ...this.state.summary, pullRequest: detail.summary } };

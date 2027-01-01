@@ -33,7 +33,7 @@ let main = "";
 beforeEach(async () => {
   remote = await createPullRequestRemote();
   main = await remote.git(remote.checkout, "rev-parse", "HEAD");
-  fake = new FakeGitHub();
+  fake = new FakeGitHub({ siblings: ["docs"] });
   service = new GhGithubService({
     api: new GitHubApi(fake),
     mode: "full",
@@ -74,6 +74,22 @@ async function checkOutFortyTwo(head: string): Promise<void> {
 const text = (blob: Awaited<ReturnType<GhGithubService["pullRequestBlob"]>>) => ("bytes" in blob ? new TextDecoder().decode(blob.bytes) : blob);
 
 describe("reading a pull request's files from Git (task 9.4)", () => {
+  test("repointing origin invalidates old PR paths even when both commits are still local", async () => {
+    const old = await publishFortyTwo();
+    await service.fetchPullRequestHead(remote.checkout, 42);
+    const guide = () => service.pullRequestBlob(remote.checkout, 42, { rev: "head", path: "docs/guide.md" });
+    expect(await guide()).toMatchObject({ oid: old });
+    expect(await service.pullRequestTree(remote.checkout, 42)).toMatchObject({ headOid: old });
+    await remote.git(remote.checkout, "remote", "set-url", "origin", "git@github.com:acme/docs.git");
+    fake.pushHead(42, main);
+    // Neither a summary refresh nor a manual fetch should be needed to
+    // disambiguate #42 from another repository's #42.
+    const current = await guide();
+    expect(current).toMatchObject({ oid: main });
+    expect(text(current)).toBe("# Guide\n\nFirst.\n");
+    expect(await service.pullRequestTree(remote.checkout, 42)).toMatchObject({ headOid: main });
+  });
+
   test("the same commit on two pull requests and both sides keeps each file's own metadata", async () => {
     const oid = await publishFortyTwo();
     await service.fetchPullRequestHead(remote.checkout, 42);

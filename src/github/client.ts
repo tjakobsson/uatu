@@ -1,6 +1,7 @@
 // Browser-side wrapper for the session's `/api/github/*` routes. Every URL
 // goes through appUrl() so the session stays relocatable under the Hub's
-// base path. Read fresh detail separately after a write is acknowledged.
+// base path. Leave acknowledged writes' follow-up reads to PullRequestStore
+// so it can order them with the rest of the page's reads.
 
 import { appUrl, hubWorkspaceAppUrl } from "../shared/app-url";
 import { GITHUB_READ_TIMEOUT_MS, GITHUB_WRITE_TIMEOUT_MS, NEW_THREAD_TIMEOUT_MS, PULL_REQUEST_FETCH_REQUEST_TIMEOUT_MS, REVIEW_WRITE_TIMEOUT_MS } from "../shared/github-limits";
@@ -60,16 +61,11 @@ function pullRequest(target: Target): Promise<PullRequestDetail> {
   return request("GET", appUrl("/api/github/pull-request"), target);
 }
 
-async function write(
+function write(
   target: Target, method: "POST" | "PATCH" | "DELETE", path: string, fields?: object,
   timeoutMs = REVIEW_WRITE_TIMEOUT_MS,
 ): Promise<PullRequestWriteResult> {
-  const result = await request<PullRequestWriteResult>(method, path, null, { ...target, ...fields }, timeoutMs);
-  // The fake (and older sessions) may already have returned fresh detail.
-  if (!("written" in result)) return result;
-  // Even a timeout or interrupted response on this GET must not tell the
-  // reviewer to send the same text twice.
-  return pullRequest(target).catch(() => result);
+  return request<PullRequestWriteResult>(method, path, null, { ...target, ...fields }, timeoutMs);
 }
 
 export const githubApi = {

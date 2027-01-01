@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { FakeGitHub } from "../../tests/fixtures/github-fake";
 import { pullRequestBaseFor, setPullRequestBase } from "../document/pull-request-base";
 import { GitHubApi } from "./api";
-import { GhGithubService, SUMMARY_MIN_INTERVAL_MS } from "./gh-service";
+import { GhGithubService, LIST_CACHE_MS, SUMMARY_MIN_INTERVAL_MS } from "./gh-service";
 import type { RepositoryGitFacts } from "./remote";
 
 const root = "/summary-ownership";
@@ -19,7 +19,7 @@ function facts(branch: string): RepositoryGitFacts {
 
 function harness() {
   let now = 100_000;
-  const fake = new FakeGitHub({ now: () => now });
+  const fake = new FakeGitHub({ now: () => now, siblings: ["docs"] });
   fake.record(41).state = "OPEN";
   fake.record(41).headRefName = "other";
   fake.setBase(41, "release", "a".repeat(40));
@@ -31,7 +31,7 @@ function harness() {
   return {
     fake, service,
     use: (read: typeof checkout) => { checkout = read; },
-    expire: () => { now += SUMMARY_MIN_INTERVAL_MS + 1; },
+    expire: (duration = SUMMARY_MIN_INTERVAL_MS) => { now += duration + 1; },
   };
 }
 
@@ -121,4 +121,76 @@ test("losing the GitHub remote invalidates a pending summary, even if the same r
   expect(pullRequestBaseFor(root)).toBeNull();
   use(async () => facts("feature/login"));
   expect((await service.summary("repo")).pullRequest?.number).toBe(42);
+});
+
+function docsCheckout(): RepositoryGitFacts {
+  return { ...facts("feature/login"), remotes: new Map([["origin", "git@github.com:acme/docs.git"]]) };
+}
+
+test("repointing the same checkout resets its list, details, file paths and every PR's cached commits", async () => {
+  const { fake, service, use } = harness();
+  await service.summary("repo");
+  expect((await service.pullRequests("repo")).repository.name).toBe("widgets");
+  await service.pullRequest("repo", 42);
+  const original = await service.pullRequestCommits("repo", 41);
+  expect(service.reviewContext("repo")?.paths?.has("src/login.ts")).toBe(true);
+
+  use(async () => docsCheckout());
+  const oid = "d".repeat(40);
+  fake.pushHead(41, oid);
+  fake.setFiles(42, [{ filename: "guide.md", status: "added" }]);
+  expect((await service.summary("repo")).repository?.name).toBe("docs");
+  expect(service.reviewContext("repo")?.paths).toBeNull();
+  expect((await service.pullRequests("repo")).repository.name).toBe("docs");
+  expect(fake.operations().filter(op => op === "UatuOpenPullRequests")).toHaveLength(2);
+  expect(original.headOid).not.toBe(oid);
+  expect((await service.pullRequestCommits("repo", 41)).headOid).toBe(oid);
+  fake.setFailure("unavailable");
+  await expect(service.pullRequest("repo", 42)).rejects.toMatchObject({ httpStatus: 503 });
+  fake.setFailure(null);
+  expect((await service.pullRequest("repo", 42)).files.map(file => file.path)).toEqual(["guide.md"]);
+  expect(service.reviewContext("repo")?.paths).toEqual(new Set(["guide.md"]));
+});
+
+for (const stage of ["UatuOpenPullRequests", "UatuPullRequestConversation", "UatuPullRequestFiles"]) {
+  test(`a late ${stage} cannot restore the old repository's cache after a remote change`, async () => {
+    const { fake, service, use } = harness();
+    await service.summary("repo");
+    const wait = hold(fake, stage);
+    const old = stage === "UatuOpenPullRequests" ? service.pullRequests("repo") : service.pullRequest("repo", 42);
+    await wait.started;
+    use(async () => docsCheckout());
+    // The first request after a remote change need not be a summary.
+    const current = await service.pullRequests("repo");
+    expect(current.repository.name).toBe("docs");
+    expect(service.reviewContext("repo")).toBeNull();
+    expect(pullRequestBaseFor(root)).toBeNull();
+    wait.release();
+    await expect(old).rejects.toMatchObject({ httpStatus: 409 });
+    expect(await service.pullRequests("repo")).toBe(current);
+    fake.setFailure("unavailable");
+    await expect(service.pullRequest("repo", 42)).rejects.toMatchObject({ httpStatus: 503 });
+  });
+}
+
+test("commit reads notice a changed remote even before another summary", async () => {
+  const { fake, service, use } = harness();
+  await service.pullRequestCommits("repo", 42);
+  use(async () => docsCheckout());
+  fake.pushHead(42, "d".repeat(40));
+  expect((await service.pullRequestCommits("repo", 42)).headOid).toBe("d".repeat(40));
+});
+
+test("a failed request for the old remote cannot serve its stale list after a switch", async () => {
+  const { fake, service, use, expire } = harness();
+  await service.pullRequests("repo");
+  expire(LIST_CACHE_MS);
+  const wait = hold(fake, "UatuOpenPullRequests", true);
+  const old = service.pullRequests("repo");
+  await wait.started;
+  use(async () => docsCheckout());
+  expect((await service.summary("repo")).repository?.name).toBe("docs");
+  wait.release();
+  await expect(old).rejects.toMatchObject({ httpStatus: 409 });
+  expect((await service.pullRequests("repo")).repository.name).toBe("docs");
 });

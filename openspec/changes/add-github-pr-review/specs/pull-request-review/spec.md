@@ -129,6 +129,10 @@ The viewer's pending reviews on pull requests other than the one shown SHALL sta
 ### Requirement: Unsent text is kept until GitHub takes it
 Every composer SHALL keep its unsent text across re-renders and reloads and ask before discarding changed text (Cancel, Escape, or a backdrop click). Several lines MAY hold unsent comments at once. A saved draft SHALL be dropped exactly when GitHub accepts the text, before the page updates; after a reload it SHALL count as sent only when a matching comment appeared after its send began.
 
+#### Scenario: Consecutive writes finish refreshing out of order
+- **WHEN** two comments are accepted against the same commits and the newer write's refresh shows both before the older refresh returns
+- **THEN** both comments and the updated pending count stay visible and both sent drafts stay cleared
+
 #### Scenario: The write succeeds but the subsequent read fails
 - **WHEN** GitHub accepts a write but the updated pull request is slow to load or cannot be read
 - **THEN** the session acknowledges success before the browser requests fresh detail under its own deadline; if that read fails the page clears only the submitted draft and explains how to refresh the view
