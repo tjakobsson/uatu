@@ -39,6 +39,7 @@ New inline comments and replies to existing review threads SHALL be added to the
 #### Scenario: Replying to a thread
 - **WHEN** the reviewer replies to an existing review thread
 - **THEN** the reply is added to the pending review and shown as pending under that thread
+- **AND** if the reply falls beyond the thread's comment page, its parent identifies the same thread, side and line
 
 #### Scenario: Deleting a pending comment
 - **WHEN** the reviewer deletes one of their pending comments
@@ -132,6 +133,10 @@ Every composer SHALL keep its unsent text across re-renders and reloads and ask 
 - **WHEN** GitHub accepts a write but the session cannot load the updated pull request
 - **THEN** the session acknowledges success, the page clears only the submitted draft and explains how to refresh the view
 - **AND** refreshing retries the read, never the mutation
+
+#### Scenario: Editing while a pending comment is being saved
+- **WHEN** a save completes after the reviewer has typed more or started editing another pending comment
+- **THEN** only the submitted version is saved and the newer draft remains available in the editor and after reload
 
 #### Scenario: An incomplete read cannot erase an edit
 - **WHEN** a pending comment has an unsent edit and GitHub returns the conversation but not a complete list of pending comments

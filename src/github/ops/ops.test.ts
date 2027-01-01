@@ -14,7 +14,7 @@ import { ALL_MUTATIONS, WRITE_PRECONDITION } from "./mutations";
 import { ParseNotes } from "./parse";
 import { mergeReadinessFrom, type ReadinessInput } from "./readiness";
 import { checksFrom, DETECT_PULL_REQUEST, pickDetected, PULL_REQUEST_SUMMARY } from "./summary";
-import { lineFromHunk, parseThreads, PULL_REQUEST_THREADS } from "./threads";
+import { lineFromHunk, parseThreads, PULL_REQUEST_THREADS, THREAD_COMMENT_LIMIT } from "./threads";
 
 const pr42 = structuredClone(seed.pullRequests.find(pr => pr.number === 42)!);
 const answer = (pullRequest: unknown) => ({ viewer: { login: seed.viewer }, repository: { ...seed.repository, pullRequest } });
@@ -136,6 +136,22 @@ describe("threads", () => {
       expect.objectContaining({ id: "PRRC_new", path: "src/login.ts", line: 11, side: "LEFT" }),
     ]);
     expect(parsed.pendingReview!.comments[1]!.threadId).toBeUndefined();
+  });
+
+  test("a pending reply past the thread page keeps its parent's LEFT anchor", () => {
+    const thread = pr42.reviewThreads.nodes.find(thread => thread.id === "PRRT_left")!;
+    const parent = thread.comments.nodes[0]!;
+    const page = Array.from({ length: THREAD_COMMENT_LIMIT }, (_, i) => ({ ...parent, id: `c${i}` }));
+    const parsed = parseThreads(answer({
+      reviewThreads: { totalCount: 1, nodes: [{ ...thread, comments: { totalCount: page.length + 1, nodes: page } }] },
+      pendingReviews: { nodes: [{ id: "review", commit: { oid: pr42.headRefOid }, comments: { totalCount: 1, nodes: [
+        { id: "reply", body: "Still pending", path: thread.path, line: null, replyTo: { id: "c0" } },
+      ] } }] },
+    }))!;
+    expect(parsed.truncated).toBe(true);
+    expect(parsed.pendingReview?.comments).toEqual([expect.objectContaining({
+      id: "reply", threadId: thread.id, path: thread.path, line: 3, side: "LEFT",
+    })]);
   });
 
   test("missing and partial pending connections don't prove that a comment disappeared", () => {

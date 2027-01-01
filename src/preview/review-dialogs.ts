@@ -510,9 +510,11 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
   // The open edit of a pending comment, if any; its text is a draft too, so
   // neither a re-render nor the dialog closing loses it.
   let editing: string | null = null;
+  let savingEdit: string | null = null;
+  let syncControls: () => void;
   let editOriginal = "";
   let editText: string | null = null;
-  const editDirty = () => editing !== null && editText !== null && editText !== editOriginal;
+  const editDirty = () => editing !== null && editText !== null && (editText !== editOriginal || savingEdit === editing);
   let editWhere = "";
   const editName = () => `your edit of the comment on ${editWhere}`;
   const { dialog, body, close, closeTo, returnTarget, requestClose } = openDialog(`Review #${target.number}`, {
@@ -707,10 +709,11 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
       if (saveButton) {
         const text = editText ?? "";
         const why = paused ?? (text.trim() === "" ? "A comment can't be empty; Discard removes it." : bodyLengthCheck(text.length).tooLong ?? "");
-        saveButton.disabled = why !== "" || text === editOriginal;
+        saveButton.disabled = savingEdit !== null || why !== "" || text === editOriginal;
         body.querySelector<HTMLElement>("[data-pending-save-reason]")!.textContent = why;
       }
     };
+    syncControls = sync;
     textarea.addEventListener("input", () => { summary = textarea.value; save(); sync(); });
     // ⌘/Ctrl+Enter submits, as it does in the composers; while Submit
     // waits, its reason is already in the footer.
@@ -770,7 +773,8 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
       });
       row.querySelector<HTMLTextAreaElement>("[data-pending-text]")?.addEventListener("input", event => {
         editText = (event.target as HTMLTextAreaElement).value;
-        prDrafts.set(draftTarget, { kind: "edit", commentId: id }, editText === editOriginal ? "" : editText);
+        // While saving, even a return to the old text may be a new edit.
+        prDrafts.set(draftTarget, { kind: "edit", commentId: id }, editText === editOriginal && savingEdit !== id ? "" : editText);
         sync();
       });
       row.querySelector("[data-pending-cancel]")?.addEventListener("click", async () => {
@@ -781,20 +785,30 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
       row.querySelector<HTMLButtonElement>("[data-pending-save]")?.addEventListener("click", async event => {
         const button = event.currentTarget as HTMLButtonElement;
         const text = editText ?? "";
-        if (text.trim() === "") return;
+        if (!active() || !button.isConnected || editing !== id || savingEdit || text.trim() === "") return;
+        savingEdit = id;
         button.disabled = true;
         try {
           const next = await githubApi.editPendingComment({ repository: target.repositoryId, number: pr.number }, id, text);
-          if ("written" in next && active()) {
-            if (editing === id && editText === text) stopEdit();
-            close();
+          const applied = applyReviewWrite(target.repositoryId, detail, next);
+          if (!active()) return;
+          // Save acknowledges only the submitted snapshot. A newer draft
+          // stays open, compared against the body GitHub now holds.
+          const savedHere = editing === id && editText === text;
+          if (savedHere) {
+            stopEdit();
+            if (!applied) close();
+          } else if (editing === id) {
+            editOriginal = text;
           }
-          if (!applyReviewWrite(target.repositoryId, detail, next) || !active()) return;
-          stopEdit();
-          render(next, "list");
+          if (!applied) return;
+          if (savedHere) render(next, "list");
+          else rerender(next);
         } catch (error) {
-          button.disabled = false;
-          showError(errorLine, error);
+          if (active() && editing === id) showError(body.querySelector<HTMLElement>(".gh-dialog-error")!, error);
+        } finally {
+          savingEdit = null;
+          if (active()) syncControls();
         }
       });
       row.querySelector("[data-pending-discard]")?.addEventListener("click", async () => {

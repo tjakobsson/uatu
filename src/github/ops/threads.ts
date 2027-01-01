@@ -134,7 +134,10 @@ export function parseThreads(data: unknown, notes = new ParseNotes(), url = ""):
 function pendingComment(comment: JsonObject, threadByComment: Map<string, { thread: ReviewThread; submitted: boolean }>, url: string): PendingComment {
   const body = str(comment.body);
   const base = { id: str(comment.id), body, bodyHtml: renderGithubMarkdown(body, url), createdAt: str(comment.createdAt) };
-  const owner = threadByComment.get(str(comment.id));
+  // The pending list can include a reply beyond the thread's first page.
+  // Its parent still identifies the thread and the correct side of the diff.
+  const parentId = str(obj(comment.replyTo)?.id);
+  const owner = threadByComment.get(str(comment.id)) ?? (parentId ? threadByComment.get(parentId) : undefined);
   // A reply: its thread has submitted comments already.
   if (owner?.submitted) return { ...base, path: owner.thread.path, line: owner.thread.line ?? 0, side: owner.thread.side, threadId: owner.thread.id };
   if (owner) return { ...base, path: owner.thread.path, line: owner.thread.line ?? intOrNull(comment.line) ?? 0, side: owner.thread.side };
