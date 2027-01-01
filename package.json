@@ -48,7 +48,7 @@
     "@asciidoctor/core": "^4.0.7",
     "@block65/webcrypto-web-push": "2.0.0",
     "@opencode-ai/sdk": "1.19.6",
-    "@opencode/client": "2.6.7",
+    "@opencode/client": "2.7.0",
     "@pierre/diffs": "1.7.3",
     "@pierre/trees": "1.5.0",
     "@xterm/addon-fit": "^0.11.0",
