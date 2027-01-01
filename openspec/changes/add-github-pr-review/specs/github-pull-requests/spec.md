@@ -636,6 +636,7 @@ The pull request view SHALL have a file view (`?pr=<n>&path=<path>[&rev=base]`) 
 #### Scenario: The head can't be fetched
 - **WHEN** the fetch fails, for example a private repository with a GitHub credential but no Git credential for the remote
 - **THEN** the card says it couldn't fetch and why, and points to Open on GitHub ↗; uatu does not fall back to GitHub's contents API
+- **AND** the browser allows the session's full Git fetch timeout plus time for the surrounding reads, so a slow fetch can report its own result
 
 #### Scenario: The checked-out branch's own pull request
 - **WHEN** the reviewer opens a file of the checked-out branch's own pull request at its head

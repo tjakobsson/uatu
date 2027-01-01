@@ -22,7 +22,7 @@ import { bodyLengthCheck, PENDING_CHANGED_STATE, shownPendingReview, type Pendin
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
 import { detectIsMac } from "../terminal/clipboard";
 import { anchorLabel, filePathHtml, lineExcerpt } from "./diff-review-lines";
-import { draftAlreadySent, draftKey, matchingComments, prDrafts, sameDiff, type Draft, type DraftLocation } from "./pr-drafts";
+import { draftAlreadySent, draftKey, matchingComments, pendingReviewComplete, prDrafts, sameDiff, type Draft, type DraftLocation } from "./pr-drafts";
 
 type Target = { repositoryId: string; number: number };
 
@@ -554,8 +554,8 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
     const kept = prDrafts.text(draftTarget, { kind: "edit", commentId: comment.id });
     editText = kept || comment.body;
   };
-  const stopEdit = () => {
-    if (editing) prDrafts.clear(draftTarget, { kind: "edit", commentId: editing });
+  const stopEdit = (clearDraft = true) => {
+    if (editing && clearDraft) prDrafts.clear(draftTarget, { kind: "edit", commentId: editing });
     editing = null;
     editText = null;
   };
@@ -604,7 +604,7 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
       choice = null;
       keptChoices.delete(choiceKey);
     }
-    if (editing && !comments.some(comment => comment.id === editing)) stopEdit();
+    if (editing && !comments.some(comment => comment.id === editing)) stopEdit(pendingReviewComplete(detail));
     const lines = prDrafts.list(draftTarget, "inline");
     const older = lines.some(({ location }) => location.kind === "inline" && !sameDiff(location.revision, pr));
     const unsent = closed ? [] : unsentReviewDrafts([...lines, ...prDrafts.list(draftTarget, "reply")], detail);

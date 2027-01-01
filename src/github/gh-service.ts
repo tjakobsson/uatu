@@ -388,10 +388,11 @@ export class GhGithubService implements GithubService {
     const url = conversation.parsed.summary.url;
     let threads: ParsedThreads = { threads: [], pendingReview: null, threadsByReview: new Map(), truncated: false };
     if (threadsAnswer.status === "fulfilled") {
-      threads = parseThreads(threadsAnswer.value.data, notes, url) ?? threads;
+      const parsed = parseThreads(threadsAnswer.value.data, notes, url);
+      if (parsed) threads = parsed;
       const threadsFailed = this.options.api.sectionFailure(threadsAnswer.value, ["repository", "pullRequest", "reviewThreads"])
         ?? this.options.api.sectionFailure(threadsAnswer.value, ["repository", "pullRequest", "pendingReviews"]);
-      if (threadsFailed) unavailable.push("threads");
+      if (!parsed || threadsFailed) unavailable.push("threads");
     } else {
       const failure = this.asFailure(threadsAnswer.reason, "threads");
       if (failure.kind === "rate-limited") throw failure;
@@ -419,7 +420,8 @@ export class GhGithubService implements GithubService {
       pendingReview: threads.pendingReview,
       files: files.files,
       mergeReadiness: conversation.readiness,
-      omitted: { timeline: conversation.omitted, threads: threads.truncated, files: files.truncated, unavailable },
+      omitted: { timeline: conversation.omitted, threads: threads.truncated, files: files.truncated, unavailable,
+        ...(threads.pendingIncomplete ? { pendingReview: true } : {}) },
     };
     // A newer refresh may have observed a retarget while REST pages were in flight.
     if (this.noteCommits(state, detail.summary, readId)) {

@@ -191,4 +191,15 @@ describe("draftAlreadySent", () => {
     expect(draftAlreadySent({ kind: "edit", commentId: "p1" }, { text: "nit, reworded" }, detail)).toBe(false);
     expect(draftAlreadySent({ kind: "edit", commentId: "gone" }, { text: "anything" }, detail)).toBe(true);
   });
+
+  test("a missing pending comment only retires its draft after a complete read", () => {
+    const edit = { kind: "edit", commentId: "p1" } as const;
+    const draft = { text: "my unfinished edit" };
+    const omitted = { timeline: 0, threads: false, files: false, unavailable: [] };
+    const missing = { ...detail, pendingReview: null };
+    expect(draftAlreadySent(edit, draft, { ...missing, omitted: { ...omitted, unavailable: ["threads"] } })).toBe(false);
+    expect(draftAlreadySent(edit, draft, { ...missing, omitted: { ...omitted, pendingReview: true } })).toBe(false);
+    expect(draftAlreadySent(edit, draft, { ...missing, omitted: { ...omitted, unavailable: ["checks"] } })).toBe(true);
+    expect(draftAlreadySent(edit, draft, { ...detail, omitted })).toBe(false);
+  });
 });

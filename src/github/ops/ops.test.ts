@@ -112,6 +112,7 @@ describe("threads", () => {
     expect(byId.get("PRRT_left")).toMatchObject({ line: 3, side: "LEFT", isResolved: true, lineMarker: "-", lineText: "const legacy = true;" });
     expect(parsed.threadsByReview.get("PRR_1")).toEqual(["PRRT_line", "PRRT_file", "PRRT_left"]);
     expect(parsed.pendingReview).toBeNull();
+    expect(parsed.pendingIncomplete).toBe(false);
     expect(parsed.truncated).toBe(false);
   });
 
@@ -121,7 +122,7 @@ describe("threads", () => {
     pr.reviewThreads.nodes[0]!.comments.nodes.push({ id: "PRRC_reply", author: { login: "octo-reviewer" }, body: "Reply", createdAt: "2026-11-23T00:00:00Z", diffHunk: "", state: "PENDING", pullRequestReview: { id: "PRR_pending" } });
     (pr.reviewThreads.nodes as unknown[]).push({ id: "PRRT_new", path: "src/login.ts", line: 11, startLine: null, originalLine: 11, diffSide: "LEFT", isResolved: false, isOutdated: false, subjectType: "LINE",
       comments: { totalCount: 1, nodes: [{ id: "PRRC_new", author: { login: "octo-reviewer" }, body: "New", createdAt: "2026-11-23T00:00:00Z", diffHunk: "", state: "PENDING", pullRequestReview: { id: "PRR_pending" } }] } });
-    pr.pendingReviews = { nodes: [{ id: "PRR_pending", commit: { oid: pr.headRefOid }, comments: { nodes: [
+    pr.pendingReviews = { nodes: [{ id: "PRR_pending", commit: { oid: pr.headRefOid }, comments: { totalCount: 2, nodes: [
       { id: "PRRC_reply", body: "Reply", createdAt: "2026-11-23T00:00:00Z", path: "src/login.ts", line: 12, replyTo: { id: "PRRC_1" } },
       { id: "PRRC_new", body: "New", createdAt: "2026-11-23T00:00:00Z", path: "src/login.ts", line: 11, replyTo: null },
     ] } }] };
@@ -129,11 +130,19 @@ describe("threads", () => {
     expect(parsed.threads.some(thread => thread.id === "PRRT_new")).toBe(false);
     expect(parsed.threads.find(thread => thread.id === "PRRT_line")!.comments.map(comment => comment.id)).toEqual(["PRRC_1"]);
     expect(parsed.pendingReview).toMatchObject({ id: "PRR_pending", commitOid: pr.headRefOid });
+    expect(parsed.pendingIncomplete).toBe(false);
     expect(parsed.pendingReview!.comments).toEqual([
       expect.objectContaining({ id: "PRRC_reply", path: "src/login.ts", line: 12, side: "RIGHT", threadId: "PRRT_line" }),
       expect.objectContaining({ id: "PRRC_new", path: "src/login.ts", line: 11, side: "LEFT" }),
     ]);
     expect(parsed.pendingReview!.comments[1]!.threadId).toBeUndefined();
+  });
+
+  test("missing and partial pending connections don't prove that a comment disappeared", () => {
+    for (const pendingReviews of [null, { nodes: [null] }, { nodes: [{ id: "r", comments: null }] },
+      { nodes: [{ id: "r", comments: { totalCount: 2, nodes: [{ id: "p1" }] } }] }]) {
+      expect(parseThreads(answer({ ...pr42, pendingReviews }))?.pendingIncomplete).toBe(true);
+    }
   });
 
   test("the quoted line keeps its marker, indentation and blank lines", () => {

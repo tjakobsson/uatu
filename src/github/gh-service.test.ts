@@ -225,6 +225,23 @@ describe("refresh policy (design D6)", () => {
 });
 
 describe("detail", () => {
+  test("an unavailable pending review and an empty pending review are distinct", async () => {
+    const { service, fake } = harness(await repository());
+    const request = fake.request.bind(fake);
+    fake.request = async input => {
+      if (input.operation === "UatuPullRequestThreads") throw new Error("offline");
+      return request(input);
+    };
+    const partial = await service.pullRequest("repo", 42);
+    expect(partial.pendingReview).toBeNull();
+    expect(partial.omitted?.unavailable).toContain("threads");
+    fake.request = request;
+    const fresh = await service.pullRequest("repo", 42);
+    expect(fresh.pendingReview).toBeNull();
+    expect(fresh.omitted?.unavailable).not.toContain("threads");
+    expect(fresh.omitted?.pendingReview).toBeUndefined();
+  });
+
   test("joins threads to reviews, carries patches and says what it left out", async () => {
     const { service } = harness(await repository({ branch: "feature/login" }));
     const detail = await service.pullRequest("repo", 42);
@@ -513,11 +530,14 @@ describe("writes (design D9)", () => {
     const pending = fake.record(42).pending!;
     for (let index = 1; index < 100; index += 1) pending.comments.push({ ...pending.comments[0]!, id: `PRRC_page_${index}` });
     // The dialog lists GitHub's page: the first 100.
-    const shown = shownPendingReview((await service.pullRequest("repo", 42)).pendingReview);
+    const page = await service.pullRequest("repo", 42);
+    const shown = shownPendingReview(page.pendingReview);
+    expect(page.omitted?.pendingReview).toBeUndefined();
     expect(shown?.commentIds).toHaveLength(100);
     expect(refreshed(added).pendingReview?.id).toBe(shown?.id);
     // One more lands past the page, elsewhere: the page still matches.
     pending.comments.push({ ...pending.comments[0]!, id: "PRRC_past_the_page", body: "Unseen" });
+    expect((await service.pullRequest("repo", 42)).omitted?.pendingReview).toBe(true);
     const before = fake.operations().length;
     for (const write of [
       () => service.submitReview("repo", 42, { headOid: head, event: "COMMENT", body: "", shown }),

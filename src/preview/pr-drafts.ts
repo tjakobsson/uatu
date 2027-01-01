@@ -186,16 +186,22 @@ export function matchingComments(location: DraftLocation, text: string, detail: 
   }
 }
 
+// A failed thread query or a partial list of pending comments isn't evidence
+// that a comment has been deleted. Keep edits until we have that evidence.
+export function pendingReviewComplete(detail: Pick<PullRequestDetail, "omitted">): boolean {
+  return !detail.omitted?.pendingReview && !detail.omitted?.unavailable.includes("threads");
+}
+
 // A saved draft GitHub already holds: the page went away (a reload, a
 // crash) after the send went through but before the draft was dropped. Only
 // a draft whose send began (markSending) counts, and only a matching comment
 // that wasn't there when it began: the same words posted earlier on purpose
 // and typed again are unsent text.
-export function draftAlreadySent(location: DraftLocation, draft: Pick<Draft, "text" | "sending">, detail: Pick<PullRequestDetail, "viewer" | "pendingReview" | "timeline">): boolean {
+export function draftAlreadySent(location: DraftLocation, draft: Pick<Draft, "text" | "sending">, detail: Pick<PullRequestDetail, "viewer" | "pendingReview" | "timeline" | "omitted">): boolean {
   if (draft.text.trim() === "") return false;
   if (location.kind === "edit") {
     const comment = detail.pendingReview?.comments.find(candidate => candidate.id === location.commentId);
-    return !comment || comment.body.trim() === draft.text.trim();
+    return comment ? comment.body.trim() === draft.text.trim() : pendingReviewComplete(detail);
   }
   const known = draft.sending;
   if (!known) return false;

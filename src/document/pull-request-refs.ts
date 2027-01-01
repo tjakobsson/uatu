@@ -23,12 +23,12 @@
 import { spawn } from "node:child_process";
 
 import { classifyGitFetchFailure } from "../shared/git-fetch-failure";
+import { PULL_REQUEST_FETCH_TIMEOUT_MS } from "../shared/pull-request-fetch-timeouts";
 import { pullRequestHeadRef } from "../shared/worktree-branches";
 import { safeGit } from "./git-base-ref";
 import { isObjectId } from "./git-objects";
 
 export const PULL_REQUEST_REF_LIMIT = 20;
-export const PULL_REQUEST_FETCH_TIMEOUT_MS = 120_000;
 export const PRIVATE_PULL_REQUEST_REF_PREFIX = "refs/uatu/pull/";
 
 export function privatePullRequestRef(number: number): string {

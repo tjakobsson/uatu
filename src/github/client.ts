@@ -3,6 +3,7 @@
 // base path. A write can be acknowledged without refreshed detail.
 
 import { appUrl, hubWorkspaceAppUrl } from "../shared/app-url";
+import { PULL_REQUEST_FETCH_REQUEST_TIMEOUT_MS } from "../shared/pull-request-fetch-timeouts";
 import type {
   DiffSide,
   GithubAvailability,
@@ -32,7 +33,10 @@ const READ_TIMEOUT_MS = 15_000;
 const WRITE_TIMEOUT_MS = 30_000;
 
 // `path` is already relocated by appUrl() at each call site.
-async function request<T>(method: string, path: string, query: Record<string, string | number> | null, body?: unknown): Promise<T> {
+async function request<T>(
+  method: string, path: string, query: Record<string, string | number> | null, body?: unknown,
+  timeoutMs = method === "GET" ? READ_TIMEOUT_MS : WRITE_TIMEOUT_MS,
+): Promise<T> {
   const url = new URL(path, window.location.origin);
   for (const [key, value] of Object.entries(query ?? {})) url.searchParams.set(key, String(value));
   let response: Response;
@@ -41,7 +45,7 @@ async function request<T>(method: string, path: string, query: Record<string, st
       method,
       headers: body === undefined ? undefined : { "content-type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(method === "GET" ? READ_TIMEOUT_MS : WRITE_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
     throw new GithubRequestError(0, "This workspace did not answer. Check the connection and try again.");
@@ -89,7 +93,8 @@ export const githubApi = {
   pullRequestFile: (target: Target, input: { path: string; rev: PullRequestRevision; view: "rendered" | "source" }) =>
     request<RenderedDocument & PullRequestFileFacts>("GET", appUrl("/api/github/pull-request/file"), { ...target, ...input }),
   pullRequestTree: (target: Target) => request<PullRequestTree>("GET", appUrl("/api/github/pull-request/tree"), target),
-  fetchHead: (target: Target) => request<PullRequestHeadFetch>("POST", appUrl("/api/github/fetch-refs"), null, target),
+  fetchHead: (target: Target) =>
+    request<PullRequestHeadFetch>("POST", appUrl("/api/github/fetch-refs"), null, target, PULL_REQUEST_FETCH_REQUEST_TIMEOUT_MS),
   setScenario: (input: { scenario?: GithubFakeScenario; reset?: boolean }) =>
     request<{ ok: true }>("POST", appUrl("/api/github/dev/scenario"), null, input),
 };

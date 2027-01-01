@@ -246,7 +246,7 @@ export type PullRequestDetail = {
   // holds beyond those shown or of kinds uatu skips, more threads or files
   // than were read, and sections GitHub refused while the rest answered
   // (`checks`, `threads`, `files`).
-  omitted?: { timeline: number; threads: boolean; files: boolean; unavailable: string[] };
+  omitted?: { timeline: number; threads: boolean; pendingReview?: boolean; files: boolean; unavailable: string[] };
 };
 
 export type PullRequestListItem = {

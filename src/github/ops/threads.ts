@@ -45,7 +45,7 @@ export const PULL_REQUEST_THREADS = {
         nodes {
           id
           commit { oid }
-          comments(first: 100) { nodes { id body createdAt path line replyTo { id } } }
+          comments(first: 100) { totalCount nodes { id body createdAt path line replyTo { id } } }
         }
       }
     }
@@ -56,6 +56,7 @@ export const PULL_REQUEST_THREADS = {
 export type ParsedThreads = {
   threads: ReviewThread[];
   pendingReview: PendingReview | null;
+  pendingIncomplete?: boolean;
   // review id → the threads that review started (the Conversation's review
   // entries list them).
   threadsByReview: Map<string, string[]>;
@@ -110,15 +111,24 @@ export function parseThreads(data: unknown, notes = new ParseNotes(), url = ""):
     const reviewId = str(obj(submitted[0]!.pullRequestReview)?.id);
     if (reviewId) threadsByReview.set(reviewId, [...(threadsByReview.get(reviewId) ?? []), thread.id]);
   }
+  const pendingNodes = obj(pullRequest.pendingReviews)?.nodes;
   const pendingNode = nodes(pullRequest.pendingReviews)[0];
+  const comments = obj(pendingNode?.comments);
+  const pendingComments = nodes(comments);
+  // An empty connection proves there is no review. A missing connection,
+  // null node or partial page doesn't prove a saved edit's comment is gone.
+  const pendingIncomplete = !Array.isArray(pendingNodes) || (pendingNodes.length > 0 && (
+    !pendingNode || !Array.isArray(comments?.nodes) || comments.totalCount !== pendingComments.length
+    || pendingComments.some(comment => !str(comment.id))
+  ));
   const pendingReview: PendingReview | null = pendingNode
     ? {
         id: str(pendingNode.id),
         commitOid: str(obj(pendingNode.commit)?.oid),
-        comments: nodes(pendingNode.comments).map(comment => pendingComment(comment, threadByComment, url)),
+        comments: pendingComments.map(comment => pendingComment(comment, threadByComment, url)),
       }
     : null;
-  return { threads, pendingReview, threadsByReview, truncated };
+  return { threads, pendingReview, pendingIncomplete, threadsByReview, truncated };
 }
 
 function pendingComment(comment: JsonObject, threadByComment: Map<string, { thread: ReviewThread; submitted: boolean }>, url: string): PendingComment {

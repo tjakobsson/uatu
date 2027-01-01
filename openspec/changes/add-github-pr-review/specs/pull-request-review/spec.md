@@ -133,6 +133,10 @@ Every composer SHALL keep its unsent text across re-renders and reloads and ask 
 - **THEN** the session acknowledges success, the page clears only the submitted draft and explains how to refresh the view
 - **AND** refreshing retries the read, never the mutation
 
+#### Scenario: An incomplete read cannot erase an edit
+- **WHEN** a pending comment has an unsent edit and GitHub returns the conversation but not a complete list of pending comments
+- **THEN** Files changed and Finish review keep the edit for the next successful read instead of treating the missing comment as deleted
+
 #### Scenario: Opening another line keeps the draft
 - **WHEN** the reviewer has unsent text on `docs/pr-review.md` line 9 and opens a comment on line 12
 - **THEN** both composers are open, line 9's with its text, and focus is in line 12's; an empty composer elsewhere closes instead

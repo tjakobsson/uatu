@@ -44,7 +44,7 @@ export type ComposerOptions = {
   draftName?: string;
   // The pull request as the page now knows it: what a restored draft is
   // checked against (draftAlreadySent), and what a send's mark records.
-  sentAgainst?: () => Pick<PullRequestDetail, "viewer" | "pendingReview" | "timeline">;
+  sentAgainst?: () => Pick<PullRequestDetail, "viewer" | "pendingReview" | "timeline" | "omitted">;
   // The text to start from when no draft is saved (an edit's current body).
   initialText?: string;
   autofocus?: boolean;
