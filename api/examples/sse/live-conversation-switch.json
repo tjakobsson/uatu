@@ -1,0 +1,27 @@
+{
+  "event": "live",
+  "data": {
+    "ws": "uatu",
+    "topic": "conversation",
+    "key": "opencode:conversation-1",
+    "cursor": "eyJ2IjoxLCJnIjoidmlzaXQtMTpnZW5lcmF0aW9uLTEiLCJzIjoyfQ",
+    "event": {
+      "kind": "data",
+      "data": {
+        "generation": "visit-1:generation-1",
+        "sequence": 2,
+        "conversationId": "opencode:conversation-1",
+        "type": "item.upsert",
+        "item": {
+          "id": "visit:1:message:msg-7",
+          "type": "assistant_message",
+          "createdAt": 1724100200000,
+          "segment": 1,
+          "sourceAgent": "claude",
+          "markdown": "The public conversation ID stays the same.",
+          "completedAt": 1724100200000
+        }
+      }
+    }
+  }
+}

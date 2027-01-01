@@ -1,11 +1,13 @@
 import type { OpenCode } from "@opencode/client";
 import path from "node:path";
+import { HistoryChangedError } from "../../history-position";
 import { HistoryReuse, historyVersion } from "../../history-reuse";
 import { measureChatWork } from "../../performance";
 import { number as numberField } from "../normalization";
 import { prepareStoredMessage } from "./normalization";
 import type { LauncherEvidence } from "./background";
 import type { InboxFacts, InboxReportFact, RecordSnapshot } from "./session-changes";
+import { indexedWorkerMessages } from "./switch-history";
 
 type StoredMessage = Record<string, unknown>;
 type NativeReadOrder = Readonly<{ started: number; completed: number }>;
@@ -15,7 +17,7 @@ export type PendingOutcomeRead = NativeReadOrder & {
 };
 export const parentCounterproofMaxFacts = 256;
 export const parentCounterproofMaxBytes = 65_536;
-type CompleteHistory = { messages: StoredMessage[]; nativeReadOrder: NativeReadOrder };
+export type CompleteHistory = { messages: StoredMessage[]; nativeReadOrder: NativeReadOrder };
 type Qualification = {
   recordsAfter: number; pendingAfter: number;
   recordSnapshot?: RecordSnapshot;
@@ -26,11 +28,16 @@ type Qualification = {
 };
 type Order = { current(): number; next(): number };
 
+// A newer event retired this read. Unlike a failed cursor fingerprint,
+// a fresh read of exactly the same position can still succeed.
+export class ThreadReadInvalidatedError extends HistoryChangedError {}
+
 /** Owns native transcript IO and its entire reusable lifetime. Observations can
  * retire reuse, never cancel healthy waiters, publish outcomes or start IO. */
 export class V2NativeHistory {
   private readonly reuse: HistoryReuse<StoredMessage[], Qualification>;
   private readonly readOrders = new WeakMap<StoredMessage[], NativeReadOrder>();
+  private readonly threadReads = new Set<{ session: string; children?: ReadonlySet<string>; changed: boolean }>();
   private readonly workspace: string;
 
   constructor(private readonly options: {
@@ -71,6 +78,13 @@ export class V2NativeHistory {
     const messages = await reading;
     signal.throwIfAborted();
     return { messages, nativeReadOrder: this.readOrders.get(messages)! };
+  }
+
+  /** Check an archive's child dependency without pinning its messages or
+   * refreshing its LRU position. Every native read has a unique start. */
+  retains(session: string, started: number): boolean {
+    const messages = this.reuse.peek(session, this.options.version());
+    return !!messages && this.readOrders.get(messages)?.started === started;
   }
 
   async inbox(session: string, signal: AbortSignal) {
@@ -117,7 +131,26 @@ export class V2NativeHistory {
     return reply;
   }
 
-  invalidate(session?: string): void { this.reuse.invalidate(session); }
+  /** Unlike live recovery, archived reads have no later publication guard.
+   * Don't return a retired flight, even when it outlives its cache entry. */
+  async threadRead<T>(session: string, read: (watch: (children: ReadonlySet<string>) => void) => Promise<T>): Promise<T> {
+    // A previous listMessages may have loaded messages before the first
+    // session record. It has no baseline to qualify later record edits.
+    const entry = this.reuse.peekObservation(session, this.options.version());
+    if (entry && !entry.recordSnapshot) this.invalidate(session);
+    const guard = { session, changed: false, children: undefined as ReadonlySet<string> | undefined };
+    this.threadReads.add(guard);
+    try {
+      const value = await read(children => { guard.children = children; });
+      if (guard.changed) throw new ThreadReadInvalidatedError();
+      return value;
+    } finally { this.threadReads.delete(guard); }
+  }
+
+  invalidate(session?: string): void {
+    for (const guard of this.threadReads) if (session === undefined || guard.session === session || guard.children?.has(session)) guard.changed = true;
+    this.reuse.invalidate(session);
+  }
   dispose(): void { this.reuse.dispose(); }
 
   private async readComplete(session: string, signal: AbortSignal): Promise<StoredMessage[]> {
@@ -144,7 +177,7 @@ export class V2NativeHistory {
       const entry = this.reuse.peekObservation(session, this.options.version());
       if (entry) {
         const signature = historyVersion(messages);
-        if (entry.rawSignature !== undefined && entry.rawSignature !== signature) this.reuse.invalidate(session);
+        if (entry.rawSignature !== undefined && entry.rawSignature !== signature) this.invalidate(session);
         else entry.rawSignature = signature;
       }
       this.qualifyInboxSnapshot(session, messages);
@@ -158,7 +191,7 @@ export class V2NativeHistory {
     const version = this.options.version(), entry = this.reuse.peekObservation(session, version);
     if (!entry || observation.completed <= entry.pendingAfter || !observation.reports.length && !observation.overflow) return;
     const complete = this.reuse.peek(session, version);
-    if (!complete || inboxContradicts(complete, observation)) this.reuse.invalidate(session);
+    if (!complete || inboxContradicts(complete, observation)) this.invalidate(session);
   }
 
   /** A known pre-registration report (the SessionChanges inbox facts) that
@@ -175,7 +208,7 @@ export class V2NativeHistory {
     const messages = loaded ?? this.reuse.peek(session, version);
     // Delivery may restamp the report's clock; its native id still covers it.
     // Evicted facts are undefined, so every known report counts as gone.
-    if (messages && inboxContradicts(messages, gone)) this.reuse.invalidate(session);
+    if (messages && inboxContradicts(messages, gone)) this.invalidate(session);
   }
 
   private async coveredRead<T>(signal: AbortSignal, read: () => Promise<T>): Promise<T> {
@@ -197,16 +230,16 @@ export class V2NativeHistory {
     const version = this.options.version(), entry = this.reuse.peekObservation(subject, version);
     if (!entry || order.completed <= entry.recordsAfter) return;
     const boundary = text(record(info.revert).messageID) ?? null, previous = entry.visibility;
-    if (previous && order.started < previous.started && boundary !== null && previous.boundary === null) this.reuse.invalidate(subject);
+    if (previous && order.started < previous.started && boundary !== null && previous.boundary === null) this.invalidate(subject);
     else if (!previous || order.started > previous.started) {
-      if (previous && previous.boundary !== null && previous.boundary !== boundary) this.reuse.invalidate(subject);
+      if (previous && previous.boundary !== null && previous.boundary !== boundary) this.invalidate(subject);
       else entry.visibility = { boundary, ...order };
     }
   }
 
   private qualifyRecordSnapshot(session: string): void {
     const snapshot = this.reuse.peekObservation(session, this.options.version())?.recordSnapshot;
-    if (snapshot && !snapshot.unchanged()) this.reuse.invalidate(session);
+    if (snapshot && !snapshot.unchanged()) this.invalidate(session);
   }
 }
 
@@ -214,7 +247,7 @@ export class V2NativeHistory {
 function inboxContradicts(complete: readonly StoredMessage[], observation: Pick<InboxFacts, "reports" | "overflow">): boolean {
   if (observation.overflow) return true;
   const launches = new Map<string, LauncherEvidence[]>(), reports: Array<PendingOutcomeRead["reports"][number] & { id: string }> = [];
-  for (const message of complete) {
+  for (const message of indexedWorkerMessages(complete)) {
     const prepared = prepareStoredMessage(message);
     for (const tool of prepared.tools.values()) if (tool.name === "subagent" && tool.fact.reportedChild) {
       const child = tool.fact.reportedChild, facts = launches.get(child) ?? [];

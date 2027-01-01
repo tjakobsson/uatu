@@ -3,6 +3,7 @@ import type { ClientMcpOptions } from "@opencode/client/mcp";
 import { z } from "zod";
 
 import { UatuToolRegistry } from "../../uatu-tools/registry";
+import { createOpenCodeV2Provider } from "./provider";
 import { connectOpenCodeUatuTools, type UatuToolsDiagnostic } from "./uatu-tools";
 
 // A WebSocket stand-in the test drives: the observed subclass listens on it
@@ -40,11 +41,18 @@ function connector(sockets: { connect(): FakeSocket }[]) {
 test("a refused connection names the server and the failure once per streak, and chat code keeps running", async () => {
   FakeSocket.instances = [];
   const diagnostics: UatuToolsDiagnostic[] = [];
+  const changes: string[] = [];
   const sockets: { connect(): FakeSocket }[] = [];
   const tools = connectOpenCodeUatuTools({
-    registry: registry(), url: "http://opencode.test", authorization: "Basic x", directory: "/ws",
-    resolveConversation: async () => null, onDiagnostic: diagnostic => diagnostics.push(diagnostic),
-    connect: connector(sockets), WebSocket: FakeSocket as unknown as typeof WebSocket,
+    authorization: "Basic x",
+    connect: connector(sockets),
+    directory: "/ws",
+    onConnectionChange: server => changes.push(server),
+    onDiagnostic: diagnostic => diagnostics.push(diagnostic),
+    registry: registry(),
+    resolveConversation: async () => null,
+    url: "http://opencode.test",
+    WebSocket: FakeSocket as unknown as typeof WebSocket,
   });
   expect(tools.servers).toEqual(["uatu-fixture"]);
   // Refused twice in a row (the client's backoff retries): one diagnostic.
@@ -52,14 +60,112 @@ test("a refused connection names the server and the failure once per streak, and
   sockets[0]!.connect().close(1002, "Expected 101 status code");
   expect(diagnostics).toEqual([{ server: "uatu-fixture", kind: "refused", message: expect.stringContaining("OpenCode refused the uatu-fixture tool connection (close 1002: Expected 101 status code)") }]);
   expect(diagnostics[0]!.message).toContain("Chat continues without these tools");
+  expect(changes).toEqual([]);
   // A later success ends the streak; a drop after it is reported as a drop.
   const socket = sockets[0]!.connect();
   socket.open();
+  expect(tools.connected?.("uatu-fixture")).toBe(true);
   socket.close(1001);
+  expect(tools.connected?.("uatu-fixture")).toBe(false);
+  expect(changes).toEqual(["uatu-fixture", "uatu-fixture"]);
   expect(diagnostics.at(-1)).toEqual({ server: "uatu-fixture", kind: "dropped", message: expect.stringContaining("OpenCode dropped the uatu-fixture tool connection (close 1001)") });
   expect(diagnostics).toHaveLength(2);
   expect(FakeSocket.instances[0]!.init).toEqual({ headers: { authorization: "Basic x" } });
   await tools.close();
+});
+
+test("only thread connection changes publish switch readiness; render remains independent", async () => {
+  const registry = new UatuToolRegistry();
+  for (const name of [
+    "render",
+    "thread",
+  ]) registry.register({
+    guidance: name,
+    name,
+    safe: true,
+    tools: [],
+  });
+  const sockets: { connect(): FakeSocket }[] = [];
+  const provider = createOpenCodeV2Provider({
+    connectClientMcp: connector(sockets),
+    directory: "/ws",
+    endpoint: "http://opencode.test",
+    fetch: Object.assign(async () => { throw new Error("unexpected network read"); }, { preconnect: () => {} }),
+    onUatuToolsDiagnostic: () => {},
+    password: "pw",
+    uatuTools: registry,
+    uatuToolsWebSocket: FakeSocket as unknown as typeof WebSocket,
+  });
+  const events = provider.events(AbortSignal.timeout(1000))[Symbol.asyncIterator]();
+  try {
+    const render = sockets[0]!.connect();
+    render.open();
+    expect(provider.describe().capabilities).toContain("agent-switch");
+    expect(provider.describe().capabilities).not.toContain("uatu-tools");
+    const thread = sockets[1]!.connect();
+    thread.open();
+    expect((await events.next()).value).toMatchObject({ eventType: "uatu-thread", catalogsChanged: true });
+    expect(provider.describe().capabilities).toContain("uatu-tools");
+    thread.close();
+    expect((await events.next()).value).toMatchObject({ eventType: "uatu-thread", catalogsChanged: true });
+    expect(provider.describe().capabilities).not.toContain("uatu-tools");
+    sockets[1]!.connect().open();
+    render.close();
+    expect((await events.next()).value).toMatchObject({ eventType: "uatu-thread", catalogsChanged: true });
+    expect(provider.describe().capabilities).toContain("uatu-tools");
+  } finally {
+    await events.return?.();
+    await provider.dispose?.();
+  }
+});
+
+for (const preparation of [
+  "agent",
+  "model",
+]) test(`thread disconnect during ${preparation} preparation refuses only the handoff before dispatch`, async () => {
+  const tools = new UatuToolRegistry();
+  tools.register({
+    guidance: "History",
+    name: "thread",
+    safe: true,
+    tools: [],
+  });
+  const sockets: { connect(): FakeSocket }[] = [];
+  let thread: FakeSocket, prompts = 0;
+  const provider = createOpenCodeV2Provider({
+    connectClientMcp: connector(sockets),
+    directory: "/ws",
+    endpoint: "http://opencode.test",
+    fetch: (async (input, init) => {
+      const request = new Request(input, init);
+      if (request.url.endsWith(`/${preparation}`)) {
+        thread.close();
+        return new Response(null, { status: 204 });
+      }
+      if (!request.url.endsWith("/prompt")) throw new Error("Unexpected route");
+      prompts++;
+      return Response.json({ data: { id: (await request.json()).id } });
+    }) as typeof fetch,
+    onUatuToolsDiagnostic: () => {},
+    password: "pw",
+    uatuTools: tools,
+    uatuToolsWebSocket: FakeSocket as unknown as typeof WebSocket,
+  });
+  try {
+    thread = sockets[0]!.connect();
+    thread.open();
+    expect(provider.threadLookupReady!("s")).toBe(true);
+    await expect(provider.prompt("s", {
+      delivery: "queue",
+      handoff: true,
+      id: "handoff",
+      text: "Review",
+      ...(preparation === "agent" ? { mode: "plan" } : { model: { modelId: "m", providerId: "p" } }),
+    })).rejects.toThrow("Conversation history lookup is unavailable");
+    expect(prompts).toBe(0);
+    await provider.prompt("s", { delivery: "queue", id: "ordinary", text: "Review" });
+    expect(prompts).toBe(1);
+  } finally { await provider.dispose?.(); }
 });
 
 test("closing the connection on purpose reports nothing", async () => {

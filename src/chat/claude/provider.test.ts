@@ -12,7 +12,12 @@ import spikeRevival from "../../../tests/fixtures/claude-sdk/spike-cron-revival.
 import forkedRuns from "../../../tests/fixtures/claude-sdk/forked-runs-2.1.280.json";
 import type { NormalizedProviderEvent } from "../provider";
 import { createClaudeEventMemory, markTasksBackgrounded, normalizeClaudeMessage, normalizeContextUsage, normalizeTranscriptEntries } from "./normalization";
-import { CHAT_TEXT_SEAL, CHAT_TURN, type ChatTurnIdentity } from "../turn-liveness";
+import {
+  CHAT_TEXT_SEAL,
+  CHAT_TURN,
+  type ChatTurnIdentity,
+  INTERRUPTED_REPLY,
+} from "../turn-liveness";
 import { CHAT_TEXT_BLOCKS, CHAT_VISUAL_MESSAGE } from "../visual-identity";
 import { SIGTERM_GRACE_MS } from "../../session-contract/spawn";
 import { ClaudeProvider, presentationHookCommand, SDK_CLOSE_BUDGET_MS, SHUTDOWN_FLUSH_MARGIN_MS, SHUTDOWN_GRACE_MS, normalizePlanUtilization, normalizeSessionTotals, taskOutputKey, wakeupPromptMatches, WAKEUP_PAUSED_MESSAGE, WAKEUP_PAUSED_ONCE_MESSAGE, type ClaudeProviderOptions, type ClaudeQueryHandle, type ClaudeQueryInput, type ClaudeUserEnvelope } from "./provider";
@@ -22,9 +27,11 @@ import { claudeProjectDir } from "./transcript";
 import { recordWholeFileReads } from "../../../tests/whole-file-reads";
 import { TranscriptIndexes } from "./transcript-index";
 import { contextReadout } from "../context-readout";
+import { eligibleHistory } from "../handoff-context";
 import { CHAT_PRESENTATION_GUIDANCE } from "../presentation-guidance";
 import { z } from "zod";
 import { UatuToolRegistry } from "../uatu-tools/registry";
+import { createThreadToolGroup } from "../uatu-tools/thread-tools";
 import { claudeUatuAllowRule } from "./uatu-tools";
 
 // The SDK's in-process SessionStart callback fires only for compaction: the
@@ -55,6 +62,7 @@ async function presentationContext(query: FakeQuery, expected = CHAT_PRESENTATIO
 }
 
 class FakeQuery implements ClaudeQueryHandle {
+  mcpServerStatus?: ClaudeQueryHandle["mcpServerStatus"];
   readonly emitted: unknown[] = [];
   private readonly waiters: Array<(result: IteratorResult<unknown>) => void> = [];
   private readonly queued: unknown[] = [];
@@ -171,6 +179,138 @@ function collect(provider: ClaudeProvider): { events: NormalizedProviderEvent[];
   return { events, stop: () => abort.abort() };
 }
 
+test("Claude handoff thread pages retain native positions and flag known interrupted replies", async () => {
+  const { provider, queries, workspace, configDir } = fixture();
+  const { events, stop } = collect(provider);
+  try {
+    const { id } = await provider.createSession("ignored");
+    await provider.prompt(id, { id: "p", text: "first", delivery: "queue" });
+    const base = { timestamp: "2026-09-01T12:00:00Z", session_id: id, isSidechain: false, cwd: workspace };
+    const prompt = { ...base, type: "user", uuid: "p", parentUuid: null, message: { role: "user", content: "first" } };
+    const reply = { ...base, type: "assistant", uuid: "a1", parentUuid: "p", message: { role: "assistant", content: [{ type: "text", text: "partial" }] } };
+    writeFileSync(path.join(claudeProjectDir(workspace, configDir), `${id}.jsonl`), `${JSON.stringify(prompt)}\n${JSON.stringify(reply)}\n`);
+    queries[0]!.push(reply);
+    await waitFor(() => events.some(event => event.updates.some(update => update.kind === "upsert" && update.item.id === "message:a1")));
+    const native = await provider.listMessages(id, { limit: 1 });
+    await provider.interrupt(id);
+    const page = await provider.readThreadPage(id, { limit: 1 });
+    expect(page.facts).toBeUndefined();
+    expect(page.firstPrompt?.text).toBe("first");
+    expect(page.nextCursor).toBe(native.nextCursor);
+    expect(INTERRUPTED_REPLY in page.items[0]!).toBe(true);
+    expect(INTERRUPTED_REPLY in native.items[0]!).toBe(false);
+    expect((await provider.readThreadPage(id, { cursor: page.nextCursor, limit: 1 })).items[0]?.type).toBe("user_message");
+  } finally { stop(); await provider.dispose(); }
+});
+
+test("Claude handoff restores verified spend at the sealed tail without adding history tool content or rescanning", async () => {
+  const { provider, queries, workspace, configDir } = fixture();
+  const { events, stop } = collect(provider);
+  try {
+    const { id } = await provider.createSession("x");
+    await provider.prompt(id, { id: "p", text: "first", delivery: "queue" });
+    const base = { timestamp: "2026-09-01T12:00:00Z", session_id: id, isSidechain: false, cwd: workspace };
+    const prompt = { ...base, type: "user", uuid: "p", parentUuid: null, message: { role: "user", content: "first" } };
+    const reply = { ...base, type: "assistant", uuid: "a1", parentUuid: "p", message: { role: "assistant", content: [{ type: "text", text: "answer" }] } };
+    writeFileSync(path.join(claudeProjectDir(workspace, configDir), `${id}.jsonl`), `${JSON.stringify(prompt)}\n${JSON.stringify(reply)}\n`);
+    const query = queries[0]!;
+    query.getContextUsage = async () => ({ categories: [], totalTokens: 100, maxTokens: 200_000 });
+    query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async () => ({
+      session: { total_cost_usd: 2.5, model_usage: {} }, subscription_type: "max",
+      rate_limits_available: true, rate_limits: { five_hour: { utilization: 37 } },
+    });
+    query.push({ ...base, type: "result", subtype: "success", uuid: "result", is_error: false });
+    await waitFor(() => events.some(event => event.eventType === "context.reported") && provider.liveSessionCount() === 0);
+    await withChatWork(async work => {
+      const current = await provider.listMessages(id, { limit: 1 });
+      const report = current.items.find(item => item.type === "context_report");
+      expect(report).toMatchObject({ session: { costUsd: 2.5 } });
+      expect(report?.id).toContain(":ledger:");
+      expect(report).not.toHaveProperty("plan");
+      const before = work.counts["claude-transcript-entries"];
+      const archived = await provider.readThreadPage(id, { cursor: current.historyEndCursor, limit: 1 });
+      expect(archived.nextCursor).toBe(current.nextCursor);
+      expect(archived.items.at(-1)).toEqual(report);
+      expect(eligibleHistory(archived.items, "binding")).toEqual(eligibleHistory(archived.items.slice(0, -1), "binding"));
+      const older = await provider.readThreadPage(id, { cursor: archived.nextCursor, limit: 1 });
+      expect(older.items).toMatchObject([{ text: "first" }]);
+      expect(work.counts["claude-transcript-entries"]).toBe(before);
+      // Returning to Claude appends a prompt before another report exists.
+      appendFileSync(path.join(claudeProjectDir(workspace, configDir), `${id}.jsonl`),
+        `${JSON.stringify({ ...prompt, uuid: "p2", parentUuid: "a1" })}\n`);
+      const previous = await provider.readThreadPage(id, { cursor: current.historyEndCursor, limit: 1 });
+      expect(previous.items.at(-1)).toEqual(report);
+      expect(work.counts["claude-transcript-entries"]).toBe((before ?? 0) + 1);
+    });
+  } finally { stop(); await provider.dispose(); }
+});
+
+test("Claude handoff recognizes a stored interrupt marker across a page boundary", async () => {
+  const { provider, workspace, configDir } = fixture();
+  try {
+    const id = crypto.randomUUID();
+    const base = { timestamp: "2026-09-01T12:00:00Z", session_id: id, isSidechain: false, cwd: workspace };
+    const rows = [
+      { ...base, type: "user", uuid: "p", parentUuid: null, message: { role: "user", content: "first" } },
+      { ...base, type: "assistant", uuid: "a1", parentUuid: "p", message: { role: "assistant", content: [{ type: "text", text: "partial" }] } },
+      { ...base, type: "user", uuid: "stop", parentUuid: "a1", message: { role: "user", content: "[Request interrupted by user]" } },
+    ];
+    writeFileSync(path.join(claudeProjectDir(workspace, configDir), `${id}.jsonl`), rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+    const last = await provider.readThreadPage(id, { limit: 1 });
+    const prior = await provider.readThreadPage(id, { limit: 1, cursor: last.nextCursor });
+    expect(INTERRUPTED_REPLY in prior.items[0]!).toBe(true);
+  } finally { await provider.dispose(); }
+});
+
+function handoffFixture(prepare?: (query: FakeQuery) => void, options: Partial<ClaudeProviderOptions> = {}) {
+  const uatuTools = new UatuToolRegistry();
+  uatuTools.register(createThreadToolGroup(async () => ({ binding: "fixture", items: [] })));
+  return fixture(query => {
+    query.mcpServerStatus = async () => [{ name: "uatu-thread", source: "sdk", status: "connected", tools: [{ name: "thread_read" }] }];
+    prepare?.(query);
+  }, { ...options, uatuTools });
+}
+
+test("Claude handoff waits for SDK input and uses the same UUID without a synthetic title", async () => {
+  const { provider, queries } = handoffFixture();
+  try {
+    const session = await provider.createSession("ignored");
+    let accepted = false;
+    const pending = provider.prompt(session.id, { id: "handoff", text: "synthetic history", delivery: "queue", handoff: true }).then(result => { accepted = true; return result; });
+    await waitFor(() => queries.length === 1);
+    expect(accepted).toBe(false);
+    queries[0]!.consumeInput();
+    const result = await pending;
+    expect(result.messageId).toMatch(/^[a-f0-9-]{36}$/);
+    expect(queries[0]!.taken[0]!.envelope.uuid).toBe(result.messageId);
+    expect((await provider.getSession(session.id))?.title).toBe(session.title);
+  } finally { await provider.dispose(); }
+});
+
+test("Claude handoff refuses a session lost during its window read", async () => {
+  let reading = false;
+  const { provider, queries } = handoffFixture(query => {
+    query.getContextUsage = () => { reading = true; return new Promise(() => {}); };
+  }, { defaultReadWaitMs: 5000 });
+  const { events, stop } = collect(provider);
+  try {
+    const session = await provider.createSession("ignored");
+    const pending = provider.prompt(session.id, { id: crypto.randomUUID(), text: "history", delivery: "queue", handoff: true });
+    await waitFor(() => reading);
+    queries[0]!.fail(new Error("lost query"));
+    await expect(pending).rejects.toThrow("ended before");
+    expect(events.some(event => event.eventType === "prompt.accepted")).toBe(false);
+  } finally { stop(); await provider.dispose(); }
+});
+
+test("Claude handoff taken by a closed transport stays uncertain", async () => {
+  const { provider } = handoffFixture(query => { query.cleanupPerformed = true; query.consumeInput(); });
+  try {
+    const session = await provider.createSession("ignored");
+    await expect(provider.prompt(session.id, { id: crypto.randomUUID(), text: "history", delivery: "queue", handoff: true })).rejects.toMatchObject({ name: "OperationOutcomeUnknownError" });
+  } finally { await provider.dispose(); }
+});
+
 test("Claude history is read incrementally, survives appends and reconciles native file mutations", async () => {
   const { provider, configDir, workspace, queries } = fixture();
   const file = path.join(claudeProjectDir(workspace, configDir), "reuse-session.jsonl");
@@ -179,8 +319,12 @@ test("Claude history is read incrementally, survives appends and reconciles nati
   await withChatWork(async work => {
     try {
       const first = await provider.listMessages("reuse-session", { limit: 1 });
+      expect(first.firstPrompt?.text).toBe("first");
+      expect(first.historyEndCursor).toBeDefined();
+      expect(first.isWithinVisit?.(first.firstPrompt!.id)).toBe(true);
       const older = await provider.listMessages("reuse-session", { limit: 1, cursor: first.nextCursor });
       expect(older.items).toMatchObject([{ text: "first" }]);
+      expect(older.isWithinVisit?.(first.firstPrompt!.id)).toBe(false);
       // The older page processed nothing again.
       expect(work.counts["claude-transcript-entries"]).toBe(2);
       expect(work.counts["claude-transcript-bytes"]).toBe(Buffer.byteLength(row("one", "first") + row("two", "second")));
@@ -190,8 +334,16 @@ test("Claude history is read incrementally, survives appends and reconciles nati
       appendFileSync(file, appended.slice(30));
       expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toHaveLength(3);
       expect(work.counts["claude-transcript-entries"]).toBe(3);
+      const tail = await provider.readThreadPage("reuse-session", { limit: 1 });
+      expect(tail.isWithinVisit?.(first.items[0]!.id)).toBe(true);
+      expect(tail.isWithinVisit?.(first.firstPrompt!.id, first.historyEndCursor)).toBe(false);
       // An append keeps the older-page cursor: it continues where the page stopped.
       expect((await provider.listMessages("reuse-session", { limit: 1, cursor: first.nextCursor })).items).toMatchObject([{ text: "first" }]);
+      expect((await provider.listMessages("reuse-session", { limit: 1, cursor: first.historyEndCursor })).items).toEqual(first.items);
+      expect((await provider.listMessages("reuse-session", { limit: 1, after: first.historyEndCursor })).items).toMatchObject([{ text: "third" }]);
+      expect((await provider.listMessages("reuse-session", { limit: 1, after: null })).items).toMatchObject([{ text: "first" }]);
+      writeFileSync(file, row("one", "first") + row("two", "edited"));
+      expect((await provider.listMessages("reuse-session", { limit: 1, cursor: first.historyEndCursor })).items).toMatchObject([{ text: "edited" }]);
       writeFileSync(file, row("one", "edited"));
       expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toMatchObject([{ text: "edited" }]);
       writeFileSync(file + ".replacement", row("replacement", "replaced"));
@@ -200,7 +352,10 @@ test("Claude history is read incrementally, survives appends and reconciles nati
       // The history before the cursor was rewritten: the cursor refuses.
       await expect(provider.listMessages("reuse-session", { limit: 1, cursor: first.nextCursor })).rejects.toThrow("history changed");
       writeFileSync(file, "");
-      expect((await provider.listMessages("reuse-session", { limit: 10 })).items).toEqual([]);
+      const empty = await provider.listMessages("reuse-session", { limit: 10 });
+      expect(empty.items).toEqual([]);
+      expect(empty.historyEndCursor).toBeUndefined();
+      expect(empty.firstPrompt).toBeUndefined();
       rmSync(file);
       await expect(provider.listMessages("reuse-session", { limit: 10 })).rejects.toThrow("unknown Claude conversation");
       expect(queries).toHaveLength(0);
@@ -257,6 +412,44 @@ test("looking up one Claude session reads only its own transcript, and only what
       expect(await provider.getSession(activeId)).toBeNull();
     } finally { await provider.dispose(); }
   });
+});
+
+test("only verified absence permits replacing a Claude session", async () => {
+  const { provider, configDir, workspace } = fixture();
+  const project = claudeProjectDir(workspace, configDir);
+  const id = "eeeeeeee-1111-4222-8333-444444444444";
+  const file = path.join(project, `${id}.jsonl`);
+  try {
+    expect(provider.describe().capabilities).toContain("agent-switch");
+    const pending = await provider.createSession("new");
+    expect(await provider.confirmSessionMissing(pending.id)).toBe(false);
+    expect(await provider.confirmSessionMissing("../invalid")).toBe(false);
+    writeFileSync(file, "not a transcript\n");
+    expect(await provider.getSession(id)).toBeNull();
+    expect(await provider.confirmSessionMissing(id)).toBe(false);
+    rmSync(file);
+    expect(await provider.confirmSessionMissing(id)).toBe(true);
+    // ENOTDIR is a failed lookup, not proof the session disappeared.
+    rmSync(project, { recursive: true });
+    writeFileSync(project, "unavailable");
+    expect(await provider.getSession(id)).toBeNull();
+    expect(await provider.confirmSessionMissing(id)).toBe(false);
+  } finally { await provider.dispose(); }
+});
+
+test("a surviving Claude fork or unreadable routing state prevents fresh-session fallback", async () => {
+  for (const state of [
+    "{",
+    JSON.stringify({ activeNative: { original: "fork" }, hiddenNative: ["fork"] }),
+  ]) {
+    const { provider, configDir, workspace } = fixture();
+    try {
+      writeFileSync(path.join(workspace, ".uatu-test-state.json"), state);
+      writeFileSync(path.join(claudeProjectDir(workspace, configDir), "fork.jsonl"), "");
+      expect(await provider.getSession("original")).toBeNull();
+      expect(await provider.confirmSessionMissing("original")).toBe(false);
+    } finally { await provider.dispose(); }
+  }
 });
 
 test("a transcript rewritten in place by a larger one recording a foreign directory stops being offered", async () => {
@@ -457,8 +650,51 @@ function revertingProvider(prepare?: (query: FakeQuery) => void, options: Partia
     shutdownGraceMs: 50,
     ...options,
   });
-  return { forking, queries, storedId, forkId, workspace };
+  return { configDir, forking, queries, storedId, forkId, workspace };
 }
+
+test.each([false, true])("Claude reconciles a taken handoff replacement only when its turn appears on the fork (restart: %s)", async restart => {
+  const uatuTools = new UatuToolRegistry();
+  uatuTools.register(createThreadToolGroup(async () => ({ binding: "fixture", items: [] })));
+  let closed = false;
+  const { configDir, forking, storedId, forkId, workspace } = revertingProvider(query => {
+    query.cleanupPerformed = closed;
+    query.mcpServerStatus = async () => [{ name: "uatu-thread", source: "sdk", status: "connected" }];
+  }, { uatuTools });
+  let reader = forking;
+  try {
+    await forking.prompt(storedId, { id: "r1", text: "work", delivery: "queue" });
+    await forking.undo!(storedId);
+    const uuid = crypto.randomUUID();
+    const text = "synthetic history\nedited";
+    closed = true;
+    await expect(forking.prompt(storedId, { delivery: "queue", handoff: true, id: uuid, text }))
+      .rejects.toMatchObject({ name: "OperationOutcomeUnknownError" });
+    if (restart) {
+      await forking.dispose();
+      reader = new ClaudeProvider({
+        catalogProbe: false,
+        configDir,
+        executable: "/bin/claude",
+        stateFile: path.join(workspace, ".uatu-test-state.json"),
+        workspacePath: workspace,
+      });
+    }
+    expect((await reader.getReversibleHistoryState!(storedId)).staged).toBe(true);
+    appendFileSync(path.join(claudeProjectDir(workspace, configDir), `${forkId}.jsonl`), `\n${JSON.stringify({
+      cwd: workspace,
+      isSidechain: false,
+      message: { role: "user", content: text },
+      parentUuid: "u1",
+      timestamp: "2026-08-30T10:06:00.000Z",
+      type: "user",
+      uuid,
+    })}\n`);
+    const visible = await reader.listMessages(storedId, { limit: 32 });
+    expect(visible.items.at(-1)).toMatchObject({ id: `message:${uuid}`, text });
+    expect((await reader.getReversibleHistoryState!(storedId)).staged).toBe(false);
+  } finally { await reader.dispose(); }
+});
 
 // The lifecycle edge a race test waits on: the provider's reader for a fake
 // query has finished, its stream-end or failure handling included.
@@ -9754,6 +9990,61 @@ describe("ClaudeProvider Uatu tools", () => {
     tools.register({ name: "guarded", safe: false, guidance: "Asks first.", tools: [] });
     return { tools, calls };
   };
+
+  test("unrelated groups and a thread group without thread_read cannot receive a handoff", async () => {
+    const { tools } = registry();
+    const { provider, queries } = fixture(undefined, { uatuTools: tools });
+    try {
+      const session = await provider.createSession("x");
+      expect(provider.threadLookupReady(session.id)).toBe(false);
+      tools.register({ name: "thread", safe: true, guidance: "", tools: [] });
+      expect(provider.threadLookupReady(session.id)).toBe(false);
+      await expect(provider.prompt(session.id, { id: "h", text: "history", delivery: "queue", handoff: true })).rejects.toThrow("history lookup");
+      expect(queries).toHaveLength(0);
+    } finally { await provider.dispose(); }
+  });
+
+  test("a missing history server refuses the handoff and retires the unused query", async () => {
+    const { provider, queries } = handoffFixture(query => {
+      query.mcpServerStatus = async () => [{ name: "uatu-render", status: "connected" }];
+      query.consumeInput();
+    });
+    try {
+      const session = await provider.createSession("x");
+      await expect(provider.prompt(session.id, { id: "h", text: "history", delivery: "queue", handoff: true })).rejects.toThrow("history lookup");
+      expect(queries[0]!.taken).toHaveLength(0);
+      expect(provider.liveSessionCount()).toBe(0);
+    } finally { await provider.dispose(); }
+  });
+
+  test("a live query checks lookup only on handoff and can recover without replay", async () => {
+    let checks = 0;
+    const { provider, queries } = handoffFixture(query => {
+      query.mcpServerStatus = async () => {
+        checks++;
+        if (checks === 1) return [{ name: "uatu-thread", status: "failed" }];
+        if (checks === 2) return [{ name: "uatu-thread", status: "connected", tools: [] }];
+        if (checks === 3) return [{ name: "uatu-thread", status: "connected", source: "project" }];
+        if (checks === 4) return [{ name: "uatu-thread", status: "pending" }];
+        return [{ name: "uatu-thread", status: "connected" }];
+      };
+      query.consumeInput();
+    });
+    try {
+      const { id } = await provider.createSession("x");
+      await provider.prompt(id, { id: "p", text: "ordinary", delivery: "queue" });
+      expect(checks).toBe(0);
+      for (const text of [
+        "failed",
+        "no tool",
+        "wrong source",
+      ]) {
+        await expect(provider.prompt(id, { id: text, text, delivery: "queue", handoff: true })).rejects.toThrow("history lookup");
+      }
+      await provider.prompt(id, { id: "h", text: "new", delivery: "queue", handoff: true });
+      expect(queries[0]!.takenTexts()).toEqual([["ordinary"], ["new"]]);
+    } finally { await provider.dispose(); }
+  });
 
   test("each conversation's query carries one SDK server per group, allow-lists safe groups only, and keeps canUseTool", async () => {
     const { tools, calls } = registry();

@@ -46,6 +46,12 @@ export class SessionChanges {
   /** A successful local mutation fences every earlier capture, even on replay. */
   advance(session: string): void { this.state(session).revision++; }
 
+  /** An archive has no lease. Eviction or any counterproof ends reuse. */
+  snapshot(session: string): RecordSnapshot {
+    const state = this.sessions.get(session), revision = state?.revision;
+    return { unchanged: () => !!state && this.sessions.get(session) === state && state.revision === revision };
+  }
+
   /** Deny-only, non-owning view of an already observed record or streamed
    * revert stage. Looking up a snapshot neither creates state nor refreshes
    * LRU/pins. Object identity detects ABA; missing or recreated session state

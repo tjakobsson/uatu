@@ -34,14 +34,18 @@ export type ChatStartupDiagnostics = {
 // have to pick one to believe. Extended one key at a time, by the change that
 // adds the feature behind it.
 export type ChatCapability =
-  | "modes"
-  | "models"
+  // Eligible source. A recipient additionally needs working history tools.
+  | "agent-switch"
+  // The agent accepts image attachments on a prompt. Whether a particular
+  // model can see them is per-model (`ChatModel.imageInput`), not per-agent.
+  | "attachments"
+  // Explicitly background every eligible blocker in the parent, including shells.
+  | "background-blocking-work"
+  // The agent can run work in the background and reports it: live tasks
+  // are listed with a stop action, settled tasks land in the timeline, and
+  // the conversation presents a background-work state.
+  | "background-tasks"
   | "commands"
-  | "questions"
-  | "permissions"
-  | "subagents"
-  // The selected model offers named reasoning variants (thinking harder/faster).
-  | "variants"
   // The agent reports token usage per message, so Chat can say how full the
   // context window is and what each subagent cost.
   | "context"
@@ -49,51 +53,48 @@ export type ChatCapability =
   // including output and reasoning, rather than just the prompt.
   | "context-total"
   | "conversation-rename"
-  | "reversible-history"
-  // The agent accepts image attachments on a prompt. Whether a particular
-  // model can see them is per-model (`ChatModel.imageInput`), not per-agent.
-  | "attachments"
   // The agent runs any model id the user types, listed or not: the picker
   // offers a typed-id row and an unlisted selection is passed through
   // verbatim for the agent to accept or reject visibly.
   | "custom-model-id"
-  // The agent can run work in the background and reports it: live tasks
-  // are listed with a stop action, settled tasks land in the timeline, and
-  // the conversation presents a background-work state.
-  | "background-tasks"
-  // Explicitly background every eligible blocker in the parent, including shells.
-  | "background-blocking-work"
-  | "side-generation"
-  // The agent can schedule future turns for itself (a wakeup, a cron, a
-  // loop) and reports them: the session is held while they are pending,
-  // each is a timeline row that follows its life, a fired one starts a
-  // wakeup turn, and the user can release the session to end them all.
-  | "scheduled-wakeups"
-  // The agent's login has plan usage that can be asked for: the workspace
-  // keeps the newest report and a read can be requested on demand.
-  | "usage"
-  // The agent can take a message into its running turn at the next safe
-  // step boundary, and can withdraw or switch it before then: the composer
-  // offers steer delivery while busy, the dock shows Steer entries with
-  // their switch actions, and an undo replacement goes out as a steer.
-  // Declared by OpenCode 2.x only (opencode-v2-steering, design D2).
-  | "steering"
   // The agent takes a message into its running turn as soon as it is sent,
   // and cannot withdraw it afterwards: the composer steers busy ordinary text
   // and queues on Alt/Option+Enter or the Send hold, as with `steering`, but
   // the steer goes to the agent at once, so the dock never shows a Steer
   // entry. Never declared together with `steering` (add-antigravity-chat D9).
   | "immediate-steering"
+  | "models"
+  | "modes"
+  | "permissions"
+  | "questions"
+  | "reversible-history"
+  // The agent can schedule future turns for itself (a wakeup, a cron, a
+  // loop) and reports them: the session is held while they are pending,
+  // each is a timeline row that follows its life, a fired one starts a
+  // wakeup turn, and the user can release the session to end them all.
+  | "scheduled-wakeups"
   // The agent can deliver a held message ahead of the rest of the queue:
   // the dock offers Send now. On a `steering` agent that is the switch to
   // steer; without it, only while the queue is dormant or the conversation
   // is idle. Declared by OpenCode 2.x and Claude Code, not by 1.x.
   | "send-now"
+  | "side-generation"
+  // The agent can take a message into its running turn at the next safe
+  // step boundary, and can withdraw or switch it before then: the composer
+  // offers steer delivery while busy, the dock shows Steer entries with
+  // their switch actions, and an undo replacement goes out as a steer.
+  // Declared by OpenCode 2.x only (opencode-v2-steering, design D2).
+  | "steering"
+  | "subagents"
   // The agent receives Uatu's own tool groups (src/chat/uatu-tools/) as MCP
   // servers named `uatu-<group>`. Declared by Claude Code and OpenCode 2.x
-  // when at least one group is registered; not by OpenCode 1.x or
-  // Antigravity (add-html-view-and-agent-render D6).
-  | "uatu-tools";
+  // when a group is registered, and by Antigravity for thread history.
+  | "uatu-tools"
+  // The agent's login has plan usage that can be asked for: the workspace
+  // keeps the newest report and a read can be requested on demand.
+  | "usage"
+  // The selected model offers named reasoning variants (thinking harder/faster).
+  | "variants";
 
 // Image attachment bounds, shared by the composer (intake refusal), the
 // upload route (authoritative enforcement), and the store. 10 MiB sits
@@ -195,14 +196,26 @@ export type ConversationStatus = "idle" | "sending" | "running" | "completed" | 
 
 /** Server-only, verified Hub context; never included in shared replay/DTOs. */
 export type ChatActionContext = Readonly<{
-  receiptScope: string;
-  automaticBackground: "on" | "off" | "unavailable";
   /**
    * A prompt's admission (D7): run once when the workspace admits the prompt,
    * before the agent is handed it, and never for a cached receipt's replay.
    * Returns the undo the workspace runs if the agent then refuses it.
    */
-  admit?: () => () => void;
+  admit?: (nativeId?: string) => () => void;
+  automaticBackground:
+    | "off"
+    | "on"
+    | "unavailable";
+  beforeSwitchDispatch?: () => Promise<void>;
+  handoffBoundary?: {
+    first: string;
+    replacing: boolean;
+  };
+  /** Present only for an enveloped handoff, including a replacement that
+   * rebuilds context but must not run as a second switch. */
+  originalText?: string;
+  receiptScope: string;
+  switching?: boolean;
 }>;
 export type AutomaticBackgroundOutcome = "not-needed" | "accepted" | "unavailable" | "failed" | "unknown";
 export type AutomaticBackgroundFeedback = { automaticBackground?: AutomaticBackgroundOutcome };
@@ -310,20 +323,23 @@ export type ChatMode = {
 };
 
 export type ConversationSummary = {
-  id: string;
-  title: string;
-  createdAt: number;
-  updatedAt: number;
-  status: ConversationStatus;
-  // The owning agent, fixed at creation. Always present on the wire (the
+  // The active agent. Always present on the wire (the
   // router stamps it); optional in the type because per-agent stacks below
   // the router produce summaries without knowing who they belong to.
   agent?: ChatAgentDescriptor;
+  createdAt: number;
+  id: string;
+  status: ConversationStatus;
+  switchRevision?: number;
+  title: string;
+  updatedAt: number;
 };
 
 type TimelineItemBase = {
-  id: string;
   createdAt: number;
+  id: string;
+  segment?: number;
+  sourceAgent?: string;
 };
 
 export type UserMessageItem = TimelineItemBase & {
@@ -450,6 +466,7 @@ export type ToolItem = TimelineItemBase & {
   // spend — nothing below is added into it — so these lines are what makes
   // the conversation's receipt whole. Absent when the subagent launched none.
   descendants?: SubagentLine[];
+  workerSegment?: number;
   workerSession?: WorkerSessionReport;
   // How long the tool has been running, from the agent's own progress
   // heartbeat, when it reports one for a tool still producing no output.
@@ -889,6 +906,7 @@ export type BackgroundTaskItem = TimelineItemBase & {
   // The child conversation an agent task runs as (`sub:<parent>:<agentId>`),
   // known from the start edge — what makes a running subagent openable.
   childConversationId?: string;
+  workerSegment?: number;
   workerSession?: WorkerSessionReport;
   // A run Claude Code forked in the foreground with no launching tool use of
   // its own — the review a typed command starts (design D13). It is a run,
@@ -1008,6 +1026,10 @@ export type QueuedMessage = {
 export type QueueChangeKind = "held" | "steered" | "removed" | "switched" | "paused" | "resumed" | "delivered";
 
 export type ConversationSnapshot = {
+  // Native page metadata for the workspace coordinator, never on the wire.
+  firstPrompt?: UserMessageItem;
+  historyEndCursor?: string;
+  isWithinVisit?: import("./history-position").HistoryAnchors["isWithinVisit"];
   conversation: ConversationSummary;
   configuration: ConversationConfiguration;
   generation: string;

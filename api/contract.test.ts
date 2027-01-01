@@ -45,6 +45,130 @@ type Inventory = { operations: Array<{ operationId: string; domain: string; meth
 type Streaming = { channels: Record<string, unknown>; schemas: Record<string, object> };
 
 describe("API contract structure", () => {
+  test("switches keep the public ID and require new workspace and bundled-web validators", async () => {
+    const {
+      parseChatEvent,
+      parseConversationItem,
+      parseConversationSummary,
+    } = await import("../src/chat/validation");
+    const {
+      BUNDLED_WEB_REVISION,
+      WORKSPACE_API_REVISION,
+    } = await import("../src/shared/version");
+    expect(WORKSPACE_API_REVISION).toBeGreaterThanOrEqual(42);
+    expect(BUNDLED_WEB_REVISION).toBeGreaterThanOrEqual(9);
+    const { components: { schemas } } = await readYaml<{ components: { schemas: Record<string, object> } }>("api/openapi.yaml");
+    const compile = (schema: object) => createAjv().compile(schemaForAjv(schema, schemas));
+    const summarySchema = schemas.ConversationSummary as { properties: Record<string, object> };
+    const validateSummary = compile(summarySchema);
+    const validateItem = compile(schemas.ConversationItem!);
+    const validatePrompt = compile(schemas.ChatPromptRequest!);
+    const validateConflict = compile(schemas.ChatSwitchConflict!);
+    const { encodeReplayCursor } = await import("../src/chat/replay");
+    const { toPublicCursor } = await import("../src/chat/thread-history");
+    const { publicRow } = await import("../src/chat/thread-id");
+    const thread = {
+      id: "opencode:conversation-1", title: "API contract follow-up", createdAt: 1724100000000,
+      segments: [
+        { nativeId: "opencode:conversation-1", at: 1724100000000 },
+        { nativeId: "claude:session-2", at: 1724100100000 },
+      ],
+    };
+    const example = async (name: string, sequence: number) => {
+      const { data } = await readJson<{ data: { key: string; cursor: string; event: { data: unknown } } }>(`api/examples/sse/live-conversation-${name}.json`);
+      const event = parseChatEvent(data.event.data);
+      const native = { generation: "generation-1", sequence };
+      expect(data.key).toBe(thread.id);
+      expect(data.cursor).toBe(toPublicCursor(thread, encodeReplayCursor(native)));
+      expect(event.conversationId).toBe(data.key);
+      expect(encodeReplayCursor(event)).toBe(data.cursor);
+      return event;
+    };
+    const reply = await example("switch", 2);
+    const updated = await example("updated", 3);
+    const report = await example("context-report", 4);
+    if (report.type !== "item.upsert" || report.item.type !== "context_report" || !report.item.session) {
+      throw new Error("Expected switched Claude session totals");
+    }
+    const { session } = report.item;
+    expect(report.item).toMatchObject({
+      id: publicRow(1, `context:report:${report.item.createdAt}:ledger:00000000-0000-4000-8000-000000000001`),
+      segment: 1,
+      sourceAgent: "claude",
+    });
+    expect(validateItem(report.item), JSON.stringify(validateItem.errors)).toBe(true);
+    const { since, ...totals } = session;
+    expect(since).toBe(thread.segments[1]!.at);
+    expect(validateItem({ ...report.item, session: totals })).toBe(true);
+    const { cacheWrite: _cacheWrite, ...incomplete } = session.models[0]!;
+    for (const invalid of [
+      { ...session, apiDurationMs: -1 },
+      { ...session, extra: true },
+      { ...session, models: [incomplete] },
+      { ...session, models: [{ ...session.models[0], costUsd: -1 }] },
+      { ...session, models: [{ ...session.models[0], extra: true }] },
+      { ...session, models: [{ ...session.models[0], id: "" }] },
+      { ...session, since: -1 },
+    ]) {
+      const bad = { ...report.item, session: invalid };
+      expect(validateItem(bad)).toBe(false);
+      expect(() => parseConversationItem(bad)).toThrow();
+    }
+    if (updated.type !== "conversation.updated" || reply.type !== "item.upsert") throw new Error("Unexpected switch fixtures");
+    const { conversation } = updated;
+    const { item } = reply;
+    expect(conversation).toMatchObject({ id: "opencode:conversation-1", agent: { id: "claude" }, switchRevision: 1 });
+    expect(item).toMatchObject({ type: "assistant_message", id: publicRow(1, "message:msg-7"), segment: 1, sourceAgent: "claude" });
+    const { switchRevision: _revision, ...legacy } = conversation;
+    const { switchRevision: _field, ...properties } = summarySchema.properties;
+    const previous = compile({ ...summarySchema, properties });
+    expect(previous(legacy)).toBe(true);
+    expect(previous(conversation)).toBe(false);
+    expect(validateSummary(legacy)).toBe(true);
+    expect(validateSummary(conversation)).toBe(true);
+    expect(validateItem(item)).toBe(true);
+    const prompt = { requestId: "review", text: "Review", targetAgentId: "claude", switchRevision: 0 };
+    expect(validatePrompt(prompt)).toBe(true);
+    const ordinary = { requestId: "follow-up", text: "Explain" };
+    expect(validatePrompt(ordinary)).toBe(true);
+    expect(validatePrompt({ ...ordinary, switchRevision: 1 })).toBe(true);
+    expect(validatePrompt({ ...ordinary, targetAgentId: "claude" })).toBe(false);
+    expect(validatePrompt({ ...prompt, targetAgentId: "claude:private" })).toBe(false);
+    expect(validatePrompt({ ...prompt, nativeId: "hidden" })).toBe(false);
+    expect(validatePrompt({ ...prompt, targetAgentId: "" })).toBe(false);
+    expect(validatePrompt({ ...prompt, text: "" })).toBe(false);
+    const image = { name: "test.png", mimeType: "image/png" };
+    expect(validatePrompt({ ...prompt, text: "", attachments: [image] })).toBe(false);
+    expect(validatePrompt({ ...prompt, text: "", attachments: [{ ...image, id: "image" }] })).toBe(true);
+    expect(validateConflict({ error: "Pending interaction" })).toBe(true);
+    expect(validateConflict({ error: "Sign in", code: "agent-login-required" })).toBe(true);
+    expect(validateConflict({ error: "Unknown outcome", code: "operation_outcome_unknown" })).toBe(true);
+    expect(validateConflict({ error: "Pending interaction", code: "chat_error" })).toBe(false);
+    expect(validateConflict({ error: "Pending interaction", blocker: "interaction" })).toBe(false);
+    for (const invalid of [
+      -1,
+      0.1,
+      Number.MAX_SAFE_INTEGER + 1,
+      "1",
+      null,
+    ]) {
+      expect(validateSummary({ ...conversation, switchRevision: invalid })).toBe(false);
+      expect(validatePrompt({ ...prompt, switchRevision: invalid })).toBe(false);
+      expect(() => parseConversationSummary({ ...conversation, switchRevision: invalid })).toThrow();
+      expect(validateItem({ ...item, segment: invalid })).toBe(false);
+      expect(() => parseConversationItem({ ...item, segment: invalid })).toThrow();
+    }
+    for (const sourceAgent of [
+      "",
+      "bad\nid",
+      1,
+      null,
+    ]) {
+      expect(validateItem({ ...item, sourceAgent })).toBe(false);
+      expect(() => parseConversationItem({ ...item, sourceAgent })).toThrow();
+    }
+  });
+
   test("admission uncertainty remains optional, closed, and restricted to unconfirmed entries", async () => {
     const { parseQueuedMessages } = await import("../src/chat/validation");
     // Admission uncertainty shipped at workspace revision 39 and bundled-web
@@ -134,6 +258,23 @@ describe("API contract structure", () => {
     // Published as present only as `true`, on both carriers.
     expect(validate({ ...live[0]!, usage: { costUsd: 0.01, costEstimated: false } })).toBe(false);
     expect(validate({ ...worker, workerSession: { ...worker.workerSession, costEstimated: false } })).toBe(false);
+  });
+  test("later visits qualify usage and steer-refused examples like the workspace", async () => {
+    const { publicRow } = await import("../src/chat/thread-id");
+    const { steerRefusedNotice } = await import("../src/chat/types");
+    const { parseConversationItem } = await import("../src/chat/validation");
+    const { components: { schemas } } = await readYaml<{ components: { schemas: Record<string, object> } }>("api/openapi.yaml");
+    const schema = schemas.ConversationItem as { examples: unknown[] };
+    const validate = createAjv().compile(schemaForAjv(schema, schemas));
+    const items = schema.examples.map(item => {
+      expect(validate(item), JSON.stringify(validate.errors)).toBe(true);
+      return parseConversationItem(item);
+    });
+    expect(items).toContainEqual(expect.objectContaining({
+      type: "assistant_message", id: publicRow(1, "usage:msg-7"), segment: 1, markdown: "", usage: { input: 42, output: 9 },
+    }));
+    const notice = steerRefusedNotice("request-7", "The agent refused this steer.", 1724100300001);
+    expect(items).toContainEqual({ ...notice, id: publicRow(2, notice.id), segment: 2, sourceAgent: "antigravity" });
   });
   test("a steer-refused notice fits the closed notice schema and names its request through its id", async () => {
     const { parseConversationItem } = await import("../src/chat/validation");

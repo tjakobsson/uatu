@@ -17,6 +17,8 @@ import fontNoticesAsset from "./assets/fonts/NOTICES.md" with { type: "file" };
 import index from "./index.html";
 import { parseCommand, serveRemovedText, usageText, versionText, type WatchOptions } from "./cli/parse";
 import { MultiAgentChatService } from "./chat/agents";
+import { createThreadToolGroup } from "./chat/uatu-tools/thread-tools";
+import { threadStateRoot } from "./chat/thread-store";
 import { RenderRequests } from "./chat/uatu-tools/render-requests";
 import { UatuToolRegistry } from "./chat/uatu-tools/registry";
 import { createRenderToolGroup } from "./chat/uatu-tools/render-tools";
@@ -199,6 +201,7 @@ async function runWatch(options: WatchOptions, childPolicy: ReturnType<typeof re
   // The Uatu tool groups every Claude Code and OpenCode 2.x conversation
   // receives (D6): the render tools act through the user's open tab.
   const uatuTools = new UatuToolRegistry();
+  uatuTools.register(createThreadToolGroup((id, cursor) => chatService!.readThread(id, cursor)));
   uatuTools.register(createRenderToolGroup({
     requests: renderRequests,
     resolvePath: path => watchSession ? resolveRenderPath(watchSession, path) : Promise.resolve({ ok: false, error: "The workspace is still starting." }),
@@ -224,6 +227,7 @@ async function runWatch(options: WatchOptions, childPolicy: ReturnType<typeof re
   try {
     chatService = new MultiAgentChatService({
       workspacePath: chatRoot,
+      threadStateRoot: threadStateRoot(),
       agents: registeredChatAgents({ workspacePath: chatRoot, metrics, uatuTools }),
     });
     watchSession = createWatchSession(rootEntries, options.follow, {

@@ -948,7 +948,7 @@
           </button>
           <header class="chat-header">
             <div class="chat-identity">
-              <p id="chat-context" class="eyebrow">Chat</p>
+              <p id="chat-context" class="eyebrow"><span id="chat-workspace-label">Chat</span><button type="button" id="chat-agent-switch" hidden aria-haspopup="menu" aria-expanded="false"></button></p>
               <!-- The visible conversation name is the picker below — a
                    visible heading said the same thing twice (the touch header
                    learned this first). Kept for assistive tech and as the
@@ -1102,6 +1102,11 @@
           <div id="chat-render-page" class="chat-render-page" hidden>
             <span class="chat-render-page-label">Agent is viewing <code id="chat-render-page-path"></code></span>
             <button id="chat-render-watch" class="chat-render-watch" type="button" hidden>Watch</button>
+          </div>
+          <div id="chat-switch-notice" hidden>
+            <span id="chat-switch-message" role="status"></span>
+            <button type="button" id="chat-switch-cancel" hidden>Cancel switch</button>
+            <button type="button" id="chat-switch-confirm" hidden></button>
           </div>
           <form id="chat-composer" class="chat-composer" hidden>
             <label class="sr-only" id="chat-input-label" for="chat-input">Send a message</label>

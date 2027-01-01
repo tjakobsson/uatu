@@ -4,20 +4,61 @@ import os from "node:os";
 
 import type { ContentBlock, RequestPermissionRequest, RequestPermissionResponse } from "@agentclientprotocol/sdk";
 
-import { TimelinePositions } from "../history-position";
-import { historyFacts } from "../provider";
+import { visitRange } from "../history-position";
 import { settlesWithin } from "../managed-process";
 import { PendingInteractions, INTERRUPTED_REASON } from "../pending-interactions";
-import { AgentLoginRequiredError, UnsupportedVariantSelectionError, type ChatProvider, type SteerConfirmation, type NormalizedProviderEvent, type PendingPermission, type ProviderAttachment, type ProviderHistoryPage, type ProviderPermissionReply, type ProviderSession, type StoredMessageAccounting } from "../provider";
+import {
+  AgentLoginRequiredError,
+  type ChatProvider,
+  historyFacts,
+  type NormalizedProviderEvent,
+  OperationOutcomeUnknownError,
+  type PendingPermission,
+  type ProviderAttachment,
+  type ProviderHistoryPage,
+  type ProviderPermissionReply,
+  type ProviderSession,
+  type SteerConfirmation,
+  type StoredMessageAccounting,
+  type TranscriptReadIntent,
+  UnsupportedVariantSelectionError,
+} from "../provider";
 import { PushQueue } from "../push-queue";
-import { provisionalTurn, type ChatTurnToken } from "../turn-liveness";
-import { LOGIN_FAILED_NOTICE_CODE, type ChatAgent, type ChatCapability, type ChatCommand, type ChatLoginState, type ChatMode, type ChatModel, type ConversationConfiguration, type ConversationItem, type ConversationStatus, type MessageAttachment, type MessageDelivery, type ModelSelection, type PermissionRequest, type TokenUsage } from "../types";
+import {
+  type ChatTurnToken,
+  INTERRUPTED_REPLY,
+  provisionalTurn,
+} from "../turn-liveness";
+import {
+  type ChatAgent,
+  type ChatCapability,
+  type ChatCommand,
+  type ChatLoginState,
+  type ChatMode,
+  type ChatModel,
+  type ConversationConfiguration,
+  type ConversationItem,
+  type ConversationStatus,
+  LOGIN_FAILED_NOTICE_CODE,
+  type MessageAttachment,
+  type ModelSelection,
+  type PermissionRequest,
+  type TokenUsage,
+} from "../types";
+import type { UatuToolRegistry } from "../uatu-tools/registry";
 import { ConversationNotFoundError } from "../workspace";
 import { catalogFromSession, legacyModelId, variantFor, withAdvertisedLevels, type AcpCatalog } from "./catalog";
 import { AcpProcess, AUTH_REQUIRED_CODE, rpcErrorCode, type AcpSpawn } from "./connection";
 import { ANTIGRAVITY_AGENT } from "./descriptor";
+import {
+  executionUpdate,
+  handoffAdmission,
+  handoffFailure,
+} from "./handoff";
 import { ANTIGRAVITY_PRICES } from "./prices";
 import { ownRatesFor, priceTurn, type AntigravityPriceTable } from "./pricing";
+import { serveThread } from "./thread-mcp";
+import { indexHistory } from "./thread-pages";
 import { enrichReplay, historyFromTranscript, readSessionTranscript, transcriptModelFamily, transcriptTurns } from "./transcript";
 import { ANTIGRAVITY_PROVIDER_ID, configurationFromOptions, createAcpMemory, nextUserMessage, normalizeAcpUpdate, sealOpenBlock, toolItems, userMessageId, type AcpMemory } from "./normalization";
 
@@ -36,6 +77,7 @@ const SETUP_DEADLINE_MS = 30_000;
 const PROCESS_EXIT_WAIT_MS = 1_000;
 
 type Turn = {
+  handoff?: ReturnType<typeof handoffAdmission>;
   readonly id: string;
   readonly token: ChatTurnToken;
   // The user message that opened it: its usage carrier is named after it,
@@ -78,6 +120,8 @@ type HistorySource = { readonly items: ConversationItem[]; readonly accounting: 
 type Conversation = {
   readonly sessionId: string;
   readonly memory: AcpMemory;
+  // ACP replays input positions but not turn tokens or stop reasons.
+  readonly interruptedInputs: Set<number>;
   // No row streamed from now on is stamped earlier than this: a steer taken
   // in is stamped just before it, so ordering by time puts every row where
   // the store and replay have it.
@@ -112,23 +156,25 @@ type Conversation = {
 type PermissionDetail = { options: RequestPermissionRequest["options"] };
 
 export type AntigravityProviderOptions = {
-  workspacePath: string;
-  executable: string;
   env?: NodeJS.ProcessEnv;
+  executable: string;
+  // Where agy keeps its transcripts (`~/.gemini/...`): the home directory of
+  // the workspace process unless a test supplies its own.
+  homeDirectory?: string;
   idleReleaseMs?: number;
   // Arms the idle release and answers its cancel: a timer unless a test
   // fires it by hand.
   idleTimer?: (release: () => void, milliseconds: number) => () => void;
   now?: () => number;
-  spawn?: AcpSpawn;
-  stdinCloseGraceMs?: number;
-  termGraceMs?: number;
+  onDiagnostic?: (message: string) => void;
   // The built-in price table unless a test supplies its own.
   prices?: AntigravityPriceTable;
   setupDeadlineMs?: number;
-  // Where agy keeps its transcripts (`~/.gemini/...`): the home directory of
-  // the workspace process unless a test supplies its own.
-  homeDirectory?: string;
+  spawn?: AcpSpawn;
+  stdinCloseGraceMs?: number;
+  termGraceMs?: number;
+  uatuTools?: UatuToolRegistry;
+  workspacePath: string;
 };
 
 const STOP_FAILURES: Record<string, string> = {
@@ -167,6 +213,10 @@ export class AntigravityProvider implements ChatProvider {
   private catalog: AcpCatalog | undefined;
   private commands: ChatCommand[] = [];
   private imageInput: boolean | undefined;
+  private readonly uatuTools?: UatuToolRegistry;
+  private readonly report: (message: string) => void;
+  private httpSupported?: boolean;
+  private readonly lookupFailures = new WeakSet<AcpProcess>();
   private login: ChatLoginState | undefined;
   private permissionClock = 0;
   private loginNotices = 0;
@@ -175,6 +225,8 @@ export class AntigravityProvider implements ChatProvider {
   constructor(options: AntigravityProviderOptions) {
     this.workspacePath = options.workspacePath;
     this.executable = options.executable;
+    this.uatuTools = options.uatuTools;
+    this.report = options.onDiagnostic ?? (message => console.warn(message));
     this.env = options.env ?? process.env;
     this.idleReleaseMs = options.idleReleaseMs ?? IDLE_RELEASE_MS;
     this.idleTimer = options.idleTimer ?? armIdleTimer;
@@ -188,9 +240,59 @@ export class AntigravityProvider implements ChatProvider {
   }
 
   describe(): ChatAgent {
-    const capabilities: ChatCapability[] = ["models", "variants", "modes", "commands", "permissions", "context", "immediate-steering", "send-now"];
-    if (this.imageInput) capabilities.push("attachments");
+    // Advertised HTTP is enough for a cold attempt. Once discovery fails,
+    // another listing isn't proof of recovery; a healthy sibling still is.
+    const live = [...this.processes].filter(process => process.alive && !this.released.has(process));
+    const lookup = !this.disposed && this.threadGroup() && (live.some(process => process.thread?.ready)
+      || this.httpSupported && !live.some(process => this.lookupFailures.has(process)));
+    const capabilities: ChatCapability[] = [
+      "agent-switch",
+      ...(this.imageInput ? ["attachments" as const] : []),
+      "commands",
+      "context",
+      "immediate-steering",
+      "models",
+      "modes",
+      "permissions",
+      "send-now",
+      ...(lookup ? ["uatu-tools" as const] : []),
+      "variants",
+    ];
     return { id: ANTIGRAVITY_AGENT.id, name: ANTIGRAVITY_AGENT.name, capabilities };
+  }
+
+  threadLookupReady(sessionId: string): boolean {
+    const process = this.conversations.get(sessionId)?.process;
+    return !this.disposed && !!process?.alive && process.thread?.ready === true;
+  }
+
+  private threadGroup() {
+    return this.uatuTools?.groups().find(group => group.name === "thread" && group.tools.some(tool => tool.name === "thread_read"));
+  }
+
+  private lookupStatus(failure?: string): void {
+    if (failure) this.report(`Antigravity uatu-thread lookup unavailable: ${failure}`);
+    this.publish({ updates: [], outcome: "handled", eventType: "uatu-thread", catalogsChanged: true });
+  }
+
+  private mcpServers(process: AcpProcess) {
+    const group = this.threadGroup();
+    if (!group || !process.alive || !process.initialized.agentCapabilities?.mcpCapabilities?.http) return [];
+    try {
+      let discovered: boolean | undefined;
+      process.thread = serveThread(group, ready => {
+        if (ready === discovered) return;
+        discovered = ready;
+        if (ready) this.lookupFailures.delete(process);
+        else this.lookupFailures.add(process);
+        this.lookupStatus(ready ? undefined : "agy has not discovered thread_read on this connection.");
+      });
+      return [process.thread.config];
+    } catch {
+      this.lookupFailures.add(process);
+      this.lookupStatus("Could not start the private loopback listener.");
+      return [];
+    }
   }
 
   loginState(): ChatLoginState {
@@ -261,11 +363,14 @@ export class AntigravityProvider implements ChatProvider {
     return this.sessions.get(id) ?? (await this.listSessions()).find(session => session.id === id) ?? null;
   }
 
-  async createSession(_id: string, configuration: ConversationConfiguration = {}): Promise<ProviderSession> {
+  async createSession(_id: string, configuration: ConversationConfiguration = {}, allocated?: (id: string) => void): Promise<ProviderSession> {
     const process = await this.startProcess();
     let answer: Awaited<ReturnType<AcpProcess["agent"]["request"]>> & { sessionId: string };
     try {
-      answer = await withDeadline(process.agent.request("session/new", { cwd: this.workspacePath, mcpServers: [] }), this.setupDeadlineMs, "session/new") as typeof answer;
+      answer = await withDeadline(process.agent.request("session/new", { cwd: this.workspacePath, mcpServers: this.mcpServers(process) }), this.setupDeadlineMs, "session/new") as typeof answer;
+      allocated?.(answer.sessionId);
+      if (process.thread) await process.thread.bind(answer.sessionId);
+      if (!process.alive) throw new Error("Antigravity exited during session/new");
       this.setLogin("ok");
     } catch (error) {
       await this.closeProcess(process);
@@ -308,7 +413,31 @@ export class AntigravityProvider implements ChatProvider {
 
   // ---- history ------------------------------------------------------------
 
-  async listMessages(sessionId: string, options: { cursor?: string; limit: number; timeline?: boolean }): Promise<ProviderHistoryPage> {
+  private readonly threadPages = new WeakMap<HistorySource, ReturnType<typeof indexHistory>>();
+
+  readThreadPage(sessionId: string, options: {
+    cursor?: string;
+    intent?: TranscriptReadIntent;
+    limit: number;
+  }): Promise<ProviderHistoryPage> {
+    return this.historyPage(sessionId, options, true);
+  }
+
+  async listMessages(sessionId: string, options: {
+    after?: string | null;
+    cursor?: string;
+    limit: number;
+    timeline?: boolean;
+  }): Promise<ProviderHistoryPage> {
+    return this.historyPage(sessionId, options, false);
+  }
+
+  private async historyPage(sessionId: string, options: {
+    after?: string | null;
+    cursor?: string;
+    limit: number;
+    timeline?: boolean;
+  }, thread: boolean): Promise<ProviderHistoryPage> {
     const conversation = this.conversation(sessionId);
     let history: HistorySource = conversation;
     if (this.login === "missing" && conversation.turn) {
@@ -338,18 +467,36 @@ export class AntigravityProvider implements ChatProvider {
         if (!await this.seedFromTranscript(conversation)) throw new AgentLoginRequiredError(NO_TRANSCRIPT_MESSAGE);
       } finally { conversation.holds -= 1; this.scheduleIdle(conversation); }
     }
-    const { items, accounting } = history;
-    const positions = TimelinePositions.of(items.map(item => item.id));
-    const end = positions.resolve(options.cursor);
-    const start = Math.max(0, end - Math.max(1, options.limit));
-    const page = items.slice(start, end);
-    const ids = new Set(page.map(item => item.id));
-    const nextCursor = positions.cursor(start);
-    return {
-      items: page,
-      accounting: accounting.filter(entry => ids.has(`usage:${entry.messageId}`)),
-      ...historyFacts([...items], options.timeline),
+    const transcript = history !== conversation || conversation.fromTranscript === true;
+    const index = (thread && this.threadPages.get(history)) || indexHistory(history.items, transcript);
+    if (thread) this.threadPages.set(history, index);
+    const { timeline, report } = index;
+    const forward = options.after === undefined ? undefined : options.after === null ? 0 : index.resolve(options.after);
+    const end = forward === undefined ? index.resolve(options.cursor, thread) : Math.min(index.resolve(), forward + options.limit);
+    const latest = options.cursor === undefined && forward === undefined;
+    const start = forward ?? Math.max(0, end - Math.max(1, options.limit - (latest && report ? 1 : 0)));
+    const page = timeline.slice(start, end);
+    if (report && latest && page.length < options.limit) page.push(report);
+    const nextCursor = index.cursor(start);
+    const anchors = {
+      isWithinVisit: visitRange(start, end, id => index.prompts.get(id), index.resolve),
+      ...(latest ? index.anchors() : {}),
       ...(nextCursor ? { nextCursor } : {}),
+    };
+    if (thread) return {
+      ...anchors, accounting: [],
+      items: page.map(item => {
+        if (item.type !== "assistant_message" || !conversation.interruptedInputs.size) return item;
+        // Live, replay and transcript use .a<input>.<block>; usage has no such suffix.
+        const input = item.id.match(/\.a(\d+)\.\d+$/)?.[1];
+        return input && conversation.interruptedInputs.has(Number(input)) ? { ...item, [INTERRUPTED_REPLY]: true } : item;
+      }),
+    };
+    const ids = new Set(page.map(item => item.id));
+    return {
+      ...anchors, items: page,
+      accounting: history.accounting.filter(entry => ids.has(`usage:${entry.messageId}`)),
+      ...historyFacts(timeline, options.timeline),
     };
   }
 
@@ -371,7 +518,7 @@ export class AntigravityProvider implements ChatProvider {
 
   // ---- turns --------------------------------------------------------------
 
-  async prompt(sessionId: string, input: { id: string; text: string; delivery: MessageDelivery; attachments?: ProviderAttachment[]; model?: ModelSelection; mode?: string; variant?: string }): Promise<{ messageId: string; createdAt: number; confirmation?: Promise<SteerConfirmation> }> {
+  async prompt(sessionId: string, input: Parameters<ChatProvider["prompt"]>[1]): Promise<{ messageId: string; createdAt: number; confirmation?: Promise<SteerConfirmation> }> {
     const conversation = this.conversation(sessionId);
     if (input.delivery === "steer") return this.steer(conversation, input);
     if (conversation.turn) throw new Error("Antigravity is still answering this conversation");
@@ -397,7 +544,7 @@ export class AntigravityProvider implements ChatProvider {
     }
   }
 
-  private async startTurn(conversation: Conversation, input: { text: string; attachments?: ProviderAttachment[]; model?: ModelSelection; mode?: string; variant?: string }): Promise<{ messageId: string; createdAt: number }> {
+  private async startTurn(conversation: Conversation, input: Parameters<ChatProvider["prompt"]>[1]): Promise<{ messageId: string; createdAt: number }> {
     const sessionId = conversation.sessionId;
     const process = await this.ensureProcess(conversation);
     await this.applyConfiguration(conversation, process, input);
@@ -405,17 +552,46 @@ export class AntigravityProvider implements ChatProvider {
     if (conversation.turn) throw new Error("Antigravity is still answering this conversation");
     const now = this.now();
     const memory = conversation.memory;
-    const user = nextUserMessage(memory, input.text, now, { attachments: attachmentRefs(input.attachments) });
-    const turn: Turn = { id: `${sessionId}.t${memory.userCount}`, token: provisionalTurn(), userIndex: memory.userCount, request: input.text, startedAt: now, latest: 0, prompts: new Map(), usage: {}, ended: false };
+    // Configuration and attachment reads can outlive the MCP handshake.
+    if (input.handoff && (conversation.process !== process || !this.threadLookupReady(sessionId))) {
+      throw new Error("Antigravity history lookup unavailable before handoff");
+    }
+    const userIndex = memory.userCount + 1;
+    const turn: Turn = { id: `${sessionId}.t${userIndex}`, token: provisionalTurn(), userIndex, request: input.text, startedAt: now, latest: 0, prompts: new Map(), usage: {}, ended: false };
     conversation.turn = turn;
     memory.turn = turn.token;
     memory.live = true;
     memory.model = conversation.applied?.model ?? conversation.configuration.model;
-    this.store(conversation, [{ kind: "upsert", item: user }]);
-    this.publish({ conversationId: sessionId, updates: [], outcome: "handled", eventType: "session/prompt", notificationTurns: [{ sourceId: turn.id, phase: "started", createdAt: now }] });
+    const accept = () => {
+      turn.handoff = undefined;
+      const user = nextUserMessage(memory, input.text, now, { attachments: attachmentRefs(input.attachments) });
+      // A load may have omitted the cancelled tail and freed its positions.
+      conversation.interruptedInputs.delete(userIndex);
+      this.store(conversation, [{ kind: "upsert", item: user }]);
+      this.publish({ conversationId: sessionId, updates: [], outcome: "handled", eventType: "session/prompt", notificationTurns: [{ sourceId: turn.id, phase: "started", createdAt: now }] });
+    };
     conversation.idle?.();
-    this.send(conversation, process, turn, blocks);
-    return { messageId: userMessageId(memory, memory.userCount), createdAt: user.createdAt };
+    if (!input.handoff) {
+      accept();
+      this.send(conversation, process, turn, blocks);
+    } else {
+      // Never let reconciliation find our own provisional prompt as proof.
+      const admission = turn.handoff = handoffAdmission(this.setupDeadlineMs, accept, uncertain => {
+        turn.handoff = undefined;
+        turn.ended = true;
+        conversation.turn = undefined;
+        memory.live = false;
+        memory.turn = undefined;
+        if (uncertain) {
+          this.releaseProcess(conversation);
+          this.forgetHistory(conversation);
+        }
+      });
+      try { this.send(conversation, process, turn, blocks); }
+      catch { admission.finish(new OperationOutcomeUnknownError()); }
+      await admission.promise;
+    }
+    return { messageId: userMessageId(memory, userIndex), createdAt: now };
   }
 
   /**
@@ -431,7 +607,7 @@ export class AntigravityProvider implements ChatProvider {
   private async steer(conversation: Conversation, input: { text: string; attachments?: ProviderAttachment[] }): Promise<{ messageId: string; createdAt: number; confirmation: Promise<SteerConfirmation> }> {
     const turn = conversation.turn;
     const process = conversation.process;
-    if (!turn || turn.ended || !process?.alive) throw new Error("Antigravity is not answering this conversation, so there is nothing to steer");
+    if (!turn || turn.ended || turn.handoff || !process?.alive) throw new Error("Antigravity is not answering this conversation, so there is nothing to steer");
     const blocks = await this.promptBlocks(input);
     if (conversation.turn !== turn || turn.ended || !process.alive) throw new Error("Antigravity finished its turn before the steer was sent");
     // Sending moves nothing: the reply agy is streaming continues where it
@@ -452,6 +628,7 @@ export class AntigravityProvider implements ChatProvider {
     const takenAt = conversation.items.reduce((latest, item) => Math.max(latest, item.createdAt), this.stamp(conversation));
     this.emit(conversation, { updates: sealOpenBlock(memory, takenAt), outcome: "handled", eventType: "session/prompt" });
     memory.userCount += 1;
+    conversation.interruptedInputs.delete(memory.userCount);
     memory.blockCount = 0;
     steer.position = memory.userCount;
     steer.after = conversation.items.at(-1)?.id;
@@ -474,6 +651,7 @@ export class AntigravityProvider implements ChatProvider {
     const conversation = this.conversations.get(sessionId);
     const process = conversation?.process;
     if (!conversation?.turn || !process?.alive) return;
+    void process.thread?.close();
     // A pending permission resolves as cancelled, as ACP requires before
     // the prompt can answer `cancelled`.
     for (const cancel of [...conversation.cancels]) cancel();
@@ -492,6 +670,13 @@ export class AntigravityProvider implements ChatProvider {
   }
 
   private promptEnded(conversation: Conversation, process: AcpProcess, turn: Turn, index: number, outcome: PromptOutcome): void {
+    if (turn.handoff) {
+      const reason = outcome.result?.stopReason;
+      if (reason === "end_turn") turn.handoff.finish();
+      else if (reason === "refusal") turn.handoff.finish(new Error(STOP_FAILURES[reason]));
+      else turn.handoff.finish(handoffFailure(outcome.error, conversation.sessionId));
+      if (turn.ended) return;
+    }
     const state = turn.prompts.get(index);
     if (!state || state.outcome) return;
     state.outcome = outcome;
@@ -542,6 +727,7 @@ export class AntigravityProvider implements ChatProvider {
       let at = steer.after === undefined ? 0 : conversation.items.findIndex(item => item.id === steer.after) + 1;
       const earlier = (item: ConversationItem | undefined) => item?.type === "user_message" && Number(item.id.match(/\.u(\d+)$/)?.[1] ?? Infinity) < position;
       while (at > 0 && at < conversation.items.length && earlier(conversation.items[at])) at += 1;
+      this.threadPages.delete(conversation);
       conversation.items.splice(at > 0 ? at : conversation.items.length, 0, user);
       this.publish({ conversationId: conversation.sessionId, updates: [{ kind: "upsert", item: user }], outcome: "handled", eventType: "session/prompt" });
       steer.confirm({ outcome: "accepted", messageId: userMessageId(memory, position), createdAt });
@@ -563,8 +749,10 @@ export class AntigravityProvider implements ChatProvider {
       // A cancelled carrying prompt is the observed Stop: the whole turn,
       // steered part included, ends interrupted.
       const reason = outcome.result.stopReason;
-      if (reason === "cancelled") this.endTurn(conversation, turn, "interrupted");
-      else if (STOP_FAILURES[reason]) this.endTurn(conversation, turn, "failed", STOP_FAILURES[reason]);
+      if (reason === "cancelled") {
+        void process.thread?.close();
+        this.endTurn(conversation, turn, "interrupted");
+      } else if (STOP_FAILURES[reason]) this.endTurn(conversation, turn, "failed", STOP_FAILURES[reason]);
       else this.endTurn(conversation, turn, "completed");
       return;
     }
@@ -585,11 +773,16 @@ export class AntigravityProvider implements ChatProvider {
   }
 
   private endTurn(conversation: Conversation, turn: Turn, status: ConversationStatus, message?: string, notice?: ConversationItem): void {
+    turn.handoff?.finish(new OperationOutcomeUnknownError());
     if (turn.ended) return;
     turn.ended = true;
     // Steers still undecided when the turn ends (its process exited) were
     // never answered: their outcome stays unknown.
     for (const state of turn.prompts.values()) if (state.steer && !state.steer.decided) { state.steer.decided = "unknown"; state.steer.confirm({ outcome: "unknown" }); }
+    if (status === "interrupted") {
+      // Stop covers the opening prompt and every steer taken into this turn.
+      for (let input = turn.userIndex; input <= conversation.memory.userCount; input++) conversation.interruptedInputs.add(input);
+    }
     turn.token.completed = true;
     const now = this.now();
     const memory = conversation.memory;
@@ -615,6 +808,11 @@ export class AntigravityProvider implements ChatProvider {
       ...(hasUsage ? { assistantUsage: { messageId: carrierId, usage: { ...turn.usage } } } : {}),
     });
     if (missing.length > 0) void this.usageFromTranscript(conversation, turn, carrierId, model, missing);
+    // A cancelled listener cannot be reused. Get fresh credentials on load.
+    if (conversation.process?.thread?.closed) {
+      this.releaseProcess(conversation);
+      this.forgetHistory(conversation);
+    }
     this.scheduleIdle(conversation);
   }
 
@@ -674,9 +872,10 @@ export class AntigravityProvider implements ChatProvider {
 
   // ---- permissions --------------------------------------------------------
 
-  private permission(request: RequestPermissionRequest, signal: AbortSignal): Promise<RequestPermissionResponse> {
+  private permission(process: AcpProcess, request: RequestPermissionRequest, signal: AbortSignal): Promise<RequestPermissionResponse> {
     const conversation = this.conversations.get(request.sessionId);
-    if (!conversation || this.disposed) return Promise.resolve({ outcome: { outcome: "cancelled" } });
+    if (!conversation || this.disposed || this.released.has(process) || conversation.process && conversation.process !== process) return Promise.resolve({ outcome: { outcome: "cancelled" } });
+    conversation.turn?.handoff?.finish();
     const requestId = `permission-${++this.permissionClock}`;
     const toolCallId = request.toolCall.toolCallId;
     const memory = conversation.memory;
@@ -753,14 +952,17 @@ export class AntigravityProvider implements ChatProvider {
       stdinCloseGraceMs: this.stdinCloseGraceMs,
       termGraceMs: this.termGraceMs,
       handlers: {
-        update: params => this.update(params),
-        permission: (request, signal) => this.permission(request, signal),
+        update: params => this.update(process, params),
+        permission: (request, signal) => this.permission(process, request, signal),
       },
     });
     // Owned from spawn until it and its group are gone, so dispose() ends a
     // child still in `initialize` and whatever a crashed leader left behind.
     this.processes.add(process);
-    void process.settled.then(() => this.processes.delete(process));
+    void process.settled.then(() => {
+      this.processes.delete(process);
+      if (!this.disposed && (process.thread || this.lookupFailures.has(process))) this.lookupStatus();
+    });
     try {
       await withDeadline(process.ready, this.setupDeadlineMs, "initialize");
     } catch (error) {
@@ -769,6 +971,13 @@ export class AntigravityProvider implements ChatProvider {
     }
     this.imageInput = process.initialized.agentCapabilities?.promptCapabilities?.image === true;
     if (this.disposed) { await this.closeProcess(process); throw new Error("Antigravity chat has shut down"); }
+    if (this.threadGroup()) {
+      const supported = process.initialized.agentCapabilities?.mcpCapabilities?.http === true;
+      if (this.httpSupported !== supported) {
+        this.httpSupported = supported;
+        this.lookupStatus(supported ? undefined : "agy does not advertise ACP HTTP MCP.");
+      }
+    }
     return process;
   }
 
@@ -811,7 +1020,9 @@ export class AntigravityProvider implements ChatProvider {
       conversation.loading = true;
       if (!conversation.seeded || conversation.fromTranscript) conversation.replay = { memory: createAcpMemory(conversation.sessionId, this.workspacePath), items: [] };
       try {
-        const answer = await withDeadline(process.agent.request("session/load", { sessionId: conversation.sessionId, cwd: this.workspacePath, mcpServers: [] }), this.setupDeadlineMs, "session/load");
+        const answer = await withDeadline(process.agent.request("session/load", { sessionId: conversation.sessionId, cwd: this.workspacePath, mcpServers: this.mcpServers(process) }), this.setupDeadlineMs, "session/load");
+        if (process.thread) await process.thread.bind(conversation.sessionId);
+        if (!process.alive) throw new Error("Antigravity exited during session/load");
         this.setLogin("ok");
         this.learnCatalog(answer);
         // agy starts a loaded session on its own defaults (design D7).
@@ -831,6 +1042,7 @@ export class AntigravityProvider implements ChatProvider {
         conversation.fromTranscript = undefined;
         conversation.version = randomUUID();
         applyUpdates(replay.items, sealOpenBlock(replay.memory, this.now()));
+        this.threadPages.delete(conversation);
         conversation.items.splice(0, conversation.items.length, ...replay.items);
         conversation.accounting.splice(0);
         Object.assign(conversation.memory, replay.memory);
@@ -850,6 +1062,7 @@ export class AntigravityProvider implements ChatProvider {
     const read = await this.transcriptHistory(conversation.sessionId);
     if (!read) return false;
     conversation.version = read.version;
+    this.threadPages.delete(conversation);
     conversation.items.splice(0, conversation.items.length, ...read.items);
     conversation.accounting.splice(0, conversation.accounting.length, ...read.accounting);
     const memory = conversation.memory;
@@ -887,6 +1100,7 @@ export class AntigravityProvider implements ChatProvider {
       if (process.env.UATU_DEBUG) console.debug("[antigravity transcript]", conversation.sessionId, "skipped" in read ? read.skipped : "foreign");
       return;
     }
+    this.threadPages.delete(conversation);
     conversation.items.splice(0, conversation.items.length, ...enriched.items);
     conversation.accounting.push(...enriched.accounting);
   }
@@ -943,6 +1157,7 @@ export class AntigravityProvider implements ChatProvider {
   private forgetHistory(conversation: Conversation): void {
     conversation.seeded = false;
     conversation.fromTranscript = undefined;
+    this.threadPages.delete(conversation);
     conversation.items.splice(0);
     conversation.accounting.splice(0);
     conversation.version = randomUUID();
@@ -1018,7 +1233,8 @@ export class AntigravityProvider implements ChatProvider {
 
   // ---- update routing -----------------------------------------------------
 
-  private update(params: unknown): void {
+  private update(process: AcpProcess, params: unknown): void {
+    if (this.released.has(process)) return;
     const sessionId = (params as { sessionId?: unknown } | null)?.sessionId;
     const update = (params as { update?: { sessionUpdate?: unknown; availableCommands?: unknown } } | null)?.update;
     if (update?.sessionUpdate === "available_commands_update" && Array.isArray(update.availableCommands)) {
@@ -1031,7 +1247,7 @@ export class AntigravityProvider implements ChatProvider {
     }
     if (typeof sessionId !== "string") return;
     const conversation = this.conversations.get(sessionId);
-    if (!conversation) return;
+    if (!conversation || conversation.process && conversation.process !== process) return;
     if (conversation.loading) {
       // Replay: the store's history when it has none yet, otherwise
       // already known and dropped.
@@ -1042,6 +1258,7 @@ export class AntigravityProvider implements ChatProvider {
       if (normalized.sessionLifecycle) this.retitle(conversation, normalized.sessionLifecycle.title);
       return;
     }
+    if (conversation.turn?.handoff && executionUpdate(update)) conversation.turn.handoff.finish();
     const normalized = normalizeAcpUpdate(params, conversation.memory, this.stamp(conversation));
     if (normalized.sessionLifecycle) this.retitle(conversation, normalized.sessionLifecycle.title);
     if (normalized.configuration) conversation.applied = { ...conversation.applied ?? {}, ...normalized.configuration };
@@ -1077,6 +1294,7 @@ export class AntigravityProvider implements ChatProvider {
     let conversation = this.conversations.get(sessionId);
     if (!conversation) {
       conversation = {
+        interruptedInputs: new Set(),
         sessionId, memory: createAcpMemory(sessionId, this.workspacePath), items: [], accounting: [], seeded: false, version: randomUUID(),
         loading: false, configuration: {}, applied: null, holds: 0, cancels: new Set(), permissions: 0,
       };
@@ -1086,6 +1304,7 @@ export class AntigravityProvider implements ChatProvider {
   }
 
   private store(conversation: Conversation, updates: NormalizedProviderEvent["updates"]): void {
+    if (updates.length) this.threadPages.delete(conversation);
     applyUpdates(conversation.items, updates);
   }
 
@@ -1102,6 +1321,7 @@ export class AntigravityProvider implements ChatProvider {
     if (this.disposed) return;
     this.disposed = true;
     for (const conversation of this.conversations.values()) {
+      conversation.turn?.handoff?.finish(new OperationOutcomeUnknownError());
       conversation.idle?.();
       this.interactions.abandon(conversation.sessionId, INTERRUPTED_REASON);
     }

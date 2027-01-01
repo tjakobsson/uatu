@@ -9,6 +9,7 @@
 @import "github-markdown-css/github-markdown-dark.css" (prefers-color-scheme: dark);
 @import "highlight.js/styles/github-dark.css" (prefers-color-scheme: dark);
 @import "./media/dock.css";
+@import "./chat/agent-switch.css";
 
 /* Bundled Hack Nerd Font Mono. `local()` first so a user-installed copy
    short-circuits the network round-trip where the browser allows it
@@ -13396,7 +13397,7 @@ html[data-ui-mode="touch"][data-chat-short] .chat-header {
   border-bottom: 0;
   row-gap: 0;
 }
-html[data-ui-mode="touch"][data-chat-short] .chat-header .chat-identity {
+html[data-ui-mode="touch"][data-chat-short] .chat-header .chat-identity:not(:has(#chat-agent-switch:not([hidden]))) {
   display: none;
 }
 html[data-ui-mode="touch"][data-chat-short] .chat-conversation-controls :is(select, button):not([hidden]) {

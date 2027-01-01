@@ -156,15 +156,37 @@ test("history positions survive appends and refuse a rewritten prefix", async ()
   const file = transcriptFile(lines.slice(0, 100).join(""));
   const index = new TranscriptIndex();
   const first = (await index.read(source(file))).page(undefined, 10);
+  expect(first.firstPrompt?.text).toBe("Review 0");
+  expect(first.historyEndCursor).toBeDefined();
   const timeline = (await index.read(source(file))).timeline();
   appendFileSync(file, lines.slice(100).join(""));
   const older = (await index.read(source(file))).page(first.nextCursor, 10);
+  const before = { ...index.work };
+  const seek = (await index.read(source(file))).page(first.historyEndCursor, 10);
+  expect(seek.items.map(item => item.id)).toEqual(first.items.map(item => item.id));
+  expect(seek.firstPrompt).toBeUndefined();
+  expect(seek.historyEndCursor).toBeUndefined();
+  expect(index.work).toEqual(before);
   const start = timeline.findIndex(item => item.id === first.items[0]!.id);
   expect(older.items.map(item => item.id)).toEqual(timeline.slice(start - 10, start).map(item => item.id));
 
   writeFileSync(file, lines.slice(1).join(""));
   const rewritten = await index.read(source(file));
   expect(() => rewritten.page(first.nextCursor, 10)).toThrow("history changed");
+  expect(() => rewritten.page(first.historyEndCursor, 10)).toThrow("history changed");
+});
+
+test("latest history anchors respect the visible cut, even with no visible turns", async () => {
+  const file = transcriptFile(claudeHistoryWorkload(20));
+  const index = new TranscriptIndex();
+  const hidden = (await index.read(source(file, { boundary: 0 }))).page(undefined, 1);
+  expect(hidden.items).toEqual([]);
+  expect(hidden.firstPrompt).toBeUndefined();
+  expect(hidden.historyEndCursor).toBeUndefined();
+  const staged = (await index.read(source(file, { boundary: 1 }))).page(undefined, 1);
+  expect(staged.firstPrompt?.text).toBe("Review 0");
+  const restored = await index.read(source(file));
+  expect(restored.page(staged.historyEndCursor, 1).items).toEqual(staged.items);
 });
 
 test("concurrent readers share catch-ups and never read a state older than their call", async () => {

@@ -1,9 +1,11 @@
 import { ChatAdapter, type ChatAdapterOptions, type ChatEventMetrics } from "./adapter";
+import type { ReversibleHistoryGuard } from "./adapter/reversible-history";
 import type { ChatActionContext, AutomaticBackgroundFeedback } from "./types";
 import { NotificationFeed } from "./notification-feed";
 import { createAttachmentStore, type AttachmentStore, type StoredAttachment } from "./attachment-store";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
-import type { ChatProvider, TranscriptReadIntent } from "./provider";
+import type { ChatProvider } from "./provider";
+import type { HistoryReadOptions } from "./adapter/history-reader";
 import type { ReplaySubscription } from "./replay";
 import type {
   BackgroundTaskOutput,
@@ -23,6 +25,9 @@ import type {
   ReversibleHistoryResult, AgentUsageReport, UsageReadMode, UsageReadResult, ChatAccountChange } from "./types";
 
 export interface WorkspaceChatService {
+  setThreadLookup?(linked: (id: string) => boolean): void;
+  observeExecution?(sink: (id: string, busy: boolean) => void): void;
+  confirmSessionMissing?(id: string): Promise<boolean>;
   readonly notificationFeed?: NotificationFeed;
   status(): Promise<ChatAvailability>;
   retry(): Promise<ChatAvailability>;
@@ -51,8 +56,8 @@ export interface WorkspaceChatService {
    * Like activity(), subscribing starts nothing.
    */
   subscribeActivity(options?: { signal?: AbortSignal }): Promise<ConversationInventorySubscription>;
-  createConversation(): Promise<ConversationSnapshot>;
-  history(id: string, options?: { cursor?: string; limit?: number; intent?: TranscriptReadIntent }): Promise<ConversationSnapshot>;
+  createConversation(allocated?: (id: string) => void): Promise<ConversationSnapshot>;
+  history(id: string, options?: Omit<HistoryReadOptions, "workers">): Promise<ConversationSnapshot>;
   workerEvidence?(id: string): Promise<import("./worker-dismissal-evidence").WorkerEvidenceSnapshot>;
   subscribe(id: string, options?: { cursor?: string; signal?: AbortSignal }): Promise<{
     snapshot: ConversationSnapshot;
@@ -83,10 +88,11 @@ export interface WorkspaceChatService {
   /** Publishes `render.page` on the conversation's stream; never starts the runtime. */
   publishRenderPage?(id: string, path: string | null): void;
   cancel(id: string, requestId: string): Promise<{ cancelled: true }>;
-  undo(id: string, requestId: string): Promise<ReversibleHistoryResult>;
-  redo(id: string, requestId: string): Promise<ReversibleHistoryResult>;
-  revert(id: string, messageId: string, requestId: string): Promise<ReversibleHistoryResult>;
-  restore(id: string, messageId: string, requestId: string): Promise<ReversibleHistoryResult>;
+  assertSwitchIdle?(id: string, receiving?: boolean): Promise<void>;
+  undo(id: string, requestId: string, guard?: ReversibleHistoryGuard): Promise<ReversibleHistoryResult>;
+  redo(id: string, requestId: string, guard?: ReversibleHistoryGuard): Promise<ReversibleHistoryResult>;
+  revert(id: string, messageId: string, requestId: string, guard?: ReversibleHistoryGuard): Promise<ReversibleHistoryResult>;
+  restore(id: string, messageId: string, requestId: string, guard?: ReversibleHistoryGuard): Promise<ReversibleHistoryResult>;
   respondPermission(id: string, interactionId: string, requestId: string, outcome: PermissionOutcome, choiceId?: string): Promise<{ outcome: PermissionOutcome }>;
   respondQuestion(id: string, interactionId: string, requestId: string, outcome: QuestionOutcome): Promise<{ outcome: QuestionOutcome }>;
   stopTask(id: string, taskId: string, requestId: string): Promise<{ stopped: true }>;
@@ -171,6 +177,12 @@ export class LazyChatService implements WorkspaceChatService {
   // Outlives any one adapter: a watcher stays attached while the adapter is
   // built, retried, or replaced — and each of those is itself a change.
   private readonly activityChanges = new ConversationInventoryBroadcaster();
+  private executionSink?: (id: string, busy: boolean) => void;
+  private linked?: (id: string) => boolean;
+
+  setThreadLookup(linked: (id: string) => boolean) { this.linked = linked; }
+  observeExecution(sink: (id: string, busy: boolean) => void) { this.executionSink = sink; }
+  async confirmSessionMissing(id: string) { return (await this.requireAdapter()).confirmSessionMissing(id); }
 
   constructor(options: LazyChatServiceOptions) {
     this.workspacePath = options.workspacePath;
@@ -289,8 +301,8 @@ export class LazyChatService implements WorkspaceChatService {
   // not start the runtime. No adapter means nothing can be working or waiting.
   async activity(): Promise<ChatActivity> { return this.adapter?.activity() ?? { working: false, awaiting: false, unresolved: false }; }
   async subscribeActivity(options: { signal?: AbortSignal } = {}) { return this.activityChanges.subscribe(options.signal); }
-  async createConversation() { return (await this.requireAdapter()).createConversation(); }
-  async history(id: string, options?: { cursor?: string; limit?: number; intent?: TranscriptReadIntent }) { return (await this.requireAdapter()).history(id, options); }
+  async createConversation(allocated?: (id: string) => void) { return (await this.requireAdapter()).createConversation(allocated); }
+  async history(id: string, options?: Omit<HistoryReadOptions, "workers">) { return (await this.requireAdapter()).history(id, options); }
   async workerEvidence(id: string) { return (await this.requireAdapter()).workerEvidence(id); }
   async subscribe(id: string, options?: { cursor?: string; signal?: AbortSignal }) { return (await this.requireAdapter()).subscribe(id, options); }
   async prompt(id: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[], delivery?: MessageDelivery, context?: ChatActionContext, operationReceipt?: string) { return (await this.requireAdapter()).prompt(id, requestId, text, model, mode, variant, attachments, delivery, context, operationReceipt); }
@@ -309,10 +321,11 @@ export class LazyChatService implements WorkspaceChatService {
   }
   async resolveAttachment(id: string) { return this.attachmentStore.resolve(id); }
   async cancel(id: string, requestId: string) { return (await this.requireAdapter()).abort(id, requestId); }
-  async undo(id: string, requestId: string) { return (await this.requireAdapter()).undo(id, requestId); }
-  async redo(id: string, requestId: string) { return (await this.requireAdapter()).redo(id, requestId); }
-  async revert(id: string, messageId: string, requestId: string) { return (await this.requireAdapter()).revert(id, messageId, requestId); }
-  async restore(id: string, messageId: string, requestId: string) { return (await this.requireAdapter()).restore(id, messageId, requestId); }
+  async assertSwitchIdle(id: string, receiving = true) { return (await this.requireAdapter()).assertSwitchIdle(id, receiving); }
+  async undo(id: string, requestId: string, guard?: ReversibleHistoryGuard) { return (await this.requireAdapter()).undo(id, requestId, guard); }
+  async redo(id: string, requestId: string, guard?: ReversibleHistoryGuard) { return (await this.requireAdapter()).redo(id, requestId, guard); }
+  async revert(id: string, messageId: string, requestId: string, guard?: ReversibleHistoryGuard) { return (await this.requireAdapter()).revert(id, messageId, requestId, guard); }
+  async restore(id: string, messageId: string, requestId: string, guard?: ReversibleHistoryGuard) { return (await this.requireAdapter()).restore(id, messageId, requestId, guard); }
   async renameConversation(id: string, requestId: string, title: string) { return (await this.requireAdapter()).renameConversation(id, requestId, title); }
   publishRenderPage(id: string, path: string | null) { if (!this.disposed) this.adapter?.publishRenderPage(id, path); }
   async respondPermission(id: string, interactionId: string, requestId: string, outcome: PermissionOutcome, choiceId?: string) {
@@ -381,6 +394,7 @@ export class LazyChatService implements WorkspaceChatService {
       // incompatible server reports "ready" and then fails every operation.
       await provider.listModels();
       const adapter = this.createAdapter({
+        isThreadMember: id => this.linked?.(id) ?? false,
         provider,
         workspacePath: this.workspacePath,
         resolveAttachment: id => this.attachmentStore.resolve(id),
@@ -388,6 +402,9 @@ export class LazyChatService implements WorkspaceChatService {
         // A retired adapter's late tick is harmless: it only prompts a re-read
         // of the current adapter.
         onActivityChange: () => this.activityChanges.invalidate(),
+        onExecutionChange: (id, busy) => {
+          if (this.adapter === adapter || (!busy && !this.adapter)) this.executionSink?.(id, busy);
+        },
         onNotification: event => { if (this.adapter === adapter) this.notificationFeed.publish(event); },
       });
       // Shutdown or a retry may have superseded this build while the probe

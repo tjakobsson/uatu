@@ -7,7 +7,10 @@
  * through `canUseTool`.
  */
 
-import type { McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
+import type {
+  McpSdkServerConfigWithInstance,
+  Query,
+} from "@anthropic-ai/claude-agent-sdk";
 
 import { CLAUDE_CODE_AGENT } from "./descriptor";
 import { invokeUatuTool, uatuServerName, type UatuToolRegistry } from "../uatu-tools/registry";
@@ -16,6 +19,30 @@ export type ClaudeUatuToolOptions = {
   mcpServers: Record<string, McpSdkServerConfigWithInstance>;
   allowedTools: string[];
 };
+
+// The control channel works before the first prompt. Discovery may lag
+// startup; retry only absent/pending status, never a prompt or a failed server.
+export async function claudeThreadConnected(query: Partial<Pick<Query, "mcpServerStatus">>): Promise<boolean> {
+  if (!query.mcpServerStatus) return false;
+  const deadline = AbortSignal.timeout(5000);
+  const expired = new Promise<null>(resolve => deadline.addEventListener("abort", () => resolve(null), { once: true }));
+  try {
+    for (let attempt = 0; !deadline.aborted; attempt++) {
+      const statuses = await Promise.race([query.mcpServerStatus(), expired]);
+      if (!statuses) return false;
+      const matches = statuses.filter(server => server.name === "uatu-thread");
+      const server = matches[0];
+      // Older CLIs omit source and/or the tool inventory.
+      if (matches.length > 1 || (server?.source !== undefined && server.source !== "sdk")) return false;
+      if (server && server.status !== "pending") {
+        return server.status === "connected" && (server.tools === undefined || server.tools.some(tool => tool.name === "thread_read"));
+      }
+      if (attempt === 15) break;
+      await Bun.sleep(100);
+    }
+  } catch { /* A closed or unavailable control channel cannot verify lookup. */ }
+  return false;
+}
 
 /** The `allowedTools` rule that pre-approves one Uatu group's tools, and nothing else. */
 export function claudeUatuAllowRule(groupName: string): string {

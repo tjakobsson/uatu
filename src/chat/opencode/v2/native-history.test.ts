@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { OpenCode } from "@opencode/client";
 import { readFileSync } from "node:fs";
+import { HistoryChangedError } from "../../history-position";
 import { V2NativeHistory } from "./native-history";
 import { SessionChanges } from "./session-changes";
 
@@ -66,6 +67,29 @@ function nativeHarness(handler: (request: Request) => Response | Promise<Respons
   return { history, client, changes, observations, records, generation(value: string | undefined) { version = value; history.invalidate(); } };
 }
 const raw = (data: unknown[], next?: string) => Response.json({ data, cursor: { next } });
+
+for (const scope of [
+  "child",
+  "disconnect",
+  "disjoint",
+  "parent",
+] as const)
+test(`archive page publication fences invalidation during a native read (${scope})`, async () => {
+  const entered = gate(), release = gate();
+  const h = nativeHarness(async () => { entered.release(); await release.promise; return raw([]); });
+  try {
+    const reading = h.history.threadRead("parent", async watch => {
+      watch(new Set(["child"]));
+      return (await h.history.complete("parent", signal())).messages;
+    });
+    await entered.promise;
+    if (scope === "disconnect") h.generation(undefined);
+    else h.history.invalidate(scope);
+    release.release();
+    if (scope === "disjoint") expect(await reading).toEqual([]);
+    else await expect(reading).rejects.toBeInstanceOf(HistoryChangedError);
+  } finally { release.release(); h.history.dispose(); }
+});
 
 for (const phase of ["pending", "installed"] as const)
 for (const change of ["record", "identical", "aba", "disjoint", "history", "inbox", "active", "unknown", "evicted", "recreated", "clear-before"] as const)

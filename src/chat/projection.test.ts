@@ -15,6 +15,36 @@ const snapshot = (items: ConversationSnapshot["items"] = []): ConversationSnapsh
 });
 
 describe("chat projection", () => {
+  for (const streamFirst of [true, false]) test(`a linked send reconciles one row when ${streamFirst ? "stream" : "receipt"} arrives first`, () => {
+    const old = { id: "message:same", type: "user_message" as const, segment: 0, text: "earlier", createdAt: 1 };
+    const page = snapshot([old]);
+    page.conversation.switchRevision = 2;
+    const draft = { requestId: "request", messageId: "same", text: "new" };
+    const item = { ...old, id: "visit:2:message:same", segment: 2, text: "new", createdAt: 2 };
+    const event: ChatEvent = { type: "item.upsert", conversationId: "c1", generation: "g1", sequence: 5, item };
+    let view = addAcceptedDraft(projectionFromSnapshot(page), draft);
+    expect(view.acceptedDrafts).toEqual([draft]);
+    if (streamFirst) {
+      view = applyChatEvent(view, event).projection;
+      expect(view.acceptedDrafts).toEqual([]);
+    }
+    view = confirmAcceptedDraft(view, draft);
+    if (!streamFirst) view = applyChatEvent(view, event).projection;
+    expect(view.items).toEqual([old, expect.objectContaining(item)]);
+    expect(view.acceptedDrafts).toEqual([]);
+    const removed = applyChatEvent(view, { type: "item.remove", conversationId: "c1", generation: "g1", sequence: 6, itemId: item.id }).projection;
+    expect(confirmAcceptedDraft(removed, draft).items).toEqual([old]);
+  });
+
+  test("native queue ids stay native and only the active visit proves steer delivery", () => {
+    const page = snapshot([{ id: "message:held", type: "user_message", createdAt: 1, segment: 0, text: "old" }]);
+    page.conversation.switchRevision = 1;
+    const held = { id: "held", requestId: "req", text: "new", delivery: "steer" as const, queuedAt: 2 };
+    expect(noteQueuedMessage(projectionFromSnapshot(page), held).queued).toEqual([held]);
+    page.items.push({ id: "visit:1:message:held", type: "user_message", createdAt: 2, segment: 1, text: "new" });
+    expect(noteQueuedMessage(projectionFromSnapshot(page), held).queued).toEqual([]);
+  });
+
   test("unconfirmed input stays read-only through refresh until native identity/request evidence reconciles it", () => {
     const draft = { requestId: "request", messageId: "pending:request", text: "keep text", attachments: [{ id: "attachment", name: "image.png", mimeType: "image/png" }] };
     const initial = addAcceptedDraft(projectionFromSnapshot(snapshot()), draft);

@@ -29,8 +29,23 @@ import { CHAT_SURFACE_ACTIVE_EVENT, chatSurfaceInView } from "./surface-visibili
 import { newRequestId } from "./ids";
 import { activeInteractionRequests } from "./interaction-order";
 import { createOutstandingRequestsPill } from "./outstanding-requests-pill";
-import { insertCommand, localHistoryOperation, matchingCommands, parsePromptSlashCommand, sideQuestionOperation, slashCommandQuery, type LocalHistoryOperation } from "./slash-commands";
+import {
+  insertCommand,
+  type LocalHistoryOperation,
+  localHistoryOperation,
+  matchingCommands,
+  parsePromptSlashCommand,
+  sideQuestionOperation,
+  slashCommandQuery,
+} from "./slash-commands";
 import { LatestRefresh } from "./latest-refresh";
+import {
+  AgentSwitchState,
+  sameBinding,
+  supportsSwitch,
+  switchBlocker,
+  targetProblem,
+} from "./agent-switch";
 import { readLoadedConversationRange } from "./loaded-range";
 import { navigateWorkspaceFileReference, resolveWorkspaceFileReference } from "./file-references";
 import { READER_CLOSED, QueueDockRenderer, RevertedMessagesDockRenderer, TimelineRenderer, decorateAttachmentImages, decorateFileLinks, formatElapsed, latestTodoEntries, questionStepLabel, statusLabel, subagentEntries, workingLabel } from "./timeline-renderer";
@@ -90,6 +105,7 @@ const REFRESH_RETRY_MAX_MS = 5_000;
 type Presentation = {
   selectedId?: string;
   drafts: Record<string, string>;
+  draftRevisions?: Record<string, number>;
   // Each draft's quote attachments (the preview's marked quotes), kept and
   // pruned with its text.
   quotes: Record<string, string[]>;
@@ -119,6 +135,22 @@ type Announcer = ((message: string, error?: boolean) => void) & {
 };
 
 const EMPTY_PRESENTATION: Presentation = { drafts: {}, quotes: {}, expanded: [], anchors: {}, workingSince: {}, dismissedSubagents: {} };
+
+const destinationCapabilities = new Set<ChatCapability>([
+  "attachments",
+  "commands",
+  "custom-model-id",
+  "models",
+  "modes",
+  "variants",
+]);
+
+const agentMenuNavigationKeys = new Set([
+  "ArrowDown",
+  "ArrowUp",
+  "End",
+  "Home",
+]);
 
 export function initChat(api = new ChatApiClient()): void {
   let notificationTarget = notificationConversation(window.location?.search ?? "");
@@ -216,6 +248,17 @@ export function initChat(api = new ChatApiClient()): void {
   const copyStatus = document.querySelector<HTMLElement>("#chat-copy-status");
   const chatTitle = document.querySelector<HTMLElement>("#chat-title");
   const chatContext = document.querySelector<HTMLElement>("#chat-context");
+  const workspaceLabel = document.querySelector<HTMLElement>("#chat-workspace-label");
+  const switchButton = document.querySelector<HTMLButtonElement>("#chat-agent-switch");
+  const switchNotice = document.querySelector<HTMLElement>("#chat-switch-notice");
+  const switchMessage = document.querySelector<HTMLElement>("#chat-switch-message");
+  const cancelSwitch = document.querySelector<HTMLButtonElement>("#chat-switch-cancel");
+  const confirmSwitch = document.querySelector<HTMLButtonElement>("#chat-switch-confirm");
+  const retryActive = document.createElement("button");
+  retryActive.type = "button";
+  retryActive.textContent = "Retry";
+  retryActive.hidden = true;
+  switchNotice?.append(retryActive);
   const inputLabel = document.querySelector<HTMLElement>("#chat-input-label");
   // The subagent drill-down's own box: a transcript over the parent's, with
   // its own back affordance. Every use is guarded rather than joining the
@@ -297,8 +340,8 @@ export function initChat(api = new ChatApiClient()): void {
   let conversations: ConversationSummary[] = [];
   // Every offered agent with its availability, in server presentation order.
   let agentStatuses: AgentChatStatus[] = [];
-  // Catalogs are per agent; the bare lists below are the selected-agent view,
-  // swapped whenever the conversation's owning agent changes.
+  // Catalogs are per agent. The composer follows the staged destination,
+  // while the timeline and active controls stay with the confirmed agent.
   type AgentCatalogs = { models: ChatModel[]; modes: ChatMode[]; commands: ChatCommand[]; commandInventoryAvailable: boolean; catalogRevision?: string };
   const agentCatalogs = new Map<string, AgentCatalogs>();
   const agentCatalogLoads = new Map<string, Promise<AgentCatalogs>>();
@@ -314,7 +357,12 @@ export function initChat(api = new ChatApiClient()): void {
   // parseSlashCommand decides — so the dock offers no steer for one.
   const isListedCommand = (text: string): boolean => parsePromptSlashCommand(text, commands) !== undefined;
   let projection: ChatProjection | null = null;
-  const stagedConfigurations = new Map<string, ConversationConfiguration>();
+  // Persist the draft's last confirmed destination, never the staged target.
+  const destination = new AgentSwitchState(presentation.draftRevisions ??= {});
+  const stagedConfiguration = (id: string) => destination.configuration(id);
+  const effectiveConfiguration = () => destination.effective(projection);
+  const revision = () => projection?.conversation?.switchRevision ?? 0;
+  const needsConfirmation = () => destination.needsConfirmation(projection);
   const configurationLabels = { summary: "Chat settings", inline: "", accessible: [] as string[] };
   let configurationPicker: ChatConfigurationPickerController | null = null;
   let stream: ChatEventStream | null = null;
@@ -374,6 +422,8 @@ export function initChat(api = new ChatApiClient()): void {
     task?: OpenTaskInspection;
   };
   let child: Drilldown | null = null;
+  api.bindProjections?.(id => projection?.conversationId === id ? projection.conversation
+    : child?.projection?.conversationId === id ? child.projection.conversation : undefined);
   let childInvoker: HTMLElement | null = null;
   let childInvokerSelector: string | null = null;
   // The error line the output view last put up. When a later read answers,
@@ -418,6 +468,7 @@ export function initChat(api = new ChatApiClient()): void {
       if (!open?.projection) return undefined;
       const page = await api.snapshot(open.conversationId, undefined, signal);
       if (signal.aborted || generation !== childGeneration || child !== open || !open.projection) return undefined;
+      if (!sameBinding(open.projection, page.conversation)) return undefined;
       const refreshed = refreshFromSnapshot(open.projection, page);
       if (!refreshed) return undefined;
       open.projection = refreshed.projection;
@@ -523,9 +574,7 @@ export function initChat(api = new ChatApiClient()): void {
   let lastStatus: ChatProjection["status"] | null = null;
   let lastRoutineAnnouncement = "";
   const expanded = new Set(presentation.expanded);
-  // The agent Chat is talking to, once it has said so. Every name and every
-  // capability-gated control reads this rather than fixed copy, so installing
-  // a different agent changes what is shown and not what is written here.
+  // The agent the composer is addressing, once it has declared itself.
   let agent: ChatAgent | undefined;
   // Before the agent reports itself there is nothing truthful to name, so the
   // copy stays neutral rather than guessing.
@@ -540,7 +589,18 @@ export function initChat(api = new ChatApiClient()): void {
     // and the agent name answers "who am I talking to". A nullish chain would
     // have hidden the agent on every workspace that has a root — which is all
     // of them — leaving the composer as the only place it was named.
-    if (chatContext) chatContext.textContent = [appState.roots[0]?.label, name].filter(Boolean).join(" · ") || "Chat";
+    const active = projection?.conversation?.agent;
+    // The active CLI can supply a more precise display name than the
+    // registration descriptor. A staged destination must not replace it.
+    const label = active && contextAgentId !== active.id ? active.name : name ?? active?.name;
+    const canSwitch = active && supportsSwitch(agentStatusFor(active.id)) && agentStatuses.length > 1 && !selectedConversationDeleted;
+    if (workspaceLabel && switchButton) {
+      workspaceLabel.textContent = [appState.roots[0]?.label, canSwitch ? undefined : label].filter(Boolean).join(" · ") || (canSwitch ? "" : "Chat");
+      switchButton.hidden = !canSwitch;
+      const next = destination.target && name;
+      switchButton.textContent = canSwitch ? `${label}${next ? ` → ${next}` : ""}` : "";
+      switchButton.setAttribute("aria-label", `Switch agent. Active: ${label}${next ? `. Next message: ${next}` : ""}`);
+    } else if (chatContext) chatContext.textContent = [appState.roots[0]?.label, label].filter(Boolean).join(" · ") || "Chat";
     if (inputLabel) inputLabel.textContent = name ? `Message ${name}` : "Send a message";
     if (input) input.placeholder = name ? `Ask ${name}…` : "Send a message…";
   };
@@ -552,7 +612,13 @@ export function initChat(api = new ChatApiClient()): void {
   // list is one it does not have. When no agent has been reported at all — an
   // older workspace, or the moment before the adapter exists — nothing is
   // known, so nothing is withheld.
-  const declares = (capability: ChatCapability) => agent?.capabilities.includes(capability) ?? true;
+  const declares = (capability: ChatCapability) => {
+    if (destination.target && !destinationCapabilities.has(capability)) {
+      const active = agentStatusFor(projection?.conversation?.agent?.id)?.availability;
+      return active?.state === "ready" && !!active.agent?.capabilities.includes(capability);
+    }
+    return agent?.capabilities.includes(capability) ?? true;
+  };
   const agentStatusFor = (agentId: string | undefined): AgentChatStatus | undefined =>
     agentStatuses.find(status => status.agent.id === agentId);
   // How the selected agent gets a login, as it declared it: the Hub's
@@ -579,21 +645,18 @@ export function initChat(api = new ChatApiClient()): void {
       else agentCatalogs.delete(status.agent.id);
     }
     renderLoginNotice();
+    nameAgent();
   };
   const { render: renderLoginNotice, reread: rereadStatuses } = createLoginGuidance({
     readStatuses: () => api.status(),
     install: setAgentStatuses,
     selectedStatus: () => agentStatusFor(contextAgentId),
   });
-  // A conversation names its agent on its summary; a child conversation the
-  // inventory never lists still carries the owner as its id prefix.
+  // Public IDs survive switches. A direct opening may precede the inventory.
   const conversationAgentId = (conversationId: string | null | undefined): string | undefined => {
     if (!conversationId) return undefined;
-    const listed = conversations.find(conversation => conversation.id === conversationId)?.agent?.id;
-    if (listed) return listed;
-    const boundary = conversationId.indexOf(":");
-    const prefix = boundary > 0 ? conversationId.slice(0, boundary) : undefined;
-    return agentStatusFor(prefix)?.agent.id;
+    if (projection?.conversationId === conversationId) return projection.conversation?.agent?.id;
+    return conversations.find(conversation => conversation.id === conversationId)?.agent?.id;
   };
   /**
    * A control the agent has no capability for is taken out of the surface, not
@@ -617,9 +680,9 @@ export function initChat(api = new ChatApiClient()): void {
   const { sync: syncContextIndicator, applyCapability: applyContextCapability } = createContextMeter({
     projection: () => projection,
     declares,
-    models: () => models,
-    selectedModel: () => displayedConfiguration().model,
-    readsTotal: () => agent?.capabilities.includes("context-total") ?? false,
+    models: () => destination.target ? agentCatalogs.get(projection?.conversation?.agent?.id ?? "")?.models ?? [] : models,
+    selectedModel: () => destination.target ? projection?.configuration?.model : displayedConfiguration().model,
+    readsTotal: () => destination.target ? declares("context-total") : agent?.capabilities.includes("context-total") ?? false,
   });
 
   const applyCapabilities = () => {
@@ -948,6 +1011,7 @@ export function initChat(api = new ChatApiClient()): void {
     // boot must not wipe every stored draft.
     if (conversations.length > 0) {
       for (const key of Object.keys(presentation.drafts)) if (!known.has(key)) delete presentation.drafts[key];
+      destination.retainDrafts(known);
       for (const key of Object.keys(presentation.quotes)) if (!known.has(key)) delete presentation.quotes[key];
       for (const key of Object.keys(presentation.anchors)) if (!known.has(key)) delete presentation.anchors[key];
       for (const key of Object.keys(presentation.workingSince)) if (!known.has(key)) delete presentation.workingSince[key];
@@ -1247,7 +1311,8 @@ export function initChat(api = new ChatApiClient()): void {
     if (declares("background-blocking-work") && task.taskType === "shell") {
       if (!await confirmChatAction("Stop shell worker?", SHELL_WORKER_STOP_WARNING, "Stop shell worker", invoker)) return;
       const current = taskById(projection?.items ?? [], taskId);
-      if (projection?.conversationId !== source.conversationId || current?.id !== task.id || current.status !== "running" || current.stateUncertain || stoppingTasks.has(taskId)) return;
+      if (projection?.conversationId !== source.conversationId || revision() !== (source.conversation?.switchRevision ?? 0)
+        || current?.id !== task.id || current.status !== "running" || current.stateUncertain || stoppingTasks.has(taskId)) return;
     }
     const asynchronous = declares("background-blocking-work");
     // The agent reports the stop as the task settling, which is what moves
@@ -1302,7 +1367,7 @@ export function initChat(api = new ChatApiClient()): void {
 
   const { sync: syncScheduledWakeups } = createScheduledWakeupsPane({
     api,
-    projection: () => projection,
+    projection: () => destination.offline ? null : projection,
     declares,
     reportFailure: (source, error) => announceFailureFor(source)(messageOf(error), true),
   });
@@ -1397,7 +1462,7 @@ export function initChat(api = new ChatApiClient()): void {
   });
 
   const syncHistoryControls = () => {
-    const historyBusy = composer.submitting || (projection ? composer.historyBusy(projection.conversationId) : false);
+    const historyBusy = destination.offline || !!destination.target || needsConfirmation() || composer.submitting || (projection ? composer.historyBusy(projection.conversationId) : false);
     for (const button of items.querySelectorAll<HTMLButtonElement>("[data-history-revert]")) button.disabled = historyBusy;
     for (const button of revertedItems?.querySelectorAll<HTMLButtonElement>("[data-history-restore]") ?? []) button.disabled = historyBusy;
   };
@@ -1626,6 +1691,14 @@ export function initChat(api = new ChatApiClient()): void {
     cancelling: () => cancelling, declares,
     commands: () => commands, commandsAvailable: () => commandInventoryAvailable,
     agentId: () => contextAgentId,
+    switchTarget: () => destination.target,
+    restoredRevision: (id, before) => { destination.restoreDraft(id, before); save(); },
+    submissionBlocker: () => {
+      if (!projection) return;
+      if (destination.target && !supportsSwitch(agentStatusFor(projection.conversation?.agent?.id))) return "The active agent cannot switch right now.";
+      const listed = conversations.find(item => item.id === projection!.conversationId);
+      return destination.submissionBlocker(projection, listed, catalogLoading, agentStatusFor(destination.target?.targetAgentId));
+    },
     refreshCommands: agentId => { void refreshBankedCommands(agentId); },
     reloadCommands: async () => {
       // The agent whose commands were asked for: the user may move to
@@ -1645,16 +1718,16 @@ export function initChat(api = new ChatApiClient()): void {
       } catch { return false; }
     },
     configuration: () => {
-      const configuration = displayedConfiguration();
+      const switching = destination.target;
+      const configuration = switching ? { ...switching.configuration } : displayedConfiguration();
+      if (switching && configuration.variant && !configuration.model) configuration.model = effectiveConfiguration()?.model;
       const record = declares("models") && configuration.model ? models.find(model => sameModel(model.selection, configuration.model!)) : undefined;
       const model = record?.selection ?? (declares("models") && declares("custom-model-id") ? configuration.model : undefined);
       const variant = declares("variants") && configuration.variant && record?.variants?.includes(configuration.variant) ? configuration.variant : undefined;
       const mode = declares("modes") && modes.some(mode => mode.name === configuration.mode) ? configuration.mode : undefined;
-      return { value: { model, mode, variant }, stage: stagedConfigurations.get(activeConversationId()!) };
+      return { value: { model, mode, variant }, stage: stagedConfiguration(activeConversationId()!) };
     },
-    consumeConfiguration: (id, stage) => {
-      if (stagedConfigurations.get(id) === stage) stagedConfigurations.delete(id);
-    },
+    consumeConfiguration: (id, stage) => destination.consume(id, stage),
     imageSupport: () => attachmentModelSupport(),
     refresh: (id, entry) => refreshSelectedConversation(id, entry),
     historyEnded: (id, unanswered) => {
@@ -1676,11 +1749,17 @@ export function initChat(api = new ChatApiClient()): void {
       if ((change === "edit" || change === "history") && activeConversationId() === id) input.focus();
     },
     error: setComposerError, note: (message, error) => noteComposer(message, error), announce,
-    accepted: accepted => {
+    accepted: (accepted, agentId) => {
+      if (accepted.conversation && accepted.conversation.id === projection?.conversationId && (accepted.conversation.switchRevision ?? 0) < revision()) return;
+      const used = accepted.conversation?.agent?.id ?? agentId;
+      if (used && used !== presentation.lastAgentId) {
+        presentation.lastAgentId = used;
+        save();
+      }
       if (!accepted.conversation) return;
       conversations = conversations.map(conversation => conversation.id === accepted.conversation!.id ? accepted.conversation! : conversation);
       relabelConversationOption(accepted.conversation);
-      if (chatTitle) chatTitle.textContent = displayConversationTitle(accepted.conversation);
+      if (chatTitle && accepted.conversation.id === activeConversationId()) chatTitle.textContent = displayConversationTitle(accepted.conversation);
     },
     heldByHold: () => queueDiscovery.accepted(true),
   });
@@ -1694,6 +1773,7 @@ export function initChat(api = new ChatApiClient()): void {
   // naming the model (spec: visible but inactive, because the model choice
   // flips constantly and a vanishing control would be undiscoverable).
   const attachmentModelSupport = (): { supported: true } | { supported: false; modelName: string } => {
+    if (!declares("attachments")) return { supported: false, modelName: displayAgentName() ?? "This agent" };
     if (!declares("models")) return { supported: true };
     const selection = displayedConfiguration().model;
     const record = selection ? models.find(model => sameModel(model.selection, selection)) : undefined;
@@ -1706,7 +1786,7 @@ export function initChat(api = new ChatApiClient()): void {
   const syncAttachControl = () => {
     if (!attachButton?.isConnected) return;
     const support = attachmentModelSupport();
-    attachButton.disabled = !support.supported;
+    attachButton.disabled = destination.offline || !support.supported;
     const label = support.supported ? "Attach images" : `${support.modelName} cannot see images`;
     attachButton.title = label;
     attachButton.setAttribute("aria-label", label);
@@ -1828,7 +1908,10 @@ export function initChat(api = new ChatApiClient()): void {
    * explains itself on the composer error line and touches neither the draft
    * nor the attachments already staged.
    */
-  const stageAttachmentFiles = (files: File[]) => composer.attach(files);
+  const stageAttachmentFiles = (files: File[]) => {
+    if (destination.offline) { setComposerError("Retry the active agent before attaching images."); return; }
+    return composer.attach(files);
+  };
 
   // One delegated listener covers every surface a thumbnail renders in —
   // timeline, queue dock, drill-down, and the composer strip — and opens the
@@ -2004,9 +2087,26 @@ export function initChat(api = new ChatApiClient()): void {
     // Initial openings wait for a snapshot. After failure, keep that
     // conversation's private draft editable through explicit read retries.
     input.disabled = !projection && (!activeId || failedOpeningConversationId !== activeId);
-    send.disabled = composer.submitting || cancelling || !projection || !hasContent;
+    const confirm = needsConfirmation();
+    const switching = destination.target;
+    const offline = destination.offline;
+    send.disabled = offline || composer.submitting || cancelling || !projection || !hasContent || confirm || (!!switching && catalogLoading);
+    if (switchButton) switchButton.disabled = offline || composer.submitting || !!child || confirm;
+    if (switchNotice && switchMessage && cancelSwitch && confirmSwitch) {
+      switchNotice.hidden = !projection || (!offline && !switching && !confirm);
+      retryActive.hidden = !offline;
+      cancelSwitch.hidden = !switching;
+      cancelSwitch.disabled = composer.submitting;
+      confirmSwitch.hidden = offline || !confirm;
+      const receiver = projection?.conversation?.agent?.name ?? displayAgentName();
+      const message = offline ? `${receiver} is unavailable. History is read-only.`
+        : confirm ? `Agent changed to ${receiver}. Your draft was kept.`
+        : switching ? `Send shares conversation context with ${displayAgentName()}.` : "";
+      if (switchMessage.textContent !== message) switchMessage.textContent = message;
+      if (confirm) confirmSwitch.textContent = `Use ${receiver}`;
+    }
     if (stop) {
-      stop.disabled = cancelling || !projection || !running;
+      stop.disabled = offline || cancelling || !projection || !running;
       const workers = hasLiveWorkers();
       stop.classList.toggle("has-worker-scope", declares("background-blocking-work"));
       stop.setAttribute("aria-label", workers ? "Stop parent" : "Stop response");
@@ -2021,9 +2121,9 @@ export function initChat(api = new ChatApiClient()): void {
     syncSendDescription();
     syncConfigurationScope();
     sendGroup?.toggleAttribute("data-steering", steersWhileBusy(declares));
-    configurationTrigger.disabled = composer.submitting || !projection || catalogLoading;
+    configurationTrigger.disabled = offline || composer.submitting || !projection || catalogLoading;
     configurationTrigger.toggleAttribute("aria-busy", catalogLoading);
-    if (renameButton) renameButton.disabled = !projection || selectedConversationDeleted;
+    if (renameButton) renameButton.disabled = offline || !projection || selectedConversationDeleted;
     syncHistoryControls();
     olderButton.hidden = !projection?.olderCursor;
     syncRoutineStatus();
@@ -2038,9 +2138,10 @@ export function initChat(api = new ChatApiClient()): void {
 
   const displayedConfiguration = (): ConversationConfiguration => {
     if (!projection) return {};
-    const staged = stagedConfigurations.get(projection.conversationId);
-    const configuration = { ...projection.configuration, ...staged };
-    if (staged?.model && projection.configuration?.model && !sameModel(staged.model, projection.configuration.model) && staged.variant === undefined) {
+    const staged = stagedConfiguration(projection.conversationId);
+    const base = effectiveConfiguration();
+    const configuration = { ...base, ...staged };
+    if (staged?.model && base?.model && !sameModel(staged.model, base.model) && staged.variant === undefined) {
       delete configuration.variant;
     }
     return configuration;
@@ -2051,8 +2152,8 @@ export function initChat(api = new ChatApiClient()): void {
     // running turn ends. These controls describe future turns, not evidence
     // of the active turn's settings, even after the local stage is consumed.
     const nextTurn = steersWhileBusy(declares) && (deliveryChoiceOffered() || projection?.reversibleHistory?.staged === true);
-    const staged = projection && stagedConfigurations.get(projection.conversationId);
-    const effective = projection?.configuration;
+    const staged = projection && stagedConfiguration(projection.conversationId);
+    const effective = effectiveConfiguration();
     const changed = nextTurn && Boolean(staged && (
       staged.model && (!effective?.model || !sameModel(staged.model, effective.model))
       || staged.mode && staged.mode !== effective?.mode
@@ -2071,12 +2172,11 @@ export function initChat(api = new ChatApiClient()): void {
     const notice = document.querySelector<HTMLElement>("#chat-configuration-scope");
     if (notice) notice.hidden = !changed;
     configurationTrigger.setAttribute("aria-describedby", `chat-inline-context${changed ? " chat-configuration-scope" : ""}`);
-    send.setAttribute("aria-describedby", `chat-send-help${changed ? " chat-configuration-scope" : ""}`);
+    send.setAttribute("aria-describedby", `chat-send-help${changed ? " chat-configuration-scope" : ""}${destination.target ? " chat-switch-message" : ""}`);
   };
 
   const setStagedConfiguration = (conversationId: string, configuration: ConversationConfiguration) => {
-    if (configuration.model || configuration.mode || configuration.variant) stagedConfigurations.set(conversationId, configuration);
-    else stagedConfigurations.delete(conversationId);
+    destination.configure(conversationId, configuration);
   };
 
   // A default entry is named by what it runs: "Default · Opus (1M context)"
@@ -2090,17 +2190,26 @@ export function initChat(api = new ChatApiClient()): void {
     return model.name;
   };
 
+  // A switch can resume a native session last used on another device.
+  // Keep every catalog choice, but don't mark a recommendation as selected.
+  const nativeSettingsUnknown = () => !!destination.target && !effectiveConfiguration();
+  const withoutDefaults = <T extends { default?: boolean }>(options: T[]): T[] =>
+    options.map(option => option.default ? { ...option, default: false } : option);
+
   const renderConfiguration = () => {
     const configuration = displayedConfiguration();
-    // An agent may declare its own recommended defaults; while nothing is
-    // chosen they ARE the active choice, exactly as the agent presents it.
-    const defaultModel = models.find(model => model.default);
-    const defaultMode = modes.find(mode => mode.default);
+    const unknown = nativeSettingsUnknown();
+    const modelOptions = unknown ? withoutDefaults(models) : models;
+    const modeOptions = unknown ? withoutDefaults(modes) : modes;
+    const defaultModel = modelOptions.find(model => model.default);
+    const defaultMode = modeOptions.find(mode => mode.default);
+    const fallback = unknown ? "Agent settings" : agentControlledModelLabel(displayAgentName());
+    const unselected = unknown ? "agent settings" : `chosen by ${agent?.name ?? "the agent"}`;
     const displayedModel = configuration.model
       ? models.find(model => sameModel(model.selection, configuration.model!))
       : defaultModel;
     configurationLabels.summary = declares("models")
-      ? (displayedModel ? modelChipName(displayedModel) : configuration.model ? `${configuration.model.providerId}/${configuration.model.modelId}` : agentControlledModelLabel(displayAgentName()))
+      ? (displayedModel ? modelChipName(displayedModel) : configuration.model ? `${configuration.model.providerId}/${configuration.model.modelId}` : fallback)
       : "Chat settings";
     const offersMode = declares("modes") && modes.length > 0;
     const offersReasoning = declares("variants") && Boolean(displayedModel?.variants?.length);
@@ -2121,17 +2230,17 @@ export function initChat(api = new ChatApiClient()): void {
     configurationLabels.accessible = [
       // An unlisted selection is the user's own typed id under an agent that
       // runs them; only elsewhere is it a model that went away.
-      declares("models") ? `Model: ${displayedModel ? modelChipName(displayedModel) : configuration.model ? (declares("custom-model-id") ? `${configuration.model.modelId}, typed` : `${configuration.model.providerId}/${configuration.model.modelId}, unavailable`) : `chosen by ${agent?.name ?? "the agent"}`}` : "",
-      offersMode ? `Mode: ${displayedMode ? configurationOptionLabel(displayedMode) : `chosen by ${agent?.name ?? "the agent"}`}` : "",
+      declares("models") ? `Model: ${displayedModel ? modelChipName(displayedModel) : configuration.model ? (declares("custom-model-id") ? `${configuration.model.modelId}, typed` : `${configuration.model.providerId}/${configuration.model.modelId}, unavailable`) : unselected}` : "",
+      offersMode ? `Mode: ${displayedMode ? configurationOptionLabel(displayedMode) : unselected}` : "",
       offersReasoning ? `Reasoning: ${configuration.variant ? configurationOptionLabel(configuration.variant) : `chosen by ${agent?.name ?? "the agent"}`}` : "",
     ].filter(Boolean);
     configurationPicker?.update({
       agent,
-      models,
-      modes,
       configuration,
       // An empty list with no usable login says why, and how to fix it.
       ...(models.length === 0 && contextLoginState() === "missing" ? { emptyNotice: { message: "No provider is logged in.", action: contextLoginAction() } } : {}),
+      models: modelOptions,
+      modes: modeOptions,
     });
     syncAttachControl();
     syncControls();
@@ -2248,17 +2357,38 @@ export function initChat(api = new ChatApiClient()): void {
 
   const installConversationSnapshot = (snapshot: ConversationSnapshot, acceptedDrafts: ChatProjection["acceptedDrafts"], token: number) => {
     resetWorkerView();
+    const { id, agent: active } = snapshot.conversation;
+    const { changed, reset } = destination.install(projection, snapshot, () =>
+      !!draftStore.read(id).trim() || !!composer.pendingAttachments(id).length || !!composer.pendingQuotes(id).length || composer.uploading(id));
+    if (reset || destination.offline) {
+      closeCommandMenu();
+      if (configurationDialog.open) configurationPicker?.close();
+      if (openAgentMenu?.element.hasAttribute("data-switch")) openAgentMenu.end(null);
+    }
     projection = composer.acceptSnapshot(snapshot, acceptedDrafts);
     const carried = removedRows.get(snapshot.conversation.id);
     if (carried) projection = { ...projection, removedIds: carried };
     projectionEpoch += 1;
     conversations = conversations.map(item => item.id === snapshot.conversation.id ? snapshot.conversation : item);
+    if (active && !destination.target) {
+      if (changed || contextAgentId !== active.id) void applyAgentContext(active.id);
+      const state = agentStatusFor(active.id)?.availability.state;
+      if (state === "idle" || state === "starting") refreshIdleAgentContext();
+      if (changed) relabelConversationOption(snapshot.conversation);
+    }
+    if (destination.offline) {
+      form.hidden = false;
+      if (renameForm) renameForm.hidden = true;
+    }
+    nameAgent();
     renderConfiguration();
     renderAttachments();
     announce(snapshot.items.length ? "" : "Start this conversation by sending a message.");
     cancelForSnapshot(parentScroll);
     scheduleRender(false, false);
-    stream = openConversationStream(snapshot.conversation.id, snapshot.cursor, token);
+    // A recovered page has no live cursor to resume. Retry installs the
+    // active session's snapshot before opening its subscription.
+    stream = destination.offline ? null : openConversationStream(snapshot.conversation.id, snapshot.cursor, token);
   };
 
   // Subscribes to the selected conversation's events from a cursor — a topic
@@ -2270,13 +2400,19 @@ export function initChat(api = new ChatApiClient()): void {
     conversationId: string,
     cursor: string,
     token: number,
+    epoch = projectionEpoch,
   ): ChatEventStream =>
     api.stream(conversationId, cursor, {
       event: (event, cursor) => {
-        // Recorded even when this view no longer owns the stream: a refresh
-        // of the same conversation replays what it delivered.
-        streamEvents.record(event, cursor);
+        if (epoch !== projectionEpoch) return;
         if (!projection || token !== selectionGeneration) return;
+        if (event.type === "conversation.updated" && !sameBinding(projection, event.conversation)) {
+          if ((event.conversation.switchRevision ?? 0) > revision()) recoverSelectedConversation(conversationId, true);
+          return;
+        }
+        // A refresh replays only events belonging to this projection. A
+        // switch announcement cannot relabel a range read from the old CLI.
+        streamEvents.record(event, cursor);
         const result = applyChatEvent(projection, event, cursor);
         if (result.outcome === "gap" || result.outcome === "resync") {
           recoverSelectedConversation(conversationId);
@@ -2303,7 +2439,7 @@ export function initChat(api = new ChatApiClient()): void {
         }
       },
       resync: event => {
-        if (token !== selectionGeneration) return;
+        if (token !== selectionGeneration || epoch !== projectionEpoch) return;
         if (!composer.historyResync(conversationId, historyResyncPlace(conversationId, event))) recoverSelectedConversation(conversationId, true);
       },
       error: error => { if (token === selectionGeneration) interruptions.report("conversation", error); },
@@ -2329,6 +2465,8 @@ export function initChat(api = new ChatApiClient()): void {
           && projectionEpoch === epoch && activeConversationId() === id && composer.historyBusy(id) === historyBusy && stillWanted() });
         if (read === "superseded") return read;
         if (!read?.isCurrent()) return false;
+        const listed = conversations.find(item => item.id === id);
+        if ((read.snapshot.conversation.switchRevision ?? 0) < Math.max(revision(), listed?.switchRevision ?? 0)) return false;
         const snapshot = composer.checkedSnapshot(id, read.snapshot, pendingEntry);
         const previousStream = stream;
         installConversationSnapshot(snapshot, projection!.acceptedDrafts, token);
@@ -2357,6 +2495,8 @@ export function initChat(api = new ChatApiClient()): void {
     hasSelectedConversation = true;
     if (failedOpeningConversationId !== id) failedOpeningConversationId = null;
     if (projection?.conversationId === id && stream && !composer.needsHistoryRefresh(id) && !selectedConversationDeleted) return true;
+    destination.leaveConversation();
+    if (openAgentMenu?.element.hasAttribute("data-switch")) openAgentMenu.end(null);
     // Navigation ends the outgoing hold before a fast snapshot can arrive
     // ahead of its clearing paint. Only an in-place refresh may renew it;
     // otherwise removing A's field could resume A's follow intent over B.
@@ -2391,19 +2531,19 @@ export function initChat(api = new ChatApiClient()): void {
     form.hidden = false;
     // The identity row, capabilities, and catalogs follow the selected
     // conversation's owning agent (spec: the identity row follows the
-    // conversation). Remember the choice as the next creation's default.
+    // conversation). Reading history is not a new agent choice.
     const owningAgentId = conversationAgentId(id);
     if (owningAgentId && owningAgentId !== contextAgentId) {
       void applyAgentContext(owningAgentId);
     }
     if (owningAgentId) {
-      presentation.lastAgentId = owningAgentId;
       const state = agentStatusFor(owningAgentId)?.availability.state;
       if (state === "idle" || state === "starting") refreshIdleAgentContext();
     }
     save();
     resetWorkerView();
     projection = null;
+    nameAgent();
     parentScroll.restorePosition(positionFromStored(presentation.anchors[id]));
     scheduleRender(false, false);
     // Not a clear: the incoming conversation may hold a refusal that landed
@@ -2420,7 +2560,10 @@ export function initChat(api = new ChatApiClient()): void {
     try {
       return await runConversationRead("Loading conversation...", () => { void selectConversation(id); }, async signal => {
         const snapshot = await api.snapshot(id, undefined, signal);
-        if (token !== selectionGeneration) return false;
+        if (signal.aborted || token !== selectionGeneration) return false;
+        if (snapshot.conversation.id !== id) throw new ChatTransportError("Chat returned another conversation.");
+        const listed = conversations.find(item => item.id === id);
+        if ((snapshot.conversation.switchRevision ?? 0) < (listed?.switchRevision ?? 0)) throw new ChatTransportError("Agent changed. Refresh the conversation.");
         installConversationSnapshot(snapshot, acceptedDrafts, token);
         failedOpeningConversationId = null;
         unestablishedStartup = null;
@@ -2549,6 +2692,8 @@ export function initChat(api = new ChatApiClient()): void {
     if (selectedConversationDeleted) return;
     stopConversationRefreshRecovery();
     selectedConversationDeleted = true;
+    destination.cancel();
+    nameAgent();
     const selectedId = presentation.selectedId;
     if (selectedId) {
       presentation.drafts[selectedId] = input.value;
@@ -2591,7 +2736,8 @@ export function initChat(api = new ChatApiClient()): void {
     conversations = next;
     const selectedConversation = selectedId ? next.find(conversation => conversation.id === selectedId) : undefined;
     if (selectedConversation && projection?.conversationId === selectedId) {
-      projection = { ...projection, conversation: selectedConversation };
+      if ((selectedConversation.switchRevision ?? 0) > revision()) recoverSelectedConversation(selectedConversation.id, true);
+      else if ((selectedConversation.switchRevision ?? 0) === revision()) projection = { ...projection, conversation: selectedConversation };
       if (chatTitle) chatTitle.textContent = displayConversationTitle(selectedConversation);
     }
     if (selectedConversationDeleted && selectedConversation && selectedId) {
@@ -2613,12 +2759,13 @@ export function initChat(api = new ChatApiClient()): void {
 
   const stageModel = (selection: ModelSelection | undefined) => {
     if (!projection) return;
-    const staged = { ...stagedConfigurations.get(projection.conversationId) };
-    const effective = (model: ModelSelection | undefined) => model ?? models.find(candidate => candidate.default)?.selection;
-    const before = effective(staged.model ?? projection.configuration?.model);
-    if (!selection || (projection.configuration?.model && sameModel(selection, projection.configuration.model))) delete staged.model;
+    const staged = { ...stagedConfiguration(projection.conversationId) };
+    const base = effectiveConfiguration();
+    const effective = (model: ModelSelection | undefined) => model ?? (nativeSettingsUnknown() ? undefined : models.find(candidate => candidate.default)?.selection);
+    const before = effective(staged.model ?? base?.model);
+    if (!selection || (base?.model && sameModel(selection, base.model))) delete staged.model;
     else staged.model = selection;
-    const after = effective(staged.model ?? projection.configuration?.model);
+    const after = effective(staged.model ?? base?.model);
     // A staged effort survives a selection that lands on the same effective
     // model (re-clicking the active Default row); a real switch clears it.
     if (!(before && after && sameModel(before, after))) delete staged.variant;
@@ -2628,20 +2775,22 @@ export function initChat(api = new ChatApiClient()): void {
   };
   const stageVariant = (name: string | undefined) => {
     if (!projection) return;
-    const staged = { ...stagedConfigurations.get(projection.conversationId) };
+    const staged = { ...stagedConfiguration(projection.conversationId) };
+    const base = effectiveConfiguration();
     // The wire requires a model with a variant. With nothing chosen the
     // declared default IS the model in force: stage its selection
     // alongside, exactly what clicking the Default row commits.
-    if (name && staged.model === undefined && projection.configuration?.model === undefined) {
+    if (name && staged.model === undefined && base?.model === undefined) {
+      if (nativeSettingsUnknown()) return;
       const defaultModel = models.find(model => model.default);
       if (defaultModel) staged.model = defaultModel.selection;
     }
-    const displayedModel = staged.model ?? projection.configuration?.model;
-    const effectiveModel = projection.configuration?.model;
+    const displayedModel = staged.model ?? base?.model;
+    const effectiveModel = base?.model;
     const effectiveModelApplies = displayedModel === undefined
       ? effectiveModel === undefined
       : effectiveModel !== undefined && sameModel(displayedModel, effectiveModel);
-    if (!name || (effectiveModelApplies && name === projection.configuration?.variant)) delete staged.variant;
+    if (!name || (effectiveModelApplies && name === base?.variant)) delete staged.variant;
     else staged.variant = name;
     setStagedConfiguration(projection.conversationId, staged);
     renderConfiguration();
@@ -2649,8 +2798,8 @@ export function initChat(api = new ChatApiClient()): void {
   const stageMode = (name: string | undefined) => {
     if (!projection) return;
     if (name && !modes.some(mode => mode.name === name)) return;
-    const staged = { ...stagedConfigurations.get(projection.conversationId) };
-    if (!name || name === projection.configuration?.mode) delete staged.mode;
+    const staged = { ...stagedConfiguration(projection.conversationId) };
+    if (!name || name === effectiveConfiguration()?.mode) delete staged.mode;
     else staged.mode = name;
     setStagedConfiguration(projection.conversationId, staged);
     renderConfiguration();
@@ -2710,7 +2859,7 @@ export function initChat(api = new ChatApiClient()): void {
   };
   let openAgentMenu: AgentMenu | null = null;
 
-  const mountAgentMenu = (anchorRect: DOMRect | undefined): AgentMenu => {
+  const mountAgentMenu = (anchorRect: DOMRect | undefined, trigger = newButton): AgentMenu => {
     // One menu at a time; a newer one dismisses the older (whose add then
     // adds nothing) rather than leaving it waiting forever.
     openAgentMenu?.end(null);
@@ -2729,10 +2878,19 @@ export function initChat(api = new ChatApiClient()): void {
       if (settle) menu.onEnd(value);
     };
     const onOutside = (event: Event) => {
+      if (trigger === switchButton && trigger.contains(event.target as Node)) return;
       if (!menu.loading && !element.contains(event.target as Node)) finish(null, true);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") finish(null, true);
+      if (event.key === "Escape") { event.preventDefault(); finish(null, true); }
+      if (event.key === "Tab" && trigger === switchButton) { finish(null, true); return; }
+      if (menu.loading || !agentMenuNavigationKeys.has(event.key)) return;
+      const entries = Array.from(element.querySelectorAll<HTMLButtonElement>("[role=menuitem]"));
+      const index = entries.findIndex(entry => entry === document.activeElement);
+      const next = event.key === "Home" ? 0 : event.key === "End" ? entries.length - 1
+        : (index + (event.key === "ArrowDown" ? 1 : -1) + entries.length) % entries.length;
+      event.preventDefault();
+      entries[next]?.focus();
     };
     const menu: AgentMenu = {
       element,
@@ -2754,7 +2912,7 @@ export function initChat(api = new ChatApiClient()): void {
     };
     // Fixed positioning against the button: the header row is not a
     // positioning context, and the menu must not disturb its layout.
-    const anchor = anchorRect ?? newButton.getBoundingClientRect();
+    const anchor = anchorRect ?? trigger.getBoundingClientRect();
     element.style.position = "fixed";
     if (anchorRect) {
       // Outside the chat, which may be collapsed or behind another tab,
@@ -2763,7 +2921,8 @@ export function initChat(api = new ChatApiClient()): void {
       element.style.left = `${Math.round(Math.max(8, Math.min(anchor.left, window.innerWidth - 240)))}px`;
       document.body.append(element);
     } else {
-      element.style.right = `${Math.round(Math.max(8, window.innerWidth - anchor.right))}px`;
+      if (trigger === switchButton) element.style.left = `${Math.max(8, Math.min(anchor.left, window.innerWidth - 320))}px`;
+      else element.style.right = `${Math.round(Math.max(8, window.innerWidth - anchor.right))}px`;
       newButton.insertAdjacentElement("afterend", element);
     }
     menu.place();
@@ -2801,16 +2960,24 @@ export function initChat(api = new ChatApiClient()): void {
 
   // Fills `menu` with the offered agents; resolves with the one chosen, or
   // null when dismissed.
-  const fillAgentMenu = (menu: AgentMenu): Promise<string | null> => new Promise(resolve => {
+  const fillAgentMenu = (menu: AgentMenu, activeId?: string): Promise<string | null> => new Promise(resolve => {
     menu.onEnd = resolve;
     menu.loading = false;
     menu.element.replaceChildren();
     menu.element.removeAttribute("aria-busy");
     menu.element.removeAttribute("aria-label");
     menu.element.setAttribute("role", "menu");
-    const defaultId = agentStatusFor(presentation.lastAgentId)?.agent.id ?? agentStatuses[0]!.agent.id;
+    const defaultId = activeId ?? agentStatusFor(presentation.lastAgentId)?.agent.id ?? agentStatuses[0]!.agent.id;
+    const blocker = activeId && projection ? switchBlocker(projection) : undefined;
+    if (activeId) {
+      menu.element.dataset.switch = "";
+      menu.element.setAttribute("aria-label", "Switch agent");
+    }
     for (const status of agentStatuses) {
-      const unavailable = status.availability.state === "unavailable";
+      const current = activeId === status.agent.id;
+      const problem = activeId ? current ? undefined : targetProblem(status) ?? blocker
+        : status.availability.state === "unavailable" ? status.availability.message : undefined;
+      const unavailable = problem !== undefined;
       const item = document.createElement("button");
       item.type = "button";
       item.className = "chat-agent-menu__item";
@@ -2821,12 +2988,13 @@ export function initChat(api = new ChatApiClient()): void {
       const name = document.createElement("span");
       name.textContent = status.agent.name;
       item.append(name);
-      if (unavailable) {
+      if (current || unavailable || (activeId && destination.target?.targetAgentId === status.agent.id)) {
         const note = document.createElement("span");
         note.className = "chat-agent-menu__note";
-        note.textContent = status.availability.state === "unavailable" ? status.availability.message : "";
+        note.textContent = current ? destination.target ? "Active · Cancel switch" : "Active" : problem ?? "Next message";
         item.append(note);
-        item.setAttribute("aria-disabled", "true");
+        if (current) item.setAttribute("aria-current", "true");
+        if (unavailable) item.setAttribute("aria-disabled", "true");
       }
       item.addEventListener("click", () => {
         if (unavailable) {
@@ -2835,7 +3003,10 @@ export function initChat(api = new ChatApiClient()): void {
           // (spec: an unavailable agent is explained at creation, and
           // every failed agent is repairable from the page). The menu
           // stays open — the healthy agent remains one click away.
-          if (status.availability.state === "unavailable") showUnavailable(status.agent.id, status.availability, { takeover: false });
+          if (status.availability.state === "unavailable") showUnavailable(status.agent.id, status.availability, {
+            menu,
+            takeover: false,
+          });
           return;
         }
         menu.end(status.agent.id);
@@ -2845,6 +3016,63 @@ export function initChat(api = new ChatApiClient()): void {
     // Filled, it is taller than its loading row: placed again for its size.
     menu.place();
     menu.element.querySelector<HTMLButtonElement>(".chat-agent-menu__item.is-default")?.focus();
+  });
+
+  const stageAgent = (targetAgentId: string) => {
+    const active = projection?.conversation?.agent;
+    if (!projection || !active || destination.offline || composer.submitting || child) return;
+    if (targetAgentId !== active.id) {
+      const problem = targetProblem(agentStatusFor(targetAgentId)) ?? switchBlocker(projection);
+      if (problem) { setComposerError(problem); return; }
+    }
+    destination.stage(projection, targetAgentId);
+    closeCommandMenu();
+    setComposerError(null);
+    void applyAgentContext(targetAgentId);
+    renderConfiguration();
+  };
+  retryActive.addEventListener("click", async () => {
+    if (!projection || !destination.offline) return;
+    const id = projection.conversationId;
+    const active = projection.conversation?.agent?.id;
+    const token = selectionGeneration;
+    retryActive.disabled = true;
+    try {
+      if (active && agentStatusFor(active)?.availability.state === "unavailable") {
+        const next = await api.retry(active);
+        setAgentStatuses(agentStatuses.map(status => status.agent.id === active ? next : status));
+        if (token !== selectionGeneration) return;
+        if (next.availability.state === "unavailable") throw new Error(next.availability.message);
+        void applyAgentContext(active);
+      }
+      await refreshSelectedConversation(id);
+    } catch (error) {
+      if (token === selectionGeneration) announce(messageOf(error), true);
+    } finally { retryActive.disabled = false; }
+  });
+  switchButton?.addEventListener("click", async () => {
+    const active = projection?.conversation?.agent;
+    if (!active || child || composer.submitting || needsConfirmation()) return;
+    if (openAgentMenu?.element.hasAttribute("data-switch")) { openAgentMenu.end(null); return; }
+    const generation = selectionGeneration, before = revision();
+    switchButton.setAttribute("aria-expanded", "true");
+    const choice = await fillAgentMenu(mountAgentMenu(undefined, switchButton), active.id);
+    switchButton.setAttribute("aria-expanded", "false");
+    if (generation !== selectionGeneration || before !== revision()) return;
+    if (choice && choice !== destination.target?.targetAgentId) stageAgent(choice);
+    switchButton.focus({ preventScroll: true });
+  });
+  cancelSwitch?.addEventListener("click", () => {
+    if (projection?.conversation?.agent) stageAgent(projection.conversation.agent.id);
+    switchButton?.focus({ preventScroll: true });
+  });
+  confirmSwitch?.addEventListener("click", () => {
+    if (!projection) return;
+    destination.confirmDraft(projection);
+    setComposerError(null);
+    syncControls();
+    save();
+    input.focus();
   });
 
   // `waiting`: the menu an add opened while the chat loaded, which this
@@ -2931,7 +3159,7 @@ export function initChat(api = new ChatApiClient()): void {
   });
   renameForm?.addEventListener("submit", async event => {
     event.preventDefault();
-    if (!projection || !renameInput) return;
+    if (!projection || destination.offline || !renameInput) return;
     const conversationId = projection.conversationId;
     const title = renameInput.value.trim();
     if (!title) {
@@ -2948,6 +3176,10 @@ export function initChat(api = new ChatApiClient()): void {
     controls.forEach(control => { control.disabled = true; });
     try {
       const { conversation } = await api.renameConversation(conversationId, newRequestId(), title);
+      if (projection?.conversationId === conversation.id && !sameBinding(projection, conversation)) {
+        if ((conversation.switchRevision ?? 0) > revision()) recoverSelectedConversation(conversation.id, true);
+        return;
+      }
       void inventoryReconciler.supersede();
       conversations = conversations.map(item => item.id === conversation.id ? conversation : item);
       relabelConversationOption(conversation);
@@ -2972,6 +3204,9 @@ export function initChat(api = new ChatApiClient()): void {
   const keepTouchComposerFocus = (event: MouseEvent) => {
     if (document.documentElement.dataset.uiMode === "touch" && document.activeElement === input) event.preventDefault();
   };
+  confirmSwitch?.addEventListener("mousedown", keepTouchComposerFocus);
+  cancelSwitch?.addEventListener("mousedown", keepTouchComposerFocus);
+  retryActive.addEventListener("mousedown", keepTouchComposerFocus);
   document.querySelector("#chat-work-dock")?.addEventListener("mousedown", event => {
     if ((event.target as Element).closest("summary")) keepTouchComposerFocus(event as MouseEvent);
   });
@@ -3137,12 +3372,13 @@ export function initChat(api = new ChatApiClient()): void {
     return Boolean(projection) && steerReachesAgent(declares, { status: projection?.status, pending: projection?.queued.length ?? 0 });
   }
   function sendSupportsHold(): boolean {
+    if (destination.target) return false;
     const draft = input?.value ?? "";
     return steersWhileBusy(declares) && !sideQuestionOperation(draft) && !localHistoryOperation(draft, commands, declares("reversible-history"));
   }
   function syncSendDescription(): void {
     const touch = document.documentElement.dataset.uiMode === "touch";
-    const sendAction = sideQuestionOperation(input?.value ?? "") ? "Ask side question" : localHistoryOperation(input?.value ?? "", commands, declares("reversible-history")) ? "Send message" : isLiveConversationStatus(projection?.status)
+    const sendAction = destination.target ? `Send to ${displayAgentName()}` : sideQuestionOperation(input?.value ?? "") ? "Ask side question" : localHistoryOperation(input?.value ?? "", commands, declares("reversible-history")) ? "Send message" : isLiveConversationStatus(projection?.status)
       ? steersWhileBusy(declares) && !isListedCommand(input?.value ?? "") && currentPendingAttachments().length === 0 ? "Send as steer; hold 2.5 seconds to queue" : steersWhileBusy(declares) ? "Send to queue" : "Queue message"
       : "Send message";
     send?.setAttribute("aria-label", sendAction);
@@ -3194,6 +3430,7 @@ export function initChat(api = new ChatApiClient()): void {
           throw error;
         });
         if (signal.aborted || projection?.conversationId !== current.conversationId) return;
+        if (!sameBinding(projection, page.conversation)) { recoverSelectedConversation(current.conversationId, true); return; }
         projection = prependSnapshot(projection, page);
         // Publish the prepended DOM and its anchor correction in one frame.
         scheduleRender(false, false);
@@ -3800,8 +4037,13 @@ export function initChat(api = new ChatApiClient()): void {
   ): ChatEventStream =>
     api.stream(id, cursor, {
       event: (event, cursor) => {
+        if (!entry.projection) return;
+        if (event.type === "conversation.updated" && !sameBinding(entry.projection, event.conversation)) {
+          if (generation === childGeneration && (event.conversation.switchRevision ?? 0) > (entry.projection.conversation?.switchRevision ?? 0)) openChildConversation(id, label, true, entry.task);
+          return;
+        }
         streamEvents.record(event, cursor);
-        if (generation !== childGeneration || !entry.projection) return;
+        if (generation !== childGeneration) return;
         const result = applyChatEvent(entry.projection, event, cursor);
         // A gap in a drill-down is refetched in place; it is a view over a
         // turn, so there is no selection to re-run.
@@ -3948,7 +4190,7 @@ export function initChat(api = new ChatApiClient()): void {
           const first = await api.snapshot(id, undefined, signal);
           snapshot = ownsOwner() ? first : null;
         }
-        if (snapshot) break;
+        if (snapshot && snapshot.conversation.id === id && (snapshot.conversation.switchRevision ?? 0) >= (held?.conversation?.switchRevision ?? 0)) break;
         // Keep this read's lifetime and the retained view across incompatible
         // verification pages. Closing/switching aborts the owned wait as well
         // as fetch; no recovery can reopen a departed child.
@@ -3991,6 +4233,7 @@ export function initChat(api = new ChatApiClient()): void {
           throw error;
         });
         if (signal.aborted || generation !== childGeneration || child !== open || !open.projection) return;
+        if (!sameBinding(open.projection, page.conversation)) { openChildConversation(open.conversationId, open.label, true, open.task); return; }
         open.projection = prependSnapshot(open.projection, page);
         renderChild(false);
       });
@@ -4331,10 +4574,10 @@ export function initChat(api = new ChatApiClient()): void {
     if (!projection || !isLiveConversationStatus(projection.status) || cancelling) return;
     // Captured for the round trip: a failure landing after a switch belongs
     // to the conversation whose turn was being cancelled.
-    const conversationId = projection.conversationId;
+    const conversationId = projection.conversationId, before = revision();
     if (document.documentElement.dataset.uiMode === "touch" && hasLiveWorkers()) {
       if (!await confirmChatAction("Stop parent?", "Stops the parent and its still-blocking foreground work. Detached workers continue; their later notifications can wake the parent again.", "Stop parent", stop)) return;
-      if (projection?.conversationId !== conversationId || !isLiveConversationStatus(projection.status) || cancelling) return;
+      if (projection?.conversationId !== conversationId || revision() !== before || !isLiveConversationStatus(projection.status) || cancelling) return;
     }
     cancelling = true;
     setComposerError(null, conversationId);
@@ -4691,7 +4934,7 @@ export function initChat(api = new ChatApiClient()): void {
    * is an empty list, never a request.
    */
   const applyAgentContext = async (agentId: string | undefined): Promise<void> => {
-    const status = agentStatusFor(agentId) ?? agentStatuses[0];
+    const status = agentStatusFor(agentId);
     contextAgentId = status?.agent.id;
     renderLoginNotice();
     models = [];
@@ -4699,7 +4942,7 @@ export function initChat(api = new ChatApiClient()): void {
     commands = [];
     commandInventoryAvailable = false;
     catalogLoading = Boolean(status && status.availability.state !== "unavailable");
-    configurationTrigger.disabled = catalogLoading || !projection;
+    configurationTrigger.disabled = destination.offline || catalogLoading || !projection;
     agent = status?.availability.state === "ready" ? status.availability.agent : undefined;
     if (status && agent?.capabilities.includes("usage")) seedUsage(status.agent.id);
     nameAgent();
@@ -4707,6 +4950,7 @@ export function initChat(api = new ChatApiClient()): void {
     document.querySelectorAll(".chat-unavailable").forEach(panel => panel.remove());
     if (!status) return;
     if (status.availability.state === "unavailable") {
+      if (destination.offline) return;
       showUnavailable(status.agent.id, status.availability, { takeover: false });
       return;
     }
@@ -4952,8 +5196,13 @@ export function initChat(api = new ChatApiClient()): void {
   // not start: it has to carry enough evidence to diagnose the failure from a
   // pasted bug report, and offer the retry that makes a fixed environment
   // recoverable without restarting the workspace.
-  const showUnavailable = (agentId: string, availability: Extract<ChatAvailability, { state: "unavailable" }>, options: { takeover: boolean }) => {
-    form.hidden = true;
+  const showUnavailable = (agentId: string, availability: Extract<ChatAvailability, { state: "unavailable" }>, options: {
+    menu?: AgentMenu;
+    takeover: boolean;
+  }) => {
+    const { menu } = options;
+    if (menu && menu !== openAgentMenu) return;
+    if (!menu) form.hidden = true;
     // A takeover means no agent can serve at all. One agent being down must
     // not block conversations with another, so the chooser and creation stay
     // usable outside the takeover case (spec: one agent's outage does not
@@ -4963,7 +5212,7 @@ export function initChat(api = new ChatApiClient()): void {
       newButton.disabled = true;
     }
     const agentName = agentStatusFor(agentId)?.agent.name ?? agentId;
-    announce(`${agentName}: ${availability.message}`, true);
+    if (!menu) announce(`${agentName}: ${availability.message}`, true);
 
     const panel = document.createElement("div");
     panel.className = "chat-unavailable";
@@ -5007,8 +5256,10 @@ export function initChat(api = new ChatApiClient()): void {
     retry.addEventListener("click", async () => {
       retry.disabled = true;
       retry.textContent = "Retrying…";
-      panel.remove();
-      announce(`Starting ${agentName}…`);
+      if (!menu) {
+        panel.remove();
+        announce(`Starting ${agentName}…`);
+      }
       try {
         const next = await api.retry(agentId);
         setAgentStatuses(agentStatuses.map(status => status.agent.id === agentId ? next : status));
@@ -5016,6 +5267,7 @@ export function initChat(api = new ChatApiClient()): void {
           showUnavailable(agentId, next.availability, options);
           return;
         }
+        if (menu) { menu.end(null); return; }
         if (options.takeover) {
           bootstrapped = false;
           await bootstrap();
@@ -5023,8 +5275,9 @@ export function initChat(api = new ChatApiClient()): void {
         }
         // Only this agent was down: rebuild its context and reload whatever
         // conversation is selected under it.
-        await applyAgentContext(agentId);
         const selectedId = presentation.selectedId;
+        if (selectedId && contextAgentId !== agentId) return;
+        await applyAgentContext(agentId);
         if (selectedId && conversationAgentId(selectedId) === agentId) void selectConversation(selectedId);
       } catch (error) {
         // The retry POST itself failed (network, proxy, credential refresh) —
@@ -5034,6 +5287,14 @@ export function initChat(api = new ChatApiClient()): void {
       }
     });
     panel.append(retry);
+    if (menu) {
+      menu.element.querySelector(".chat-unavailable")?.remove();
+      retry.setAttribute("role", "menuitem");
+      menu.element.append(panel);
+      menu.place();
+      retry.focus();
+      return;
+    }
     state.append(panel);
     state.hidden = false;
   };
@@ -5078,7 +5339,9 @@ export function initChat(api = new ChatApiClient()): void {
       // context load is not (a cold catalog probe can take seconds). The
       // chooser must not wait on the latter — healthy conversations render
       // as soon as the inventory answers.
-      const contextReady = applyAgentContext(preferred.agent.id);
+      // A notification can name a switched conversation missing from the
+      // inventory. Wait for its summary rather than warming another agent.
+      if (!notificationTarget && !awaitingLookup) void applyAgentContext(preferred.agent.id);
       const nextConversations = await api.conversations();
       conversations = dedupeConversationInventory([...conversations, ...nextConversations]);
       // Bootstrap is the silent page-local baseline. The stream starts only
@@ -5095,7 +5358,6 @@ export function initChat(api = new ChatApiClient()): void {
       // pass must not replace it with this snapshot's newest entry.
       if (startupOwnsSelection && selectionGeneration === selectionAtStart) installInitialChooser();
       else patchChooser(hasSelectedConversation ? presentation.selectedId ?? null : null);
-      void contextReady;
       bootstrapped = true;
       // The enumeration above probed every agent; the pre-probe snapshot
       // may still call a failed one usable, and the creation menu would
@@ -5327,6 +5589,7 @@ function readPresentation(storage: Storage | null): Presentation {
       lastAgentId: typeof value.lastAgentId === "string" ? value.lastAgentId : undefined,
       receiptView: parseReceiptView(value.receiptView),
       drafts: value.drafts && typeof value.drafts === "object" ? value.drafts : {},
+      draftRevisions: parseStoredTimestamps(value.draftRevisions),
       quotes: parseStoredQuotes(value.quotes),
       expanded: Array.isArray(value.expanded) ? value.expanded.filter(item => typeof item === "string") : [],
       anchors: parseStoredPositions(value.anchors),

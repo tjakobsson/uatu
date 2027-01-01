@@ -5,7 +5,7 @@
  * `<group>_<verb>` (`render_open`). Each agent then wraps the pair in its own
  * tool name: Claude Code `mcp__uatu-render__render_open`, OpenCode 2.x
  * (client MCP, sanitized `<server>_<tool>`) `uatu-render_render_open`.
- * Antigravity and OpenCode 1.x never receive the tools.
+ * Antigravity receives only the thread group; OpenCode 1.x receives none.
  *
  * The timeline and the media viewer show "Render: open" instead; the raw
  * name stays on the row for debugging. Only the groups and tools Uatu offers
@@ -29,6 +29,7 @@ export type UatuToolName = { group: string; tool: string };
 /** The tools of each group Uatu's registry offers to agents, by group. */
 export const UATU_OFFERED_TOOLS: Readonly<Record<string, readonly string[]>> = {
   render: ["render_open", "render_screenshot", "render_snapshot", "render_click", "render_fill", "render_press", "render_scroll"],
+  thread: ["thread_read"],
 };
 
 const offered = (name: UatuToolName | null): UatuToolName | null =>

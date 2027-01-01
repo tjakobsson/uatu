@@ -1,12 +1,19 @@
 import { describe, expect, test } from "bun:test";
 
-import { ConversationProjection } from "./conversation-projection";
-import { ReversibleHistoryUnsupportedError } from "./errors";
-import { ReversibleHistory, type ReversibleHistoryContext } from "./reversible-history";
 import { ReversibleHistoryTargetError, type TranscriptReadIntent } from "../provider";
 import { IdempotencyReceipts } from "../receipts";
 import { ConversationReplay, type ReplaySubscription } from "../replay";
+import { guardHistory } from "../thread-history";
 import { isLiveConversationStatus, type ChatAgent, type ChatEvent, type ConversationItem, type ConversationSnapshot, type ReversibleHistoryResult, type ReversibleHistoryState } from "../types";
+import { ConversationProjection } from "./conversation-projection";
+import {
+  InteractionConflictError,
+  ReversibleHistoryUnsupportedError,
+} from "./errors";
+import {
+  ReversibleHistory,
+  type ReversibleHistoryContext,
+} from "./reversible-history";
 
 type TestHistoryState = Omit<ReversibleHistoryState, "revertedMessages"> & Partial<Pick<ReversibleHistoryState, "revertedMessages">>;
 const completeState = (state: TestHistoryState): ReversibleHistoryState => ({ ...state, revertedMessages: state.revertedMessages ?? [] });
@@ -87,7 +94,14 @@ function harness(initial: TestHistoryState, visible: ConversationItem[] = [], op
       const current = state;
       projection(id).replace(rows);
       history.remember(id, current);
-      return { items: rows, reversibleHistory: current } as ConversationSnapshot;
+      const snapshot = {
+        items: projection(id).items(),
+        reversibleHistory: current,
+      } as ConversationSnapshot;
+      return {
+        ...snapshot,
+        nativeItems: rows,
+      };
     },
     readVisibleHistory: (id, isCurrent, intent) => reads.visible(id, isCurrent, intent),
     discardBufferedUpdates: id => { discarded.push(id); },
@@ -114,6 +128,65 @@ function harness(initial: TestHistoryState, visible: ConversationItem[] = [], op
     subscribe: (id = "session") => subscriber(projection(id).replay.handoff(() => null).subscription),
   };
 }
+
+describe("linked history guard", () => {
+  for (const covered of [false, true]) test(`clock skew cannot authorize a prior visit's revert (${covered ? "covered" : "legacy"})`, async () => {
+    const prior = userMessage("prior", "earlier visit", 99);
+    const first = userMessage("first", "returned", 50);
+    const last = userMessage("last", "latest", 1);
+    const thread = {
+      createdAt: 0,
+      id: "A:session",
+      segments: [
+        {
+          at: 0,
+          nativeId: "A:session",
+        },
+        {
+          at: 1,
+          nativeId: "B:other",
+        },
+        {
+          at: 2,
+          first: first.id,
+          nativeId: "A:session",
+        },
+      ],
+      title: "Test",
+    };
+    const fixture = harness({
+      canRedo: false,
+      canUndo: true,
+      staged: false,
+    }, [prior, first, last], covered ? { covered } : {});
+    const reverted: string[] = [];
+    fixture.provider.revert = async (_, id) => {
+      reverted.push(id);
+      return {
+        outcome: "changed",
+        state: fixture.state(),
+      };
+    };
+    const revert = (id: string) => fixture.history.mutate("revert", "session", id, id, guardHistory(thread, "revert", id));
+    await expect(revert(prior.id)).rejects.toBeInstanceOf(InteractionConflictError);
+    await revert(last.id);
+    expect(reverted).toEqual([last.id]);
+    fixture.setVisible([prior]);
+    await expect(fixture.history.mutate("undo", "session", "undo", undefined, guardHistory(thread, "undo"))).rejects.toBeInstanceOf(InteractionConflictError);
+    fixture.setState({
+      canRedo: true,
+      canUndo: true,
+      revertedMessages: [{ id: first.id, text: "first" }],
+      staged: true,
+    });
+    fixture.provider.undo = async () => { throw new Error("must not cross the visit boundary"); };
+    fixture.projection("session").statusUpdate("running");
+    const result = await fixture.history.mutate("undo", "session", "again", undefined, guardHistory(thread, "undo"));
+    expect(result).toEqual({ outcome: "nothing-to-undo", state: fixture.state() });
+    expect(fixture.interrupts).toEqual([]);
+    fixture.history.dispose();
+  });
+});
 
 describe("revert in flight", () => {
   test("covers a mutation from before its interrupt until it settles, and a pending reconciliation until it finishes", async () => {

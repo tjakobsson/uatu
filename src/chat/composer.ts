@@ -1,4 +1,6 @@
 import { quotedPrompt, splitQuotedPrompt } from "../preview/quote";
+import type { SwitchTarget } from "./agent-switch";
+import { publicRow } from "./thread-id";
 import { boundedSet } from "../shared/bounded-map";
 import { CHAT_PROMPT_BYTES } from "../shared/chat-limits";
 import { ChatTransportError, ChatConnectionInterruptedError, STEER_ALREADY_DELIVERED_CODE, STEER_WITHDRAWAL_UNCONFIRMED_CODE } from "./client";
@@ -6,15 +8,39 @@ import type { ChatApiClient } from "./client";
 import { AutomaticBackgroundNotices, actionOrigin, automaticBackgroundNote } from "./automatic-background";
 import { newRequestId } from "./ids";
 import { addAcceptedDraft, confirmAcceptedDraft, dropQueuedMessage, markDraftUnconfirmed, noteQueuedMessage, projectionFromSnapshot, removeAcceptedDraft, type ChatProjection } from "./projection";
-import { localHistoryOperation, parsePromptSlashCommand, sideQuestionOperation } from "./slash-commands";
+import {
+  localHistoryOperation,
+  parsePromptSlashCommand,
+  sideQuestionOperation,
+} from "./slash-commands";
 import { CHAT_ATTACHMENT_MAX_BYTES, CHAT_ATTACHMENT_MIME_TYPES, CHAT_ATTACHMENTS_PER_MESSAGE, isLiveConversationStatus, steerRefusedRequestId } from "./types";
-import type { AutomaticBackgroundFeedback, ChatCapability, ChatCommand, ChatEvent, ConversationConfiguration, ConversationSnapshot, ConversationStatus, MessageAttachment, MessageDelivery, QueuedMessage, ReversibleHistoryResult } from "./types";
+import type {
+  AutomaticBackgroundFeedback,
+  ChatCapability,
+  ChatCommand,
+  ChatEvent,
+  ConversationConfiguration,
+  ConversationItem,
+  ConversationSnapshot,
+  ConversationStatus,
+  MessageAttachment,
+  MessageDelivery,
+  QueuedMessage,
+  ReversibleHistoryResult,
+} from "./types";
 
 export type PendingAttachment = MessageAttachment & { id: string; previewUrl: string };
 export type PendingAction = "remove" | "edit" | "queue" | "steer" | "send-now" | "discard";
 export type HistoryOperation = "undo" | "redo" | "revert" | "restore";
 export type PendingQueueAction = { terminal?: boolean };
 const TOO_LATE = "Too late — already delivered";
+
+function refusedRequest(item: ConversationItem): string | undefined {
+  if (item.type !== "notice") return undefined;
+  const prefix = publicRow(item.segment ?? 0, "");
+  if (!item.id.startsWith(prefix)) return undefined;
+  return steerRefusedRequestId(prefix ? { ...item, id: item.id.slice(prefix.length) } : item);
+}
 
 /** Whether busy ordinary text steers: held by the agent until a step boundary
  * (`steering`), or handed to the running turn at once (`immediate-steering`).
@@ -50,6 +76,9 @@ export interface ComposerConversation {
   commandsAvailable(): boolean;
   reloadCommands(): Promise<boolean>;
   agentId(): string | undefined;
+  switchTarget?(): SwitchTarget | undefined;
+  submissionBlocker?(): string | undefined;
+  restoredRevision?(id: string, revision: number): void;
   refreshCommands(agentId: string): void;
   configuration(): { value: ConversationConfiguration; stage: unknown };
   consumeConfiguration(id: string, stage: unknown): void;
@@ -79,7 +108,7 @@ export interface ComposerPresentation {
   error(message: string | null, id?: string): void;
   note(message: string | null, error?: boolean): void;
   announce(message: string, error?: boolean): void;
-  accepted(result: Awaited<ReturnType<ChatApiClient["prompt"]>>): void;
+  accepted(result: Awaited<ReturnType<ChatApiClient["prompt"]>>, agentId: string | undefined): void;
   heldByHold(): void;
 }
 
@@ -126,7 +155,7 @@ export class Composer {
   // recovery when it ends.
   private readonly historyResyncs = new Map<string, HistoryResync>();
   private readonly historyRefresh = new Set<string>();
-  private readonly historyRetries = new Map<string, { operation: HistoryOperation; messageId?: string; requestId: string; result?: ReversibleHistoryResult }>();
+  private readonly historyRetries = new Map<string, { operation: HistoryOperation; messageId?: string; requestId: string; revision: number; result?: ReversibleHistoryResult }>();
   // A held /reload refreshes its owning agent's catalogs only when its own
   // turn completes. An early completion before acceptance conservatively
   // refreshes without retiring the still-unnamed operation.
@@ -180,7 +209,7 @@ export class Composer {
     // history: it settles the draft it names now.
     const drafts = new Set(current.acceptedDrafts.map(draft => draft.requestId));
     for (const item of snapshot.items) {
-      const refused = steerRefusedRequestId(item);
+      const refused = refusedRequest(item);
       if (refused && drafts.has(refused) && item.type === "notice") this.noteSteerRefusal(current.conversationId, refused, item.message);
     }
     current = this.settleRefusedSteers(current.conversationId, current);
@@ -194,7 +223,7 @@ export class Composer {
   observe(event: ChatEvent, applied: boolean): void {
     if (event.type === "conversation.status") this.statusChanged(event.conversationId, event.status);
     // A refusal is evidence however the projection classified its event.
-    const refused = event.type === "item.upsert" ? steerRefusedRequestId(event.item) : undefined;
+    const refused = event.type === "item.upsert" ? refusedRequest(event.item) : undefined;
     if (refused && event.type === "item.upsert" && event.item.type === "notice") {
       this.noteSteerRefusal(event.conversationId, refused, event.item.message);
       this.settleRefusedSteers(event.conversationId);
@@ -241,7 +270,8 @@ export class Composer {
     if (!withdrawals) return current;
     const queued = [...current.queued];
     for (const [id, notice] of withdrawals) {
-      if (current.items.some(item => item.id === `message:${id}`) || this.converted(current, notice.entry)) this.terminal(current.conversationId, id);
+      const row = publicRow(current.conversation?.switchRevision ?? 0, `message:${id}`);
+      if (current.items.some(item => item.id === row) || this.converted(current, notice.entry)) this.terminal(current.conversationId, id);
       else if (!queued.some(entry => entry.id === id)) queued.push(notice.entry);
     }
     return { ...current, queued: queued.map(entry => withdrawals.has(entry.id) ? { ...entry, unconfirmed: true as const } : entry) };
@@ -352,8 +382,9 @@ export class Composer {
 
   /** A send stopped before dispatch: its prompt returns to the draft, and the
    * views redraw it (the attachment strip was cleared on submit). */
-  private restore(id: string, prompt: string): void {
+  private restore(id: string, prompt: string, revision: number): void {
     this.merge(id, prompt);
+    this.conversation.restoredRevision?.(id, revision);
     this.changed("restored", id);
   }
   /** Returns a sent prompt to the draft ahead of anything newer: its typed
@@ -381,8 +412,22 @@ export class Composer {
     if (!current) { this.presentation.note("Conversation history is not loaded. Nothing was sent; your draft was kept. Use Retry read or select another conversation.", true); return; }
     if (this.busy || this.conversation.cancelling() || this.disposed) return;
     const id = current.conversationId, text = this.drafts.read(id);
+    const target = this.conversation.switchTarget?.();
+    const blocker = this.conversation.submissionBlocker?.();
+    if (blocker) { this.presentation.error(blocker, id); return; }
+    if (target && target.switchRevision !== (current.conversation?.switchRevision ?? 0)) {
+      this.presentation.error("The agent changed. Choose the destination again.", id);
+      return;
+    }
     const side = sideQuestionOperation(text);
-    if (side) { await this.askSide(id, text, side.question); return; }
+    const candidate = text.trim();
+    if (target && (side || localHistoryOperation(candidate, this.conversation.commands(), true)
+      || parsePromptSlashCommand(candidate, this.conversation.commands()))) {
+      this.presentation.error("Send an ordinary message to switch agents, or cancel the switch before using a command.", id);
+      return;
+    }
+    const revision = current.conversation?.switchRevision ?? 0;
+    if (side) { await this.askSide(id, text, side.question, revision); return; }
     const history = localHistoryOperation(text, this.conversation.commands(), this.conversation.declares("reversible-history"));
     if (history) {
       if (!this.conversation.commandsAvailable()) {
@@ -391,7 +436,7 @@ export class Composer {
         if (!loaded) { const message = `Chat commands could not be loaded. Submit /${history} again to retry; the command and attachments were kept.`; this.presentation.error(message, id); this.presentation.note(this.conversation.selected() === id ? message : null); this.changed(); return; }
         if (this.conversation.selected() !== id) { this.changed(); return; }
       }
-      await this.history(history, id); return;
+      await this.history(history, id, undefined, revision); return;
     }
     const quotes = this.drafts.readQuotes(id);
     // A command takes arguments, not quotes: flattened into its arguments
@@ -422,10 +467,10 @@ export class Composer {
       this.presentation.error(`This message is too large to send: ${size(bytes)}${quotes.length ? " with its quotes" : ""}, and the limit is ${size(CHAT_PROMPT_BYTES)}. ${quotes.length ? "Remove a quote or shorten the text" : "Shorten the text"}, then send again.`, id);
       return;
     }
-    await this.send(id, quotedPrompt(text, quotes), options);
+    await this.send(id, quotedPrompt(text, quotes), options, target, revision);
   }
   /** `text` is the whole prompt: the typed text with the draft's quotes. */
-  private async send(id: string, text: string, options: { delivery?: MessageDelivery; byHold?: boolean }): Promise<void> {
+  private async send(id: string, text: string, options: { delivery?: MessageDelivery; byHold?: boolean }, target: SwitchTarget | undefined, revision: number): Promise<void> {
     const refusals = this.refusals.get(id) ?? 0;
     // Clear before any yield: edits while uploads drain belong to the next draft.
     this.busy = true; this.presentation.error(null); this.drafts.write(id, ""); this.drafts.writeQuotes(id, []); this.changed("draft", id); this.changed("attachments", id);
@@ -435,23 +480,29 @@ export class Composer {
         this.presentation.note("Uploading images...");
         while (tail) { await tail.catch(() => undefined); const next = this.staging.get(id); tail = next === tail ? undefined : next; }
         if (this.disposed) return;
-        if (this.conversation.read()?.conversationId !== id) { this.restore(id, text); return; }
+        if (this.conversation.read()?.conversationId !== id) { this.restore(id, text, revision); return; }
       }
-      if ((this.refusals.get(id) ?? 0) !== refusals) { this.restore(id, text); this.presentation.note("Message not sent; draft kept"); return; }
+      if ((this.refusals.get(id) ?? 0) !== refusals) { this.restore(id, text, revision); this.presentation.note("Message not sent; draft kept"); return; }
       if (!text.trim() && !this.pendingAttachments(id).length) { if (!this.drafts.read(id).trim() && text) this.drafts.write(id, text); return; }
       const support = this.conversation.imageSupport();
-      if (!support.supported && this.pendingAttachments(id).length) { this.restore(id, text); this.presentation.error(`${support.modelName} cannot see images. Remove them or pick a model with image support.`); return; }
-      await this.dispatch(id, text, options);
+      if (!support.supported && this.pendingAttachments(id).length) { this.restore(id, text, revision); this.presentation.error(`${support.modelName} cannot see images. Remove them or pick a model with image support.`); return; }
+      const blocker = this.conversation.submissionBlocker?.();
+      if (blocker || target !== this.conversation.switchTarget?.() || revision !== (this.conversation.read()?.conversation?.switchRevision ?? 0)) {
+        this.restore(id, text, revision);
+        this.presentation.error(blocker ?? "The destination changed. Check the agent and send again.", id);
+        return;
+      }
+      await this.dispatch(id, text, options, target, revision);
     } finally { this.busy = false; this.changed(); }
   }
-  private async dispatch(id: string, text: string, options: { delivery?: MessageDelivery; byHold?: boolean }): Promise<void> {
+  private async dispatch(id: string, text: string, options: { delivery?: MessageDelivery; byHold?: boolean }, target: SwitchTarget | undefined, revision: number): Promise<void> {
     const staged = [...this.pendingAttachments(id)], missing = [...this.unavailableAttachments(id)];
     const refs = staged.map(({ id, name, mimeType }) => ({ id, name, mimeType }));
     // Captured attachments still consume draft capacity until accepted or
     // restored; otherwise intake during a refusal could create an unsendable draft.
     this.reserves.set(id, (this.reserves.get(id) ?? 0) + staged.length);
     const releaseReserve = () => { const count = (this.reserves.get(id) ?? 0) - staged.length; if (count > 0) this.reserves.set(id, count); else this.reserves.delete(id); };
-    const key = staged.map(entry => entry.id).join("\n"), retry = this.retries.get(id);
+    const key = JSON.stringify([revision, target?.targetAgentId, staged.map(entry => entry.id)]), retry = this.retries.get(id);
     const retried = retry?.text === text && retry.attachments === key;
     const requestId = retried ? retry!.requestId : this.resources.id();
     const { value: configuration, stage } = this.conversation.configuration();
@@ -461,7 +512,7 @@ export class Composer {
     // does not renew the original attempt's permission to insert a message.
     const authority = retried ? retry!.authority : { conversationId: id, epoch, generation: current.generation };
     const declares = (capability: ChatCapability) => this.conversation.declares(capability);
-    const steers = steersWhileBusy(declares);
+    const steers = !target && steersWhileBusy(declares);
     const delivery = steers ? refs.length ? "queue" : options.delivery ?? "steer" : undefined;
     // A steer that would not reach the agent now is dispatched or held by the
     // workspace like any other submission.
@@ -479,13 +530,14 @@ export class Composer {
       if (rest.length) this.reloads.set(id, rest); else this.reloads.delete(id);
     };
     try {
-      const accepted = await this.transport.prompt(id, requestId, text, configuration.model, configuration.mode, configuration.variant, refs.length ? refs : undefined, delivery);
+      const switching = target ? { targetAgentId: target.targetAgentId, switchRevision: revision } : { switchRevision: revision };
+      const accepted = await this.transport.prompt(id, requestId, text, configuration.model, configuration.mode, configuration.variant, refs.length ? refs : undefined, delivery, switching);
       if (this.disposed) return;
       if (accepted.awaitingConfirmation) {
         // Sent to the agent, confirmed later (D9): kept as an unconfirmed
         // draft that its row or a refusal settles, never resent.
         this.retries.delete(id);
-        this.presentation.accepted(accepted);
+        this.presentation.accepted(accepted, agentId);
         const draft = { requestId, messageId: `pending:${requestId}`, text, ...(refs.length ? { attachments: refs } : {}), unconfirmed: true as const, awaiting: true as const };
         boundedSet(this.unknown, id, [...(this.unknown.get(id) ?? []).filter(entry => entry.requestId !== requestId), draft].slice(-20), 100);
         this.update(id, p => ({ ...p, acceptedDrafts: p.acceptedDrafts.map(entry => entry.requestId === requestId ? draft : entry) }));
@@ -500,8 +552,18 @@ export class Composer {
       if (reload) { reload.messageId = accepted.messageId; if (!accepted.pending && accepted.operation !== "reload") retireReload(); }
       this.retries.delete(id);
       if (accepted.delivery !== "steer") this.conversation.consumeConfiguration(id, stage);
-      this.presentation.accepted(accepted);
+      this.presentation.accepted(accepted, agentId);
+      if (target) {
+        // Only the new snapshot knows the boundary, row ids and live cursor.
+        this.update(id, p => removeAcceptedDraft(p, requestId));
+        for (const entry of staged) this.release(entry.previewUrl);
+        this.presentation.note(null);
+        this.changed("accepted", id);
+        await this.conversation.refresh(id).catch(() => false);
+        return;
+      }
       this.update(id, p => {
+        if ((p.conversation?.switchRevision ?? 0) !== revision) return removeAcceptedDraft(p, requestId);
         if (accepted.delivery !== "steer" && !retried && this.conversation.epoch() === epoch && p.configurationRevision === configurationRevision) p = { ...p, configuration: accepted.configuration };
         // Receipts bridge only a fresh acceptance. A replacement snapshot can
         // exclude a message without streaming its removal (bulk resync), so a
@@ -521,7 +583,7 @@ export class Composer {
     } catch (error) {
       if (this.disposed) return;
       retireReload();
-      const unknown = error instanceof ChatTransportError && error.code === "operation_outcome_unknown" || nativeSteer && (error instanceof ChatConnectionInterruptedError || error instanceof ChatTransportError && (error.status === undefined || error.status >= 500));
+      const unknown = error instanceof ChatTransportError && error.code === "operation_outcome_unknown" || (nativeSteer || target) && (error instanceof ChatConnectionInterruptedError || error instanceof ChatTransportError && (error.status === undefined || error.status >= 500));
       if (unknown) {
         // The operation may have applied. Retain original identity and refs as
         // uncertain input, not a restored draft that invites another submission.
@@ -534,19 +596,20 @@ export class Composer {
         for (const entry of staged) this.release(entry.previewUrl);
         this.settleRefusedSteers(id);
         this.dropConfirmed(id);
-        void this.checkUnknown(id, requestId, `Steer (${requestId})`, text);
+        void this.checkUnknown(id, requestId, `${target ? "Agent switch" : "Steer"} (${requestId})`, text);
       } else {
         const message = messageOf(error); this.presentation.announce(message, true);
         this.retries.set(id, { text, requestId, attachments: key, authority });
         this.putAttachments(id, [...staged, ...this.pendingAttachments(id)]); this.putUnavailable(id, [...missing, ...this.unavailableAttachments(id)]);
         this.update(id, p => removeAcceptedDraft(p, requestId)); this.merge(id, text);
+        this.conversation.restoredRevision?.(id, revision);
         this.changed("restored", id);
         this.presentation.error(`${message}. Draft restored.`, id); this.presentation.note("Message not accepted; draft restored");
       }
     } finally { releaseReserve(); }
   }
 
-  private async askSide(id: string, captured: string, question: string): Promise<void> {
+  private async askSide(id: string, captured: string, question: string, revision: number): Promise<void> {
     if (!this.conversation.declares("side-generation")) { this.presentation.error("/btw side answers are not supported by this agent. Nothing was sent."); return; }
     if (!question) { this.presentation.error("Add a side question after /btw. Nothing was sent."); return; }
     if (this.pendingAttachments(id).length || this.staging.has(id) || this.drafts.readQuotes(id).length) { this.presentation.error("/btw uses existing conversation context only. Remove pending images and quotes before asking a side question."); return; }
@@ -557,7 +620,11 @@ export class Composer {
       if (this.disposed) return;
       const failure = `Side answer failed: ${messageOf(error)}. No conversation message was sent. No automatic retry was made.`;
       boundedSet(this.answers, id, { question, text: failure, failed: true }, 200);
-      this.drafts.write(id, this.drafts.read(id) || captured); this.presentation.error(failure, id);
+      if (!this.drafts.read(id)) {
+        this.drafts.write(id, captured);
+        this.conversation.restoredRevision?.(id, revision);
+      }
+      this.presentation.error(failure, id);
     } finally { this.generating.delete(id); this.changed(); }
   }
 
@@ -589,7 +656,7 @@ export class Composer {
           consumed = true;
           const now = this.conversation.read();
           const currentEntry = now?.conversationId === id ? now.queued.find(candidate => candidate.id === messageId) : undefined;
-          if (this.disposed || !currentEntry || !this.eligible(id, currentEntry, action)
+          if (this.disposed || !currentEntry || (now?.conversation?.switchRevision ?? 0) !== (current.conversation?.switchRevision ?? 0) || !this.eligible(id, currentEntry, action)
             || action === "discard" && currentEntry.admissionUncertaintyId !== token) return false;
           return this.runPending(id, entry, action);
         },
@@ -604,6 +671,7 @@ export class Composer {
     return !(entry.unconfirmed || withdrawal) || action === "remove" && !!withdrawal;
   }
   private async runPending(id: string, entry: QueuedMessage, action: PendingAction): Promise<boolean> {
+    const revision = this.conversation.read()?.conversation?.switchRevision ?? 0;
     const messageId = entry.id, withdrawalUnknown = this.withdrawals.get(id)?.has(messageId);
     // Classify the initiating operation before presentation callbacks or transport
     // can switch the selected conversation and its advertised capabilities.
@@ -633,6 +701,7 @@ export class Composer {
       if (this.disposed) return false;
       if (action === "edit") {
         if (this.withdrawals.get(id)?.has(messageId)) throw new ChatTransportError("Withdrawal is still unconfirmed", 409, STEER_WITHDRAWAL_UNCONFIRMED_CODE);
+        this.conversation.restoredRevision?.(id, revision);
         this.loadPending(id, entry);
       }
       if (action === "remove" && withdrawalUnknown && "removed" in result && result.removed === true) {
@@ -712,7 +781,8 @@ export class Composer {
   private historyPreservedState(operation: HistoryOperation): string {
     return operation === "undo" || operation === "redo" ? "command and attachments" : "composer and attachments";
   }
-  async history(operation: HistoryOperation, id: string, messageId?: string): Promise<void> {
+  async history(operation: HistoryOperation, id: string, messageId?: string, revision = this.conversation.read()?.conversation?.switchRevision ?? 0): Promise<void> {
+    if (this.conversation.switchTarget?.()) { this.presentation.error("Cancel the switch before changing history.", id); return; }
     if (this.busy || this.disposed) return;
     const label = operation[0]!.toUpperCase() + operation.slice(1);
     this.busy = true;
@@ -723,9 +793,10 @@ export class Composer {
     const instruction = this.historyRetryInstruction(operation);
     const preserved = this.historyPreservedState(operation);
     try {
-      const pending = this.historyRetries.get(id);
+      const previous = this.historyRetries.get(id);
+      const pending = previous?.revision === revision ? previous : undefined;
       if (pending?.result && pending.operation === operation && pending.messageId === messageId) {
-        await this.installHistory(operation, id, pending.result);
+        await this.installHistory(operation, id, pending.result, revision);
         return;
       }
       if (this.historyRefresh.has(id) && !await this.conversation.refresh(id)) {
@@ -734,7 +805,14 @@ export class Composer {
         this.presentation.note(message);
         return;
       }
+      const view = this.conversation.read();
+      if (view?.conversationId !== id || (view.conversation?.switchRevision ?? 0) !== revision || this.conversation.switchTarget?.()) {
+        this.presentation.error("The destination changed. Check the conversation and try again.", id);
+        this.presentation.note(null);
+        return;
+      }
       const retry = pending?.operation === operation && pending.messageId === messageId ? pending : {
+        revision,
         operation,
         ...(messageId ? { messageId } : {}),
         requestId: this.resources.id(),
@@ -756,7 +834,7 @@ export class Composer {
         return;
       }
       retry.result = result;
-      await this.installHistory(operation, id, result);
+      await this.installHistory(operation, id, result, revision);
     } catch (error) {
       if (this.disposed) return;
       let message = `${label} failed: ${messageOf(error)}. ${preserved[0]!.toUpperCase()}${preserved.slice(1)} kept.`;
@@ -776,7 +854,7 @@ export class Composer {
       this.changed();
     }
   }
-  private async installHistory(operation: HistoryOperation, id: string, result: ReversibleHistoryResult): Promise<void> {
+  private async installHistory(operation: HistoryOperation, id: string, result: ReversibleHistoryResult, revision: number): Promise<void> {
     const label = operation[0]!.toUpperCase() + operation.slice(1);
     this.retries.delete(id);
     this.generations.set(id, (this.generations.get(id) ?? 0) + 1);
@@ -811,6 +889,7 @@ export class Composer {
     const { available, unavailable } = this.convertStoredAttachments(restored.attachments ?? []);
     this.putAttachments(id, available);
     this.putUnavailable(id, unavailable);
+    if (restored.text || restored.attachments?.length) this.conversation.restoredRevision?.(id, revision);
     this.historyRetries.delete(id);
     const count = this.unavailableAttachments(id).length;
     const message = count ? `${count} restored ${count === 1 ? "attachment is" : "attachments are"} unavailable and will not be sent.` : null;

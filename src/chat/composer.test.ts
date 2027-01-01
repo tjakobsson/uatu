@@ -68,6 +68,126 @@ function fixture(overrides: Partial<ComposerTransport> = {}) {
   };
 }
 
+test("switch Send refuses commands and incompatible images, submits once without steering and refreshes the same id", async () => {
+  const f = fixture();
+  const target = { targetAgentId: "other", switchRevision: 0 };
+  f.context.switchTarget = () => target;
+  f.context.commands = () => [{ name: "reload", description: "", argumentHint: "", kind: "command" }];
+  f.setProjection({ status: "idle" });
+  const refreshes: string[] = [];
+  f.refresh(async id => { refreshes.push(id); return true; });
+  for (const command of [
+    "/btw why?",
+    "/reload",
+    "/undo",
+  ]) {
+    f.composer.edit(command);
+    await f.composer.submit();
+    expect(f.texts.get("one")).toBe(command);
+    expect(f.errors.at(-1)?.[0]).toContain("ordinary message");
+  }
+  f.composer.edit("review");
+  await f.composer.attach([image()]);
+  f.context.imageSupport = () => ({ supported: false, modelName: "Other" });
+  await f.composer.submit();
+  expect(f.prompts).toHaveLength(0);
+  expect(f.texts.get("one")).toBe("review");
+  expect(f.composer.pendingAttachments()).toHaveLength(1);
+  f.context.imageSupport = () => ({ supported: true });
+  await f.composer.submit();
+  expect(f.prompts).toHaveLength(1);
+  expect(f.prompts[0]!.slice(7)).toEqual([undefined, target]);
+  expect(f.projection().items).toEqual([]);
+  expect(refreshes).toEqual(["one"]);
+});
+
+test("a path beginning with a destination command is an ordinary switch prompt", async () => {
+  const f = fixture();
+  const target = { targetAgentId: "other", switchRevision: 0 };
+  f.context.switchTarget = () => target;
+  f.context.commands = () => [{ name: "build", description: "", argumentHint: "", kind: "command" }];
+  f.setProjection({ status: "idle" });
+  f.composer.edit("/build/notes.md");
+  await f.composer.submit();
+  expect(f.prompts[0]?.[2]).toBe("/build/notes.md");
+  expect(f.prompts[0]?.[8]).toEqual(target);
+});
+
+test("refusing a switch preserves the private draft; cancelling cannot retry the switch receipt", async () => {
+  const f = fixture();
+  f.setProjection({ status: "idle" });
+  const target = { targetAgentId: "other", switchRevision: 0 };
+  f.context.switchTarget = () => target;
+  f.transport.prompt = async (...args) => {
+    f.prompts.push(args);
+    if (args[8]?.targetAgentId) throw new ChatTransportError("Log in to Other", 409, "agent-login-required");
+    return acceptance();
+  };
+  f.composer.edit("private draft");
+  await f.composer.attach([image()]);
+  await f.composer.submit();
+  expect(f.errors.at(-1)?.[0]).toContain("Log in to Other");
+  expect(f.texts.get("one")).toBe("private draft");
+  expect(f.composer.pendingAttachments()).toHaveLength(1);
+  expect(f.prompts).toHaveLength(1);
+  f.context.switchTarget = () => undefined;
+  await f.composer.submit();
+  expect(f.prompts[1]?.[8]).toEqual({ switchRevision: 0 });
+  expect(f.prompts[1]?.[1]).not.toBe(f.prompts[0]?.[1]);
+});
+
+test("a definite pre-dispatch failure restores the switch draft but an ambiguous server failure does not", async () => {
+  for (const [status, code, restored] of [
+    [409, "chat_error", true],
+    [409, "operation_outcome_unknown", false],
+    [502, "chat_error", false],
+  ] as const) {
+    const f = fixture({ prompt: async () => { throw new ChatTransportError("Dispatch failed", status, code); } });
+    const target = { targetAgentId: "other", switchRevision: 0 };
+    f.context.switchTarget = () => target;
+    f.setProjection({ status: "idle" });
+    f.composer.edit("private draft");
+    await f.composer.attach([image()]);
+    await f.composer.submit();
+    expect(f.texts.get("one")).toBe(restored ? "private draft" : "");
+    expect(f.composer.pendingAttachments()).toHaveLength(restored ? 1 : 0);
+    expect(f.composer.acceptedDrafts("one")).toHaveLength(restored ? 0 : 1);
+  }
+});
+
+test("Undo waiting for command discovery cannot follow a switch", async () => {
+  const f = fixture();
+  f.context.commandsAvailable = () => false;
+  f.context.reloadCommands = async () => {
+    f.setProjection({ conversation: { id: "one", title: "Test", createdAt: 1, updatedAt: 1, status: "idle", switchRevision: 1 } });
+    return true;
+  };
+  let calls = 0;
+  f.transport.undo = async () => { calls++; throw new Error("unexpected"); };
+  f.composer.edit("/undo");
+  await f.composer.submit();
+  expect(calls).toBe(0);
+  expect(f.texts.get("one")).toBe("/undo");
+  expect(f.errors.at(-1)?.[0]).toContain("destination changed");
+});
+
+test("a late receipt cannot attach the previous visit's request or images to a reused message id", async () => {
+  const response = deferred<ReturnType<typeof acceptance>>();
+  const f = fixture({ prompt: async () => response.promise });
+  const conversation = { id: "one", title: "Test", createdAt: 1, updatedAt: 1, status: "idle" as const, switchRevision: 1 };
+  f.setProjection({ conversation, status: "idle" });
+  f.composer.edit("previous visit");
+  await f.composer.attach([image()]);
+  const sending = f.composer.submit();
+  const current = { type: "user_message" as const, id: "visit:2:message:message-1", segment: 2, text: "new visit", createdAt: 2 };
+  f.reload();
+  f.setProjection({ conversation: { ...conversation, switchRevision: 2 }, items: [current] });
+  response.resolve(acceptance());
+  await sending;
+  expect(f.projection().items).toEqual([current]);
+  expect(f.projection().acceptedDrafts).toEqual([]);
+});
+
 test("ordinary send captures once, accepts without consuming newer text and releases previews", async () => {
   const response = deferred<ReturnType<typeof acceptance>>();
   const f = fixture(); f.transport.prompt = async (...args) => { f.prompts.push(args); return response.promise; };
@@ -430,6 +550,19 @@ test("withdrawal uncertainty permits cancellation-only retry against the origina
   f.setProjection({ queued: [entry()] }); f.composer.edit("Private"); await f.composer.pending("native-original", "edit");
   expect(f.composer.pending("native-original", "edit")).toBeUndefined(); expect(f.texts.get("one")).toBe("Private");
   await f.composer.pending("native-original", "remove"); expect(ids).toEqual(["native-original", "native-original"]); expect(f.projection().queued).toEqual([]);
+});
+
+test("withdrawal recovery matches a native steer against only the active visit's transcript", async () => {
+  const f = fixture({ removeQueued: async () => { throw new ChatTransportError("Unknown", 502); } });
+  const conversation = { id: "one", title: "Test", createdAt: 1, updatedAt: 1, status: "running" as const, switchRevision: 1 };
+  f.setProjection({ conversation, queued: [entry()] });
+  await f.composer.pending("native-original", "remove");
+  const old = { type: "user_message" as const, id: "message:native-original", text: "older", segment: 0, createdAt: 1 };
+  const page = { conversation, generation: "g", configuration: {}, cursor: "", queued: [], items: [old] };
+  expect(f.composer.acceptSnapshot(page, []).queued[0]?.unconfirmed).toBe(true);
+  page.items.push({ ...old, segment: 1, id: "visit:1:message:native-original", text: "Pending" });
+  expect(f.composer.acceptSnapshot(page, []).queued).toEqual([]);
+  expect(f.composer.withdrawalRetries("one")).toBeUndefined();
 });
 
 test("discard confirmation is single-use, rechecks token and never invokes native removal", async () => {
@@ -799,6 +932,23 @@ for (const order of ["after the receipt", "before the receipt"] as const) test(`
   f.context.write(f.composer.acceptSnapshot(snapshot, f.composer.acceptedDrafts("one")));
   expect(f.projection().acceptedDrafts).toEqual([]);
   expect(f.texts.get("one")).toBe("");
+});
+
+for (const replay of [true, false]) test(`a linked steer refusal restores the draft on ${replay ? "snapshot" : "stream"}`, async () => {
+  const f = immediateFixture({ prompt: async (...args) => { f.prompts.push(args); return acceptance({ delivery: "steer", awaitingConfirmation: true }); } });
+  const conversation = { id: "one", title: "Test", createdAt: 1, updatedAt: 1, status: "running" as const, switchRevision: 2 };
+  f.setProjection({ conversation });
+  f.composer.edit("not accepted");
+  await f.composer.submit();
+  const notice = steerRefusedNotice(f.prompts[0]![1], "try later", 1);
+  const item = { ...notice, segment: 2, id: `visit:2:${notice.id}` };
+  if (replay) {
+    f.context.write(f.composer.acceptSnapshot({ conversation, generation: "g", configuration: {}, cursor: "", items: [item] }, f.projection().acceptedDrafts));
+  } else {
+    f.composer.observe({ type: "item.upsert", conversationId: "one", generation: "g", sequence: 1, item }, true);
+  }
+  expect(f.texts.get("one")).toBe("not accepted");
+  expect(f.projection().acceptedDrafts).toEqual([]);
 });
 
 test("immediate steering: a steer awaiting confirmation is kept unconfirmed, settles on its row, and returns on a refusal", async () => {

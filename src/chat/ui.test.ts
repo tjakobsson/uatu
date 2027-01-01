@@ -5027,6 +5027,9 @@ describe("chat reversible-history composer", () => {
             await waitUntil(() => reads === before + 1);
             recovery.resolve({ ...snapshot("one"), queued: [original] });
             await waitUntil(() => document.querySelector("#chat-composer-error")!.textContent!.includes("Definite refusal"));
+            // The error can precede the replacement snapshot's paint. Check
+            // the recovered dock before this isolated test removes the DOM.
+            await waitUntil(() => !document.querySelector("#chat-timeline")!.hasAttribute("aria-busy"));
             expect(document.querySelector('[data-chat-queued-id="native-original"]')).not.toBeNull();
           } else await waitUntil(() => document.querySelector("#chat-state")!.textContent!.includes("Definite refusal"));
           expect(reads).toBe(before + (outcome === "refused-409" ? 1 : 0));
@@ -8204,5 +8207,8 @@ describe("a question's owed-answer line", () => {
   });
 });
 
-restoreDomGlobalsAfterAll();
+// Each withdrawal case already owns a separate process. Chat survives
+// pagehide, so its last frame can still render after the test returns.
+// Leave that process's document in place until exit; it has no next case.
+if (process.env.UATU_WITHDRAWAL_UI_CASE !== "1") restoreDomGlobalsAfterAll();
 }

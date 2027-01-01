@@ -6,39 +6,72 @@ import { boundedSet } from "../shared/bounded-map";
 import { ProviderUpdateCoalescer } from "./coalescer";
 import { chatTask, chatTimeout, clearChatTimeout, type ChatTaskScheduler } from "./task-scheduler";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
-import type { NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle, TranscriptReadIntent } from "./provider";
-import { InterruptNotAppliedError, UnsupportedVariantSelectionError, type ChatProvider, type ProviderAttachment, type ProviderSession } from "./provider";
+import type {
+  NormalizedProviderEvent,
+  NormalizedProviderUpdate,
+  NormalizedSessionLifecycle,
+} from "./provider";
+import {
+  type ChatProvider,
+  InterruptNotAppliedError,
+  OperationOutcomeUnknownError,
+  type ProviderAttachment,
+  type ProviderSession,
+  UnsupportedVariantSelectionError,
+} from "./provider";
 import { IdempotencyReceipts } from "./receipts";
 import { CommandAttachmentsError, ConversationRenameUnsupportedError, InvalidConversationTitleError, InvalidModelSelectionError, InvalidModeSelectionError, InvalidVariantSelectionError, SideGenerationUnsupportedError, UnknownAttachmentError, UsageUnsupportedError } from "./adapter/errors";
 import { ConversationReplay, type ReplaySubscription } from "./replay";
 import { Interactions } from "./adapter/interactions";
-import { ReversibleHistory } from "./adapter/reversible-history";
-import { Dock, type PromptAcceptance } from "./adapter/dock";
-import { HistoryReader } from "./adapter/history-reader";
+import {
+  ReversibleHistory,
+  type ReversibleHistoryGuard,
+} from "./adapter/reversible-history";
+import {
+  Dock,
+  type DockDispatchInput,
+  type PromptAcceptance,
+} from "./adapter/dock";
+import {
+  HistoryReader,
+  type HistoryReadOptions,
+} from "./adapter/history-reader";
 import { BackgroundRecovery } from "./adapter/background-recovery";
 import { WorkerAccounting } from "./adapter/worker-accounting";
 import { ConversationProjection, LruProjectionStore, snapshotTurns, StreamProvenance, type ConversationProjectionStore } from "./adapter/conversation-projection";
 import { parsePromptSlashCommand, sideQuestionOperation } from "./slash-commands";
 import { isLiveConversationStatus } from "./types";
-import type { ChatActionContext, AutomaticBackgroundFeedback } from "./types";
+import {
+  assertHandoffBoundary,
+  assertSwitchLaneFree,
+  SwitchAdmission,
+} from "./adapter/switch";
 import type {
+  AgentUsageReport,
+  AutomaticBackgroundFeedback,
   BackgroundTaskOutput,
+  ChatAccountChange,
+  ChatActionContext,
   ChatActivity,
   ChatAgent,
-  ChatMode,
   ChatCommand,
+  ChatLoginState,
+  ChatMode,
   ChatModel,
   ConversationConfiguration,
+  ConversationItem,
   ConversationSnapshot,
   ConversationStatus,
   ConversationSummary,
   MessageAttachment,
   MessageDelivery,
-  PermissionOutcome,
   ModelSelection,
+  PermissionOutcome,
   QuestionOutcome,
   ReversibleHistoryResult,
-  AgentUsageReport, UsageReadMode, UsageReadResult, ChatAccountChange, ChatLoginState } from "./types";
+  UsageReadMode,
+  UsageReadResult,
+} from "./types";
 import { ConversationNotFoundError, isSessionInWorkspace } from "./workspace";
 
 const INVENTORY_SESSION_LIMIT = 2_048;
@@ -75,42 +108,44 @@ export type ChatEventMetrics = { inc(name: string, delta?: number): void };
 const MAX_COUNTED_EVENT_TYPES = 64;
 
 export type ChatAdapterOptions = {
-  provider: ChatProvider;
-  workspacePath: string;
-  // Resolves a workspace-issued attachment id to its stored bytes' location
-  // and sniffed type. Absent (a harness without a store) means every
-  // attachment-bearing prompt is refused as unknown.
-  resolveAttachment?: (id: string) => Promise<{ id: string; mimeType: string; absolutePath: string } | null>;
-  generation?: string;
-  replayBytes?: number;
-  receiptEntries?: number;
-  receiptBytes?: number;
-  receiptTtlMs?: number;
-  maxProjections?: number;
-  /** Optional projection store; by default an LRU bounded by `maxProjections`,
-   * which is ignored when a store is given. Tests inject one to reach a
-   * conversation's projection. */
-  projectionStore?: ConversationProjectionStore;
+  /** Optional native accounting enrichment; independent of required history. */
+  accountingReadTimeoutMs?: number;
+  automaticBackgroundTimeoutMs?: number;
   coalesceWindowMs?: number;
-  /** Optional scheduler for detached recovery work; native scheduling by default. */
-  taskScheduler?: ChatTaskScheduler;
+  generation?: string;
+  historyReadTimeoutMs?: number;
+  id?: () => string;
+  isThreadMember?: (id: string) => boolean;
+  maxProjections?: number;
   // Optional diagnostic sink. When present the pump counts events it could not
   // use, so an operator can discover what a live workspace is discarding.
   metrics?: ChatEventMetrics;
   now?: () => number;
-  id?: () => string;
-  // Total deadline for cancellation, settlement and read-side recovery.
-  steerWithdrawTimeoutMs?: number;
-  historyReadTimeoutMs?: number;
-  /** Optional native accounting enrichment; independent of required history. */
-  accountingReadTimeoutMs?: number;
-  automaticBackgroundTimeoutMs?: number;
-  steerAdmissionTimeoutMs?: number;
   // Called when activity() may read differently than it last did (already
   // deduplicated here). The service forwards it to whoever watches the
   // workspace's activity summary.
   onActivityChange?: () => void;
+  onExecutionChange?: (id: string, busy: boolean) => void;
   onNotification?: (event: AgentNotificationEvent) => void;
+  /** Optional projection store; by default an LRU bounded by `maxProjections`,
+   * which is ignored when a store is given. Tests inject one to reach a
+   * conversation's projection. */
+  projectionStore?: ConversationProjectionStore;
+  provider: ChatProvider;
+  receiptBytes?: number;
+  receiptEntries?: number;
+  receiptTtlMs?: number;
+  replayBytes?: number;
+  // Resolves a workspace-issued attachment id to its stored bytes' location
+  // and sniffed type. Absent (a harness without a store) means every
+  // attachment-bearing prompt is refused as unknown.
+  resolveAttachment?: (id: string) => Promise<{ id: string; mimeType: string; absolutePath: string } | null>;
+  steerAdmissionTimeoutMs?: number;
+  // Total deadline for cancellation, settlement and read-side recovery.
+  steerWithdrawTimeoutMs?: number;
+  /** Optional scheduler for detached recovery work; native scheduling by default. */
+  taskScheduler?: ChatTaskScheduler;
+  workspacePath: string;
 };
 
 export class ChatAdapter {
@@ -120,6 +155,7 @@ export class ChatAdapter {
   private readonly resolveAttachment: ChatAdapterOptions["resolveAttachment"];
   private readonly replayBytes: number;
   private readonly id: () => string;
+  private readonly isThreadMember: ChatAdapterOptions["isThreadMember"];
   private readonly projections: ConversationProjectionStore;
   private readonly replayClock = { next: 0 };
   private readonly receipts: IdempotencyReceipts;
@@ -138,12 +174,18 @@ export class ChatAdapter {
   // survives projection eviction. This is what distinguishes "the store says
   // running because OpenCode died mid-turn" from "running right now".
   private readonly liveTurns = new Map<string, ConversationStatus>();
+  private readonly sideQuestions = new Map<string, number>();
   // Request-scoped execution fences, not inbox/activity revisions. A native
   // parent wake can overtake an interrupt response (even across projection
   // eviction); its live status makes that old response stale. Only in-flight
   // Stops retain an observer, and the admission lane permits one per session.
   private readonly stoppingTurns = new Map<string, { resumed: boolean; status?: ConversationStatus }>();
   private readonly onActivityChange: (() => void) | undefined;
+  private readonly onExecutionChange?: ChatAdapterOptions["onExecutionChange"];
+  // Keep the native reason across projection eviction: dismissing the last
+  // queue row must not release a running turn, background work or a wakeup.
+  private readonly nativeExecutions = new Set<string>();
+  private readonly executing = new Set<string>();
   private lastActivity: ChatActivity = { working: false, awaiting: false, unresolved: false };
   private readonly coalesceWindowMs: number | undefined;
   private readonly taskScheduler: ChatTaskScheduler | undefined;
@@ -159,6 +201,7 @@ export class ChatAdapter {
   private readonly background: BackgroundRecovery;
   private readonly accounting: WorkerAccounting;
   private readonly dock: Dock;
+  private readonly switchAdmission: SwitchAdmission;
   private readonly historyReader: HistoryReader;
   // Mirrors a running OpenCode TUI: once this adapter accepts a prompt, the
   // next conversation starts from that process-local selection. A fresh
@@ -185,8 +228,10 @@ export class ChatAdapter {
     this.taskScheduler = options.taskScheduler;
     this.metrics = options.metrics;
     this.id = options.id ?? randomUUID;
+    this.isThreadMember = options.isThreadMember;
     const historyReadTimeoutMs = options.historyReadTimeoutMs ?? DEFAULT_HISTORY_READ_TIMEOUT_MS;
     this.onActivityChange = options.onActivityChange;
+    this.onExecutionChange = options.onExecutionChange;
     this.receipts = new IdempotencyReceipts({
       maxEntries: options.receiptEntries ?? 1_000,
       maxBytes: options.receiptBytes ?? 512 * 1024,
@@ -229,30 +274,41 @@ export class ChatAdapter {
       activityMayHaveChanged: () => this.activityMayHaveChanged(),
     });
     this.dock = new Dock({
-      provider: this.provider,
-      capabilities: () => this.agent().capabilities,
-      steerWithdrawTimeoutMs: options.steerWithdrawTimeoutMs,
-      steerAdmissionTimeoutMs: options.steerAdmissionTimeoutMs,
-      id: () => this.id(),
-      receipt: (key, operation) => this.receipts.run(key, operation),
       admit: (conversationId, operation) => this.enqueuePromptAdmission(conversationId, operation),
-      ownsOrdering: conversationId => this.promptAdmissions.has(conversationId) || this.stoppingTurns.has(conversationId),
-      requireSession: conversationId => this.requireSession(conversationId),
-      projection: conversationId => this.projection(conversationId),
-      existingProjection: conversationId => this.projections.get(conversationId),
-      turnActive: (conversationId, projection) => this.turnActive(conversationId, projection),
-      configuration: conversationId => this.configuration(conversationId),
-      knownConfiguration: conversationId => this.configurations.get(conversationId),
+      background: this.background,
+      capabilities: () => this.agent().capabilities,
       commitConfiguration: (conversationId, fallback, model, mode, variant) => this.commitConfiguration(conversationId, fallback, model, mode, variant),
+      configuration: conversationId => this.configuration(conversationId),
       dispatch: (conversationId, projection, session, input) => this.dispatchPrompt(conversationId, projection, session, input),
+      ensureStream: () => { if (!this.pumpPromise) void this.startEventPump().catch(() => undefined); },
+      existingProjection: conversationId => this.projections.get(conversationId),
+      id: () => this.id(),
+      inputChanged: id => this.refreshExecution(id),
+      knownConfiguration: conversationId => this.configurations.get(conversationId),
       locateAttachments: attachments => this.locateAttachments(attachments),
+      ownsOrdering: conversationId => this.promptAdmissions.has(conversationId) || this.stoppingTurns.has(conversationId),
+      projection: conversationId => this.projection(conversationId),
+      provider: this.provider,
+      receipt: (key, operation) => this.receipts.run(key, operation),
+      requireSession: conversationId => this.requireSession(conversationId),
       reversibleHistory: {
         pausesDelivery: conversationId => this.reversibleHistory.pausesDelivery(conversationId),
         reconcile: (conversationId, isCurrent, intent) => this.reversibleHistory.reconcile(conversationId, isCurrent, intent),
       },
-      background: this.background,
+      steerAdmissionTimeoutMs: options.steerAdmissionTimeoutMs,
+      steerWithdrawTimeoutMs: options.steerWithdrawTimeoutMs,
       streamController: () => this.pumpController,
-      ensureStream: () => { if (!this.pumpPromise) void this.startEventPump().catch(() => undefined); },
+      turnActive: (conversationId, projection) => this.turnActive(conversationId, projection),
+    });
+    this.switchAdmission = new SwitchAdmission({
+      disposed: () => this.disposed,
+      dock: this.dock,
+      interactions: this.interactions,
+      projection: id => this.projection(id),
+      provider: this.provider,
+      sideQuestion: id => this.sideQuestions.has(id),
+      stopping: id => this.stoppingTurns.has(id),
+      summary: session => this.summary(session),
     });
     this.reversibleHistory = new ReversibleHistory({
       provider: this.provider,
@@ -370,9 +426,19 @@ export class ChatAdapter {
     return [...commands.filter(command => !localNames.has(command.name)), ...REVERSIBLE_HISTORY_COMMANDS];
   }
 
-  async createConversation(): Promise<ConversationSnapshot> {
+  async createConversation(allocated?: (id: string) => void): Promise<ConversationSnapshot> {
     const configuration = this.newConversationDefaults ?? await this.provider.newConversationConfiguration();
-    const created = await this.provider.createSession(this.id(), configuration);
+    // A provisional session must stay private even if a subsequent lookup
+    // or history read fails. ACP can report the ID before its MCP handshake.
+    let recorded: string | undefined;
+    const record = allocated && ((id: string) => {
+      if (recorded === id) return;
+      if (recorded !== undefined) throw new ConversationNotFoundError();
+      allocated(id);
+      recorded = id;
+    });
+    const created = await this.provider.createSession(this.id(), configuration, record);
+    record?.(created.id);
     const session = await this.requireSession(created.id);
     this.rememberInventorySession(session.id, await this.classifyInventorySession(session), true);
     const projection = this.projection(session.id);
@@ -401,7 +467,12 @@ export class ChatAdapter {
     return { version: 1, conversationId: id, complete: true, entries: compactWorkerEvidence(snapshot.items) };
   }
 
-  async history(id: string, options: { cursor?: string; limit?: number; intent?: TranscriptReadIntent } = {}): Promise<ConversationSnapshot> {
+  async confirmSessionMissing(id: string) {
+    return this.provider.confirmSessionMissing ? this.provider.confirmSessionMissing(id) : !await this.provider.getSession(id);
+  }
+
+  async history(id: string, options: Omit<HistoryReadOptions, "workers"> = {}): Promise<ConversationSnapshot> {
+    if (options.threadRead === "archive" || options.threadRead === "metadata") return this.historyReader.history(id, options);
     if (this.provider.waitForEventStream && !this.pumpPromise) void this.startEventPump().catch(() => undefined);
     const read = this.historyReader.history(id, options);
     const need = options.cursor || options.limit !== undefined ? undefined : this.priceNeeds.get(id);
@@ -465,6 +536,8 @@ export class ChatAdapter {
   // nothing else would ever settle its adapter-level records. If it returns,
   // its activity is re-derived from new events.
   private forgetActivity(conversationId: string): void {
+    this.nativeExecutions.delete(conversationId);
+    this.recordExecution(conversationId, false);
     this.background.forgetConversation(conversationId);
     this.dock.forget(conversationId);
     this.interactions.forgetConversation(conversationId);
@@ -517,13 +590,12 @@ export class ChatAdapter {
     this.inventory.dispose();
     // The provider's own resources retire with the adapter: live agent
     // sessions must not keep working with no event consumer left.
-    if (this.provider.reconcileBackgroundTasks) {
-      return this.disposalPromise = Promise.allSettled([this.stopEventPump(), this.provider.dispose?.()])
-        .then(() => this.background.settled()).then(() => undefined);
-    }
-    return this.disposalPromise = this.stopEventPump()
-      .then(() => this.provider.dispose?.())
-      .then(() => undefined, () => undefined);
+    const retired = this.provider.reconcileBackgroundTasks
+      ? Promise.allSettled([this.stopEventPump(), this.provider.dispose?.()]).then(() => this.background.settled()).then(() => undefined)
+      : this.stopEventPump().then(() => this.provider.dispose?.()).then(() => undefined, () => undefined);
+    return this.disposalPromise = retired.finally(() => {
+      for (const id of this.executing) this.recordExecution(id, false);
+    });
   }
 
   async prompt(conversationId: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[], delivery?: MessageDelivery, context?: ChatActionContext, operationReceipt?: string): Promise<PromptAcceptance> {
@@ -559,7 +631,12 @@ export class ChatAdapter {
       // unknown reference is refused while the submitting client still has
       // the draft to restore.
       const attachmentRefs = await this.validateAttachments(attachments);
-      const reversible = await this.reversibleHistory.read(conversationId);
+      // The switch lane never accepts a replacement. Its native check
+      // below verifies the revert boundary immediately before dispatch.
+      const reversible = context?.switching && this.provider.verifySwitchIdle
+        ? this.reversibleHistory.current(conversationId)
+        : await this.reversibleHistory.read(conversationId);
+      if (context?.handoffBoundary) assertHandoffBoundary(context.handoffBoundary, reversible);
       return { session, projection, text, model, mode, variant, variantModel, configuration: currentConfiguration, attachments: attachmentRefs, replacement: reversible?.staged === true, delivery };
     });
   }
@@ -655,15 +732,7 @@ export class ChatAdapter {
    * on an idle conversation — a busy one holds the message instead — inside
    * the per-conversation admission lane.
    */
-  private async dispatchPrompt(conversationId: string, projection: ConversationProjection, initialSession: ProviderSession, input: {
-    messageId: string;
-    text: string;
-    requestId: string;
-    attachments?: MessageAttachment[];
-    model?: ModelSelection;
-    mode?: string;
-    variant?: string;
-  }): Promise<{ messageId: string; configuration: ConversationConfiguration; conversation?: ConversationSummary; operation?: "reload" }> {
+  private async dispatchPrompt(conversationId: string, projection: ConversationProjection, initialSession: ProviderSession, input: DockDispatchInput): Promise<{ messageId: string; configuration: ConversationConfiguration; conversation?: ConversationSummary; operation?: "reload" }> {
     let session = initialSession;
     const { text, mode, variant } = input;
     // Emptiness is checked before dispatch (afterwards the store already
@@ -673,10 +742,25 @@ export class ChatAdapter {
     let renameToFirstPrompt = false;
     if (this.provider.renameSession && isDefaultConversationTitle(session.title)) {
       // Background: queued delivery dispatches for conversations nobody views.
-      const page = await this.provider.listMessages(conversationId, { limit: 1, intent: "background" });
+      const options = { limit: 1, intent: "background" } as const;
+      const page = input.switching && this.provider.readThreadPage
+        ? await this.provider.readThreadPage(conversationId, options)
+        : await this.provider.listMessages(conversationId, options);
       renameToFirstPrompt = page.items.length === 0;
     }
     let conversation: ConversationSummary | undefined;
+    // Keep the last switch check after all asynchronous preparation. Never
+    // overwrite a turn that started during validation with our own "sending".
+    const switchAttachments = input.switching ? await this.locateAttachments(input.attachments) : undefined;
+    if (input.switching) {
+      await this.switchAdmission.verifyNative(initialSession, input.originalText ?? text);
+      projection = this.switchAdmission.verifyLocal(initialSession);
+      if (input.beforeSwitchDispatch) {
+        await input.beforeSwitchDispatch();
+        // The source check yielded the lane to events, not to other sends.
+        projection = this.switchAdmission.verifyLocal(initialSession);
+      }
+    }
     projection.statusUpdate("sending");
     const woke = this.dock.dispatching(conversationId);
     try {
@@ -687,16 +771,26 @@ export class ChatAdapter {
       // proved the text was no listed command, and re-parsing here could
       // reroute a held message onto the command path — which carries no
       // attachments — if the list changed while it waited.
-      const slash = text.startsWith("/") && !input.attachments?.length
+      const slash = !input.switching && text.startsWith("/") && !input.attachments?.length
         ? parseSlashCommand(text, await this.provider.listCommands())
         : undefined;
       // Stored bytes are located at dispatch, not carried by the held entry:
       // the queue holds references, and a reference that stopped resolving
       // while held fails the delivery like any provider refusal.
-      const providerAttachments = await this.locateAttachments(input.attachments);
+      const providerAttachments = switchAttachments ?? await this.locateAttachments(input.attachments);
       const accepted: { messageId: string; text?: string; operation?: "reload" } = slash
         ? await this.provider.command(conversationId, { id: input.messageId, name: slash.name, arguments: slash.arguments, listed: slash.command, model: input.model, mode, variant })
-        : await this.provider.prompt(conversationId, { id: input.messageId, text, delivery: "queue", ...(providerAttachments.length ? { attachments: providerAttachments } : {}), model: input.model, mode, variant });
+        : await this.provider.prompt(conversationId, {
+          ...(providerAttachments.length ? { attachments: providerAttachments } : {}),
+          delivery: "queue",
+          ...(input.switching || input.originalText !== undefined ? { handoff: true } : {}),
+          id: input.messageId,
+          mode,
+          model: input.model,
+          text,
+          variant,
+        });
+      if (input.switching) this.historyReader.beginVisit(conversationId);
       // A dispatch wakes the agent, which takes its pending steers with it.
       woke();
       // "sending" ends at acceptance, BEFORE the rename side-work below —
@@ -719,7 +813,7 @@ export class ChatAdapter {
           // the stale first-prompt decision cannot overwrite that title.
           session = await this.requireSession(conversationId);
           if (isDefaultConversationTitle(session.title)) {
-            session = await this.provider.renameSession!(conversationId, deriveConversationTitle(text));
+            session = await this.provider.renameSession!(conversationId, deriveConversationTitle(input.originalText ?? text));
             const metadata = await this.classifyInventorySession(session);
             if (!metadata.inWorkspace) throw new ConversationNotFoundError();
             this.rememberInventorySession(session.id, metadata, true);
@@ -734,6 +828,7 @@ export class ChatAdapter {
       const mapped = error instanceof UnsupportedVariantSelectionError
         ? new InvalidVariantSelectionError(error.message)
         : error;
+      if (mapped instanceof OperationOutcomeUnknownError) this.dock.unconfirmedTurn(conversationId);
       if (projection.status === "sending") projection.statusUpdate("failed", errorMessage(mapped));
       throw mapped;
     }
@@ -776,6 +871,15 @@ export class ChatAdapter {
     return isLiveConversationStatus(projection.status) || this.liveTurns.has(conversationId);
   }
 
+  async assertSwitchIdle(id: string, receiving = true): Promise<void> {
+    assertSwitchLaneFree(this.promptAdmissions.has(id));
+    return this.enqueuePromptAdmission(id, async () => {
+      const session = await this.requireSession(id);
+      await this.switchAdmission.verifyNative(session);
+      this.switchAdmission.verifyLocal(session, receiving);
+    });
+  }
+
   // OpenCode applies prompts to one conversation in admission order. Keep the
   // matching cache commit in that same order even if provider requests settle
   // out of order; a failed admission must not block the next request. Each
@@ -783,12 +887,12 @@ export class ChatAdapter {
   private enqueuePromptAdmission<T>(conversationId: string, operation: () => Promise<T>): Promise<T> {
     const previous = this.promptAdmissions.get(conversationId) ?? Promise.resolve();
     const next = this.runTask(`prompt.admission:${conversationId}`, () => previous.then(operation, operation));
-    const tail = next.then(() => undefined, () => undefined);
-    this.promptAdmissions.set(conversationId, tail);
-    void tail.then(() => {
+    const finished = () => {
       if (this.promptAdmissions.get(conversationId) === tail) this.promptAdmissions.delete(conversationId);
       this.dock.trimSettlements();
-    });
+    };
+    const tail = next.then(finished, finished);
+    this.promptAdmissions.set(conversationId, tail);
     return next;
   }
 
@@ -856,20 +960,20 @@ export class ChatAdapter {
       : this.enqueuePromptAdmission(conversationId, stopNow));
   }
 
-  undo(conversationId: string, requestId: string): Promise<ReversibleHistoryResult> {
-    return this.reversibleHistory.mutate("undo", conversationId, requestId);
+  undo(conversationId: string, requestId: string, guard?: ReversibleHistoryGuard): Promise<ReversibleHistoryResult> {
+    return this.reversibleHistory.mutate("undo", conversationId, requestId, undefined, guard);
   }
 
-  redo(conversationId: string, requestId: string): Promise<ReversibleHistoryResult> {
-    return this.reversibleHistory.mutate("redo", conversationId, requestId);
+  redo(conversationId: string, requestId: string, guard?: ReversibleHistoryGuard): Promise<ReversibleHistoryResult> {
+    return this.reversibleHistory.mutate("redo", conversationId, requestId, undefined, guard);
   }
 
-  revert(conversationId: string, messageId: string, requestId: string): Promise<ReversibleHistoryResult> {
-    return this.reversibleHistory.mutate("revert", conversationId, requestId, messageId);
+  revert(conversationId: string, messageId: string, requestId: string, guard?: ReversibleHistoryGuard): Promise<ReversibleHistoryResult> {
+    return this.reversibleHistory.mutate("revert", conversationId, requestId, messageId, guard);
   }
 
-  restore(conversationId: string, messageId: string, requestId: string): Promise<ReversibleHistoryResult> {
-    return this.reversibleHistory.mutate("restore", conversationId, requestId, messageId);
+  restore(conversationId: string, messageId: string, requestId: string, guard?: ReversibleHistoryGuard): Promise<ReversibleHistoryResult> {
+    return this.reversibleHistory.mutate("restore", conversationId, requestId, messageId, guard);
   }
 
   respondPermission(conversationId: string, requestId: string, clientRequestId: string, outcome: PermissionOutcome, choiceId?: string): Promise<{ outcome: PermissionOutcome }> {
@@ -920,12 +1024,20 @@ export class ChatAdapter {
     // Independent of admission: do not wait for or interrupt a foreground turn.
     // Do not cache personal side questions in workspace-shared action receipts.
     // The initiating page guards concurrent clicks and never replays on reconnect.
-    return { text: await this.provider.generate!(conversationId, [
-      "The user is asking a quick side question about the conversation so far.",
-      "Answer directly and concisely in markdown from what you already know.",
-      "Do not call any tools and do not take any actions.",
-      "", question,
-    ].join("\n")) };
+    this.sideQuestions.set(conversationId, (this.sideQuestions.get(conversationId) ?? 0) + 1);
+    try {
+      return { text: await this.provider.generate(conversationId, [
+        "The user is asking a quick side question about the conversation so far.",
+        "Answer directly and concisely in markdown from what you already know.",
+        "Do not call any tools and do not take any actions.",
+        "",
+        question,
+      ].join("\n")) };
+    } finally {
+      const remaining = this.sideQuestions.get(conversationId)! - 1;
+      if (remaining) this.sideQuestions.set(conversationId, remaining);
+      else this.sideQuestions.delete(conversationId);
+    }
   }
 
   cancelWakeup(conversationId: string, wakeupId: string, clientRequestId: string): Promise<{ cancelled: true }> {
@@ -1373,6 +1485,18 @@ export class ChatAdapter {
     return this.projections.open(id);
   }
 
+  private refreshExecution(id: string) {
+    if (this.disposed || !this.onExecutionChange) return;
+    this.recordExecution(id, this.nativeExecutions.has(id) || this.dock.hasUnsettledInput(id));
+  }
+
+  private recordExecution(id: string, busy: boolean) {
+    if (!this.onExecutionChange || busy === this.executing.has(id)) return;
+    this.onExecutionChange(id, busy);
+    if (busy) this.executing.add(id);
+    else this.executing.delete(id);
+  }
+
   private createProjection(id: string): ConversationProjection {
     const projection = new ConversationProjection(new ConversationReplay(this.generation, id, this.replayBytes, this.replayClock), (status, sourceTransition) => {
       // `background` is not a live turn: the process is up for the tasks,
@@ -1383,13 +1507,16 @@ export class ChatAdapter {
         this.liveTurns.set(id, status);
         if (stop) stop.resumed = true;
       } else this.liveTurns.delete(id);
+      if (isLiveConversationStatus(status) || status === "background" || status === "scheduled") this.nativeExecutions.add(id);
+      else this.nativeExecutions.delete(id);
       // Background work still counts as working for the workspace summary,
       // through its own set so the composer rules above stay untouched.
       this.background.trackActivity(id, projection, status);
       // Settlement, held delivery and the paused state are the Dock's.
       this.dock.statusChanged(id, status, sourceTransition);
+      this.refreshExecution(id);
       this.activityMayHaveChanged();
-    }, this.interactions.projectionHooks(id), this.accounting.projectionHook(id));
+    }, this.interactions.projectionHooks(id), this.accounting.projectionHook(id), () => this.isThreadMember?.(id) ?? false);
     // Seed existing event truth without firing a new transition: recreating a
     // view is not evidence of another execution and must not fence a Stop.
     projection.status = this.liveTurns.get(id) ?? this.stoppingTurns.get(id)?.status ?? "idle";

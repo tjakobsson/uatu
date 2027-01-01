@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: UatuCode public API
-  version: 16.41.0-experimental
+  version: 16.42.0-experimental
   license: { name: MIT, identifier: MIT }
-  summary: Hub revision 16 and workspace revision 41
+  summary: Hub revision 16 and workspace revision 42
   description: |
     Canonical HTTP contract for the UatuCode Hub API, the only public API.
     Under `/s/{workspaceId}/` the Hub serves personal state, worker
@@ -22,7 +22,7 @@ info:
     published snapshot is recorded in that snapshot's `contract.json`.
   x-uatu-revisions:
     hubApiRevision: 16
-    workspaceApiRevision: 41
+    workspaceApiRevision: 42
 servers:
   - url: https://{hubHost}
     variables:
@@ -150,8 +150,8 @@ paths:
                   value:
                     version: 0.5.1 (abcdef0)
                     hubApiRevision: 16
-                    workspaceApiRevision: 41
-                    workspaces: [{ id: uatu, displayName: Uatu Docs, path: /src/uatu, backend: local, running: true, credentialRestartRequired: false, credentialAssignments: { authentication: [Work GitHub], signing: [Work signing] }, workspaceApiRevision: 41, shells: [{ attached: false, label: zsh }] }]
+                    workspaceApiRevision: 42
+                    workspaces: [{ id: uatu, displayName: Uatu Docs, path: /src/uatu, backend: local, running: true, credentialRestartRequired: false, credentialAssignments: { authentication: [Work GitHub], signing: [Work signing] }, workspaceApiRevision: 42, shells: [{ attached: false, label: zsh }] }]
                     workspaceDefaults: { configured: /srv/workspaces, configuredAvailable: true, effective: /srv/workspaces }
                 worktrees:
                   summary: A main workspace and one linked worktree
@@ -2520,13 +2520,134 @@ components:
     ChatAgentLogin: { type: object, required: [command, hubManaged], description: "How the agent is logged in. `command` is the agent's own login command, to run where UatuCode runs. `hubManaged` is true when the Hub's Agent accounts manage this login; only then may a Hub-served client link to `/settings#agent-accounts/{agentId}`, and otherwise it names `command`.", properties: { command: { type: string, minLength: 1, maxLength: 512 }, hubManaged: { type: boolean } }, additionalProperties: false }
     ConversationStatus: { enum: [idle, sending, running, completed, interrupted, failed, background, retrying, compacting, scheduled], description: "`background`: no turn is running but the agent still holds live background work; prompting is possible. Presented only for agents declaring `background-tasks`. `scheduled`: nothing runs, but the agent's session holds one or more future turns it scheduled for itself (pending `scheduled_wakeup` items); prompting is possible, and the session can be released. Presented only for agents declaring `scheduled-wakeups`; `background` wins when both hold. `retrying` and `compacting` are live-turn states with a name: the agent is waiting to retry a failed API request, or compacting its context; both return to `running` when the turn resumes." }
     ModelSelection: { type: object, required: [providerId, modelId], properties: { providerId: { type: string, minLength: 1, maxLength: 512 }, modelId: { type: string, minLength: 1, maxLength: 512 } }, additionalProperties: false }
+    SwitchRevision:
+      type: integer
+      minimum: 0
+      maximum: 9007199254740991
+      description: |
+        Accepted switches on this public conversation, including returns.
+        Absent or zero means unlinked. The bundled client sends this field at
+        the root of every JSON conversation mutation, including Dock, history,
+        cancellation and interaction actions, once linked. A missing or stale
+        linked precondition returns HTTP 409. Refresh before deliberate resubmission.
+    ChatPromptRequest:
+      type: object
+      description: |
+        Internal workspace prompt body, not a public Hub operation. To switch,
+        name the receiving agent and send the revision from the current snapshot
+        (explicitly zero for the first switch). Missing or stale preconditions
+        return HTTP 409; malformed revisions and target IDs return HTTP 400.
+        An unknown target returns HTTP 404. Use an ordinary message, not a
+        slash command or immediate steer.
+        In workspace chat status, a ready agent advertising `agent-switch`
+        can be a source. A live target must also advertise `uatu-tools`
+        for history lookup and have known agent metadata and a usable login.
+        Missing metadata is not evidence of support.
+        Only acceptance changes the binding. Unfinished work, uncertain liveness,
+        pending input or interactions, wakeups and staged history block switching.
+      required:
+        - requestId
+        - text
+      properties:
+        requestId: { type: string, minLength: 1, maxLength: 512 }
+        text: { type: string }
+        model: { $ref: '#/components/schemas/ModelSelection' }
+        mode: { type: string, minLength: 1, maxLength: 512 }
+        variant: { type: string, minLength: 1, maxLength: 512 }
+        attachments:
+          type: array
+          maxItems: 8
+          items:
+            $ref: '#/components/schemas/MessageAttachment'
+            required: [id]
+        delivery:
+          enum:
+            - queue
+            - steer
+        targetAgentId: { type: string, minLength: 1, maxLength: 512, pattern: '^[^:\u0000-\u001f\u007f]+$' }
+        switchRevision: { $ref: '#/components/schemas/SwitchRevision' }
+      anyOf:
+        - properties: { text: { pattern: '\S' } }
+        - required: [attachments]
+          properties: { attachments: { minItems: 1 } }
+      dependentRequired:
+        targetAgentId: [switchRevision]
+        variant: [model]
+      additionalProperties: false
+      examples:
+        - { requestId: review-1, text: Review this change, targetAgentId: claude, switchRevision: 0 }
+        - { requestId: review-2, text: Explain the first finding, switchRevision: 1 }
+    ChatSwitchConflict:
+      type: object
+      description: Internal workspace HTTP 409. Show the reason, preserve the draft and never retry automatically.
+      required: [error]
+      properties:
+        error: { type: string, minLength: 1 }
+        code:
+          enum:
+            - agent-login-required
+            - operation_outcome_unknown
+      additionalProperties: false
+      examples:
+        - { error: Resolve pending messages before switching agents. }
+        - { error: Check the conversation revision before switching agents. }
+        - { error: Operation outcome unknown; refresh state before a new explicit action. Do not automatically retry., code: operation_outcome_unknown }
+    ConversationSegment:
+      type: integer
+      minimum: 0
+      maximum: 9007199254740991
+      description: Ordered run of turns between accepted switches, starting at zero.
+    ConversationSourceAgent:
+      type: string
+      minLength: 1
+      maxLength: 512
+      pattern: '^[^\u0000-\u001f\u007f]+$'
+      description: Agent ID for this item, not necessarily the active agent.
     ConversationSummary:
       type: object
       required: [id, title, createdAt, updatedAt, status, agent]
-      description: "`id` is agent-qualified (`<agentId>:<providerConversationId>`); ids from different agents never collide. `agent` names the owner, fixed at creation for the conversation's lifetime."
-      properties: { id: { type: string, minLength: 1, maxLength: 512 }, title: { type: string }, createdAt: { type: number, minimum: 0 }, updatedAt: { type: number, minimum: 0 }, status: { $ref: '#/components/schemas/ConversationStatus' }, agent: { $ref: '#/components/schemas/ChatAgentDescriptor' } }
+      description: "`id` stays opaque and stable across switches. `agent` identifies the active agent, not necessarily the one that created the conversation."
+      properties: { id: { type: string, minLength: 1, maxLength: 512 }, title: { type: string }, createdAt: { type: number, minimum: 0 }, updatedAt: { type: number, minimum: 0 }, status: { $ref: '#/components/schemas/ConversationStatus' }, agent: { $ref: '#/components/schemas/ChatAgentDescriptor' }, switchRevision: { $ref: '#/components/schemas/SwitchRevision' } }
       additionalProperties: false
     ConversationInventoryEvent: { type: object, required: [type], properties: { type: { const: conversation.inventory }, catalogs: { type: object, description: "Agent id to opaque catalog revision. Re-read an agent's models when its revision changes; reconnect frames carry current revisions to recover missed updates.", additionalProperties: { type: string, minLength: 1, maxLength: 512 } } }, additionalProperties: false }
+    SessionModelTotals:
+      type: object
+      required:
+        - cacheRead
+        - cacheWrite
+        - costUsd
+        - id
+        - input
+        - output
+      properties:
+        cacheRead: { type: number, minimum: 0 }
+        cacheWrite: { type: number, minimum: 0 }
+        costUsd: { type: number, minimum: 0 }
+        id: { type: string, minLength: 1, description: "Raw model ID reported by the agent." }
+        input: { type: number, minimum: 0 }
+        output: { type: number, minimum: 0 }
+      additionalProperties: false
+    SessionTotals:
+      type: object
+      description: Cumulative usage for the reporting agent's session, not the entire public conversation.
+      required:
+        - apiDurationMs
+        - costUsd
+        - durationMs
+        - linesAdded
+        - linesRemoved
+        - models
+      properties:
+        apiDurationMs: { type: number, minimum: 0 }
+        costUsd: { type: number, minimum: 0 }
+        durationMs: { type: number, minimum: 0 }
+        linesAdded: { type: number, minimum: 0 }
+        linesRemoved: { type: number, minimum: 0 }
+        models:
+          type: array
+          items: { $ref: '#/components/schemas/SessionModelTotals' }
+        since: { type: number, minimum: 0, description: "Unix epoch milliseconds from which the tally is complete." }
+      additionalProperties: false
     ContextWindowMetadata:
       type: object
       required: [source, freshness]
@@ -2545,6 +2666,8 @@ components:
       properties:
         id: { type: string }
         type: { const: context_window }
+        segment: { $ref: '#/components/schemas/ConversationSegment' }
+        sourceAgent: { $ref: '#/components/schemas/ConversationSourceAgent' }
         createdAt: { type: number, minimum: 0 }
         model: { $ref: '#/components/schemas/ModelSelection' }
         contextKey: { type: string, minLength: 1, maxLength: 512 }
@@ -2555,7 +2678,7 @@ components:
       type: number
       minimum: 0
       description: "Provider-reported terminal timestamp in Unix epoch milliseconds. Omitted when unknown; never inferred from creation time, duration, receive time, or silence. Display only for a terminal item status, not pending or running."
-    TimelineBase: { type: object, required: [id, type, createdAt], properties: { id: { type: string }, type: { type: string }, createdAt: { type: number, minimum: 0 } } }
+    TimelineBase: { type: object, required: [id, type, createdAt], properties: { segment: { $ref: '#/components/schemas/ConversationSegment' }, sourceAgent: { $ref: '#/components/schemas/ConversationSourceAgent' }, id: { type: string }, type: { type: string }, createdAt: { type: number, minimum: 0 } } }
     ChatVisualSnapshot:
       type: object
       description: |
@@ -2580,15 +2703,32 @@ components:
       then: { properties: { id: {}, mimeType: {} }, required: [id, mimeType] }
       additionalProperties: false
     ConversationItem:
+      description: |
+        Treat the full item ID as an opaque key. The initial segment keeps
+        existing IDs. Later visits qualify IDs to disambiguate identical
+        provider rows, even on return to a previous agent. Use segment and
+        sourceAgent for attribution, not the ID.
+        History includes an `agent-switch` notice at the start of each later
+        segment. An `active-agent-unavailable` notice for the current segment
+        means the snapshot is a read-only fallback for the requesting actor.
+        Preserve drafts and refresh before enabling sends or switches. An
+        earlier segment's notice does not make the current visit read-only.
+      examples:
+        - { id: 'switch:1', type: notice, createdAt: 1724100100000, segment: 1, sourceAgent: claude, level: info, code: agent-switch, message: Switched to Claude Code }
+        - { id: 'visit:1:usage:msg-7', type: assistant_message, createdAt: 1724100200001, segment: 1, sourceAgent: claude, markdown: '', usage: { input: 42, output: 9 } }
+        - { id: 'visit:2:notice:steer-refused:request-7', type: notice, createdAt: 1724100300001, segment: 2, sourceAgent: antigravity, level: warning, code: steer-refused, message: The agent refused this steer. }
       oneOf:
-        - { type: object, required: [id, type, createdAt, text], properties: { id: { type: string }, type: { const: user_message }, createdAt: { type: number }, text: { type: string }, requestId: { type: string }, attachments: { type: array, maxItems: 8, items: { $ref: '#/components/schemas/MessageAttachment' } }, origin: { const: wakeup, description: "Present when the user did not type this prompt: `wakeup` is a scheduled wakeup firing, and the item opens that wakeup's turn. Clients present it as a wakeup, never as the user's message. Absent means the user typed it." }, wakeupId: { type: string, minLength: 1, maxLength: 512, description: "With `origin: wakeup`: the `scheduled_wakeup` item that fired, when known." } }, additionalProperties: false }
-        - { type: object, required: [id, type, createdAt, markdown], properties: { id: { type: string }, type: { const: assistant_message }, createdAt: { type: number }, markdown: { type: string }, visuals: { type: array, maxItems: 8, items: { $ref: '#/components/schemas/ChatVisualSnapshot' } }, completedAt: { type: number }, contextKey: { type: string, minLength: 1, maxLength: 512, description: "Execution identity joining usage to its window observation, including the selected window variant." }, usage: { allOf: [{ $ref: '#/components/schemas/TokenUsage' }], description: "Message-level tokens. Normalization emits exactly one dedicated carrier per reported provider message: its id is `usage:<provider-message-id>` and its markdown is empty, so clients MUST treat it as data rather than render it as a message bubble. Present only where the agent declares the context capability and reported usage." }, model: { allOf: [{ $ref: '#/components/schemas/ModelSelection' }], description: "The model that reported this usage carrier, when known. Context percentages MUST use this model's context limit rather than a newly selected model that has not produced usage yet." }, agent: { type: string, minLength: 1, description: "The agent that produced the message, as the provider names it (OpenCode: `build`, `plan`, `compaction`, or a subagent's kind). Rides the usage carrier so a cost receipt can name the main agent's lines. Absent where the provider names none." } }, additionalProperties: false }
-        - { type: object, required: [id, type, createdAt, text, status], properties: { id: { type: string }, type: { const: reasoning }, createdAt: { type: number }, text: { type: string }, status: { enum: [pending, running, completed, failed, cancelled] }, durationMs: { type: number }, label: { type: string, minLength: 1, description: "The row's label when it is recalled context rather than the model's own thinking (\"Recalled from memory\"). Absent for ordinary reasoning." } }, additionalProperties: false }
+        - { type: object, required: [id, type, createdAt, text], properties: { segment: { $ref: '#/components/schemas/ConversationSegment' }, sourceAgent: { $ref: '#/components/schemas/ConversationSourceAgent' }, id: { type: string }, type: { const: user_message }, createdAt: { type: number }, text: { type: string }, requestId: { type: string }, attachments: { type: array, maxItems: 8, items: { $ref: '#/components/schemas/MessageAttachment' } }, origin: { const: wakeup, description: "Present when the user did not type this prompt: `wakeup` is a scheduled wakeup firing, and the item opens that wakeup's turn. Clients present it as a wakeup, never as the user's message. Absent means the user typed it." }, wakeupId: { type: string, minLength: 1, maxLength: 512, description: "With `origin: wakeup`: the `scheduled_wakeup` item that fired, when known." } }, additionalProperties: false }
+        - { type: object, required: [id, type, createdAt, markdown], properties: { segment: { $ref: '#/components/schemas/ConversationSegment' }, sourceAgent: { $ref: '#/components/schemas/ConversationSourceAgent' }, id: { type: string }, type: { const: assistant_message }, createdAt: { type: number }, markdown: { type: string }, visuals: { type: array, maxItems: 8, items: { $ref: '#/components/schemas/ChatVisualSnapshot' } }, completedAt: { type: number }, contextKey: { type: string, minLength: 1, maxLength: 512, description: "Execution identity joining usage to its window observation, including the selected window variant." }, usage: { allOf: [{ $ref: '#/components/schemas/TokenUsage' }], description: "Message-level tokens. Each reported provider message has one carrier with usage and empty markdown. Clients MUST treat it as data, not a message bubble. Identify it by those fields, not by an ID prefix: `usage:msg-7` and `visit:1:usage:msg-7` are distinct rows. Present only where the agent declares the context capability and reported usage." }, model: { allOf: [{ $ref: '#/components/schemas/ModelSelection' }], description: "The model that reported this usage carrier, when known. Context percentages MUST use this model's context limit rather than a newly selected model that has not produced usage yet." }, agent: { type: string, minLength: 1, description: "The agent that produced the message, as the provider names it (OpenCode: `build`, `plan`, `compaction`, or a subagent's kind). Rides the usage carrier so a cost receipt can name the main agent's lines. Absent where the provider names none." } }, additionalProperties: false }
+        - { type: object, required: [id, type, createdAt, text, status], properties: { segment: { $ref: '#/components/schemas/ConversationSegment' }, sourceAgent: { $ref: '#/components/schemas/ConversationSourceAgent' }, id: { type: string }, type: { const: reasoning }, createdAt: { type: number }, text: { type: string }, status: { enum: [pending, running, completed, failed, cancelled] }, durationMs: { type: number }, label: { type: string, minLength: 1, description: "The row's label when it is recalled context rather than the model's own thinking (\"Recalled from memory\"). Absent for ordinary reasoning." } }, additionalProperties: false }
         - type: object
           required: [id, type, createdAt, name, status]
           properties:
             id: { type: string }
             type: { const: tool }
+            segment: { $ref: '#/components/schemas/ConversationSegment' }
+            sourceAgent: { $ref: '#/components/schemas/ConversationSourceAgent' }
+            workerSegment: { $ref: '#/components/schemas/ConversationSegment' }
             createdAt: { type: number }
             name: { type: string }
             status: { enum: [pending, running, completed, failed, cancelled] }
@@ -2605,14 +2745,53 @@ components:
             elapsedMs: { type: number, minimum: 0, description: "How long the tool has been running, from the agent's own progress heartbeat, for a tool still producing no output." }
             workerSession: { $ref: '#/components/schemas/WorkerSessionReport' }
           additionalProperties: false
-        - { type: object, required: [id, type, createdAt, command, status], properties: { id: { type: string }, type: { const: command }, createdAt: { type: number }, command: { type: string }, status: { enum: [pending, running, completed, failed, cancelled] }, completedAt: { $ref: '#/components/schemas/ActivityCompletionTime' }, output: { type: string }, exitCode: { type: integer } }, additionalProperties: false }
-        - { type: object, required: [id, type, createdAt, path, operation], properties: { id: { type: string }, type: { const: file_change }, createdAt: { type: number }, path: { type: string }, operation: { enum: [create, update, delete] }, additions: { type: integer, minimum: 0 }, deletions: { type: integer, minimum: 0 } }, additionalProperties: false }
+        - { type: object, required: [id, type, createdAt, command, status], properties: { segment: { $ref: '#/components/schemas/ConversationSegment' }, sourceAgent: { $ref: '#/components/schemas/ConversationSourceAgent' }, id: { type: string }, type: { const: command }, createdAt: { type: number }, command: { type: string }, status: { enum: [pending, running, completed, failed, cancelled] }, completedAt: { $ref: '#/components/schemas/ActivityCompletionTime' }, output: { type: string }, exitCode: { type: integer } }, additionalProperties: false }
+        - { type: object, required: [id, type, createdAt, path, operation], properties: { segment: { $ref: '#/components/schemas/ConversationSegment' }, sourceAgent: { $ref: '#/components/schemas/ConversationSourceAgent' }, id: { type: string }, type: { const: file_change }, createdAt: { type: number }, path: { type: string }, operation: { enum: [create, update, delete] }, additions: { type: integer, minimum: 0 }, deletions: { type: integer, minimum: 0 } }, additionalProperties: false }
         - { $ref: '#/components/schemas/PermissionItem' }
         - { $ref: '#/components/schemas/QuestionItem' }
-        - { type: object, required: [id, type, createdAt, entries], description: "The agent's live task list: one presentation per conversation, upserted in place as items progress — never an entry per update. Present only for agents that keep a task list.", properties: { id: { type: string }, type: { const: task_progress }, createdAt: { type: number }, entries: { type: array, items: { $ref: '#/components/schemas/TaskProgressEntry' } } }, additionalProperties: false }
-        - { type: object, required: [id, type, createdAt, status], properties: { id: { type: string }, type: { const: turn_status }, createdAt: { type: number }, status: { $ref: '#/components/schemas/ConversationStatus' }, message: { type: string } }, additionalProperties: false }
-        - { type: object, required: [id, type, createdAt, level, message], properties: { id: { type: string }, type: { const: notice }, createdAt: { type: number }, level: { enum: [info, warning, error] }, message: { type: string }, code: { type: string, minLength: 1, maxLength: 512, description: "A machine-readable kind for notices the surface reacts to: `rate-limit-warning` and `rate-limit-rejected` carry the current rate-limit standing and are data for the composer, never a timeline row — a client MUST treat them the way it treats `context_report`. The standing occupies one item id for the conversation's life, upserted as it changes and removed when requests are allowed again. `refusal-fallback` names a model swap. `context-compacted` marks completed compaction. Clear the context readout until a newer usage measurement or `context_report` arrives. `login-failed` marks a turn that failed because the agent's login is missing, expired, or refused; `message` is the agent's own words, and a client offers a way to log in. `reauthenticating` is the one item an agent occupies while it signs in again mid-session, removed when that finishes. `steer-refused` answers an immediate steer the agent refused after it was sent: `message` is the agent's reason, and the item id is `notice:steer-refused:<requestId>`, naming the refused submission so the client that sent it can restore its draft. Absent otherwise." }, resetsAt: { type: number, minimum: 0, description: "When the rate-limit standing's window resets." } }, additionalProperties: false }
-        - { type: object, required: [id, type, createdAt, total], description: "The agent's own statement of how full the context window is, at the point in the timeline where it was reported (after a turn, after a compaction). Data for the context readout, never rendered as a row: a client MUST treat it like the empty-markdown usage carrier. The readout uses whichever of a report or a usage carrier is newest in the timeline.", properties: { id: { type: string }, type: { const: context_report }, createdAt: { type: number }, contextKey: { type: string, minLength: 1, maxLength: 512 }, window: { $ref: '#/components/schemas/ContextWindowMetadata' }, total: { type: integer, minimum: 0, description: "Tokens occupying the window." }, max: { type: integer, minimum: 1, description: "The window the total was measured against. Absent when the agent did not state one; the reporting model's known limit then applies." }, model: { $ref: '#/components/schemas/ModelSelection' }, categories: { type: array, items: { type: object, required: [name, tokens, kind], properties: { name: { type: string, minLength: 1 }, tokens: { type: integer, minimum: 0 }, kind: { enum: [used, free, buffer, deferred], description: "`used` rows occupy the window and sum to `total`; `free` is the remaining window; `buffer` a compaction reserve; `deferred` rows are out-of-window tool schemas listed for awareness only." } }, additionalProperties: false } }, plan: { $ref: '#/components/schemas/PlanUtilization' } }, additionalProperties: false }
+        - { type: object, required: [id, type, createdAt, entries], description: "The agent's live task list: one presentation per conversation, upserted in place as items progress — never an entry per update. Present only for agents that keep a task list.", properties: { segment: { $ref: '#/components/schemas/ConversationSegment' }, sourceAgent: { $ref: '#/components/schemas/ConversationSourceAgent' }, id: { type: string }, type: { const: task_progress }, createdAt: { type: number }, entries: { type: array, items: { $ref: '#/components/schemas/TaskProgressEntry' } } }, additionalProperties: false }
+        - { type: object, required: [id, type, createdAt, status], properties: { segment: { $ref: '#/components/schemas/ConversationSegment' }, sourceAgent: { $ref: '#/components/schemas/ConversationSourceAgent' }, id: { type: string }, type: { const: turn_status }, createdAt: { type: number }, status: { $ref: '#/components/schemas/ConversationStatus' }, message: { type: string } }, additionalProperties: false }
+        - { type: object, required: [id, type, createdAt, level, message], properties: { segment: { $ref: '#/components/schemas/ConversationSegment' }, sourceAgent: { $ref: '#/components/schemas/ConversationSourceAgent' }, id: { type: string }, type: { const: notice }, createdAt: { type: number }, level: { enum: [info, warning, error] }, message: { type: string }, code: { type: string, minLength: 1, maxLength: 512, description: "A machine-readable kind for notices the surface reacts to: `rate-limit-warning` and `rate-limit-rejected` carry the current rate-limit standing and are data for the composer, never a timeline row — a client MUST treat them the way it treats `context_report`. The standing occupies one item id for the conversation's life, upserted as it changes and removed when requests are allowed again. `agent-switch` marks the start of a new segment on the receiving agent. `refusal-fallback` names a model swap. `context-compacted` marks completed compaction. Clear the context readout until a newer usage measurement or `context_report` arrives. `login-failed` marks a turn that failed because the agent's login is missing, expired, or refused; `message` is the agent's own words, and a client offers a way to log in. `reauthenticating` is the one item an agent occupies while it signs in again mid-session, removed when that finishes. `steer-refused` answers an immediate steer the agent refused after it was sent: `message` is the agent's reason. Restore a draft only for a matching local submission in the same segment. Compare the full ID with `notice:steer-refused:<requestId>` in the initial segment or `visit:<segment>:notice:steer-refused:<requestId>` in later segments. Absent otherwise." }, resetsAt: { type: number, minimum: 0, description: "When the rate-limit standing's window resets." } }, additionalProperties: false }
+        - type: object
+          required:
+            - createdAt
+            - id
+            - total
+            - type
+          description: "The agent's own statement of how full the context window is, at the point in the timeline where it was reported (after a turn, after a compaction). Data for the context readout, never rendered as a row: a client MUST treat it like the empty-markdown usage carrier. The readout uses whichever of a report or a usage carrier is newest in the timeline."
+          properties:
+            categories:
+              type: array
+              items:
+                type: object
+                required:
+                  - kind
+                  - name
+                  - tokens
+                properties:
+                  kind:
+                    enum:
+                      - buffer
+                      - deferred
+                      - free
+                      - used
+                    description: "`used` rows occupy the window and sum to `total`; `free` is the remaining window; `buffer` a compaction reserve; `deferred` rows are out-of-window tool schemas listed for awareness only."
+                  name: { type: string, minLength: 1 }
+                  tokens: { type: integer, minimum: 0 }
+                additionalProperties: false
+            contextKey: { type: string, minLength: 1, maxLength: 512 }
+            createdAt: { type: number }
+            id: { type: string }
+            max: { type: integer, minimum: 1, description: "The window the total was measured against. Absent when the agent did not state one; the reporting model's known limit then applies." }
+            model: { $ref: '#/components/schemas/ModelSelection' }
+            plan: { $ref: '#/components/schemas/PlanUtilization' }
+            segment: { $ref: '#/components/schemas/ConversationSegment' }
+            session: { $ref: '#/components/schemas/SessionTotals' }
+            sourceAgent: { $ref: '#/components/schemas/ConversationSourceAgent' }
+            total: { type: integer, minimum: 0, description: "Tokens occupying the window." }
+            type: { const: context_report }
+            window: { $ref: '#/components/schemas/ContextWindowMetadata' }
+          additionalProperties: false
         - { $ref: '#/components/schemas/ContextWindowItem' }
         - type: object
           required: [id, type, createdAt, taskId, description, status]
@@ -2620,6 +2799,9 @@ components:
           properties:
             id: { type: string }
             type: { const: background_task }
+            segment: { $ref: '#/components/schemas/ConversationSegment' }
+            sourceAgent: { $ref: '#/components/schemas/ConversationSourceAgent' }
+            workerSegment: { $ref: '#/components/schemas/ConversationSegment' }
             createdAt: { type: number }
             taskId: { type: string, minLength: 1, maxLength: 512 }
             description: { type: string, minLength: 1 }
@@ -2657,8 +2839,8 @@ components:
                 durationMs: { type: number, minimum: 0 }
               additionalProperties: false
           additionalProperties: false
-        - { type: object, required: [id, type, createdAt, wakeupId, prompt, recurring, schedule, status], description: "One future turn the agent scheduled for itself (a self-paced wakeup, a cron, a loop), as its session reports it, updated in place through its life. `pending` rows are listed with the conversation's scheduled state and shown in the timeline; a one-shot that fired reads `fired` with `firedTurnId` naming the `user_message` (origin `wakeup`) that opened its turn; a recurring one stays `pending` across fires with `nextFireAt` moving on. `cancelled`: the agent removed it, or the user cancelled it or released the session; the workspace blocks a cancelled wakeup from firing again even if the agent's tooling later rebuilds it. `paused`: the session ended, but the agent's tooling rebuilds this wakeup (a cron) when the conversation runs again; `message` says so, and a conversation opened without a live session lists its paused wakeups. `lost`: the session ended some other way and the schedule ended with it; `message` says so. A reopened conversation whose session is gone replays no pending row. Only for agents declaring `scheduled-wakeups`.", properties: { id: { type: string }, type: { const: scheduled_wakeup }, createdAt: { type: number }, wakeupId: { type: string, minLength: 1, maxLength: 512 }, prompt: { type: string, description: "The prompt the wakeup submits when it fires, as the agent reports it (possibly clipped by the agent)." }, recurring: { type: boolean }, schedule: { type: string, minLength: 1, description: "Five-field cron expression in the workspace host's local time; a one-shot encodes a single fire time." }, nextFireAt: { type: number, minimum: 0, description: "The workspace's reading of the next fire time (epoch ms), for display only: the agent fires on its own clock. Only on a pending row, and absent when the expression could not be read." }, status: { enum: [pending, fired, cancelled, paused, lost] }, firedTurnId: { type: string, minLength: 1, maxLength: 512 }, message: { type: string, description: "What happened to a wakeup that did not fire, when that needs saying (a lost or paused schedule)." } }, additionalProperties: false }
-        - { type: object, required: [id, type, createdAt], description: "The agent compacted the conversation at this point. Content before the marker stays in the timeline; the figures are the agent's own pre/post token counts when it reported them.", properties: { id: { type: string }, type: { const: compaction }, createdAt: { type: number }, trigger: { enum: [manual, auto] }, preTokens: { type: integer, minimum: 0 }, postTokens: { type: integer, minimum: 0 } }, additionalProperties: false }
+        - { type: object, required: [id, type, createdAt, wakeupId, prompt, recurring, schedule, status], description: "One future turn the agent scheduled for itself (a self-paced wakeup, a cron, a loop), as its session reports it, updated in place through its life. `pending` rows are listed with the conversation's scheduled state and shown in the timeline; a one-shot that fired reads `fired` with `firedTurnId` naming the `user_message` (origin `wakeup`) that opened its turn; a recurring one stays `pending` across fires with `nextFireAt` moving on. `cancelled`: the agent removed it, or the user cancelled it or released the session; the workspace blocks a cancelled wakeup from firing again even if the agent's tooling later rebuilds it. `paused`: the session ended, but the agent's tooling rebuilds this wakeup (a cron) when the conversation runs again; `message` says so, and a conversation opened without a live session lists its paused wakeups. `lost`: the session ended some other way and the schedule ended with it; `message` says so. A reopened conversation whose session is gone replays no pending row. Only for agents declaring `scheduled-wakeups`.", properties: { segment: { $ref: '#/components/schemas/ConversationSegment' }, sourceAgent: { $ref: '#/components/schemas/ConversationSourceAgent' }, id: { type: string }, type: { const: scheduled_wakeup }, createdAt: { type: number }, wakeupId: { type: string, minLength: 1, maxLength: 512 }, prompt: { type: string, description: "The prompt the wakeup submits when it fires, as the agent reports it (possibly clipped by the agent)." }, recurring: { type: boolean }, schedule: { type: string, minLength: 1, description: "Five-field cron expression in the workspace host's local time; a one-shot encodes a single fire time." }, nextFireAt: { type: number, minimum: 0, description: "The workspace's reading of the next fire time (epoch ms), for display only: the agent fires on its own clock. Only on a pending row, and absent when the expression could not be read." }, status: { enum: [pending, fired, cancelled, paused, lost] }, firedTurnId: { type: string, minLength: 1, maxLength: 512 }, message: { type: string, description: "What happened to a wakeup that did not fire, when that needs saying (a lost or paused schedule)." } }, additionalProperties: false }
+        - { type: object, required: [id, type, createdAt], description: "The agent compacted the conversation at this point. Content before the marker stays in the timeline; the figures are the agent's own pre/post token counts when it reported them.", properties: { segment: { $ref: '#/components/schemas/ConversationSegment' }, sourceAgent: { $ref: '#/components/schemas/ConversationSourceAgent' }, id: { type: string }, type: { const: compaction }, createdAt: { type: number }, trigger: { enum: [manual, auto] }, preTokens: { type: integer, minimum: 0 }, postTokens: { type: integer, minimum: 0 } }, additionalProperties: false }
     WorkerDismissalState:
       type: object
       required: [version, conversationId, entries]
@@ -2753,7 +2935,7 @@ components:
     PlanUtilization: { type: object, description: "Plan utilization the login reports (claude.ai plans only). Empty when the login reports no windows (an API-key session). Absent from a report that does not speak to the plan (a compaction's post-count, an agent that never reports it): the previous report's plan then still stands.", properties: { fiveHour: { $ref: '#/components/schemas/PlanUtilizationWindow' }, sevenDay: { $ref: '#/components/schemas/PlanUtilizationWindow' } }, additionalProperties: false }
     SubagentLine: { type: object, description: "A subagent launched by a subagent, as a line beneath the task row that launched its branch. Lines sharing a `conversationId` are one subagent given several tasks.", required: [id, parentId, description, conversationId], properties: { id: { type: string, minLength: 1, description: "The launching row's item id in its own conversation. Unique within the list." }, parentId: { type: string, minLength: 1, description: "The task row carrying the list, or an earlier line in it: what launched this subagent." }, description: { type: string, minLength: 1 }, subagent: { type: string, description: "The kind of subagent, where the launcher named one." }, conversationId: { type: string, minLength: 1, description: "The subagent's own session." }, model: { type: string }, usage: { allOf: [{ $ref: '#/components/schemas/TokenUsage' }], description: "What the subagent spent on this task alone. Absent until it has reported any." } }, additionalProperties: false }
     TokenUsage: { type: object, description: "What a message spent, as the agent reports it. Every component is optional: an absent one means the agent did not report it, which is not the same statement as zero. Prompt size is input + cacheRead + cacheWrite. A context-total meter also includes output and reasoning and measures the latest call against total model capacity.", properties: { input: { type: integer, minimum: 0 }, output: { type: integer, minimum: 0 }, reasoning: { type: integer, minimum: 0 }, cacheRead: { type: integer, minimum: 0 }, cacheWrite: { type: integer, minimum: 0 }, costUsd: { type: number, minimum: 0, description: "What the message cost in USD, where the agent prices its messages (OpenCode reports one per assistant message). Not a token component. Absent means the agent did not price it, which is not the same statement as zero; zero is what OpenCode reports for a model it has no price for. Where OpenCode 2.x reports zero for an `openai` message that has tokens and the model has an exact catalog entry (as for models a ChatGPT subscription covers), the workspace reports what the message would cost at OpenCode's catalog list prices, and sets `costEstimated`." }, costEstimated: { type: boolean, const: true, description: "`costUsd` is, or includes, a list-price estimate rather than a cost the agent reported. Present only then; on a sum it means some part of it is an estimate. Clients present such a figure as an estimate (for example `≈ $0.0036`, labeled a list-price estimate), never as money spent." } }, additionalProperties: false }
-    PermissionItem: { type: object, required: [id, type, createdAt, requestId, action, resources, status], properties: { id: { type: string }, type: { const: permission }, createdAt: { type: number }, requestId: { type: string }, queueOrder: { type: number, minimum: 0, description: "Queue position within this adapter generation, independent of transcript timestamps. Smaller positions are answered first per owning conversation. Reconciliation preserves the provider's pending-list order." }, conversationId: { type: string, minLength: 1, maxLength: 512, description: "Conversation that owns this request. Differs from the containing conversation when a subagent's request is shown in the conversation that launched it; answers are addressed here." }, action: { type: string }, resources: { type: array, items: { type: string } }, alwaysPatterns: { type: array, items: { type: string, minLength: 1 }, description: "What the persistent approval (`approved-session`) will authorize, in the owning agent's own syntax (OpenCode `git status *`, Claude Code `Bash(git status:*)`). Distinct from `resources`: the agent derives a reusable pattern from the request, and that pattern is what it installs. Empty means the agent supplied nothing reusable; absent means it did not say. Render verbatim; never derive scope from a resource." }, status: { enum: [pending, resolved] }, outcome: { enum: [approved-once, approved-session, rejected] }, diff: { type: string, description: "Unified diff a file-edit permission would apply, when the agent attaches one. Absent for a permission with nothing to show." }, plan: { type: string, description: "The plan this approval would put into effect, as markdown (a Claude Code plan approval)." }, choices: { type: array, minItems: 1, items: { $ref: '#/components/schemas/PermissionChoice' }, description: "Agent-provided approval intents. When present they replace the generic approve pair; rejecting stays universal." }, choiceId: { type: string, description: "On resolution: the choice that approved it, when choices were offered." }, sourceToolId: { type: string, minLength: 1, maxLength: 512, description: "The `tool` item this permission belongs to (`tool:<call id>`), when the agent names the call it is asking about (OpenCode 2.x `source`). What lets a request naming no resource of its own (an MCP tool's `*`) show the arguments of the call it would allow. Absent when the agent did not say; a client then falls back to the running tool row bearing the request's `action`." }, mcp: { $ref: '#/components/schemas/PermissionMcpTool' } }, additionalProperties: false }
+    PermissionItem: { type: object, required: [id, type, createdAt, requestId, action, resources, status], properties: { segment: { $ref: '#/components/schemas/ConversationSegment' }, sourceAgent: { $ref: '#/components/schemas/ConversationSourceAgent' }, id: { type: string }, type: { const: permission }, createdAt: { type: number }, requestId: { type: string }, queueOrder: { type: number, minimum: 0, description: "Queue position within this adapter generation, independent of transcript timestamps. Smaller positions are answered first per owning conversation. Reconciliation preserves the provider's pending-list order." }, conversationId: { type: string, minLength: 1, maxLength: 512, description: "Conversation that owns this request. Differs from the containing conversation when a subagent's request is shown in the conversation that launched it; answers are addressed here." }, action: { type: string }, resources: { type: array, items: { type: string } }, alwaysPatterns: { type: array, items: { type: string, minLength: 1 }, description: "What the persistent approval (`approved-session`) will authorize, in the owning agent's own syntax (OpenCode `git status *`, Claude Code `Bash(git status:*)`). Distinct from `resources`: the agent derives a reusable pattern from the request, and that pattern is what it installs. Empty means the agent supplied nothing reusable; absent means it did not say. Render verbatim; never derive scope from a resource." }, status: { enum: [pending, resolved] }, outcome: { enum: [approved-once, approved-session, rejected] }, diff: { type: string, description: "Unified diff a file-edit permission would apply, when the agent attaches one. Absent for a permission with nothing to show." }, plan: { type: string, description: "The plan this approval would put into effect, as markdown (a Claude Code plan approval)." }, choices: { type: array, minItems: 1, items: { $ref: '#/components/schemas/PermissionChoice' }, description: "Agent-provided approval intents. When present they replace the generic approve pair; rejecting stays universal." }, choiceId: { type: string, description: "On resolution: the choice that approved it, when choices were offered." }, sourceToolId: { type: string, minLength: 1, maxLength: 512, description: "The `tool` item this permission belongs to (`tool:<call id>`), when the agent names the call it is asking about (OpenCode 2.x `source`). What lets a request naming no resource of its own (an MCP tool's `*`) show the arguments of the call it would allow. Absent when the agent did not say; a client then falls back to the running tool row bearing the request's `action`." }, mcp: { $ref: '#/components/schemas/PermissionMcpTool' } }, additionalProperties: false }
     PermissionMcpTool: { type: object, description: "The MCP server and tool a permission's `action` names, when the action is an MCP tool's registry name (`<server>_<tool>`, each half sanitized by OpenCode) and the agent resolved it against the MCP servers it reports. `server` is the name the user registered; `tool` the remainder. Absent for a built-in tool or an action no reported server matches. The `action` remains what a persistent approval installs.", required: [server, tool], properties: { server: { type: string, minLength: 1 }, tool: { type: string, minLength: 1 } }, additionalProperties: false }
     TaskProgressEntry: { type: object, required: [text, status], properties: { text: { type: string, minLength: 1 }, status: { enum: [pending, in_progress, completed] }, activeText: { type: string, description: "Present-continuous label shown while in progress, when the agent provides one." } }, additionalProperties: false }
     PermissionChoice: { type: object, required: [id, label], properties: { id: { type: string, minLength: 1, maxLength: 128 }, label: { type: string, minLength: 1 }, description: { type: string } }, additionalProperties: false }
@@ -2762,7 +2944,7 @@ components:
       oneOf:
         - { type: object, required: [kind], properties: { kind: { const: rejected } }, additionalProperties: false }
         - { type: object, required: [kind, answers], properties: { kind: { const: answered }, answers: { type: array, maxItems: 32, description: "One answer array per question, in the same order as QuestionItem.questions. Offered option labels and, when allowFreeForm is true, ordinary custom strings are sent directly in each array; an array is empty only for a question marked optional.", items: { type: array, minItems: 0, maxItems: 32, items: { type: string, minLength: 1, maxLength: 4096, pattern: '\S' } } } }, additionalProperties: false }
-    QuestionItem: { type: object, required: [id, type, createdAt, requestId, questions, status], properties: { id: { type: string }, type: { const: question }, createdAt: { type: number }, requestId: { type: string }, conversationId: { type: string, minLength: 1, maxLength: 512, description: "Conversation that owns this request. See PermissionItem.conversationId." }, questions: { type: array, items: { $ref: '#/components/schemas/StructuredQuestion' } }, status: { enum: [pending, resolved] }, outcome: { $ref: '#/components/schemas/QuestionOutcome' }, source: { enum: [dialog, elicitation], description: "Who is asking, beyond the agent's own question tool: a tool-driven blocking dialog the agent asked the host to render, or an MCP server's elicitation. Answered and rejected through the same question operations." }, intro: { type: string, minLength: 1, description: "A sentence of context shown above the form: the server and message behind an elicitation, the refusal a dialog is about." }, link: { type: string, minLength: 1, pattern: '^https?://', description: "A link the request asks the user to open (a URL-mode elicitation)." }, schema: { type: object, description: "The request as received (an elicitation's JSON schema, a dialog's kind and payload), for a reader auditing what was asked. Opaque." } }, additionalProperties: false }
+    QuestionItem: { type: object, required: [id, type, createdAt, requestId, questions, status], properties: { segment: { $ref: '#/components/schemas/ConversationSegment' }, sourceAgent: { $ref: '#/components/schemas/ConversationSourceAgent' }, id: { type: string }, type: { const: question }, createdAt: { type: number }, requestId: { type: string }, conversationId: { type: string, minLength: 1, maxLength: 512, description: "Conversation that owns this request. See PermissionItem.conversationId." }, questions: { type: array, items: { $ref: '#/components/schemas/StructuredQuestion' } }, status: { enum: [pending, resolved] }, outcome: { $ref: '#/components/schemas/QuestionOutcome' }, source: { enum: [dialog, elicitation], description: "Who is asking, beyond the agent's own question tool: a tool-driven blocking dialog the agent asked the host to render, or an MCP server's elicitation. Answered and rejected through the same question operations." }, intro: { type: string, minLength: 1, description: "A sentence of context shown above the form: the server and message behind an elicitation, the refusal a dialog is about." }, link: { type: string, minLength: 1, pattern: '^https?://', description: "A link the request asks the user to open (a URL-mode elicitation)." }, schema: { type: object, description: "The request as received (an elicitation's JSON schema, a dialog's kind and payload), for a reader auditing what was asked. Opaque." } }, additionalProperties: false }
     ConversationConfiguration:
       type: object
       description: Effective configuration reported for this conversation. An absent field is unknown or agent-controlled, not an invitation to select the first offered value.
@@ -2961,7 +3143,7 @@ components:
       type: string
       minLength: 1
       x-uatu-maxUtf8Bytes: 4096
-      description: "Agent-qualified conversation id, `<agentId>:<providerConversationId>`, at most 4096 UTF-8 bytes."
+      description: "Opaque public conversation ID, at most 4096 UTF-8 bytes. Keep the same key across agent switches; read the active agent from the summary."
     LiveSubscriptionKey:
       description: "One subscription on a stream, meaning a topic and its key where the topic has one. The activity topic is not subscribed here. Request it with the stream's `activity` parameter."
       oneOf:

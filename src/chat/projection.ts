@@ -1,4 +1,8 @@
 import { mergeAssistantMessage } from "./usage";
+import {
+  isSwitchBoundary,
+  publicRow,
+} from "./thread-id";
 import type { ChatEvent, ConversationConfiguration, ConversationItem, ConversationSnapshot, ConversationStatus, ConversationSummary, MessageAttachment, QueuedMessage, ReversibleHistoryState } from "./types";
 
 // `awaiting`: an immediate steer sent to the agent and not confirmed yet; it
@@ -71,7 +75,7 @@ export function projectionFromSnapshot(snapshot: LoadedRange, acceptedDrafts: Ac
     items: deduplicate(snapshot.items),
     status: snapshot.conversation.status,
     olderCursor: snapshot.olderCursor,
-    acceptedDrafts: reconcileDrafts(acceptedDrafts, snapshot.items, queued),
+    acceptedDrafts: reconcileDrafts(acceptedDrafts, snapshot.items, queued, snapshot.conversation.switchRevision),
     queued,
     queueRevision: 0,
     configurationRevision: 0,
@@ -89,7 +93,7 @@ export function prependSnapshot(current: ChatProjection, page: ConversationSnaps
   // stable, so ties keep that order and the older page still precedes what
   // was already held.
   const fromPage = new Set(page.items.map(item => item.id));
-  const items = [...page.items, ...current.items.filter(item => !fromPage.has(item.id))].sort((left, right) => left.createdAt - right.createdAt);
+  const items = [...page.items, ...current.items.filter(item => !fromPage.has(item.id))].sort(conversationOrder);
   return { ...current, items, olderCursor: page.olderCursor };
 }
 
@@ -114,7 +118,7 @@ export function refreshFromSnapshot(current: ChatProjection, page: ConversationS
   const fresh = deduplicate(page.items);
   const fromPage = new Set(fresh.map(item => item.id));
   const kept = current.items.filter(item => !fromPage.has(item.id));
-  const items = [...kept, ...fresh].sort((left, right) => left.createdAt - right.createdAt);
+  const items = [...kept, ...fresh].sort(conversationOrder);
   const held = new Map(current.items.map(item => [item.id, item]));
   const changed = page.conversation.status !== current.status
     || fresh.some(item => { const before = held.get(item.id); return !before || JSON.stringify(before) !== JSON.stringify(item); });
@@ -141,6 +145,7 @@ export function addAcceptedDraft(current: ChatProjection, draft: AcceptedDraft):
       [...current.acceptedDrafts.filter(item => item.requestId !== draft.requestId), draft],
       current.items,
       current.queued,
+      current.conversation?.switchRevision,
     ),
   };
 }
@@ -158,8 +163,9 @@ export function addAcceptedDraft(current: ChatProjection, draft: AcceptedDraft):
  * would show a phantom no later event is guaranteed to clear.
  */
 export function noteQueuedMessage(current: ChatProjection, held: QueuedMessage, sinceRevision = current.queueRevision): ChatProjection {
-  const delivered = held.requestId !== undefined
-    && current.items.some(item => item.type === "user_message" && item.requestId === held.requestId);
+  const row = publicRow(current.conversation?.switchRevision ?? 0, `message:${held.id}`);
+  const delivered = current.items.some(item => item.type === "user_message"
+    && (item.id === row || held.requestId !== undefined && item.requestId === held.requestId));
   const trustEcho = !delivered && current.queueRevision === sinceRevision;
   const queued = !trustEcho || current.queued.some(entry => entry.id === held.id)
     ? current.queued
@@ -174,6 +180,7 @@ export function noteQueuedMessage(current: ChatProjection, held: QueuedMessage, 
       current.acceptedDrafts.filter(draft => held.requestId === undefined || draft.requestId !== held.requestId),
       current.items,
       queued,
+      current.conversation?.switchRevision,
     ),
   };
 }
@@ -197,7 +204,7 @@ export function dropQueuedMessage(current: ChatProjection, messageId: string): C
 const REMOVED_ID_LIMIT = 64;
 
 export function confirmAcceptedDraft(current: ChatProjection, draft: AcceptedDraft, options: { insert?: boolean } = {}): ChatProjection {
-  const id = `message:${draft.messageId}`;
+  const id = publicRow(current.conversation?.switchRevision ?? 0, `message:${draft.messageId}`);
   // The stream retired this row before the acceptance answered, or the
   // caller knows the row is the stream's alone to show (`insert: false`, a
   // `/reload`, which the stream shows and retires): the draft is settled,
@@ -214,7 +221,9 @@ export function confirmAcceptedDraft(current: ChatProjection, draft: AcceptedDra
   const streamed = existing < 0 ? undefined : current.items[existing];
   const item: ConversationItem = streamed?.type === "user_message" && streamed.text
     ? { ...streamed, requestId: streamed.requestId ?? draft.requestId, ...(!streamed.attachments?.length && draft.attachments?.length ? { attachments: draft.attachments } : {}) }
-    : { id, type: "user_message", createdAt: Date.now(), text: draft.text, requestId: draft.requestId, ...(draft.attachments?.length ? { attachments: draft.attachments } : {}) };
+    : { id, type: "user_message", createdAt: Date.now(), text: draft.text, requestId: draft.requestId,
+        ...(current.conversation?.switchRevision ? { segment: current.conversation.switchRevision, sourceAgent: current.conversation.agent?.id } : {}),
+        ...(draft.attachments?.length ? { attachments: draft.attachments } : {}) };
   return {
     ...current,
     items: existing < 0 ? [...current.items, item] : current.items.map((candidate, index) => index === existing ? item : candidate),
@@ -287,14 +296,22 @@ export function applyChatEvent(current: ChatProjection, event: ChatEvent, cursor
       configurationRevision,
       renderPage,
       ...(removedIds ? { removedIds } : {}),
-      acceptedDrafts: reconcileDrafts(current.acceptedDrafts, items, queued),
+      acceptedDrafts: reconcileDrafts(current.acceptedDrafts, items, queued, conversation?.switchRevision),
     },
     outcome: "applied",
   };
 }
 
+// Native clocks can overlap. A boundary opens its segment even when its
+// timestamp was assigned after the destination accepted the first message.
+export function conversationOrder(left: ConversationItem, right: ConversationItem): number {
+  return (left.segment ?? 0) - (right.segment ?? 0)
+    || Number(isSwitchBoundary(right)) - Number(isSwitchBoundary(left))
+    || left.createdAt - right.createdAt;
+}
+
 /**
- * Places a new item where a fresh snapshot would put it: snapshots sort
+ * Places a new item where a fresh snapshot would put it: each segment sorts
  * stably by `createdAt`, so a live update belonging to an earlier moment —
  * a recovered request, a replayed frame from before items that arrived out
  * of band — must not render at the end of the timeline just because it
@@ -307,7 +324,7 @@ export function applyChatEvent(current: ChatProjection, event: ChatEvent, cursor
  */
 function insertInConversationOrder(items: ConversationItem[], incoming: ConversationItem): ConversationItem[] {
   let at = items.length;
-  while (at > 0 && items[at - 1]!.createdAt > incoming.createdAt) at -= 1;
+  while (at > 0 && conversationOrder(items[at - 1]!, incoming) > 0) at -= 1;
   if (at === items.length) return [...items, incoming];
   return [...items.slice(0, at), incoming, ...items.slice(at)];
 }
@@ -350,12 +367,19 @@ function deduplicate(items: ConversationItem[]): ConversationItem[] {
   return [...byId.values()];
 }
 
-function reconcileDrafts(drafts: AcceptedDraft[], items: ConversationItem[], queued: QueuedMessage[] = []): AcceptedDraft[] {
-  const accepted = new Set(items.filter(item => item.type === "user_message").flatMap(item => [
-    item.id,
-    item.id.replace(/^message:/, ""),
-    item.requestId ?? "",
-  ]));
+function reconcileDrafts(drafts: AcceptedDraft[], items: ConversationItem[], queued: QueuedMessage[], revision = 0): AcceptedDraft[] {
+  if (!drafts.length) return drafts;
+  // Only the active visit can prove delivery by native message id. Queue
+  // entries and request ids are not timeline rows and stay unqualified.
+  const accepted = new Set<string>();
+  const prefix = publicRow(revision, "message:");
+  for (const item of items) {
+    if (item.type !== "user_message") continue;
+    if (item.requestId) accepted.add(item.requestId);
+    if ((item.segment ?? 0) !== revision) continue;
+    accepted.add(item.id);
+    if (item.id.startsWith(prefix)) accepted.add(item.id.slice(prefix.length));
+  }
   // A draft the server now holds in the queue is represented by its pinned
   // queued entry; keeping the draft too would show the message twice.
   for (const held of queued) {

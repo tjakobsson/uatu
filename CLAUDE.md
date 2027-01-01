@@ -21,7 +21,8 @@ before concluding that one does not exist. Architecture detail lives in `ARCHITE
 - `cli.ts` — CLI entry: `uatu hub` dispatch + the session child the hub spawns
 - `styles.d.ts` — CSS module type declarations
 - `index.html`, `styles.css`, `assets/` — HTML shell, CSS, bundled assets and fonts
-- `chat/` — the agent chat surface and the per-agent stacks
+- `chat/` — the agent chat surface and the per-agent stacks. For routing,
+  history or agent switches, see [conversation ownership](src/chat/README.md#rules-across-modules).
 - `cli/` — CLI parsing, usage and terminal output
 - `debug/` — observability: cache and metrics
 - `document/` — document and repository Git concerns

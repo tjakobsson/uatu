@@ -3,8 +3,12 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { installFakeAgy } from "../../../tests/fixtures/antigravity/fake-agy-path";
+import { HistoryChangedError } from "../history-position";
 import { AgentLoginRequiredError, type NormalizedProviderEvent, type SteerConfirmation } from "../provider";
-import { CHAT_TURN } from "../turn-liveness";
+import {
+  CHAT_TURN,
+  INTERRUPTED_REPLY,
+} from "../turn-liveness";
 import type { ConversationItem } from "../types";
 import { ConversationNotFoundError } from "../workspace";
 import { pathAgentRuntime } from "../path-agent-runtime";
@@ -59,6 +63,129 @@ async function setup(options: { idleReleaseMs?: number; idleTimer?: AntigravityP
 }
 
 describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
+  describe("Antigravity handoff", () => {
+    // This fake drives ACP admission only. thread-mcp.test.ts exercises the
+    // actual HTTP discovery gate, including loss during preparation.
+    async function admission(options?: Parameters<typeof setup>[0]) {
+      const fixture = await setup(options);
+      fixture.provider.threadLookupReady = () => true;
+      return fixture;
+    }
+
+    test("thread pages reuse positions, preserve native cursors and refresh on append", async () => {
+      const { provider, run } = await setup();
+      const { id } = await provider.createSession("ignored");
+      await run(id, "first");
+      const native = await provider.listMessages(id, { limit: 2 });
+      const page = await provider.readThreadPage(id, { limit: 2 });
+      expect(page.items).toEqual(native.items);
+      expect(page.nextCursor).toBeDefined();
+      expect(page.nextCursor).toBe(native.nextCursor);
+      expect(page.firstPrompt?.text).toBe("first");
+      expect(native.isWithinVisit?.(page.firstPrompt!.id)).toBe(true);
+      expect(page.facts).toBeUndefined();
+      const items = (provider as unknown as { conversations: Map<string, { items: ConversationItem[] }> }).conversations.get(id)!.items;
+      const iterator = items[Symbol.iterator];
+      items[Symbol.iterator] = () => { throw new Error("revisited whole history"); };
+      try {
+        expect(page.isWithinVisit?.(page.firstPrompt!.id)).toBe(true);
+        expect(page.isWithinVisit?.("missing")).toBe(false);
+        expect((await provider.readThreadPage(id, { limit: 2, cursor: page.nextCursor })).items.length).toBeGreaterThan(0);
+      } finally { items[Symbol.iterator] = iterator; }
+      await run(id, "next");
+      const latest = await provider.readThreadPage(id, { limit: 2 });
+      expect(latest.historyEndCursor).not.toBe(page.historyEndCursor);
+      expect(latest.isWithinVisit?.(page.firstPrompt!.id, page.historyEndCursor)).toBe(false);
+      expect(latest.items).toEqual((await provider.listMessages(id, { limit: 2 })).items);
+    });
+
+    test("cancellation marks only the interrupted reply across reloads and later completed turns", async () => {
+      let release!: () => void;
+      const { provider, run, ended, fake } = await admission({ idleTimer(callback) {
+        release = callback;
+        return () => {};
+      } });
+      const { id } = await provider.createSession("ignored");
+      await run(id, "first");
+      await provider.prompt(id, { id: "p", text: "pause: wait", delivery: "queue", handoff: true });
+      await provider.interrupt(id);
+      await ended(id, 2);
+      const check = async () => {
+        const page = await provider.readThreadPage(id, { limit: 50 });
+        expect(page.items.filter(item => INTERRUPTED_REPLY in item)).toEqual([expect.objectContaining({ markdown: "Hello, " })]);
+        const native = await provider.listMessages(id, { limit: 50 });
+        expect(native.items.some(item => INTERRUPTED_REPLY in item)).toBe(false);
+      };
+      await check();
+      release();
+      await run(id, "next");
+      await check();
+      release();
+      await check();
+      expect((await fake.log()).filter(entry => entry.method === "session/load")).toHaveLength(2);
+    });
+
+    test("login refusal publishes no turn and does not reserve a user position", async () => {
+      const { provider, fake, events, run } = await admission();
+      const { id } = await provider.createSession("ignored");
+      await fake.setFlag("auth-missing", true);
+      await expect(provider.prompt(id, { id: "p", text: "not sent", delivery: "queue", handoff: true })).rejects.toThrow("Authentication required");
+      expect(events.some(event => event.notificationTurns?.length)).toBe(false);
+      await fake.setFlag("auth-missing", false);
+      expect((await run(id, "retry", { handoff: true })).messageId).toBe(`${id}.u1`);
+      expect((await provider.listMessages(id, { limit: 50 })).items.filter(item => item.type === "user_message").map(item => item.text)).toEqual(["retry"]);
+    });
+
+    test("a tool confirms delivery before permission is answered", async () => {
+      const { provider, pendingPermission, ended } = await admission();
+      const { id } = await provider.createSession("ignored");
+      await provider.prompt(id, { id: "p", text: "command: run", delivery: "queue", handoff: true });
+      await provider.replyPermission(id, (await pendingPermission(id)).requestId, "once", "allow");
+      await ended(id);
+    });
+
+    test("a refusal result without execution does not mint a user row", async () => {
+      const { provider, events } = await admission();
+      const { id } = await provider.createSession("ignored");
+      await expect(provider.prompt(id, { id: "p", text: "refuse: no", delivery: "queue", handoff: true })).rejects.toThrow("refused");
+      expect(events.some(event => event.notificationTurns?.length)).toBe(false);
+      expect((await provider.readThreadPage(id, { limit: 50 })).firstPrompt).toBeUndefined();
+    });
+
+    test("an internal RPC error before execution evidence can follow a recorded prompt", async () => {
+      const { provider, fake, events, prompts } = await admission();
+      const { id } = await provider.createSession("ignored");
+      await fake.setFlag("fail-run-end", true);
+      // The script emits no execution frames; the injected -32603 replaces its result.
+      const text = "refuse: recorded";
+      await expect(provider.prompt(id, { id: "p", text, delivery: "queue", handoff: true })).rejects.toMatchObject({ name: "OperationOutcomeUnknownError" });
+      expect(events.some(event => event.notificationTurns?.length)).toBe(false);
+      expect((await provider.readThreadPage(id, { limit: 50 })).firstPrompt?.text).toBe(text);
+      expect(await prompts()).toHaveLength(1);
+    });
+
+    test("process exit before evidence leaves no invented history", async () => {
+      const { provider, fake } = await admission();
+      const { id } = await provider.createSession("ignored");
+      await fake.setFlag("crash-on-prompt", true);
+      await expect(provider.prompt(id, { id: "p", text: "unknown", delivery: "queue", handoff: true })).rejects.toMatchObject({ name: "OperationOutcomeUnknownError" });
+      expect((await provider.listMessages(id, { limit: 50 })).items.some(item => item.type === "user_message")).toBe(false);
+    });
+
+    for (const cancel of [
+      false,
+      true,
+    ]) test(`${cancel ? "cancellation" : "timeout"} without execution stays uncertain despite title updates`, async () => {
+      const { provider, events, waitFor } = await admission({ setupDeadlineMs: cancel ? 5000 : 1000 });
+      const { id } = await provider.createSession("ignored");
+      const pending = provider.prompt(id, { id: "p", text: "hold: wait", delivery: "queue", handoff: true }).catch(error => error);
+      await waitFor(() => events.some(event => event.sessionLifecycle?.kind === "updated"));
+      expect(events.some(event => event.notificationTurns?.length)).toBe(false);
+      if (cancel) await provider.interrupt(id);
+      expect(await pending).toMatchObject({ name: "OperationOutcomeUnknownError" });
+    });
+  });
+
   describe("processes (D2)", () => {
     test("a conversation's process starts on first need, serves its prompt, and is released after the idle bound", async () => {
       const { fake, provider, run, waitFor } = await setup({ idleReleaseMs: 150 });
@@ -798,6 +925,34 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
   });
 
   describe("login (D3)", () => {
+    test("only thread reads treat a native tool prefix unavailable in the transcript as a gap", async () => {
+      const { fake, provider, run } = await setup();
+      const { id } = await provider.createSession("a");
+      await run(id, "read: README");
+      const native = await provider.readThreadPage(id, { limit: 50 });
+      expect(native.items.some(item => item.id === "tool:call_read_1")).toBe(true);
+      const saved = { cursor: native.historyEndCursor, limit: 50 };
+      const file = path.join(fake.stateDirectory, "home", ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript.jsonl");
+      const steps = [
+        { step_index: 0, type: "USER_INPUT", content: "read: README" },
+        { step_index: 1, type: "PLANNER_RESPONSE", thinking: "thinking", tool_calls: [{ name: "read_file" }] },
+        { step_index: 2, type: "PLANNER_RESPONSE", content: "The README describes a small fixture workspace." },
+      ];
+      await Bun.write(file, steps.map(step => JSON.stringify(step)).join("\n"));
+      await fake.setFlag("auth-missing", true);
+      await provider.listSessions();
+      await expect(provider.readThreadPage(id, saved)).rejects.toBeInstanceOf(ConversationNotFoundError);
+      await expect(provider.listMessages(id, saved)).rejects.toBeInstanceOf(HistoryChangedError);
+      const fallback = await provider.readThreadPage(id, { limit: 50 });
+      const fallbackPage = { cursor: fallback.historyEndCursor, limit: 50 };
+      expect((await provider.readThreadPage(id, fallbackPage)).items.map(item => item.id)).toEqual(fallback.items.map(item => item.id));
+      await Bun.write(file, steps.slice(0, 2).map(step => JSON.stringify(step)).join("\n"));
+      await expect(provider.readThreadPage(id, fallbackPage)).rejects.toBeInstanceOf(HistoryChangedError);
+      await fake.setFlag("auth-missing", false);
+      await provider.listSessions();
+      expect((await provider.readThreadPage(id, saved)).items.some(item => item.id === "tool:call_read_1")).toBe(true);
+    });
+
     test("an authentication error is the login-missing state; a later listing clears it", async () => {
       const { fake, provider } = await setup();
       expect(provider.loginState()).toBe("unknown");
@@ -957,7 +1112,14 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
     });
 
     test("without ACP usage, a steered turn's tokens cover every input it carried", async () => {
-      const { fake, provider, upserts, waitFor, ended } = await setup({ prices });
+      let release!: () => void;
+      const { fake, provider, upserts, waitFor, ended, run } = await setup({
+        idleTimer(callback) {
+          release = callback;
+          return () => {};
+        },
+        prices,
+      });
       const session = await provider.createSession("a");
       await fake.setFlag("no-usage", true);
       await Bun.write(path.join(fake.stateDirectory, "home", ".gemini", "antigravity-cli", "brain", session.id, ".system_generated", "logs", "transcript.jsonl"), [
@@ -973,6 +1135,17 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       await ended(session.id);
       await waitFor(() => carriers(upserts, session.id).length > 0, "the transcript's usage");
       expect(carriers(upserts, session.id)[0]!.usage).toEqual(expect.objectContaining({ input: 1500, output: 150, cacheRead: 200 }));
+      const sealed = await provider.listMessages(session.id, { limit: 100 });
+      expect(sealed.accounting).toHaveLength(1);
+      expect(sealed.historyEndCursor).toBeDefined();
+      release();
+      const replay = await provider.listMessages(session.id, { limit: 100 });
+      expect(replay.historyEndCursor).toBe(sealed.historyEndCursor);
+      expect(replay.accounting.map(entry => entry.usage?.input)).toEqual([1000, 500]);
+      await run(session.id, "after return");
+      const visit = await provider.readThreadPage(session.id, { limit: 100, cursor: sealed.historyEndCursor });
+      expect(visit.items).toEqual(replay.items.filter(item => item.type !== "context_report"));
+      expect((await provider.listMessages(session.id, { after: sealed.historyEndCursor, limit: 1 })).items).toMatchObject([{ text: "after return" }]);
     });
 
     test("a steer whose prompt reports no ACP usage takes its transcript tokens beside the opening prompt's ACP usage", async () => {
@@ -1014,6 +1187,12 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
 
       const first = await provider.listMessages(session.id, { limit: 2 });
       expect(first.nextCursor).toBeDefined();
+      expect(first.historyEndCursor).toBeDefined();
+      expect(first.firstPrompt?.text).toBe("First turn");
+      const single = await provider.listMessages(session.id, { limit: 1 });
+      expect(single.items).toHaveLength(1);
+      expect(single.items[0]?.type).not.toBe("context_report");
+      expect(single.historyEndCursor).toBe(first.historyEndCursor);
       expect(first.timeline).toBeUndefined();
       expect(first.facts).toMatchObject({ launchers: expect.any(Array), pricedCarriers: expect.any(Array) });
 
@@ -1027,6 +1206,12 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       // does not mutate the previously returned timeline snapshot.
       await run(session.id, "Fourth turn");
       expect(full.timeline).toHaveLength(snapshotLength);
+      const seek = await provider.listMessages(session.id, { cursor: first.historyEndCursor, limit: 2 });
+      expect((await provider.listMessages(session.id, { after: first.historyEndCursor, limit: 1 })).items).toMatchObject([{ text: "Fourth turn" }]);
+      expect((await provider.listMessages(session.id, { after: null, limit: 1 })).items).toMatchObject([{ text: "First turn" }]);
+      expect(seek.items).toEqual(full.timeline!.filter(item => item.type !== "context_report").slice(-2));
+      expect(seek.historyEndCursor).toBeUndefined();
+      expect(seek.firstPrompt).toBeUndefined();
       const older = await provider.listMessages(session.id, { cursor: first.nextCursor, limit: 2 });
       expect(older.items.map(item => item.id)).toEqual(full.timeline!.slice(snapshotLength - 4, snapshotLength - 2).map(item => item.id));
 

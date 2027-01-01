@@ -256,7 +256,7 @@ export type ConversationHistoryFacts = {
   item(id: string): ConversationItem | undefined;
 };
 
-export type ProviderHistoryPage = {
+export type ProviderHistoryPage = import("./history-position").HistoryAnchors & {
   // Complete visible raw parent-origin inventory from this same confined
   // transcript/boundary read, independent of optional worker enrichment.
   // Presentation provenance only: never child ownership or Stop authority.
@@ -441,6 +441,12 @@ export interface ChatProvider {
    * through without adding to it.
    */
   describe(): ChatAgent;
+  /** Whether this session has a working conversation-scoped history tool. */
+  threadLookupReady?(sessionId: string): boolean;
+  /** Verify the native revert boundary and worker inventory without a
+   * full transcript reconstruction. Reject uncertain or active work. */
+  verifySwitchIdle?(sessionId: string): Promise<void>;
+  confirmSessionMissing?(id: string): Promise<boolean>;
   listCommands(): Promise<ChatCommand[]>;
   listModels(): Promise<ChatModel[]>;
   /**
@@ -453,7 +459,7 @@ export interface ChatProvider {
   renameSession?(sessionId: string, title: string): Promise<ProviderSession>;
   listSessions(): Promise<ProviderSession[]>;
   newConversationConfiguration(): Promise<ConversationConfiguration>;
-  createSession(id: string, configuration?: ConversationConfiguration): Promise<ProviderSession>;
+  createSession(id: string, configuration?: ConversationConfiguration, allocated?: (id: string) => void): Promise<ProviderSession>;
   getSession(id: string): Promise<ProviderSession | null>;
   getConversationConfiguration(sessionId: string): Promise<ConversationConfiguration>;
   /**
@@ -463,7 +469,20 @@ export interface ChatProvider {
    * rewritten. `timeline: true` also asks for the complete visible timeline.
    * `intent` says whom the read is for (default `background`; only a `front` read moves what stays cached).
    */
-  listMessages(sessionId: string, options: { cursor?: string; limit: number; signal?: AbortSignal; timeline?: boolean; intent?: TranscriptReadIntent }): Promise<ProviderHistoryPage>;
+  listMessages(sessionId: string, options: {
+    after?: string | null;
+    cursor?: string;
+    intent?: TranscriptReadIntent;
+    limit: number;
+    signal?: AbortSignal;
+    timeline?: boolean;
+  }): Promise<ProviderHistoryPage>;
+  /** Read an archived visit without adding live requests or updating the active projection. */
+  readThreadPage?(id: string, options: {
+    cursor?: string;
+    intent?: TranscriptReadIntent;
+    limit: number;
+  }): Promise<ProviderHistoryPage>;
   // Revalidates the exact native marker (including non-user/unknown targets)
   // before covered recovery commits a page's revertVisibility evidence. A
   // changed expected marker also invalidates any provider transcript reuse:
@@ -507,7 +526,20 @@ export interface ChatProvider {
    * `confirmation` that rejects settles as `unknown`. Its `messageId` is
    * then provisional; an acceptance names the row's own.
    */
-  prompt(sessionId: string, input: { id: string; text: string; delivery: MessageDelivery; attachments?: ProviderAttachment[]; model?: ModelSelection; mode?: string; variant?: string }): Promise<{ messageId: string; createdAt?: number; confirmation?: Promise<SteerConfirmation> }>;
+  prompt(sessionId: string, input: {
+    attachments?: ProviderAttachment[];
+    delivery: MessageDelivery;
+    handoff?: true;
+    id: string;
+    mode?: string;
+    model?: ModelSelection;
+    text: string;
+    variant?: string;
+  }): Promise<{
+    confirmation?: Promise<SteerConfirmation>;
+    createdAt?: number;
+    messageId: string;
+  }>;
   /** Native identity known before dispatch, for read-only unknown recovery. */
   promptIdentity?(identity: string): string;
   /**

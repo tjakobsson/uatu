@@ -699,8 +699,10 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
   // receipt's replay is not an admission. An unsigned request names nobody
   // and changes nothing.
   const withPrompterAdmission = (conversationId: string, context: ChatActionContext | undefined): ChatActionContext | undefined =>
-    context && { ...context, admit: () => renderRequests.prompters.record(conversationId, context.receiptScope) };
+    context && { ...context, admit: (nativeId = conversationId) => renderRequests.prompters.record(nativeId, context.receiptScope) };
   const renderUser = (request: Request) => decodeHubUser(request.headers.get(HUB_USER_HEADER));
+  const renderOwner = (id: string) => deps.chatService.renderOwner ? deps.chatService.renderOwner(id) : id;
+  const renderSession = (id: string) => deps.chatService.renderSession?.(id) ?? id;
 
   return {
     // Internal hub-to-child protocol (add-html-view-and-agent-render D7):
@@ -720,7 +722,10 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
             const write = (text: string) => { try { controller.enqueue(encoder.encode(text)); } catch { stop(); } };
             write(": open\n\n");
             unsubscribe = renderRequests.subscribe(
-              event => write(`event: ${SESSION_RENDER_EVENT}\ndata: ${JSON.stringify(event)}\n\n`),
+              event => {
+                const conversationId = renderOwner(event.conversationId);
+                if (conversationId) write(`event: ${SESSION_RENDER_EVENT}\ndata: ${JSON.stringify({ ...event, conversationId })}\n\n`);
+              },
               // Tells the Hub a request can no longer be claimed, so it stops
               // resending it to tabs that attach.
               requestId => write(`event: ${SESSION_RENDER_CLOSED_EVENT}\ndata: ${JSON.stringify({ requestId })}\n\n`),
@@ -728,7 +733,10 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
             // Tells that user's tabs their render pages changed (a page
             // released when its tab closed, above all), so a tab showing
             // the viewing state without the chat reads them again.
-            unsubscribePages = renderRequests.onPageChange(change => write(`event: ${SESSION_RENDER_PAGE_EVENT}\ndata: ${JSON.stringify(change)}\n\n`));
+            unsubscribePages = renderRequests.onPageChange(change => {
+              const conversationId = renderOwner(change.conversationId);
+              if (conversationId) write(`event: ${SESSION_RENDER_PAGE_EVENT}\ndata: ${JSON.stringify({ ...change, conversationId })}\n\n`);
+            });
             keepalive = setInterval(() => write(": keepalive\n\n"), keepaliveMs);
             request.signal.addEventListener("abort", () => { stop(); try { controller.close(); } catch { /* consumer cancelled */ } }, { once: true });
           },
@@ -784,7 +792,10 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
     // agent runtime. Stamped with the Hub user like a claim.
     [p("/api/render/pages")]: {
       GET: (request: RouteRequest) => authenticated(request) ?? Response.json(
-        { pages: renderRequests.pagesOf(renderUser(request)) },
+        { pages: renderRequests.pagesOf(renderUser(request)).flatMap(page => {
+          const conversationId = renderOwner(page.conversationId);
+          return conversationId ? [{ ...page, conversationId }] : [];
+        }) },
         { headers: { "cache-control": "no-store" } },
       ),
     },
@@ -801,7 +812,7 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
         const body = await parseJsonObject(request, ["claimId"]);
         if (body instanceof Response) return body;
         if (typeof body.claimId !== "string" || !validIdentity(body.claimId)) return chatError(400, "invalid claimId");
-        const outcome = renderRequests.release(conversationId, renderUser(request), body.claimId);
+        const outcome = renderRequests.release(renderSession(conversationId), renderUser(request), body.claimId);
         return outcome.ok ? new Response(null, { status: 204, headers: { "cache-control": "no-store" } }) : chatError(outcome.status, outcome.error);
       },
     },
@@ -822,7 +833,7 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
         if (typeof body.claimId !== "string" || !validIdentity(body.claimId)) return chatError(400, "invalid claimId");
         if (typeof body.page !== "string" && body.page !== null) return chatError(400, "page must be a string or null");
         if (typeof body.seq !== "number") return chatError(400, "seq must be a positive integer");
-        const outcome = renderRequests.moved(conversationId, renderUser(request), body.claimId, body.page, body.seq);
+        const outcome = renderRequests.moved(renderSession(conversationId), renderUser(request), body.claimId, body.page, body.seq);
         return outcome.ok ? new Response(null, { status: 204, headers: { "cache-control": "no-store" } }) : chatError(outcome.status, outcome.error);
       },
     },
@@ -1254,7 +1265,16 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
       },
     },
     [p("/api/chat/conversations/:conversationId/prompts")]: {
-      POST: async (request: RouteRequest) => chatMutation(request, ["requestId", "text", "model", "mode", "variant", "attachments", "delivery"], async (id, body, context, operationReceipt) => {
+      POST: async (request: RouteRequest) => chatMutation(request, [
+        "attachments",
+        "delivery",
+        "mode",
+        "model",
+        "requestId",
+        "targetAgentId",
+        "text",
+        "variant",
+      ], async (id, body, context, operationReceipt) => {
         const requestId = bodyIdentity(body, "requestId");
         if (requestId instanceof Response) return requestId;
         if (typeof body.text !== "string") return chatError(400, "text must be a string");
@@ -1282,7 +1302,19 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
         // workspace decides and reports what it did.
         const delivery = parseDelivery(body.delivery);
         if (delivery instanceof Response) return delivery;
-        return run(() => deps.chatService.prompt(id, requestId, body.text as string, model, mode, variant, attachments, delivery, withPrompterAdmission(id, context), operationReceipt), 202);
+        const targetAgentId = body.targetAgentId;
+        if (targetAgentId !== undefined && (typeof targetAgentId !== "string" || !validIdentity(targetAgentId) || targetAgentId.includes(":"))) {
+          return chatError(400, "invalid targetAgentId");
+        }
+        const selection = targetAgentId !== undefined || body.switchRevision !== undefined
+          ? { targetAgentId, switchRevision: body.switchRevision as number | undefined } : undefined;
+        const result = await run(() => deps.chatService.prompt(id, requestId, body.text as string, model, mode, variant, attachments, delivery, withPrompterAdmission(id, context), operationReceipt, selection), 202);
+        // An ambiguous native dispatch is a typed operation_outcome_unknown.
+        // A server-side refusal before dispatch is safe to restore, unlike a
+        // lost HTTP acknowledgement or an upstream proxy failure.
+        return targetAgentId && result.status >= 500
+          ? chatError(409, "Could not prepare the destination agent. Check its availability and try again")
+          : result;
       }),
     },
     // Multipart rather than JSON: image bytes ride the request as a file
@@ -1552,7 +1584,7 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
     let context: ChatActionContext | undefined;
     let body: Record<string, unknown> | Response;
     try {
-      body = await parseJsonObject(request, keys, text => {
+      body = await parseJsonObject(request, [...keys, "switchRevision"], text => {
         const envelope = request.headers.get(CHILD_POLICY_HEADER);
         if (envelope === null) return;
         if (!deps.childPolicy) throw new Error("Hub policy trust unavailable");
@@ -1566,7 +1598,17 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
     const token = !context && isChildPolicyAction(request.method, new URL(request.url).pathname, deps.basePath ?? "/")
       ? request.headers.get(CHAT_OPERATION_RECEIPT_HEADER) : null;
     if (token !== null && !validChatOperationReceipt(token)) return chatError(400, "invalid operation receipt identifier");
-    return operation(id, body, context, token ?? undefined);
+    const revision = body.switchRevision;
+    if (revision !== undefined && (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0)) {
+      return chatError(400, "invalid switchRevision");
+    }
+    // Prompt receipts must be checked before revision validation: a retry
+    // of an accepted switch still names the previous binding.
+    const execute = () => operation(id, body, context, token ?? undefined);
+    if (keys.includes("targetAgentId") || !deps.chatService.withMutation) return execute();
+    const changesHistory = keys.includes("title") || /\/(undo|redo|revert|restore)$/.test(new URL(request.url).pathname);
+    try { return await deps.chatService.withMutation(id, revision, execute, changesHistory); }
+    catch (error) { return normalizedChatError(error); }
   }
 }
 

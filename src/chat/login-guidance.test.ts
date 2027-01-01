@@ -32,6 +32,7 @@ describe("agent logins", () => {
     let modelReads = 0;
     let statusReads = 0;
     let inventory: { invalidation(event: unknown): void } | undefined;
+    const summary = { ...conversation("one"), agent: OPENCODE_AGENT };
     const api = {
       status: async () => {
         statusReads += 1;
@@ -40,10 +41,10 @@ describe("agent logins", () => {
           availability: { state: "ready", version: "1.18.34", agent: { id: "opencode", name: "OpenCode", capabilities: ["models"] }, login, ...(revision ? { accountsRevision: revision } : {}) },
         }];
       },
-      conversations: async () => [{ ...conversation("one"), agent: OPENCODE_AGENT }],
+      conversations: async () => [summary],
       commands: async () => [],
       models: async () => { modelReads += 1; return catalog; },
-      snapshot: async (id: string) => snapshot(id),
+      snapshot: async (id: string) => ({ ...snapshot(id), conversation: summary }),
       stream: () => ({ close() {} }),
       inventoryStream: (handlers: { invalidation(event: unknown): void }) => { inventory = handlers; return { close() {} }; },
       attachmentUrl: (id: string) => `/api/chat/attachments/${id}`,

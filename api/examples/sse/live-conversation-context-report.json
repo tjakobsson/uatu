@@ -1,0 +1,58 @@
+{
+  "event": "live",
+  "data": {
+    "ws": "uatu",
+    "topic": "conversation",
+    "key": "opencode:conversation-1",
+    "cursor": "eyJ2IjoxLCJnIjoidmlzaXQtMTpnZW5lcmF0aW9uLTEiLCJzIjo0fQ",
+    "event": {
+      "kind": "data",
+      "data": {
+        "generation": "visit-1:generation-1",
+        "sequence": 4,
+        "conversationId": "opencode:conversation-1",
+        "type": "item.upsert",
+        "item": {
+          "id": "visit:1:context:report:1724100300001:ledger:00000000-0000-4000-8000-000000000001",
+          "type": "context_report",
+          "createdAt": 1724100300001,
+          "segment": 1,
+          "sourceAgent": "claude",
+          "contextKey": "f935c44e-feac-4c8f-8719-8601cb9fcfaa",
+          "total": 1170,
+          "max": 200000,
+          "model": { "providerId": "anthropic", "modelId": "claude-opus-5" },
+          "window": {
+            "source": "session",
+            "freshness": "current",
+            "observedAt": 1724100300001,
+            "kind": "effective"
+          },
+          "categories": [
+            { "name": "Free space", "tokens": 198830, "kind": "free" },
+            { "name": "Messages", "tokens": 1170, "kind": "used" }
+          ],
+          "plan": {},
+          "session": {
+            "apiDurationMs": 1000,
+            "costUsd": 0.5,
+            "durationMs": 5000,
+            "linesAdded": 3,
+            "linesRemoved": 1,
+            "models": [
+              {
+                "cacheRead": 1000,
+                "cacheWrite": 50,
+                "costUsd": 0.5,
+                "id": "claude-opus-5",
+                "input": 100,
+                "output": 20
+              }
+            ],
+            "since": 1724100100000
+          }
+        }
+      }
+    }
+  }
+}

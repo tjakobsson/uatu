@@ -29,22 +29,22 @@ export type ConnectClientMcp = (options: ClientMcpOptions) => ClientMcpConnectio
 export type UatuToolsDiagnostic = { server: string; kind: "refused" | "dropped" | "collision"; message: string };
 
 export type OpenCodeUatuToolsOptions = {
-  registry: UatuToolRegistry;
-  url: string;
   // The server's existing basic-auth header value.
   authorization: string;
+  connect?: ConnectClientMcp;
   directory: string;
+  onConnectionChange?: (server: string) => void;
+  onDiagnostic?: (diagnostic: UatuToolsDiagnostic) => void;
+  registry: UatuToolRegistry;
   // `opencode:<sessionID>` for one of this workspace's sessions, with the
   // top-level conversation it belongs to (itself, or a subagent's parent
   // chain's root), else null.
   resolveConversation: (sessionID: string | undefined) => Promise<UatuCallAttribution | null>;
-  onDiagnostic?: (diagnostic: UatuToolsDiagnostic) => void;
-  connect?: ConnectClientMcp;
+  url: string;
   WebSocket?: typeof WebSocket;
 };
 
 export type OpenCodeUatuTools = {
-  servers: string[];
   /**
    * Whether an OpenCode permission ask is for a tool this connection supplies
    * to the model under a safe group, so it may be answered without a card.
@@ -57,6 +57,8 @@ export type OpenCodeUatuTools = {
    */
   approves(ask: { action: string; resources: readonly string[] }, configuredServers: readonly string[]): boolean;
   close(): Promise<void>;
+  connected?(server: string): boolean;
+  servers: string[];
 };
 export type UatuCallAttribution = { conversationId: string; rootConversationId: string };
 
@@ -79,14 +81,15 @@ export function connectOpenCodeUatuTools(options: OpenCodeUatuToolsOptions): Ope
       directory: options.directory,
       headers: { authorization: options.authorization },
       WebSocket: observedSocket(options.WebSocket ?? globalThis.WebSocket, server, report, () => closing, attached => {
+        if (closing || open.has(server) === attached) return;
         if (attached) open.add(server);
         else open.delete(server);
+        options.onConnectionChange?.(server);
       }),
       tools: clientTools(group, options.resolveConversation),
     });
   });
   return {
-    servers: groups.map(group => uatuServerName(group)),
     approves(ask, configuredServers) {
       const server = approvable.get(ask.action);
       if (!server || closing || !open.has(server)) return false;
@@ -104,6 +107,8 @@ export function connectOpenCodeUatuTools(options: OpenCodeUatuToolsOptions): Ope
       open.clear();
       await Promise.allSettled(connections.map(connection => connection.close()));
     },
+    connected: server => !closing && open.has(server),
+    servers: groups.map(group => uatuServerName(group)),
   };
 }
 

@@ -14,7 +14,14 @@ import { ChatAdapter } from "../../adapter";
 import { SteerAlreadyDeliveredError, SteerWithdrawalUnconfirmedError } from "../../adapter/errors";
 import { LruProjectionStore, type ConversationProjection } from "../../adapter/conversation-projection";
 import { ProviderUpdateCoalescer } from "../../coalescer";
-import { HistoryChangedError } from "../../history-position";
+import {
+  buildHandoff,
+  stripHandoff,
+} from "../../handoff-context";
+import {
+  HistoryChangedError,
+  TimelinePositions,
+} from "../../history-position";
 import { conversationTotals } from "../../conversation-totals";
 import { compactWorkers, workerSummary } from "../../compact-work";
 import { workerState, workerExecutionClockRuns, workerCanStop, workerStateLabel } from "../../worker-state";
@@ -26,7 +33,12 @@ import { MultiAgentChatService } from "../../agents";
 import { VisualReadError, VisualStore } from "../../visual-store";
 import type { WorkspaceChatService } from "../../service";
 import type { AssistantMessageItem, ChatEvent, ConversationSnapshot } from "../../types";
-import { CHAT_TEXT_SEAL, executionLive, type ChatTextSeal } from "../../turn-liveness";
+import {
+  CHAT_TEXT_SEAL,
+  type ChatTextSeal,
+  executionLive,
+  INTERRUPTED_REPLY,
+} from "../../turn-liveness";
 import { eventPump } from "../../../../tests/e2e/opencode-v2-provider-harness";
 import { OPENCODE_AGENT } from "../descriptor";
 import type { ClientMcpOptions } from "@opencode/client/mcp";
@@ -8595,7 +8607,26 @@ describe("OpenCode 2.x provider: identity and catalogs", () => {
   test("declares the capabilities the 2.x stack backs", () => {
     const { provider } = fakeOpenCode({});
     expect(provider().describe()).toMatchObject({ id: "opencode", name: "OpenCode" });
-    expect(provider().describe().capabilities).toEqual(["modes", "models", "commands", "questions", "permissions", "subagents", "variants", "context", "context-total", "conversation-rename", "attachments", "reversible-history", "steering", "send-now", "background-tasks", "background-blocking-work", "side-generation"]);
+    expect(provider().describe().capabilities).toEqual([
+      "agent-switch",
+      "attachments",
+      "background-blocking-work",
+      "background-tasks",
+      "commands",
+      "context",
+      "context-total",
+      "conversation-rename",
+      "models",
+      "modes",
+      "permissions",
+      "questions",
+      "reversible-history",
+      "send-now",
+      "side-generation",
+      "steering",
+      "subagents",
+      "variants",
+    ]);
     expect(provider().describe().permissionScopeNote).toContain("until OpenCode restarts");
   });
 
@@ -10124,6 +10155,30 @@ describe("OpenCode 2.x provider: sessions", () => {
           : provider.interrupt("ses_parent", { resume: true });
         await expect(result).rejects.toMatchObject(typeof failure === "number" && failure < 500 ? { _tag: tag } : { name: "OperationOutcomeUnknownError" });
         expect(server.requests("POST", `/api/session/ses_parent/${operation}`)).toHaveLength(1);
+      } finally { await provider.dispose(); }
+    }
+  });
+  test("queued handoffs retain uncertain responses but release a definite refusal", async () => {
+    for (const failure of [
+      403,
+      503,
+      "disconnect",
+      "timeout",
+    ] as const) {
+      const server = fakeOpenCode({
+        "POST /api/session/ses_parent/prompt": () => {
+          if (failure === "timeout") throw new DOMException("Timed out after dispatch", "TimeoutError");
+          if (failure === "disconnect") throw new TypeError("Socket closed after dispatch");
+          return Response.json({ _tag: "UnknownError", message: "Failed" }, { status: failure });
+        },
+      });
+      const provider = server.provider();
+      provider.threadLookupReady = () => true;
+      try {
+        const result = provider.prompt("ses_parent", { id: "handoff", text: "review", delivery: "queue", handoff: true });
+        if (failure === 403) await expect(result).rejects.toBeInstanceOf(ClientError);
+        else await expect(result).rejects.toMatchObject({ name: "OperationOutcomeUnknownError" });
+        expect(server.requests("POST", "/api/session/ses_parent/prompt")).toHaveLength(1);
       } finally { await provider.dispose(); }
     }
   });
@@ -13410,7 +13465,11 @@ test("history positions fingerprint the worker rows the history fold yields: rem
     "GET /api/session/active": () => ({}),
   });
   const taskId = "task:v2:ses_parent:call_shell";
-  const read = async (options: { cursor?: string; limit: number }) => {
+  const read = async (options: {
+    after?: string | null;
+    cursor?: string;
+    limit: number;
+  }) => {
     // A fresh provider each time: the cursor alone must carry the prefix.
     const provider = server.provider();
     try { return await provider.listMessages("ses_parent", { timeline: true, ...options }); }
@@ -13418,8 +13477,21 @@ test("history positions fingerprint the worker rows the history fold yields: rem
   };
   const latest = await read({ limit: 1 });
   expect(latest.nextCursor).toBeDefined();
+  expect(latest.historyEndCursor).toBeDefined();
 
   history = [fixture.shell, user, later];
+  const tail = await read({ limit: 1 });
+  expect(tail.firstPrompt?.text).toBe("next");
+  expect(tail.isWithinVisit?.("message:msg_user")).toBe(true);
+  expect(tail.isWithinVisit?.("message:msg_user", latest.historyEndCursor)).toBe(false);
+  const seek = await read({ cursor: latest.historyEndCursor, limit: 1 });
+  // Unlike a latest page, the recovery seek must not backfill the earlier
+  // live shell launcher into the admission range.
+  expect((await read({ after: latest.historyEndCursor, limit: 1 })).items.map(item => item.id)).toEqual(["message:msg_later"]);
+  expect((await read({ after: null, limit: 1 })).items.map(item => item.id)).toContain(taskId);
+  expect(seek.items.map(item => item.id)).toEqual(["message:msg_user"]);
+  expect(seek.historyEndCursor).toBeUndefined();
+  expect(seek.firstPrompt).toBeUndefined();
   const appended = await read({ cursor: latest.nextCursor, limit: 1 });
   expect(appended.items.map(item => item.id)).toContain(taskId);
 
@@ -13427,6 +13499,133 @@ test("history positions fingerprint the worker rows the history fold yields: rem
   const full = await read({ limit: 100 });
   expect(full.items.map(item => item.id)).not.toContain(taskId);
   await expect(read({ cursor: latest.nextCursor, limit: 1 })).rejects.toBeInstanceOf(HistoryChangedError);
+  await expect(read({ cursor: latest.historyEndCursor, limit: 1 })).rejects.toBeInstanceOf(HistoryChangedError);
+  await expect(read({ after: latest.historyEndCursor, limit: 1 })).rejects.toBeInstanceOf(HistoryChangedError);
+});
+
+test("an append during an archived read retries the same prefix; a rewrite still refuses it", async () => {
+  let reads = 0;
+  const rows = [{ id: "m1", type: "user", text: "original", time: { created: 1 } }];
+  const provider = fakeOpenCode({
+    "GET /api/session/s": () => session("s"),
+    "GET /api/session/s/message": () => {
+      reads++;
+      if (reads === 2) {
+        (provider as unknown as { nativeHistory: { invalidate(id: string): void } }).nativeHistory.invalidate("s");
+        rows.push({ id: "m2", type: "user", text: "new", time: { created: 2 } });
+      }
+      return { data: rows, cursor: {} };
+    },
+  }).provider();
+  try {
+    const first = await provider.readThreadPage("s", { limit: 1 });
+    const read = () => provider.readThreadPage("s", { limit: 1, cursor: first.historyEndCursor });
+    expect((await read()).items).toMatchObject([{ text: "original" }]);
+    expect(reads).toBe(3);
+    rows[0]!.id = "foreign";
+    await expect(read()).rejects.toBeInstanceOf(HistoryChangedError);
+    expect(reads).toBe(4);
+  } finally { await provider.dispose(); }
+});
+
+test("archived reads index a covered native source once; record edits, reverts and lost coverage retire it", async () => {
+  const rows = Array.from({ length: 205 }, (_, i) => ({ id: `m${i}`, type: "user", text: `row ${i}`, time: { created: i } }));
+  let updated = 1, boundary: string | undefined, loads = 0;
+  const provider = fakeOpenCode({
+    "GET /api/session/s": () => session("s", { time: { created: 0, updated }, revert: boundary ? { messageID: boundary } : undefined }),
+    "GET /api/session/s/message": ({ query }) => {
+      loads++;
+      const start = Number(query.get("cursor"));
+      return { data: rows.slice(start, start + 100), cursor: start < 200 ? { next: String(start + 100) } : {} };
+    },
+  }).provider();
+  const stream = provider as unknown as { streamConnected: boolean };
+  stream.streamConnected = true;
+  const push = spyOn(TimelinePositions.prototype, "push");
+  try {
+    const tail = await provider.readThreadPage("s", { limit: 1 });
+    expect(tail.firstPrompt?.text).toBe("row 0");
+    expect(tail.isWithinVisit?.("message:m203")).toBe(true);
+    expect(tail.isWithinVisit?.("message:missing")).toBe(false);
+    expect(tail.items).toMatchObject([{ text: "row 204" }]);
+    let cursor = tail.nextCursor;
+    for (let i = 203; i >= 190; i--) {
+      const page = await provider.readThreadPage("s", { cursor, limit: 1 });
+      expect(page.items).toMatchObject([{ text: `row ${i}` }]);
+      expect(page.isWithinVisit?.(`message:m${i}`, tail.historyEndCursor)).toBe(false);
+      expect(page.isWithinVisit?.(`message:m${i - 1}`, tail.historyEndCursor)).toBe(true);
+      expect(page.firstPrompt).toBeUndefined();
+      expect(page.historyEndCursor).toBeUndefined();
+      cursor = page.nextCursor;
+    }
+    expect(loads).toBe(3);
+    expect(push).toHaveBeenCalledTimes(205);
+    updated++;
+    rows[204]!.text = "edited";
+    expect((await provider.readThreadPage("s", { cursor: tail.historyEndCursor, limit: 1 })).items).toMatchObject([{ text: "edited" }]);
+    expect(loads).toBe(6);
+    boundary = "m203";
+    await expect(provider.readThreadPage("s", { cursor: tail.nextCursor, limit: 1 })).rejects.toBeInstanceOf(HistoryChangedError);
+    expect((await provider.readThreadPage("s", { limit: 1 })).items).toMatchObject([{ text: "row 202" }]);
+    stream.streamConnected = false;
+    rows[202]!.text = "offline edit";
+    expect((await provider.readThreadPage("s", { limit: 1 })).items).toMatchObject([{ text: "offline edit" }]);
+    rows[0]!.id = "replacement";
+    await expect(provider.readThreadPage("s", { cursor, limit: 1 })).rejects.toBeInstanceOf(HistoryChangedError);
+  } finally { push.mockRestore(); await provider.dispose(); }
+});
+
+test("archived reads accept worker positions without backfill and flag interrupted text across page boundaries", async () => {
+  const fixture = JSON.parse(readFileSync(path.join(import.meta.dir, "../../../../tests/fixtures/opencode-v2/background-2.0.29.json"), "utf8"));
+  const { assistant } = visualExecutionRecords();
+  const data = [fixture.shell, assistant("partial", 100, "unfinished", "stop"),
+    { type: "idle", id: "stop", time: { created: 110 }, outcome: "interrupted" }];
+  const provider = fakeOpenCode({
+    "GET /api/session/ses_parent": () => session("ses_parent"),
+    "GET /api/session/ses_parent/message": () => ({ data, cursor: {} }),
+  }).provider();
+  try {
+    const live = await provider.listMessages("ses_parent", { limit: 2 });
+    const archived = await provider.readThreadPage("ses_parent", { limit: 2 });
+    expect(archived.historyEndCursor).toBe(live.historyEndCursor);
+    expect(archived.items.some(item => item.type === "background_task")).toBe(false);
+    for (const page of [live, archived]) {
+      const reply = page.items.find(item => item.type === "assistant_message")!;
+      expect(Reflect.get(reply, INTERRUPTED_REPLY)).toBe(true);
+    }
+    const older = await provider.readThreadPage("ses_parent", { cursor: live.nextCursor, limit: 1 });
+    expect(older.items.some(item => item.type === "background_task")).toBe(true);
+  } finally { await provider.dispose(); }
+});
+
+test("Undo keeps exact handoff prefix and request bytes, while ordinary summaries still trim", async () => {
+  for (const text of [
+    "",
+    "  request \n ",
+  ]) for (const hasOlder of [
+    false,
+    true,
+  ]) {
+    const proof = buildHandoff({
+      attachments: 1,
+      deliveryId: "id",
+      hasOlder,
+      items: [],
+      text,
+    });
+    const provider = fakeOpenCode({
+      "GET /api/session/s": () => session("s", { revert: { messageID: "u" } }),
+      "GET /api/session/s/message": () => ({ data: [
+        { id: "u", type: "user", text: proof.text, time: { created: 1 } },
+        { id: "v", type: "user", text: "  ordinary \n", time: { created: 2 } },
+      ], cursor: {} }),
+    }).provider();
+    try {
+      const state = await provider.getReversibleHistoryState("s");
+      expect(stripHandoff(state.revertedMessages[0]!.text, proof)).toBe(text);
+      expect(state.revertedMessages[1]!.text).toBe("ordinary");
+    } finally { await provider.dispose(); }
+  }
 });
 
 test("an event reported while a catalog is being announced does not wait for the stream (#591)", async () => {

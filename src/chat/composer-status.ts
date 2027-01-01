@@ -5,6 +5,7 @@
 
 import { backgroundStatusLabel } from "./background-tasks";
 import { scheduledStatusLabel } from "./scheduled-wakeups";
+import { isSwitchBoundary } from "./thread-id";
 import { statusLabel } from "./timeline-renderer";
 import { clockTime, localDaysBetween, relativeReset, resetClock, resetMoment, weekdayClock } from "./dates";
 import { isRateLimitStanding, PLAN_WARNING_UTILIZATION, type BackgroundTaskItem, type ScheduledWakeupItem, type ContextReportItem, type ConversationItem, type ConversationStatus, type NoticeItem, type PlanUtilization, type PlanUtilizationWindow, type SessionTotals, type UsageReadFailure } from "./types";
@@ -71,6 +72,7 @@ export type RateLimitStanding = { level: "warning" | "rejected"; message: string
 export function latestRateLimit(items: readonly ConversationItem[]): RateLimitStanding | undefined {
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
+    if (isSwitchBoundary(item)) break;
     if (!item || !isRateLimitStanding(item)) continue;
     const notice = item as NoticeItem;
     return {
@@ -159,6 +161,7 @@ export function latestPlanUtilization(items: readonly ConversationItem[]): PlanU
 export function latestPlanReport(items: readonly ConversationItem[]): ContextReportItem | undefined {
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
+    if (isSwitchBoundary(item)) break;
     if (item?.type === "context_report" && item.plan !== undefined) return item;
   }
   return undefined;
