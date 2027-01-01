@@ -5,6 +5,7 @@ import { githubRouteHandlers, repositoryKey } from "./http";
 import { PENDING_CHANGED_MESSAGE, PENDING_CHANGED_STATE } from "../shared/github-contract";
 
 const allow = () => null;
+const target = { repository: "r", number: 642, expectedRepository: { host: "github.com", owner: "octo-org", name: "uatu" } };
 
 function post(path: string, body: unknown, params?: Record<string, string>) {
   const request = new Request(`http://127.0.0.1/api/github${path}`, {
@@ -52,13 +53,30 @@ describe("githubRouteHandlers", () => {
     expect((await service.pullRequest("r", 642)).timeline.some(item => item.kind === "comment" && item.comment.body === "x")).toBe(false);
   });
 
+  test("a write needs the displayed repository, and refuses a different host, owner or name", async () => {
+    const service = new FakeGithubService();
+    const handlers = githubRouteHandlers(() => service, allow);
+    const before = await service.pullRequest("r", 642);
+    const send = (expectedRepository: unknown) => handlers.comment(post("/comments", { ...target, expectedRepository, body: "for uatu only" }));
+    for (const invalid of [undefined, null, "octo-org/uatu", {}, { ...target.expectedRepository, owner: "" }]) {
+      expect((await send(invalid)).status).toBe(400);
+    }
+    for (const field of ["host", "owner", "name"]) {
+      const refused = await send({ ...target.expectedRepository, [field]: "other" });
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toMatchObject({ state: "repository-changed" });
+    }
+    expect((await service.pullRequest("r", 642)).timeline).toEqual(before.timeline);
+    expect((await send(before.repository)).status).toBe(200);
+  });
+
   test("writes validate bodies and map service refusals to statuses", async () => {
     const handlers = githubRouteHandlers(() => new FakeGithubService(), allow);
-    expect((await handlers.comment(post("/comments", { repository: "r", number: 642, body: "  " }))).status).toBe(400);
-    expect((await handlers.comment(post("/comments", { repository: "r", number: 642, body: "x".repeat(70_000) }))).status).toBe(400);
-    expect((await handlers.submitReview(post("/review/submit", { repository: "r", number: 642, headOid: "head", event: "SHIP_IT", pending: null }))).status).toBe(400);
-    expect((await handlers.createThread(post("/review/threads", { repository: "r", number: 642, headOid: "stale", path: "README.md", line: 1, side: "RIGHT", body: "x" }))).status).toBe(409);
-    const reply = await handlers.reply(post("/review/threads/x/replies", { repository: "r", number: 642, body: "hi" }, { threadId: "thread-checks-source" }));
+    expect((await handlers.comment(post("/comments", { ...target, body: "  " }))).status).toBe(400);
+    expect((await handlers.comment(post("/comments", { ...target, body: "x".repeat(70_000) }))).status).toBe(400);
+    expect((await handlers.submitReview(post("/review/submit", { ...target, headOid: "head", event: "SHIP_IT", pending: null }))).status).toBe(400);
+    expect((await handlers.createThread(post("/review/threads", { ...target, headOid: "stale", path: "README.md", line: 1, side: "RIGHT", body: "x" }))).status).toBe(409);
+    const reply = await handlers.reply(post("/review/threads/x/replies", { ...target, body: "hi" }, { threadId: "thread-checks-source" }));
     expect(reply.status).toBe(200);
     expect((await reply.json()).pendingReview.comments[0].threadId).toBe("thread-checks-source");
   });
@@ -68,7 +86,7 @@ describe("githubRouteHandlers", () => {
     const handlers = githubRouteHandlers(() => service, allow);
     const before = await service.pullRequest("r", 642);
     const submit = (headOid: unknown) => handlers.submitReview(post("/review/submit", {
-      repository: "r", number: 642, headOid, event: "APPROVE", pending: null,
+      ...target, headOid, event: "APPROVE", pending: null,
     }));
     for (const invalid of [undefined, null, 123, " "]) expect((await submit(invalid)).status).toBe(400);
     const refused = await submit("0".repeat(40));
@@ -82,7 +100,6 @@ describe("githubRouteHandlers", () => {
     const service = new FakeGithubService();
     const handlers = githubRouteHandlers(() => service, allow);
     const discard = (body: unknown) => handlers.discardReview(new Request("http://127.0.0.1/api/github/review", { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
-    const target = { repository: "r", number: 642 };
     const head = (await service.pullRequest("r", 642)).summary.headRefOid;
     // Missing, or not a pending review's shape: refused before the service runs.
     for (const pending of [undefined, "PRR_1", { id: "" , commentIds: [] }, { id: "PRR_1" }, { id: "PRR_1", commentIds: [1] }, { id: "PRR_1", commentIds: "c" }, { id: "PRR_1", commentIds: Array.from({ length: 101 }, (_, index) => `c${index}`) }]) {
@@ -90,7 +107,7 @@ describe("githubRouteHandlers", () => {
       expect((await discard({ ...target, pending })).status).toBe(400);
     }
     // Shown none while one is pending.
-    const added = await service.addReviewThread("r", 642, { headOid: head, path: "README.md", line: 1, side: "RIGHT", body: "x" });
+    const added = await service.addReviewThread(target, { headOid: head, path: "README.md", line: 1, side: "RIGHT", body: "x" });
     const refused = await handlers.submitReview(post("/review/submit", { ...target, headOid: head, event: "APPROVE", pending: null }));
     expect(refused.status).toBe(409);
     expect(await refused.json()).toEqual({ error: PENDING_CHANGED_MESSAGE, state: PENDING_CHANGED_STATE });

@@ -13,14 +13,38 @@ function memoryStorage() {
   };
 }
 
-const PR = { repositoryId: "repo", number: 642 };
+const PR = { repository: "repo", number: 642, expectedRepository: { host: "github.com", owner: "octo", name: "widgets" } };
 
 describe("pull request drafts", () => {
+  test("path-only keys stay in storage but are never attributed to a GitHub repository", () => {
+    const storage = memoryStorage();
+    const key = 'pr-draft:["repo",642,"inline","a.md","RIGHT",3,"head","base"]';
+    storage.setItem(key, JSON.stringify({ text: "unattributed", at: 1 }));
+    const drafts = createDraftStore(() => storage);
+    expect(drafts.list(PR, "inline")).toEqual([]);
+    expect(storage.getItem(key)).toContain("unattributed");
+  });
+
+  for (const field of ["host", "owner", "name"] as const) {
+    test(`a different ${field} at the same path cannot read or clear earlier drafts`, () => {
+      const storage = memoryStorage();
+      const drafts = createDraftStore(() => storage);
+      const other = { ...PR, expectedRepository: { ...PR.expectedRepository, [field]: "other" } };
+      const location = { kind: "reply", threadId: "same" } as const;
+      drafts.markSending(PR, location, "first", []);
+      expect(drafts.get(other, location)).toBeNull();
+      expect(drafts.list(other, "reply")).toEqual([]);
+      drafts.set(other, location, "second");
+      drafts.clear(PR, location);
+      expect(drafts.text(other, location)).toBe("second");
+    });
+  }
+
   test("a line has separate drafts by head and base, including text from before revisions were saved", () => {
     const storage = memoryStorage();
-    storage.setItem('pr-draft:["repo",642,"inline","a.md","RIGHT",3]', JSON.stringify({ text: "legacy", at: 1 }));
     const drafts = createDraftStore(() => storage);
     const line = { path: "a.md", line: 3, side: "RIGHT" as const };
+    drafts.set(PR, { kind: "inline", ...line }, "legacy");
     const revision = { headRefOid: "head", baseRefOid: "base" };
     const old = lineDraftLocation(line, revision);
     const head = lineDraftLocation(line, { ...revision, headRefOid: "new" });
@@ -93,7 +117,7 @@ describe("pull request drafts", () => {
     const drafts = createDraftStore(() => null);
     drafts.set(PR, { kind: "conversation" }, "lost");
     expect(drafts.text(PR, { kind: "conversation" })).toBe("");
-    expect(draftKey(PR, { kind: "conversation" })).toBe('pr-draft:["repo",642,"conversation"]');
+    expect(draftKey(PR, { kind: "conversation" })).toBe('pr-draft:[["repo","github.com","octo","widgets"],642,"conversation"]');
   });
 });
 

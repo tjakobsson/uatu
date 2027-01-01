@@ -4,13 +4,14 @@
 // so it can order them with the rest of the page's reads.
 
 import { appUrl, hubWorkspaceAppUrl } from "../shared/app-url";
-import { GITHUB_READ_TIMEOUT_MS, GITHUB_WRITE_TIMEOUT_MS, NEW_THREAD_TIMEOUT_MS, PULL_REQUEST_FETCH_REQUEST_TIMEOUT_MS, REVIEW_WRITE_TIMEOUT_MS } from "../shared/github-limits";
+import { GITHUB_READ_TIMEOUT_MS, GITHUB_WRITE_TIMEOUT_MS, NEW_THREAD_TIMEOUT_MS, PULL_REQUEST_DETAIL_TIMEOUT_MS, PULL_REQUEST_FETCH_REQUEST_TIMEOUT_MS, REVIEW_WRITE_TIMEOUT_MS } from "../shared/github-limits";
 import type {
   DiffSide,
   GithubAvailability,
   GithubFakeScenario,
   GithubOff,
   GithubSummary,
+  GithubWriteTarget,
   PullRequestDetail,
   PullRequestFileFacts,
   PullRequestHeadFetch,
@@ -58,11 +59,11 @@ async function request<T>(
 type Target = { repository: string; number: number };
 
 function pullRequest(target: Target): Promise<PullRequestDetail> {
-  return request("GET", appUrl("/api/github/pull-request"), target);
+  return request("GET", appUrl("/api/github/pull-request"), target, undefined, PULL_REQUEST_DETAIL_TIMEOUT_MS);
 }
 
 function write(
-  target: Target, method: "POST" | "PATCH" | "DELETE", path: string, fields?: object,
+  target: GithubWriteTarget, method: "POST" | "PATCH" | "DELETE", path: string, fields?: object,
   timeoutMs = REVIEW_WRITE_TIMEOUT_MS,
 ): Promise<PullRequestWriteResult> {
   return request<PullRequestWriteResult>(method, path, null, { ...target, ...fields }, timeoutMs);
@@ -82,26 +83,26 @@ export const githubApi = {
   // cache and any rate-limit gate, as the current repository's Retry does.
   workspaceRefresh: (workspaceId: string) => request<GithubSummary>("POST", hubWorkspaceAppUrl(workspaceId, "/api/github/refresh"), null, {}),
   markdown: (body: string) => request<{ html: string }>("POST", appUrl("/api/github/markdown"), null, { body }),
-  comment: (target: Target, body: string) => write(target, "POST", appUrl("/api/github/comments"), { body }),
-  createThread: (target: Target, input: { headOid: string; baseOid: string; path: string; line: number; side: DiffSide; body: string; fromCheckout?: boolean }) =>
+  comment: (target: GithubWriteTarget, body: string) => write(target, "POST", appUrl("/api/github/comments"), { body }),
+  createThread: (target: GithubWriteTarget, input: { headOid: string; baseOid: string; path: string; line: number; side: DiffSide; body: string; fromCheckout?: boolean }) =>
     write(target, "POST", appUrl("/api/github/review/threads"), input, NEW_THREAD_TIMEOUT_MS),
-  reply: (target: Target, threadId: string, body: string) =>
+  reply: (target: GithubWriteTarget, threadId: string, body: string) =>
     write(target, "POST", appUrl(`/api/github/review/threads/${encodeURIComponent(threadId)}/replies`), { body }),
-  resolve: (target: Target, threadId: string, resolved: boolean) =>
+  resolve: (target: GithubWriteTarget, threadId: string, resolved: boolean) =>
     write(target, "POST", appUrl(`/api/github/review/threads/${encodeURIComponent(threadId)}/resolution`), { resolved }),
-  editPendingComment: (target: Target, commentId: string, body: string) =>
+  editPendingComment: (target: GithubWriteTarget, commentId: string, body: string) =>
     write(target, "PATCH", appUrl(`/api/github/review/comments/${encodeURIComponent(commentId)}`), { body }),
-  deletePendingComment: (target: Target, commentId: string) =>
+  deletePendingComment: (target: GithubWriteTarget, commentId: string) =>
     write(target, "DELETE", appUrl(`/api/github/review/comments/${encodeURIComponent(commentId)}`)),
   // `pending`: the pending review the reviewer was shown; a changed one is
   // refused (`pending-changed`).
-  submitReview: (target: Target, headOid: string, event: ReviewEvent, body: string, pending: ShownPendingReview) =>
+  submitReview: (target: GithubWriteTarget, headOid: string, event: ReviewEvent, body: string, pending: ShownPendingReview) =>
     write(target, "POST", appUrl("/api/github/review/submit"), { headOid, event, body, pending }),
-  discardReview: (target: Target, pending: ShownPendingReview) => write(target, "DELETE", appUrl("/api/github/review"), { pending }),
+  discardReview: (target: GithubWriteTarget, pending: ShownPendingReview) => write(target, "DELETE", appUrl("/api/github/review"), { pending }),
   // The pull request file view (design D5).
   pullRequestFile: (target: Target, input: { path: string; rev: PullRequestRevision; view: "rendered" | "source" }) =>
-    request<RenderedDocument & PullRequestFileFacts>("GET", appUrl("/api/github/pull-request/file"), { ...target, ...input }),
-  pullRequestTree: (target: Target) => request<PullRequestTree>("GET", appUrl("/api/github/pull-request/tree"), target),
+    request<RenderedDocument & PullRequestFileFacts>("GET", appUrl("/api/github/pull-request/file"), { ...target, ...input }, undefined, PULL_REQUEST_DETAIL_TIMEOUT_MS),
+  pullRequestTree: (target: Target) => request<PullRequestTree>("GET", appUrl("/api/github/pull-request/tree"), target, undefined, PULL_REQUEST_DETAIL_TIMEOUT_MS),
   fetchHead: (target: Target) =>
     request<PullRequestHeadFetch>("POST", appUrl("/api/github/fetch-refs"), null, target, PULL_REQUEST_FETCH_REQUEST_TIMEOUT_MS),
   setScenario: (input: { scenario?: GithubFakeScenario; reset?: boolean }) =>

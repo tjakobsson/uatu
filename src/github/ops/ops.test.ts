@@ -8,7 +8,7 @@ import { describe, expect, test } from "bun:test";
 import seed from "../../../tests/fixtures/github/acme-widgets.json";
 import { renderGithubMarkdown } from "../markdown";
 import { PULL_REQUEST_CONVERSATION, parseConversation } from "./conversation";
-import { parseFilesPage, unifiedPatch } from "./files";
+import { parseFilesPage, parsePullRequestComparison, PULL_REQUEST_COMPARISON, unifiedPatch } from "./files";
 import { OPEN_PULL_REQUESTS, parseOpenPullRequests } from "./list";
 import { ALL_MUTATIONS, WRITE_PRECONDITION } from "./mutations";
 import { ParseNotes } from "./parse";
@@ -189,6 +189,15 @@ describe("threads", () => {
 });
 
 describe("files", () => {
+  test("a comparison needs both commits and the base branch", () => {
+    const { headRefOid, baseRefOid, baseRefName } = pr42;
+    expect(parsePullRequestComparison(answer(pr42))).toEqual({ headRefOid, baseRefOid, baseRefName });
+    for (const field of ["headRefOid", "baseRefOid", "baseRefName"]) {
+      expect(PULL_REQUEST_COMPARISON.query).toContain(field);
+      expect(() => parsePullRequestComparison(answer({ ...pr42, [field]: null }))).toThrow();
+    }
+  });
+
   test("statuses fold into the contract's three, patches gain headers, a patchless file stays", () => {
     const page = parseFilesPage(pr42.files, 1_000_000);
     expect(page.full).toBe(false);
@@ -270,7 +279,7 @@ describe("merge readiness table", () => {
 });
 
 describe("pinned operations", () => {
-  const all = [DETECT_PULL_REQUEST, PULL_REQUEST_SUMMARY, PULL_REQUEST_CONVERSATION, PULL_REQUEST_THREADS, OPEN_PULL_REQUESTS, WRITE_PRECONDITION, ...ALL_MUTATIONS];
+  const all = [DETECT_PULL_REQUEST, PULL_REQUEST_SUMMARY, PULL_REQUEST_CONVERSATION, PULL_REQUEST_THREADS, PULL_REQUEST_COMPARISON, OPEN_PULL_REQUESTS, WRITE_PRECONDITION, ...ALL_MUTATIONS];
 
   test("every document names its operation, and every union asks for __typename", () => {
     for (const operation of all) {

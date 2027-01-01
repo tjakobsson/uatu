@@ -9,13 +9,17 @@ import os from "node:os";
 import path from "node:path";
 
 import { FakeGitHub } from "../../tests/fixtures/github-fake";
-import type { PullRequestWriteResult } from "../shared/github-contract";
+import type { GithubWriteTarget, PullRequestWriteResult } from "../shared/github-contract";
 import { safeGit } from "../document/git-base-ref";
 import { GitHubApi } from "./api";
 import { FakeGithubService } from "./fake";
 import { GhGithubService, SUMMARY_MIN_INTERVAL_MS, type GithubWriteMode } from "./gh-service";
 import { githubServiceFromEnvironment, githubSetting } from "./service";
 import { PENDING_CHANGED_MESSAGE, PENDING_CHANGED_STATE, PENDING_UNVERIFIABLE_MESSAGE, shownPendingReview } from "../shared/github-contract";
+
+function writeTarget(number: number): GithubWriteTarget {
+  return { repository: "repo", number, expectedRepository: { host: "github.com", owner: "acme", name: "widgets" } };
+}
 
 const roots: string[] = [];
 afterAll(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
@@ -170,7 +174,7 @@ describe("refresh policy (design D6)", () => {
     // The last detail stays readable; an unread one is refused with 429.
     expect((await service.pullRequest("repo", 42)).summary.number).toBe(42);
     await expect(service.pullRequest("repo", 41)).rejects.toMatchObject({ httpStatus: 429 });
-    await expect(service.addComment("repo", 42, "hi")).rejects.toMatchObject({ httpStatus: 429 });
+    await expect(service.addComment(writeTarget(42), "hi")).rejects.toMatchObject({ httpStatus: 429 });
     expect(fake.calls.length).toBe(count);
     // Retry asks GitHub, and the view's reads right after it go through.
     fake.setRateLimit(null);
@@ -300,7 +304,9 @@ describe("detail", () => {
     const request = fake.request.bind(fake);
     fake.request = async input => {
       const answer = await request(input);
-      if (input.operation === "UatuPullRequestFiles") {
+      // Hold the final answer so both snapshots verify successfully, but
+      // the older read finishes after the newer one.
+      if (input.operation === "UatuPullRequestComparison") {
         fake.request = request;
         entered.resolve();
         await release.promise;
@@ -410,7 +416,7 @@ describe("writes (design D9)", () => {
     await service.pullRequest("repo", 42);
     fake.setBase(42, "release", "a".repeat(40));
     fake.setFiles(42, [{ filename: "release.md", status: "added" }]);
-    await expect(service.addReviewThread("repo", 42, { headOid: head, path: "src/login.ts", line: 1, side: "RIGHT", body: "x" }))
+    await expect(service.addReviewThread(writeTarget(42), { headOid: head, path: "src/login.ts", line: 1, side: "RIGHT", body: "x" }))
       .rejects.toMatchObject({ httpStatus: 422, message: "src/login.ts is not part of this pull request." });
     expect(fake.operations()).not.toContain("UatuAddReview");
   });
@@ -419,7 +425,7 @@ describe("writes (design D9)", () => {
     const { fake, service } = harness(await repository());
     const original = await service.pullRequest("repo", 42);
     fake.setBase(42, "release", "e".repeat(40));
-    await expect(service.addReviewThread("repo", 42, {
+    await expect(service.addReviewThread(writeTarget(42), {
       headOid: head, baseOid: original.summary.baseRefOid, path: "src/login.ts", line: 13, side: "RIGHT", body: "old diff",
     })).rejects.toMatchObject({ httpStatus: 409 });
     expect(fake.operations()).not.toContain("UatuAddReview");
@@ -435,8 +441,8 @@ describe("writes (design D9)", () => {
       return request(call);
     };
     const body = "Confirmed once";
-    const result = kind === "comment" ? await service.addComment("repo", 42, body)
-      : await service.submitReview("repo", 42, { headOid: head, event: "COMMENT", body, shown: null });
+    const result = kind === "comment" ? await service.addComment(writeTarget(42), body)
+      : await service.submitReview(writeTarget(42), { headOid: head, event: "COMMENT", body, shown: null });
     expect(result).toEqual({ written: true });
     // The pre-write detail is not returned on read failure.
     await expect(service.pullRequest("repo", 42)).rejects.toMatchObject({ httpStatus: 503 });
@@ -448,7 +454,7 @@ describe("writes (design D9)", () => {
 
   test("a conversation comment is acknowledged before any detail read", async () => {
     const { fake, service } = harness(await repository());
-    const receipt = await service.addComment("repo", 42, "@/etc/passwd is just text");
+    const receipt = await service.addComment(writeTarget(42), "@/etc/passwd is just text");
     expect(fake.operations()).toEqual(["UatuPullRequestWriteCheck", "UatuAddComment"]);
     const detail = await refreshed(service, receipt);
     expect(detail.timeline.at(-1)).toMatchObject({ kind: "comment", comment: { author: "octo-reviewer", body: "@/etc/passwd is just text" } });
@@ -456,11 +462,11 @@ describe("writes (design D9)", () => {
 
   test("the first inline comment starts the pending review at the head; the next reuses it", async () => {
     const { fake, service } = harness(await repository());
-    const first = await service.addReviewThread("repo", 42, { headOid: head, path: "src/login.ts", line: 13, side: "RIGHT", body: "First" });
+    const first = await service.addReviewThread(writeTarget(42), { headOid: head, path: "src/login.ts", line: 13, side: "RIGHT", body: "First" });
     expect(fake.record(42).pending).toMatchObject({ commitOid: head });
     expect((await refreshed(service, first)).pendingReview!.comments).toEqual([expect.objectContaining({ body: "First", path: "src/login.ts", line: 13, side: "RIGHT" })]);
     const before = fake.operations().filter(name => name === "UatuAddReview").length;
-    const second = await refreshed(service, await service.replyToThread("repo", 42, "PRRT_line", "Reply"));
+    const second = await refreshed(service, await service.replyToThread(writeTarget(42), "PRRT_line", "Reply"));
     expect(fake.operations().filter(name => name === "UatuAddReview").length).toBe(before);
     expect(second.pendingReview!.comments.at(-1)).toMatchObject({ body: "Reply", threadId: "PRRT_line" });
     expect(second.summary.viewerPendingComments).toBe(2);
@@ -469,50 +475,50 @@ describe("writes (design D9)", () => {
   test("a pending review started on github.com is reused", async () => {
     const { fake, service } = harness(await repository());
     fake.record(42).pending = { id: "PRR_web", commitOid: head, comments: [] };
-    await service.addReviewThread("repo", 42, { headOid: head, path: "src/login.ts", line: 13, side: "RIGHT", body: "x" });
+    await service.addReviewThread(writeTarget(42), { headOid: head, path: "src/login.ts", line: 13, side: "RIGHT", body: "x" });
     expect(fake.operations()).not.toContain("UatuAddReview");
     expect(fake.record(42).pending!.id).toBe("PRR_web");
   });
 
   test("refusals: a moved head, a path outside the pull request, an older-commit pending review", async () => {
     const { fake, service } = harness(await repository());
-    await expect(service.addReviewThread("repo", 42, { headOid: "stale", path: "src/login.ts", line: 1, side: "RIGHT", body: "x" })).rejects.toMatchObject({ httpStatus: 409 });
-    await expect(service.addReviewThread("repo", 42, { headOid: head, path: "nope.ts", line: 1, side: "RIGHT", body: "x" })).rejects.toMatchObject({ httpStatus: 422 });
+    await expect(service.addReviewThread(writeTarget(42), { headOid: "stale", path: "src/login.ts", line: 1, side: "RIGHT", body: "x" })).rejects.toMatchObject({ httpStatus: 409 });
+    await expect(service.addReviewThread(writeTarget(42), { headOid: head, path: "nope.ts", line: 1, side: "RIGHT", body: "x" })).rejects.toMatchObject({ httpStatus: 422 });
     fake.record(42).pending = { id: "PRR_old", commitOid: "0".repeat(40), comments: [] };
-    await expect(service.addReviewThread("repo", 42, { headOid: head, path: "src/login.ts", line: 1, side: "RIGHT", body: "x" })).rejects.toMatchObject({ httpStatus: 409, message: expect.stringContaining("older commit") });
+    await expect(service.addReviewThread(writeTarget(42), { headOid: head, path: "src/login.ts", line: 1, side: "RIGHT", body: "x" })).rejects.toMatchObject({ httpStatus: 409, message: expect.stringContaining("older commit") });
     // A reply is still allowed.
-    await expect(service.replyToThread("repo", 42, "PRRT_line", "ok")).resolves.toBeTruthy();
+    await expect(service.replyToThread(writeTarget(42), "PRRT_line", "ok")).resolves.toBeTruthy();
     expect(fake.operations()).not.toContain("UatuAddReviewThread");
   });
 
   test("submit publishes the pending comments; comment-only needs a body or comments", async () => {
     const { fake, service } = harness(await repository());
-    await expect(service.submitReview("repo", 42, { headOid: head, event: "COMMENT", body: "", shown: null })).rejects.toMatchObject({ httpStatus: 422 });
-    await expect(service.submitReview("repo", 42, { headOid: head, event: "REQUEST_CHANGES", body: " ", shown: null })).rejects.toMatchObject({ httpStatus: 422 });
-    const added = await service.addReviewThread("repo", 42, { headOid: head, path: "src/login.ts", line: 13, side: "RIGHT", body: "Inline" });
+    await expect(service.submitReview(writeTarget(42), { headOid: head, event: "COMMENT", body: "", shown: null })).rejects.toMatchObject({ httpStatus: 422 });
+    await expect(service.submitReview(writeTarget(42), { headOid: head, event: "REQUEST_CHANGES", body: " ", shown: null })).rejects.toMatchObject({ httpStatus: 422 });
+    const added = await service.addReviewThread(writeTarget(42), { headOid: head, path: "src/login.ts", line: 13, side: "RIGHT", body: "Inline" });
     const shown = shownPendingReview((await refreshed(service, added)).pendingReview);
-    const detail = await refreshed(service, await service.submitReview("repo", 42, { headOid: head, event: "COMMENT", body: "", shown }));
+    const detail = await refreshed(service, await service.submitReview(writeTarget(42), { headOid: head, event: "COMMENT", body: "", shown }));
     expect(detail.pendingReview).toBeNull();
     expect(detail.threads.some(thread => thread.comments.some(comment => comment.body === "Inline"))).toBe(true);
     expect(fake.operations()).toContain("UatuSubmitReview");
     // No pending review: approve creates and submits in one step.
-    const approved = await service.submitReview("repo", 42, { headOid: head, event: "APPROVE", body: "", shown: null });
+    const approved = await service.submitReview(writeTarget(42), { headOid: head, event: "APPROVE", body: "", shown: null });
     expect((await refreshed(service, approved)).summary.reviewDecision).toBe("APPROVED");
   });
 
   test("Submit and Discard re-read the pending review and refuse one that changed since it was shown, writing nothing", async () => {
     const { fake, service } = harness(await repository());
-    const added = await service.addReviewThread("repo", 42, { headOid: head, path: "src/login.ts", line: 13, side: "RIGHT", body: "Seen" });
+    const added = await service.addReviewThread(writeTarget(42), { headOid: head, path: "src/login.ts", line: 13, side: "RIGHT", body: "Seen" });
     const shown = shownPendingReview((await refreshed(service, added)).pendingReview);
     // GitHub's pending review gains a comment the dialog didn't list.
     const pending = fake.record(42).pending!;
     pending.comments.push({ ...pending.comments[0]!, id: "PRRC_elsewhere", body: "Added elsewhere" });
     const before = fake.operations().length;
     for (const write of [
-      () => service.submitReview("repo", 42, { headOid: head, event: "COMMENT", body: "", shown }),
-      () => service.discardReview("repo", 42, shown),
-      () => service.submitReview("repo", 42, { headOid: head, event: "APPROVE", body: "", shown: null }),
-      () => service.discardReview("repo", 42, { id: "PRR_other", commentIds: pending.comments.map(comment => String(comment.id)) }),
+      () => service.submitReview(writeTarget(42), { headOid: head, event: "COMMENT", body: "", shown }),
+      () => service.discardReview(writeTarget(42), shown),
+      () => service.submitReview(writeTarget(42), { headOid: head, event: "APPROVE", body: "", shown: null }),
+      () => service.discardReview(writeTarget(42), { id: "PRR_other", commentIds: pending.comments.map(comment => String(comment.id)) }),
     ]) {
       await expect(write()).rejects.toMatchObject({ httpStatus: 409, state: PENDING_CHANGED_STATE, message: PENDING_CHANGED_MESSAGE });
     }
@@ -522,13 +528,13 @@ describe("writes (design D9)", () => {
     // Read again, it is what GitHub has, and Submit publishes it.
     const now = await service.pullRequest("repo", 42);
     expect(now.pendingReview?.comments.map(comment => comment.body)).toEqual(["Seen", "Added elsewhere"]);
-    const submitted = await service.submitReview("repo", 42, { headOid: head, event: "COMMENT", body: "", shown: shownPendingReview(now.pendingReview) });
+    const submitted = await service.submitReview(writeTarget(42), { headOid: head, event: "COMMENT", body: "", shown: shownPendingReview(now.pendingReview) });
     expect((await refreshed(service, submitted)).pendingReview).toBeNull();
   });
 
   test("Submit and Discard refuse a pending review with more comments than GitHub lists, writing nothing", async () => {
     const { fake, service } = harness(await repository());
-    const added = await refreshed(service, await service.addReviewThread("repo", 42, { headOid: head, path: "src/login.ts", line: 13, side: "RIGHT", body: "First" }));
+    const added = await refreshed(service, await service.addReviewThread(writeTarget(42), { headOid: head, path: "src/login.ts", line: 13, side: "RIGHT", body: "First" }));
     const pending = fake.record(42).pending!;
     for (let index = 1; index < 100; index += 1) pending.comments.push({ ...pending.comments[0]!, id: `PRRC_page_${index}` });
     // The dialog lists GitHub's page: the first 100.
@@ -542,8 +548,8 @@ describe("writes (design D9)", () => {
     expect((await service.pullRequest("repo", 42)).omitted?.pendingReview).toBe(true);
     const before = fake.operations().length;
     for (const write of [
-      () => service.submitReview("repo", 42, { headOid: head, event: "COMMENT", body: "", shown }),
-      () => service.discardReview("repo", 42, shown),
+      () => service.submitReview(writeTarget(42), { headOid: head, event: "COMMENT", body: "", shown }),
+      () => service.discardReview(writeTarget(42), shown),
     ]) {
       await expect(write()).rejects.toMatchObject({ httpStatus: 409, message: PENDING_UNVERIFIABLE_MESSAGE });
     }
@@ -554,40 +560,40 @@ describe("writes (design D9)", () => {
   test("own pull request: approve and request changes are refused before GitHub is asked", async () => {
     const { fake, service } = harness(await repository());
     fake.record(42).author = { login: "octo-reviewer" };
-    await expect(service.submitReview("repo", 42, { headOid: head, event: "APPROVE", body: "", shown: null })).rejects.toMatchObject({ httpStatus: 422 });
+    await expect(service.submitReview(writeTarget(42), { headOid: head, event: "APPROVE", body: "", shown: null })).rejects.toMatchObject({ httpStatus: 422 });
     expect(fake.operations()).not.toContain("UatuAddReview");
   });
 
   test("edit, delete and discard pending comments", async () => {
     const { service } = harness(await repository());
-    const added = await service.addReviewThread("repo", 42, { headOid: head, path: "src/login.ts", line: 13, side: "RIGHT", body: "One" });
+    const added = await service.addReviewThread(writeTarget(42), { headOid: head, path: "src/login.ts", line: 13, side: "RIGHT", body: "One" });
     const id = (await refreshed(service, added)).pendingReview!.comments[0]!.id;
-    const edited = await refreshed(service, await service.editPendingComment("repo", 42, id, "Edited"));
+    const edited = await refreshed(service, await service.editPendingComment(writeTarget(42), id, "Edited"));
     expect(edited.pendingReview!.comments[0]!.body).toBe("Edited");
-    await expect(service.editPendingComment("repo", 42, "missing", "x")).rejects.toMatchObject({ httpStatus: 404 });
-    const emptied = await refreshed(service, await service.deletePendingComment("repo", 42, id));
+    await expect(service.editPendingComment(writeTarget(42), "missing", "x")).rejects.toMatchObject({ httpStatus: 404 });
+    const emptied = await refreshed(service, await service.deletePendingComment(writeTarget(42), id));
     expect(emptied.pendingReview!.comments).toEqual([]);
-    const discarded = await refreshed(service, await service.discardReview("repo", 42, shownPendingReview(emptied.pendingReview)));
+    const discarded = await refreshed(service, await service.discardReview(writeTarget(42), shownPendingReview(emptied.pendingReview)));
     expect(discarded.pendingReview).toBeNull();
   });
 
   test("resolve and unresolve a thread", async () => {
     const { service } = harness(await repository());
     for (const resolved of [true, false]) {
-      const detail = await refreshed(service, await service.setThreadResolved("repo", 42, "PRRT_line", resolved));
+      const detail = await refreshed(service, await service.setThreadResolved(writeTarget(42), "PRRT_line", resolved));
       expect(detail.threads.find(thread => thread.id === "PRRT_line")!.isResolved).toBe(resolved);
     }
   });
 
   test("a closed pull request takes no new comment; its pending review can still be discarded", async () => {
     const { service } = harness(await repository());
-    await expect(service.addComment("repo", 41, "x")).rejects.toMatchObject({ httpStatus: 422 });
-    await expect(service.discardReview("repo", 41, null)).resolves.toBeTruthy();
+    await expect(service.addComment(writeTarget(41), "x")).rejects.toMatchObject({ httpStatus: 422 });
+    await expect(service.discardReview(writeTarget(41), null)).resolves.toBeTruthy();
   });
 
   test("one write at a time per pull request", async () => {
     const { service } = harness(await repository());
-    const results = await Promise.allSettled([service.addComment("repo", 42, "a"), service.addComment("repo", 42, "b")]);
+    const results = await Promise.allSettled([service.addComment(writeTarget(42), "a"), service.addComment(writeTarget(42), "b")]);
     expect(results.map(result => result.status).sort()).toEqual(["fulfilled", "rejected"]);
     expect((results.find(result => result.status === "rejected") as PromiseRejectedResult).reason).toMatchObject({ httpStatus: 409 });
   });
@@ -596,7 +602,7 @@ describe("writes (design D9)", () => {
     const { fake, service } = harness(await repository({ branch: "feature/login" }), { mode: "read" });
     expect((await service.summary("repo")).readOnly).toBe(true);
     const count = fake.calls.length;
-    await expect(service.addComment("repo", 42, "x")).rejects.toMatchObject({ httpStatus: 403 });
+    await expect(service.addComment(writeTarget(42), "x")).rejects.toMatchObject({ httpStatus: 403 });
     expect(fake.calls.length).toBe(count);
   });
 
@@ -605,7 +611,7 @@ describe("writes (design D9)", () => {
     fake.record(42).pending = { id: "PRR_x", commitOid: head, comments: [] };
     fake.record(42).files = [];
     // The cached files say the path is fine; GitHub refuses the line.
-    const error = await service.addReviewThread("repo", 42, { headOid: head, path: "src/login.ts", line: 999, side: "RIGHT", body: "x" }).catch(caught => caught);
+    const error = await service.addReviewThread(writeTarget(42), { headOid: head, path: "src/login.ts", line: 999, side: "RIGHT", body: "x" }).catch(caught => caught);
     expect(error).toMatchObject({ httpStatus: 422 });
   });
 });

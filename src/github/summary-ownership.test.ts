@@ -4,6 +4,7 @@ import { FakeGitHub } from "../../tests/fixtures/github-fake";
 import { pullRequestBaseFor, setPullRequestBase } from "../document/pull-request-base";
 import { GitHubApi } from "./api";
 import { GhGithubService, LIST_CACHE_MS, SUMMARY_MIN_INTERVAL_MS } from "./gh-service";
+import { FILES_PAGE_LIMIT, FILES_PER_PAGE } from "./ops/files";
 import type { RepositoryGitFacts } from "./remote";
 
 const root = "/summary-ownership";
@@ -17,7 +18,7 @@ function facts(branch: string): RepositoryGitFacts {
   };
 }
 
-function harness() {
+function harness(mode: "read" | "full" = "read") {
   let now = 100_000;
   const fake = new FakeGitHub({ now: () => now, siblings: ["docs"] });
   fake.record(41).state = "OPEN";
@@ -25,7 +26,7 @@ function harness() {
   fake.setBase(41, "release", "a".repeat(40));
   let checkout = async (): Promise<RepositoryGitFacts | null> => facts("feature/login");
   const service = new GhGithubService({
-    api: new GitHubApi(fake, () => now), mode: "read",
+    api: new GitHubApi(fake, () => now), mode,
     repositoryRoot: () => root, readGitFacts: () => checkout(), now: () => now, log: () => {},
   });
   return {
@@ -127,6 +128,46 @@ function docsCheckout(): RepositoryGitFacts {
   return { ...facts("feature/login"), remotes: new Map([["origin", "git@github.com:acme/docs.git"]]) };
 }
 
+test("repointing the checkout refuses every displayed write before contacting the new repository", async () => {
+  const { fake, service, use } = harness("full");
+  const original = await service.pullRequest("repo", 42);
+  const target = { repository: "repo", number: 42, expectedRepository: original.repository };
+  const headOid = original.summary.headRefOid;
+  const calls = fake.calls.length;
+  use(async () => docsCheckout());
+  for (const send of [
+    () => service.addComment(target, "For widgets"),
+    () => service.addReviewThread(target, { headOid, path: "src/login.ts", line: 13, side: "RIGHT", body: "For widgets" }),
+    () => service.replyToThread(target, "thread", "For widgets"),
+    () => service.setThreadResolved(target, "thread", true),
+    () => service.editPendingComment(target, "comment", "For widgets"),
+    () => service.deletePendingComment(target, "comment"),
+    () => service.submitReview(target, { headOid, shown: null, event: "COMMENT", body: "For widgets" }),
+    () => service.discardReview(target, null),
+  ]) {
+    await expect(send()).rejects.toMatchObject({ httpStatus: 409, state: "repository-changed" });
+  }
+  expect(fake.calls).toHaveLength(calls);
+  const current = await service.pullRequest("repo", 42);
+  expect(current.repository.name).toBe("docs");
+  expect(current.summary.headRefOid).toBe(headOid);
+  expect(await service.addComment({ ...target, expectedRepository: current.repository }, "For docs")).toEqual({ written: true });
+});
+
+test("a remote change observed during the write check prevents a later mutation", async () => {
+  const { fake, service, use } = harness("full");
+  const original = await service.pullRequest("repo", 42);
+  const wait = hold(fake, "UatuPullRequestWriteCheck");
+  const sending = service.addComment({ repository: "repo", number: 42, expectedRepository: original.repository }, "For widgets");
+  await wait.started;
+  use(async () => docsCheckout());
+  expect((await service.summary("repo")).repository?.name).toBe("docs");
+  const calls = fake.calls.length;
+  wait.release();
+  await expect(sending).rejects.toMatchObject({ httpStatus: 409, state: "repository-changed" });
+  expect(fake.calls).toHaveLength(calls);
+});
+
 test("repointing the same checkout resets its list, details, file paths and every PR's cached commits", async () => {
   const { fake, service, use } = harness();
   await service.summary("repo");
@@ -152,7 +193,7 @@ test("repointing the same checkout resets its list, details, file paths and ever
   expect(service.reviewContext("repo")?.paths).toEqual(new Set(["guide.md"]));
 });
 
-for (const stage of ["UatuOpenPullRequests", "UatuPullRequestConversation", "UatuPullRequestFiles"]) {
+for (const stage of ["UatuOpenPullRequests", "UatuPullRequestConversation", "UatuPullRequestFiles", "UatuPullRequestComparison"]) {
   test(`a late ${stage} cannot restore the old repository's cache after a remote change`, async () => {
     const { fake, service, use } = harness();
     await service.summary("repo");
@@ -172,6 +213,92 @@ for (const stage of ["UatuOpenPullRequests", "UatuPullRequestConversation", "Uat
     await expect(service.pullRequest("repo", 42)).rejects.toMatchObject({ httpStatus: 503 });
   });
 }
+
+for (const change of ["head", "base commit", "base branch"]) {
+  test(`a ${change} change between REST pages cannot poison the original comparison`, async () => {
+    const { fake, service } = harness();
+    const original = (await service.summary("repo")).pullRequest!;
+    const files = Array.from({ length: FILES_PER_PAGE + 1 }, (_, i) => ({ filename: `${i}.ts`, status: "added" }));
+    fake.setFiles(42, files);
+    const wait = hold(fake, "UatuPullRequestFiles");
+    const reading = service.pullRequest("repo", 42);
+    await wait.started;
+    if (change === "head") fake.pushHead(42, "e".repeat(40));
+    if (change === "base commit") fake.setBase(42, original.baseRefName, "a".repeat(40));
+    if (change === "base branch") fake.setBase(42, "release", original.baseRefOid);
+    fake.setFiles(42, [...files.slice(0, -1), { filename: "wrong.ts", status: "added" }]);
+    wait.release();
+    await expect(reading).rejects.toMatchObject({ httpStatus: 409 });
+    expect(fake.operations().slice(-3)).toEqual(["UatuPullRequestFiles", "UatuPullRequestFiles", "UatuPullRequestComparison"]);
+    expect(service.reviewContext("repo")?.paths).toBeNull();
+
+    // Retarget back without another summary. Neither a stale fallback nor
+    // a files cache hit should expose the other comparison's second page.
+    fake.pushHead(42, original.headRefOid);
+    fake.setBase(42, original.baseRefName, original.baseRefOid);
+    fake.setFiles(42, files);
+    fake.setFailure("unavailable");
+    await expect(service.pullRequest("repo", 42)).rejects.toMatchObject({ httpStatus: 503 });
+    fake.setFailure(null);
+    const fresh = await service.pullRequest("repo", 42);
+    expect(fresh.files.map(file => file.path)).toEqual(files.map(file => file.filename));
+    expect(service.reviewContext("repo")?.paths?.has("wrong.ts")).toBe(false);
+    const before = fake.calls.length;
+    await service.pullRequest("repo", 42);
+    expect(fake.operations().slice(before)).toEqual(["UatuPullRequestConversation", "UatuPullRequestThreads"]);
+  });
+}
+
+test("a malformed second page discards the first page too", async () => {
+  const { fake, service } = harness();
+  const first = Array.from({ length: FILES_PER_PAGE }, (_, i) => ({ filename: `${i}.ts`, status: "added" }));
+  fake.setFiles(42, [...first, { status: "added" }]);
+  const partial = await service.pullRequest("repo", 42);
+  expect(partial.files).toEqual([]);
+  expect(partial.omitted?.unavailable).toContain("files");
+  fake.setFiles(42, [...first, { filename: "last.ts", status: "added" }]);
+  expect((await service.pullRequest("repo", 42)).files.at(-1)?.path).toBe("last.ts");
+});
+
+test("a capped files read still checks the comparison once after the last page", async () => {
+  const { fake, service } = harness();
+  const length = FILES_PAGE_LIMIT * FILES_PER_PAGE;
+  fake.setFiles(42, Array.from({ length }, (_, i) => ({ filename: `${i}.ts`, status: "added" })));
+  const detail = await service.pullRequest("repo", 42);
+  expect(detail.files).toHaveLength(length);
+  expect(detail.omitted?.files).toBe(true);
+  expect(fake.operations().slice(2)).toEqual([...Array(FILES_PAGE_LIMIT).fill("UatuPullRequestFiles"), "UatuPullRequestComparison"]);
+});
+
+test("a failed comparison check leaves files unavailable and uncached", async () => {
+  const { fake, service } = harness();
+  const wait = hold(fake, "UatuPullRequestFiles");
+  const reading = service.pullRequest("repo", 42);
+  await wait.started;
+  fake.setFailure("unavailable");
+  wait.release();
+  expect(await reading).toMatchObject({ files: [], omitted: { unavailable: ["files"] } });
+  await expect(service.pullRequest("repo", 42)).rejects.toMatchObject({ httpStatus: 503 });
+  fake.setFailure(null);
+  expect((await service.pullRequest("repo", 42)).files[0]?.path).toBe("src/login.ts");
+  expect(fake.operations().filter(op => op === "UatuPullRequestFiles")).toHaveLength(2);
+});
+
+test("a cold path check rejects a retarget before starting a review or adding a thread", async () => {
+  const { fake, service } = harness("full");
+  const summary = await service.summary("repo");
+  const original = summary.pullRequest!;
+  const wait = hold(fake, "UatuPullRequestFiles");
+  const writing = service.addReviewThread({ repository: "repo", number: 42, expectedRepository: summary.repository! }, {
+    headOid: original.headRefOid, baseOid: original.baseRefOid, path: "src/login.ts", line: 13, side: "RIGHT", body: "old diff",
+  });
+  await wait.started;
+  fake.setBase(42, "release", original.baseRefOid);
+  wait.release();
+  await expect(writing).rejects.toMatchObject({ httpStatus: 409 });
+  expect(fake.operations().slice(-3)).toEqual(["UatuPullRequestWriteCheck", "UatuPullRequestFiles", "UatuPullRequestComparison"]);
+  expect(fake.record(42).pending).toBeNull();
+});
 
 test("commit reads notice a changed remote even before another summary", async () => {
   const { fake, service, use } = harness();

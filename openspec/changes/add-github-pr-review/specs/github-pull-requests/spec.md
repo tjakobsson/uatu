@@ -138,6 +138,15 @@ Pull request data SHALL refresh when the checked-out branch, its upstream, or HE
 - **THEN** the session forgets the previous repository's pull request list, details, files, commits and base override
 - **AND** late reads from the old repository cannot restore them or answer a request for the new one
 
+#### Scenario: A comparison changes while the session reads the file list
+- **WHEN** the head commit, base commit or base branch no longer matches after the last page of changed files
+- **THEN** the session discards the mismatched comparison and does not cache its files or use them to validate an inline comment
+- **AND** switching back to the original comparison does not expose the discarded files
+
+#### Scenario: Several successful requests take longer than one GitHub read
+- **WHEN** opening or refreshing a pull request needs the conversation, threads, several file pages and a final comparison check
+- **THEN** the browser allows time for the complete operation rather than aborting after one GitHub invocation's deadline
+
 #### Scenario: Manual refresh
 - **WHEN** the user asks to refresh the pull request
 - **THEN** the summary and any open pull request detail are fetched again, including while rate-limited

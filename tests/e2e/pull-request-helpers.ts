@@ -7,6 +7,7 @@
 
 import type { APIRequestContext, Locator, Page } from "@playwright/test";
 
+import type { GithubWriteTarget, PullRequestDetail } from "../../src/shared/github-contract";
 import { expect, standardBeforeEach } from "./fixtures";
 
 export type OwnPullRequestOptions = {
@@ -83,21 +84,27 @@ async function githubWrite(page: Page, path: string, body: Record<string, unknow
   expect(answer.ok, answer.text).toBe(true);
 }
 
+async function writeTarget(page: Page, number: number): Promise<{ target: GithubWriteTarget; detail: PullRequestDetail }> {
+  const repository = await repositoryId(page);
+  const response = await page.request.get(`/api/github/pull-request?repository=${encodeURIComponent(repository)}&number=${number}`);
+  expect(response.ok()).toBe(true);
+  const detail = await response.json() as PullRequestDetail;
+  return { target: { repository, number, expectedRepository: detail.repository }, detail };
+}
+
 // A pending review comment made through the API, not the UI: a precondition
 // for the dialogs and indicators a test then drives with real clicks.
 export async function addPendingComment(page: Page, number: number, path: string, line: number, side: "LEFT" | "RIGHT" = "RIGHT", body = "A pending note"): Promise<void> {
-  const repository = await repositoryId(page);
-  const detail = await page.request.get(`/api/github/pull-request?repository=${encodeURIComponent(repository)}&number=${number}`).then(answer => answer.json()) as { summary: { headRefOid: string } };
-  await githubWrite(page, "/api/github/review/threads", { repository, number, headOid: detail.summary.headRefOid, path, line, side, body });
+  const { target, detail } = await writeTarget(page, number);
+  await githubWrite(page, "/api/github/review/threads", { ...target, headOid: detail.summary.headRefOid, baseOid: detail.summary.baseRefOid, path, line, side, body });
 }
 
 // The pending review submitted through the API (its comments become review
 // threads), named as it is now, as the dialog names what it shows.
 export async function submitReview(page: Page, number: number, event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES" = "COMMENT", body = ""): Promise<void> {
-  const repository = await repositoryId(page);
-  const detail = await page.request.get(`/api/github/pull-request?repository=${encodeURIComponent(repository)}&number=${number}`).then(answer => answer.json()) as { summary: { headRefOid: string }; pendingReview: { id: string; comments: { id: string }[] } | null };
+  const { target, detail } = await writeTarget(page, number);
   const pending = detail.pendingReview ? { id: detail.pendingReview.id, commentIds: detail.pendingReview.comments.map(comment => comment.id) } : null;
-  await githubWrite(page, "/api/github/review/submit", { repository, number, headOid: detail.summary.headRefOid, event, body, pending });
+  await githubWrite(page, "/api/github/review/submit", { ...target, headOid: detail.summary.headRefOid, event, body, pending });
 }
 
 // The page scrolls sideways when anything is wider than the viewport (on a
@@ -120,7 +127,8 @@ export async function reviewButtonWords(page: Page): Promise<string> {
 
 // A conversation comment through the API.
 export async function postComment(page: Page, number: number, body: string): Promise<void> {
-  await githubWrite(page, "/api/github/comments", { repository: await repositoryId(page), number, body });
+  const { target } = await writeTarget(page, number);
+  await githubWrite(page, "/api/github/comments", { ...target, body });
 }
 
 const touchMode = async (page: Page) => (await page.locator("html").getAttribute("data-ui-mode")) === "touch";

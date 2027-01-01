@@ -10,6 +10,7 @@ import path from "node:path";
 
 import { checkoutFingerprint, createPullRequestRemote, writeFileIn, type PullRequestRemote } from "../../tests/fixtures/pull-request-remote";
 import { FakeGitHub } from "../../tests/fixtures/github-fake";
+import type { GithubWriteTarget } from "../shared/github-contract";
 import { __resetDocumentDiffCachesForTests } from "../document/diff";
 import { collectRepositorySnapshotsByTarget } from "../document/git-data";
 import { clearPullRequestBases, onPullRequestBaseChange, pullRequestBaseFor } from "../document/pull-request-base";
@@ -321,10 +322,13 @@ describe("anchoring in the document Diff view (D8, task 5.2)", () => {
     const { head } = await ownPullRequest();
     await writeFileIn(remote.checkout, "docs/guide.md", "# Guide\n\nEdited.\n");
     const input = { headOid: head, path: "docs/guide.md", line: 3, side: "RIGHT" as const, body: "Looks good" };
-    await expect(service.addReviewThread(remote.checkout, 42, { ...input, fromCheckout: true })).rejects.toMatchObject({ httpStatus: 409, message: expect.stringContaining("local-changes") });
+    const target: GithubWriteTarget = {
+      repository: remote.checkout, number: 42, expectedRepository: { host: "github.com", owner: "acme", name: "widgets" },
+    };
+    await expect(service.addReviewThread(target, { ...input, fromCheckout: true })).rejects.toMatchObject({ httpStatus: 409, message: expect.stringContaining("local-changes") });
     expect(fake.operations()).not.toContain("UatuAddReviewThread");
     // The pull request view's Files changed shows GitHub's diff: allowed.
-    expect(await service.addReviewThread(remote.checkout, 42, input)).toEqual({ written: true });
+    expect(await service.addReviewThread(target, input)).toEqual({ written: true });
     const detail = await service.pullRequest(remote.checkout, 42);
     expect(detail).toMatchObject({ pendingReview: { comments: [expect.objectContaining({ body: input.body })] } });
     await remote.git(remote.checkout, "checkout", "--quiet", "--", "docs/guide.md");

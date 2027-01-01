@@ -10,13 +10,34 @@
 // unchanged) read as modified, with `previousPath` for a rename or copy.
 
 import type { PullRequestFile } from "../../shared/github-contract";
-import { arr, enumValue, int, obj, ParseNotes, str } from "./parse";
+import { arr, enumValue, int, obj, ParseNotes, required, str } from "./parse";
 
 export const FILES_PER_PAGE = 100;
 export { FILES_PAGE_LIMIT } from "../../shared/github-limits";
 export const PATCH_BYTES_LIMIT = 4 * 1024 * 1024;
 
 export const PULL_REQUEST_FILES = "UatuPullRequestFiles";
+
+// REST pages name the PR, not the commits they compared. Check the same
+// identity that keys the files cache once the last page has arrived.
+export const PULL_REQUEST_COMPARISON = {
+  name: "UatuPullRequestComparison",
+  query: `query UatuPullRequestComparison($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) { headRefOid baseRefOid baseRefName }
+  }
+}`,
+};
+
+export function parsePullRequestComparison(data: unknown) {
+  const node = obj(obj(obj(data)?.repository)?.pullRequest);
+  const operation = PULL_REQUEST_COMPARISON.name;
+  return {
+    headRefOid: required(str(node?.headRefOid) || null, "head commit", operation),
+    baseRefOid: required(str(node?.baseRefOid) || null, "base commit", operation),
+    baseRefName: required(str(node?.baseRefName) || null, "base branch", operation),
+  };
+}
 
 export function filesPath(owner: string, name: string, number: number, page: number): string {
   return `repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/${number}/files?per_page=${FILES_PER_PAGE}&page=${page}`;

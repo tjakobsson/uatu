@@ -37,7 +37,7 @@ The right pane — every renderer that mounts HTML into `#preview`: rendered / s
 - `metadata-card.ts` — metadata card.
 - `mount.ts` — mounting rendered HTML.
 - `pr-composer.ts` — the comment composer.
-- `pr-drafts.ts` — the composers' page-local drafts.
+- `pr-drafts.ts` — the composers' tab-local drafts and write targets, scoped to the checkout and the displayed GitHub repository.
 - `pr-file-link.ts` — "Review this file in #n" on a document Diff.
 - `pull-request-file-model.ts` — the pull request file view's pure rules.
 - `pull-request-file.ts` — one file at the pull request's head in Rendered / Source / Diff, with thread marks.

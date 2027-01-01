@@ -18,6 +18,7 @@
 
 import type { Locator, Page } from "@playwright/test";
 
+import type { PullRequestDetail } from "../../src/shared/github-contract";
 import { captureScreenshot } from "./evidence";
 import { expect, openWorkspaceSwitcher, test, type HubE2EInfo } from "./hub-fixtures";
 import { centreMiss, expectTouchTarget, focusedElement, tapCentre } from "./pull-request-helpers";
@@ -491,8 +492,8 @@ test.describe("another repository's pull requests", () => {
     }, { path, init });
     try {
       const repository = ((await beacon("/api/state")).json as { repositories: { id: string }[] }).repositories[0]!.id;
-      const detail = (await beacon(`/api/github/pull-request?repository=${encodeURIComponent(repository)}&number=208`)).json as { summary: { headRefOid: string } };
-      const written = await beacon("/api/github/review/threads", { method: "POST", body: { repository, number: 208, headOid: detail.summary.headRefOid, path: "src/styles.ts", line: 1, side: "RIGHT", body: "A pending note" } });
+      const detail = (await beacon(`/api/github/pull-request?repository=${encodeURIComponent(repository)}&number=208`)).json as PullRequestDetail;
+      const written = await beacon("/api/github/review/threads", { method: "POST", body: { repository, number: 208, expectedRepository: detail.repository, headOid: detail.summary.headRefOid, baseOid: detail.summary.baseRefOid, path: "src/styles.ts", line: 1, side: "RIGHT", body: "A pending note" } });
       expect(written.ok, String(written.json)).toBe(true);
       await openWorkspaceSwitcher(page);
       await expander(page, "beacon").click();
@@ -989,10 +990,10 @@ test.describe("touch", () => {
     }, { path, init });
     const state = (await api("/api/state")).json as { repositories: { id: string }[] };
     const repository = state.repositories[0]!.id;
-    const detail = (await api(`/api/github/pull-request?repository=${encodeURIComponent(repository)}&number=639`)).json as { summary: { headRefOid: string } };
+    const detail = (await api(`/api/github/pull-request?repository=${encodeURIComponent(repository)}&number=639`)).json as PullRequestDetail;
     try {
       for (let line = 1; line <= 10; line += 1) {
-        const written = await api("/api/github/review/threads", { method: "POST", body: { repository, number: 639, headOid: detail.summary.headRefOid, path: "docs/terminal.md", line, side: "RIGHT", body: "A pending note" } });
+        const written = await api("/api/github/review/threads", { method: "POST", body: { repository, number: 639, expectedRepository: detail.repository, headOid: detail.summary.headRefOid, baseOid: detail.summary.baseRefOid, path: "docs/terminal.md", line, side: "RIGHT", body: "A pending note" } });
         expect(written.ok, String(written.json)).toBe(true);
       }
       await page.reload();

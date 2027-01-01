@@ -22,7 +22,7 @@ import { errorMessage } from "../github/pull-request-store";
 import { bodyLengthCheck } from "../shared/github-contract";
 import { escapeHtml } from "../shared/html";
 import type { PullRequestDetail } from "../shared/github-contract";
-import { draftAlreadySent, matchingComments, prDrafts, sendThenClearDraft, type DraftLocation } from "./pr-drafts";
+import { draftAlreadySent, matchingComments, prDrafts, sendThenClearDraft, type DraftLocation, type DraftTarget } from "./pr-drafts";
 import { caretAtEnd, confirmDiscardDraft, currentRepository, submitShortcutLabel } from "./review-dialogs";
 
 export type ComposerOptions = {
@@ -39,7 +39,7 @@ export type ComposerOptions = {
   // What ⌘/Ctrl+Enter does, for the heading's hint ("to submit").
   shortcutAction?: string;
   // Where unsent text is kept between renders and reloads.
-  draft?: { target: { repositoryId: string; number: number }; location: DraftLocation };
+  draft?: { target: DraftTarget; location: DraftLocation };
   // Names the draft in the discard prompt ("your comment on a.md:4 (new)").
   draftName?: string;
   // The pull request as the page now knows it: what a restored draft is
@@ -161,7 +161,7 @@ export function createComposer(options: ComposerOptions): Composer {
     sync();
   });
   const run = async () => {
-    if (submit.disabled || !element.isConnected || (draft && !currentRepository(draft.target.repositoryId))) return;
+    if (submit.disabled || !element.isConnected || (draft && !currentRepository(draft.target.repository))) return;
     busy = true;
     error = null;
     sync();
@@ -198,7 +198,7 @@ export function createComposer(options: ComposerOptions): Composer {
   // Unsent changes: any text, or for an edit, text other than the original.
   const dirty = () => (options.initialText !== undefined ? textarea.value !== options.initialText : textarea.value.trim() !== "");
   const requestClose = async (): Promise<boolean> => {
-    if (dirty() && !(await confirmDiscardDraft(options.draftName))) {
+    if (dirty() && !(await confirmDiscardDraft(options.draftName, draft?.target))) {
       textarea.focus();
       return false;
     }

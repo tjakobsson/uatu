@@ -151,6 +151,7 @@ The field stays well under 8 KB. It is absent for non-Git repositories.
 | `POST /api/github/comments` | Conversation comment. |
 | `POST /api/github/review/threads` | New inline comment. |
 | `POST /api/github/review/threads/:threadId/replies` | Thread reply. |
+| `POST /api/github/review/threads/:threadId/resolution` | Resolve or reopen a thread. |
 | `DELETE /api/github/review/comments/:commentId` | Delete a pending comment. |
 | `POST /api/github/review/submit` | Submit the pending review. |
 | `PATCH /api/github/review/comments/:commentId` | Edit a pending comment. |
@@ -162,15 +163,18 @@ The client re-reads detail when the summary's `updatedAt`, `headRefOid` or revie
 
 *Decision (task 2.3):* the summary stays on demand, read from the internal `GET /api/github/summary`; `RepositorySnapshot` gains no `github` field and `WORKSPACE_API_REVISION` is unchanged. Every client already asks on the D6 events, the service answers repeats within 5 s from memory, and no other reader needs the summary in the snapshot, so carrying it would only change the public contract and repository-refresh's publish path. The cost: a second tab sees a new review decision on its own next trigger, not at once. The `github-pull-requests` requirement now says so ("Clients read the summary from the session on demand").
 
-Detail is two GraphQL reads plus REST `pulls/{n}/files`:
+Detail starts with two parallel GraphQL reads:
 
 - Conversation, with the summary fields and merge readiness.
 - Threads, with the viewer's pending review.
-- Changed files from REST: patches only, at most 3,000 files and 4 MB of patches, cached per pull request, head commit, base commit and base branch.
+
+Changed files come from REST `pulls/{n}/files`: patches only, at most 3,000 files and 4 MB of patches, cached per pull request, head commit, base commit and base branch. GitHub does not pin these pages to a comparison. After the last page, one GraphQL read checks both commits and the base branch again. A mismatch discards the read with 409, including when validating a new inline comment. An unavailable check leaves the files unavailable and uncached.
+
+The browser allows time for the parallel queries, up to 30 sequential pages, the final check and local work. This applies to initial and post-write detail requests and to file and tree reads that can load detail on a cold session. The transport still limits each read to 15 s.
 
 `PullRequestFile` now carries GitHub's `patch` (with file headers) or, from the fake, both sides. Files changed renders whichever it gets, and a file with neither says GitHub sends no diff for it.
 
-The contract gained only optional fields, so the fake and the client are unchanged:
+These detail and summary fields are optional:
 
 - `ReviewThread.subjectType: "FILE"`
 - an optional merge `method`
@@ -234,7 +238,7 @@ git -c fetch.fsckObjects=true fetch --no-tags <remote> +refs/pull/<n>/head:refs/
 - `CompareBase.pullRequest` is `{ number, ref, state: "exact" | "stale" | "missing" }` rather than `{ number, exact }` plus `pullRequestBaseMissing`. `mode` is `pull-request` for `exact` and `stale`; `missing` keeps the default resolution's mode. `RepositorySnapshot.base` is an open object in `api/openapi.yaml`, so no revision changed.
 - A new association or base, and every successful fetch, notify the session, which collects Git data again without reclassifying documents (`requestRepositoryCollection`). `diff.ts`'s base cache keys on the override identity plus a fetch counter.
 - The fetch is `git -c fetch.fsckObjects=true fetch --no-tags --no-write-fetch-head --no-recurse-submodules --refmap= [--depth=1] -- <remote> <refspecs>` (`src/document/pull-request-refs.ts`). `--no-write-fetch-head` keeps `FETCH_HEAD` untouched, and `--refmap=` stops Git's opportunistic remote-tracking updates from configured refspecs. Only what isn't local is fetched: the head when its commit is missing, and the base branch when GitHub's base commit is missing. One action serves the file view, All files, Change Overview and the document Diff. It runs in the session's environment with `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, and `ssh -o BatchMode=yes` unless an SSH command is projected; it stops after 120 s.
-- Only the explicit fetch uses a 180 s browser deadline: the 120 s Git timeout plus 60 s for reading the pull request, checking local refs and delivering the result. Both deadlines live in `src/shared/github-limits.ts`.
+- The explicit fetch allows for the 120 s Git timeout, a detail read before fetching and another if the head moved, local checks and delivery. The deadlines live in `src/shared/github-limits.ts`.
 - Failures share `src/shared/git-fetch-failure.ts` with the Hub's worktree fetches: a missing `refs/pull/<n>/head` (404), no Git credential (403; the card says it can't fetch and why, Q2), unreachable (502), too slow (504). Git's text never leaves the child.
 - Pruning runs after each successful fetch: refs of pull requests the service has read as merged or closed go first, then the oldest by their head commit's committer date, never the one just fetched. "When the reviewer leaves it" became "at the next fetch": there is no leave-the-view request to hang it on.
 
@@ -317,6 +321,7 @@ Rules:
 - Own PR: Approve and Request changes are disabled when `viewer.login == author.login` (GitHub refuses them anyway).
 - Summary: GitHub requires a body for Request changes, and for Comment unless the review carries line comments; Approve needs none. The review dialog, its field's `(required)` / `(optional)` guidance and placeholder, and the fake enforce that one rule.
 - Body limit: 65,536 characters, checked before calling GitHub.
+- Every comment and review mutation includes `expectedRepository` (host, owner, name) from the displayed pull request. The child resolves the checkout independently and refuses a mismatch with 409 `repository-changed` before querying the write subject. Drafts are scoped to that identity as well as the checkout and PR number.
 - Concurrency: one write at a time per PR in the child. Overlapping submits answer 409.
 - A confirmed mutation releases the write lock before refreshing. The browser orders those refreshes with its other detail reads, so a late reply cannot erase newer pending comments even when neither commit changed.
 - The browser's write deadline covers the precondition and up to two mutations (a pending review and its first comment). A new inline thread also allows for paginated path validation. After GitHub accepts a change, the session returns `{ written: true }` without waiting for any subsequent read. The browser fetches fresh detail under a separate deadline. Failure of that read clears the submitted draft and lets the reviewer retry the read, not the mutation. An interrupted group of draft additions leaves the unsent drafts intact.

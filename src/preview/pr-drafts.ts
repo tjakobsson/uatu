@@ -4,7 +4,7 @@
 // Nothing here reaches the server: GitHub's pending review stays the only
 // server-side draft (design D9); these are the words not yet sent at all.
 
-import type { DiffSide, PullRequestDetail } from "../shared/github-contract";
+import type { DiffSide, GithubRepositoryRef, GithubWriteTarget, PullRequestDetail } from "../shared/github-contract";
 import { presentationSessionStorage } from "../shell/presentation-storage";
 
 type DiffRevision = Pick<PullRequestDetail["summary"], "headRefOid" | "baseRefOid">;
@@ -34,7 +34,18 @@ export type DraftLocation =
 // without it was never sent, so it is never taken for sent text.
 export type Draft = { text: string; at: number; sending?: string[] };
 
-type DraftTarget = { repositoryId: string; number: number };
+// Drafts and writes share one target, captured from the displayed detail.
+// The same checkout can point at another GitHub repository after a refresh.
+export type DraftTarget = GithubWriteTarget;
+
+export function reviewTarget(repository: string, detail: PullRequestDetail): DraftTarget {
+  return { repository, number: detail.summary.number, expectedRepository: detail.repository };
+}
+
+export function sameGithubRepository(a: GithubRepositoryRef, b: GithubRepositoryRef): boolean {
+  return a.host === b.host && a.owner === b.owner && a.name === b.name;
+}
+
 type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;
 
 const PREFIX = "pr-draft:";
@@ -58,7 +69,9 @@ function locationParts(location: DraftLocation): (string | number)[] {
 }
 
 export function draftKey(target: DraftTarget, location: DraftLocation): string {
-  return `${PREFIX}${JSON.stringify([target.repositoryId, target.number, ...locationParts(location)])}`;
+  // Leave old path-only keys untouched: we can't prove who owns their text.
+  const { host, owner, name } = target.expectedRepository;
+  return `${PREFIX}${JSON.stringify([[target.repository, host, owner, name], target.number, ...locationParts(location)])}`;
 }
 
 function parseLocation(parts: unknown[]): DraftLocation | null {

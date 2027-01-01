@@ -1,15 +1,18 @@
 // Revisions and repository ownership in a mounted PR preview. The in-memory
 // fake has fixed commits, so advance one side of its comparison on refresh.
 import type { GithubSummary, PullRequestDetail } from "../../src/shared/github-contract";
+import { draftKey } from "../../src/preview/pr-drafts";
 import { expect, test } from "./fixtures";
 import {
   inlineComposer,
   lineNumber,
   openPullRequest,
   ownPullRequest,
+  PORTRAIT,
   refreshPullRequest,
   repositoryId,
   resetGithub,
+  resetTouchGithub,
   reviewButton,
   reviewDialog,
 } from "./pull-request-helpers";
@@ -81,7 +84,7 @@ for (const [view, side] of [["Files changed", "head"], ["file Diff", "base"]] as
     await composer.locator("[data-composer-submit]").click();
     await expect(composer).toContainText("Test server received the new comment.");
     expect(writes).toEqual([expect.objectContaining({
-      ...expected, path, line: 9, side: "RIGHT", body: "New feedback",
+      ...expected, expectedRepository: { host: "github.com", owner: "octo-org", name: "uatu" }, path, line: 9, side: "RIGHT", body: "New feedback",
     })]);
     if (view === "file Diff") {
       // Files changed was set aside, not unmounted, during the refresh.
@@ -91,13 +94,17 @@ for (const [view, side] of [["Files changed", "head"], ["file Diff", "base"]] as
   });
 }
 
-test("legacy line drafts survive reload for copying, never for sending", async ({ page, request }) => {
+test("only a repository-scoped line draft without a revision is available for copying, never for sending", async ({ page, request }) => {
   await resetGithub(page, request);
   const repository = await repositoryId(page);
-  await page.evaluate(({ repository, path }) => {
-    const key = `uatu:presentation:v1:%2F:pr-draft:${JSON.stringify([repository, 642, "inline", path, "RIGHT", 9])}`;
-    sessionStorage.setItem(key, JSON.stringify({ text: "From the unversioned page", at: 1 }));
-  }, { repository, path });
+  const expectedRepository = { host: "github.com", owner: "octo-org", name: "uatu" };
+  const scoped = draftKey({ repository, number: 642, expectedRepository }, { kind: "inline", path, side: "RIGHT", line: 9 });
+  await page.evaluate(({ repository, path, scoped }) => {
+    const prefix = "uatu:presentation:v1:%2F:";
+    const unscoped = `pr-draft:${JSON.stringify([repository, 642, "inline", path, "RIGHT", 9])}`;
+    sessionStorage.setItem(prefix + unscoped, JSON.stringify({ text: "Unknown remote", at: 1 }));
+    sessionStorage.setItem(prefix + scoped, JSON.stringify({ text: "From the unversioned page", at: 1 }));
+  }, { repository, path, scoped });
   await openPullRequest(page, "pr=642&tab=files");
   await page.locator("[data-older-drafts] summary").click();
   await expect(page.locator("[data-older-drafts] textarea[readonly]")).toHaveValue("From the unversioned page");
@@ -107,6 +114,96 @@ test("legacy line drafts survive reload for copying, never for sending", async (
   await reviewButton(page).click();
   await expect(reviewDialog(page)).toContainText("earlier diff");
   await expect(reviewDialog(page).locator("[data-unsent-add]")).toHaveCount(0);
+});
+
+test("a held conversation sends the displayed repository, not a newer summary, and keeps its draft on 409", async ({ page, request }) => {
+  await resetGithub(page, request);
+  const repository = await repositoryId(page);
+  const previous = { host: "github.com", owner: "earlier", name: "widgets" };
+  // Only the old reads are simulated. The write reaches the real session
+  // route with its fake still serving octo-org/uatu at the same local path.
+  let changed = false;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/github/summary?*", async route => {
+    const summary = await (await route.fetch()).json() as GithubSummary;
+    await route.fulfill({ json: { ...summary, repository: previous } });
+  });
+  await page.route("**/api/github/pull-request?*", async route => {
+    if (changed) {
+      await held;
+      return route.continue();
+    }
+    const detail = await (await route.fetch()).json() as PullRequestDetail;
+    await route.fulfill({ json: { ...detail, repository: previous } });
+  });
+  await openPullRequest(page, "pr=642");
+  const name = page.locator("#preview-path");
+  await expect(name).toHaveText("#642 · earlier/widgets");
+  const comment = page.locator("[data-pr-composer]");
+  const draft = "Only for the earlier repository";
+  await comment.locator("textarea").fill(draft);
+  await expect(page.locator("#pull-request-refresh")).toHaveAttribute("aria-disabled", "false");
+  changed = true;
+  try {
+    const reading = page.waitForRequest("**/api/github/pull-request?*");
+    await refreshPullRequest(page);
+    await reading;
+    await expect(name).toHaveText("#642 · earlier/widgets");
+    const posting = page.waitForResponse("**/api/github/comments");
+    await comment.locator("[data-composer-submit]").click();
+    const response = await posting;
+    expect(response.request().postDataJSON()).toEqual({ repository, number: 642, expectedRepository: previous, body: draft });
+    expect(response.status()).toBe(409);
+    expect(await response.json()).toMatchObject({ state: "repository-changed" });
+    await expect(comment).toContainText("repository changed");
+    await expect(comment.locator("textarea")).toHaveValue(draft);
+  } finally {
+    release();
+  }
+  await expect(name).toHaveText("#642 · octo-org/uatu");
+  await expect(comment.locator("textarea")).toHaveValue("");
+  await comment.locator("textarea").fill("Separate draft in uatu");
+  changed = false;
+  await page.reload();
+  await expect(name).toHaveText("#642 · earlier/widgets");
+  await expect(comment.locator("textarea")).toHaveValue(draft);
+});
+
+test.describe("touch", () => {
+  test.use(PORTRAIT);
+  test("a remote change at the same PR number and commit closes Review and replaces inline composers", async ({ page, request }) => {
+    await resetTouchGithub(page, request);
+    await openPullRequest(page, "pr=642&tab=files");
+    await page.locator(".pr-file [data-file-comment]").first().tap();
+    await inlineComposer(page).locator("textarea").fill("Draft line for uatu");
+    await reviewButton(page).tap();
+    const dialog = reviewDialog(page);
+    await expect(dialog.locator("[data-unsent]")).toContainText("Draft line for uatu");
+    await dialog.locator("#gh-review-summary").fill("Review for uatu");
+    await dialog.locator('.gh-choice:has(input[value="COMMENT"])').tap();
+    const repository = { host: "github.com", owner: "new", name: "widgets" };
+    await page.route("**/api/github/summary?*", async route => {
+      await route.fulfill({ json: { ...await (await route.fetch()).json(), repository } });
+    });
+    await page.route("**/api/github/pull-request?*", async route => {
+      await route.fulfill({ json: { ...await (await route.fetch()).json(), repository } });
+    });
+    // The modal keeps the refresh button out of reach; returning to the
+    // page after the focus throttle also reads the summary and detail.
+    await page.evaluate(() => {
+      const now = Date.now;
+      Date.now = () => now() + 60_000;
+      window.dispatchEvent(new Event("focus"));
+    });
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator("#preview-path")).toHaveText("#642 · new/widgets");
+    await expect(inlineComposer(page)).toHaveCount(0);
+    await reviewButton(page).tap();
+    await expect(dialog.locator("#gh-review-summary")).toHaveValue("");
+    await expect(dialog.locator("input:checked")).toHaveCount(0);
+    await expect(dialog.locator("[data-unsent]")).toHaveCount(0);
+  });
 });
 
 test("a late comment response for widgets #42 never replaces docs #42", async ({ page, request }) => {

@@ -460,7 +460,12 @@ Every write SHALL be performed as the GitHub account that owns the workspace's c
 - **THEN** write controls are disabled with GitHub's reason and reading remains available
 
 ### Requirement: Write routes are protected requests
-GitHub write routes SHALL accept only authenticated, same-origin POST or DELETE requests to the workspace, SHALL validate every field before calling GitHub, and SHALL bound comment and review text to GitHub's limits.
+GitHub write routes SHALL accept only authenticated, same-origin POST, PATCH or DELETE requests to the workspace, SHALL validate every field before calling GitHub, and SHALL bound comment and review text to GitHub's limits. Each comment or review mutation SHALL name the displayed GitHub repository and match the checkout's resolved host, owner and name.
+
+#### Scenario: Another repository has the same pull request number
+- **WHEN** a checkout's base remote changes after the reviewer opens a composer or dialog
+- **THEN** a write for the original repository is refused with 409 `repository-changed` before any mutation, even when the new repository has the same pull request number and commits
+- **AND** the original draft is kept and is not restored in the new repository
 
 #### Scenario: Cross-origin write
 - **WHEN** a page on another origin sends a cookie-authenticated request to a GitHub write route

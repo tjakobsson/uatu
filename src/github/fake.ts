@@ -29,6 +29,7 @@ import {
   type GithubComment,
   type GithubFakeScenario,
   type GithubSummary,
+  type GithubWriteTarget,
   type PendingReview,
   type PendingReviewOnGithub,
   type PullRequestDetail,
@@ -43,7 +44,7 @@ import {
   type ShownPendingReview,
   type TimelineItem,
 } from "../shared/github-contract";
-import { assertShownPendingReview, GithubError } from "./error";
+import { assertShownPendingReview, assertWriteRepository, GithubError } from "./error";
 import { FAKE_VIEWER, type SeedCheck, type SeedPullRequest } from "./fake-data";
 import { largePullRequestSeed } from "./fake-large";
 import { FAKE_REPOSITORIES, fakeRepositoryFor, type FakeRepositorySeed } from "./fake-repositories";
@@ -192,15 +193,15 @@ export class FakeGithubService implements GithubService {
     };
   }
 
-  async addComment(repositoryId: string, number: number, body: string): Promise<PullRequestDetail> {
-    const record = await this.writable(repositoryId, number);
+  async addComment(target: GithubWriteTarget, body: string): Promise<PullRequestDetail> {
+    const record = await this.writable(target);
     record.timeline.push({ kind: "comment", comment: this.comment(FAKE_VIEWER, checkedBody(body)) });
     this.touch(record);
     return this.toDetail(record);
   }
 
-  async addReviewThread(repositoryId: string, number: number, input: NewThreadInput): Promise<PullRequestDetail> {
-    const record = await this.writable(repositoryId, number);
+  async addReviewThread(target: GithubWriteTarget, input: NewThreadInput): Promise<PullRequestDetail> {
+    const record = await this.writable(target);
     if (input.headOid !== record.seed.headRefOid || (input.baseOid !== undefined && input.baseOid !== record.seed.baseRefOid)) {
       throw new GithubError(409, "The pull request changed since this diff was loaded. Reload it before commenting.");
     }
@@ -220,8 +221,8 @@ export class FakeGithubService implements GithubService {
     return this.toDetail(record);
   }
 
-  async replyToThread(repositoryId: string, number: number, threadId: string, body: string): Promise<PullRequestDetail> {
-    const record = await this.writable(repositoryId, number);
+  async replyToThread(target: GithubWriteTarget, threadId: string, body: string): Promise<PullRequestDetail> {
+    const record = await this.writable(target);
     const thread = this.thread(record, threadId);
     const text = checkedBody(body);
     this.pendingReviewFor(record).comments.push({ id: this.id("pending"), body: text, bodyHtml: renderBody(text),
@@ -229,15 +230,15 @@ export class FakeGithubService implements GithubService {
     return this.toDetail(record);
   }
 
-  async setThreadResolved(repositoryId: string, number: number, threadId: string, resolved: boolean): Promise<PullRequestDetail> {
-    const record = await this.writable(repositoryId, number);
+  async setThreadResolved(target: GithubWriteTarget, threadId: string, resolved: boolean): Promise<PullRequestDetail> {
+    const record = await this.writable(target);
     this.thread(record, threadId).isResolved = resolved;
     this.touch(record);
     return this.toDetail(record);
   }
 
-  async editPendingComment(repositoryId: string, number: number, commentId: string, body: string): Promise<PullRequestDetail> {
-    const record = await this.writable(repositoryId, number);
+  async editPendingComment(target: GithubWriteTarget, commentId: string, body: string): Promise<PullRequestDetail> {
+    const record = await this.writable(target);
     const comment = record.pendingReview?.comments.find(candidate => candidate.id === commentId);
     if (!comment) throw new GithubError(404, "That pending comment no longer exists.");
     comment.body = checkedBody(body);
@@ -245,8 +246,8 @@ export class FakeGithubService implements GithubService {
     return this.toDetail(record);
   }
 
-  async deletePendingComment(repositoryId: string, number: number, commentId: string): Promise<PullRequestDetail> {
-    const record = await this.writable(repositoryId, number);
+  async deletePendingComment(target: GithubWriteTarget, commentId: string): Promise<PullRequestDetail> {
+    const record = await this.writable(target);
     const pending = record.pendingReview;
     const index = pending?.comments.findIndex(candidate => candidate.id === commentId) ?? -1;
     if (!pending || index < 0) throw new GithubError(404, "That pending comment no longer exists.");
@@ -255,8 +256,8 @@ export class FakeGithubService implements GithubService {
     return this.toDetail(record);
   }
 
-  async submitReview(repositoryId: string, number: number, input: SubmitReviewInput): Promise<PullRequestDetail> {
-    const record = await this.writable(repositoryId, number);
+  async submitReview(target: GithubWriteTarget, input: SubmitReviewInput): Promise<PullRequestDetail> {
+    const record = await this.writable(target);
     assertShownPendingReview(input.shown, onGithub(record.pendingReview));
     if (!record.pendingReview && input.headOid !== record.seed.headRefOid) {
       throw new GithubError(409, "The pull request changed. Review the latest changes before submitting.", "head-changed");
@@ -300,8 +301,8 @@ export class FakeGithubService implements GithubService {
 
   // GitHub deletes a pending review whatever the pull request's state: one
   // left on a pull request merged on GitHub can still be discarded here.
-  async discardReview(repositoryId: string, number: number, shown: ShownPendingReview): Promise<PullRequestDetail> {
-    const record = await this.writable(repositoryId, number, { anyState: true });
+  async discardReview(target: GithubWriteTarget, shown: ShownPendingReview): Promise<PullRequestDetail> {
+    const record = await this.writable(target, { anyState: true });
     assertShownPendingReview(shown, onGithub(record.pendingReview));
     record.pendingReview = null;
     return this.toDetail(record);
@@ -453,11 +454,13 @@ export class FakeGithubService implements GithubService {
     if (this.scenario === "no-credential") throw new GithubError(401, "GitHub isn't connected for this workspace.");
   }
 
-  private async writable(repositoryId: string, number: number, options: { anyState?: boolean } = {}): Promise<PullRequestRecord> {
+  private async writable({ repository, number, expectedRepository }: GithubWriteTarget, options: { anyState?: boolean } = {}): Promise<PullRequestRecord> {
     this.assertReadable();
     if (this.scenario === "rate-limited") throw new GithubError(429, "GitHub's API rate limit is exhausted. Comments and reviews are paused until it resets.");
     if (this.scenario === "unavailable") throw new GithubError(503, "GitHub is unreachable. Comments and reviews are paused.");
-    const record = await this.record(repositoryId, number);
+    const { repo } = await this.target(repository);
+    assertWriteRepository(expectedRepository, repo.seed.repository);
+    const record = this.recordIn(repo, number);
     if (record.state !== "OPEN" && !options.anyState) throw new GithubError(422, `Pull request #${number} is ${record.state.toLowerCase()}.`);
     return record;
   }

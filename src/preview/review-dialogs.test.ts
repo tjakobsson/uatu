@@ -34,6 +34,26 @@ test("a write completed after changing repositories cannot replace the same-numb
   }
 });
 
+test("a receipt from the old remote cannot supersede a read for the same checkout and number", async () => {
+  const state = pullRequestStore.state;
+  const read = githubApi.pullRequest;
+  const before = {
+    repository: { host: "github.com", owner: "octo", name: "widgets" },
+    summary: { number: 642, headRefOid: "head", baseRefOid: "base" },
+  } as PullRequestDetail;
+  let reads = 0;
+  try {
+    const repository = { ...before.repository, owner: "other" };
+    pullRequestStore.state = { ...state, repositoryId: "checkout", summary: { repository } as GithubSummary };
+    githubApi.pullRequest = async () => { reads++; return before; };
+    expect(await applyReviewWrite("checkout", before, { written: true })).toBeNull();
+    expect(reads).toBe(0);
+  } finally {
+    githubApi.pullRequest = read;
+    pullRequestStore.state = state;
+  }
+});
+
 for (const field of ["host", "owner", "name"] as const) {
   test(`a post-write GET from a different ${field} at the same local path is not applied`, async () => {
     const state = pullRequestStore.state;
@@ -183,13 +203,14 @@ describe("unsent drafts at Finish review", () => {
   });
   test("a draft left out stays left out until its text changes", () => {
     const left = createLeftAsDrafts();
-    const pr = { repositoryId: "repo", number: 7 };
+    const pr = { repository: "repo", number: 7, expectedRepository: { host: "github.com", owner: "octo", name: "widgets" } };
     const entry = { location: { kind: "inline" as const, path: "a.md", side: "RIGHT" as const, line: 14 }, text: "look here" };
     expect(left.has(pr, entry)).toBe(false);
     left.leave(pr, entry);
     expect(left.has(pr, entry)).toBe(true);
     expect(left.has(pr, { ...entry, text: "look here, again" })).toBe(false);
     expect(left.has({ ...pr, number: 8 }, entry)).toBe(false);
+    expect(left.has({ ...pr, expectedRepository: { ...pr.expectedRepository, owner: "other" } }, entry)).toBe(false);
   });
   test("Submit waits until each is added or left as a draft", () => {
     const open = { number: 7, state: "OPEN" };

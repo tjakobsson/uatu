@@ -25,6 +25,9 @@ export const GITHUB_STATUSES = [
 export type GithubStatus = (typeof GITHUB_STATUSES)[number];
 
 export type GithubRepositoryRef = { host: string; owner: string; name: string };
+// The local checkout selects the remote. The repository shown to the
+// reviewer is a precondition, never an instruction to contact another host.
+export type GithubWriteTarget = { repository: string; number: number; expectedRepository: GithubRepositoryRef };
 
 export type PullRequestState = "OPEN" | "CLOSED" | "MERGED";
 export type ReviewDecision = "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;

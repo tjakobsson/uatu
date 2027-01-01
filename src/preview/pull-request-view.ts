@@ -83,7 +83,7 @@ import { openSwitcher } from "../shell/switcher";
 import { onUiModeChange } from "../shell/ui-mode";
 import { revealPreviewSurface } from "../shell/tab-bar";
 import { ADD_LINE_COMMENTS_EVENT, applyReviewWrite, closePullRequestDialogsOutside, currentRepository, showToast } from "./review-dialogs";
-import { sameDiff } from "./pr-drafts";
+import { reviewTarget, sameDiff, sameGithubRepository } from "./pr-drafts";
 import { openFileJumpDialog } from "./diff-review";
 import { inTreeOrder } from "../shared/tree-order";
 import { applyViewMode } from "./view-mode";
@@ -342,7 +342,15 @@ pullRequestStore.subscribe(() => {
     return;
   }
   const detail = pullRequestStore.detail(mounted.number);
+  const remote = pullRequestStore.state.summary?.repository;
   const summary = pullRequestStore.state.summary?.pullRequest;
+  // A checkout can move to another remote without changing any PR facts.
+  // Keep the displayed detail and its write target together until the read
+  // answers, even if the new summary names a different repository.
+  if (remote && detail && (!mounted.detail || detail === mounted.detail) && !sameGithubRepository(remote, detail.repository)) {
+    if (!mounted.loading) void load(mounted, { fresh: true });
+    return;
+  }
   // The summary moved past the detail we show: re-read it (design D5).
   if (detail && summary && summary.number === mounted.number && !mounted.loading
     && (summary.updatedAt !== detail.summary.updatedAt || !sameDiff(summary, detail.summary)
@@ -446,7 +454,8 @@ export function renderPullRequestPreview(mode: Mode, options: PullRequestRenderO
   renderHeaderReview(mounted);
   syncTabs(mounted);
   const cached = currentRepository(mode.repositoryId) ? pullRequestStore.detail(mode.number) : null;
-  if (cached) present(mounted, cached);
+  const remote = pullRequestStore.state.summary?.repository;
+  if (cached && (!remote || sameGithubRepository(cached.repository, remote))) present(mounted, cached);
   if (fileTarget) openFile(fileTarget, { fromUrl: true });
   revealAnchor(mounted, anchorOf(options));
   void load(mounted);
@@ -480,7 +489,7 @@ document.addEventListener("uatu:pull-request-anchor", event => {
 // `fresh`: asked because something changed after any read under way began
 // (a newer summary, Retry); arrival shares the pane's read.
 async function load(view: Mounted, options: { fresh?: boolean } = {}): Promise<void> {
-  const started = pullRequestStore.state.summary?.pullRequest;
+  const started = pullRequestStore.state.summary;
   view.loading = true;
   try {
     const detail = await pullRequestStore.loadDetail(view.number, view.repositoryId, options);
@@ -488,8 +497,10 @@ async function load(view: Mounted, options: { fresh?: boolean } = {}): Promise<v
     if (mounted !== view || !currentRepository(view.repositoryId)) return;
     // The subscriber skips duplicate reads while loading. Catch a revision
     // first announced during this read, even when updatedAt didn't change.
-    const branch = pullRequestStore.state.summary?.pullRequest;
-    if (branch?.number === view.number && branch !== started && !sameDiff(branch, detail.summary)) {
+    const summary = pullRequestStore.state.summary;
+    const branch = summary?.pullRequest;
+    if ((branch?.number === view.number && branch !== started?.pullRequest && !sameDiff(branch, detail.summary))
+      || (summary?.repository && summary !== started && !sameGithubRepository(summary.repository, detail.repository))) {
       void load(view, { fresh: true });
       return;
     }
@@ -658,12 +669,13 @@ function mountFiles(view: Mounted, detail: PullRequestDetail): void {
 }
 
 function present(view: Mounted, detail: PullRequestDetail): void {
-  const first = view.detail === null;
+  const first = !view.detail || !sameGithubRepository(view.detail.repository, detail.repository);
   view.detail = detail;
   const pr = detail.summary;
   if (first) {
-    // A connect card or failure from an earlier state gives way.
-    for (const panel of view.root.querySelectorAll<HTMLElement>("[data-pr-panel]")) panel.innerHTML = "";
+    // Drop the previous repository's composers and detach its diff host,
+    // including panels set aside while viewing a single file.
+    for (const panel of view.root.querySelectorAll<HTMLElement>("[data-pr-panel]")) panel.replaceWith(panel.cloneNode(false));
     view.files = null;
   }
   syncTitle(view);
@@ -850,6 +862,7 @@ function mountConversation(view: Mounted, detail: PullRequestDetail): void {
         <div class="pr-event-main" data-pr-composer></div>
       </div>
     </div>`;
+  const target = reviewTarget(view.repositoryId, detail);
   const composer = createComposer({
     tabs: true,
     rows: 4,
@@ -860,12 +873,12 @@ function mountConversation(view: Mounted, detail: PullRequestDetail): void {
     submitLabel: "Comment",
     draftName: `your comment on #${detail.summary.number}`,
     note: "Comments post immediately; line comments go into your pending review.",
-    draft: { target: { repositoryId: view.repositoryId, number: view.number }, location: { kind: "conversation" } },
+    draft: { target, location: { kind: "conversation" } },
     sentAgainst: () => view.detail ?? detail,
     blockedReason: sendBlockedReason(pullRequestStore.state.summary, detail.summary),
     send: async body => {
       const before = view.detail ?? detail;
-      const next = await githubApi.comment({ repository: view.repositoryId, number: view.number }, body);
+      const next = await githubApi.comment(target, body);
       return async () => { await applyReviewWrite(view.repositoryId, before, next); };
     },
   });

@@ -11,7 +11,7 @@ import { diffRenderTier, prepareDiffRender, renderDocumentDiff, type DocumentDif
 import { diffReviewNoteHtml, diffReviewPlan, type DiffReviewPlan } from "./diff-pr-review";
 import { mountFilesChanged, type FilesChangedView } from "./diff-review";
 import { githubApi } from "../github/client";
-import type { DocumentDiffReview } from "../shared/github-contract";
+import type { DocumentDiffReview, PullRequestDetail } from "../shared/github-contract";
 import { createLoadingSignal, type LoadingSignal } from "./loading-signal";
 import { releasePreviewZoom } from "./media-zoom";
 import { pullRequestFileFor } from "./pr-file-link";
@@ -254,10 +254,10 @@ export async function renderDiffIntoPreview(
   // when this diff is provably its diff of the file, that file's Files
   // changed takes the comments; otherwise the local diff, with why not.
   const review = doc ? reviewFor(doc, payload) : null;
-  const plan = review ? diffReviewPlan(review.review, payload.kind === "text" ? diffRenderTier(payload) : null, pullRequestStore.detail(review.review.number)) : { kind: "none" as const };
-  reviewShown = review ? { host, documentId, payload, planKey: planKey(plan), view: null } : null;
-  if (plan.kind === "inline" && review) {
-    const detail = pullRequestStore.detail(plan.number)!;
+  const detail = review ? pullRequestStore.detail(review.review.number) : null;
+  const plan = review ? diffReviewPlan(review.review, payload.kind === "text" ? diffRenderTier(payload) : null, detail) : { kind: "none" as const };
+  reviewShown = review ? { host, documentId, payload, planKey: planKey(plan, detail), view: null } : null;
+  if (plan.kind === "inline" && review && detail) {
     const section = document.createElement("section");
     section.className = "pr-view pr-file-diff-view uatu-diff-pr-review";
     section.dataset.prTab = "files";
@@ -309,9 +309,9 @@ function reviewFor(doc: DocumentMeta, payload: DocumentDiffPayload): { review: D
   return { review: payload.review, repositoryId };
 }
 
-const planKey = (plan: DiffReviewPlan) => plan.kind === "list"
+const planKey = (plan: DiffReviewPlan, detail: PullRequestDetail | null) => plan.kind === "list"
   ? JSON.stringify([plan.kind, plan.reason, plan.threads.map(thread => [thread.id, thread.comments.length, thread.isResolved, thread.isOutdated, thread.line])])
-  : plan.kind;
+  : plan.kind === "inline" ? JSON.stringify([plan.kind, detail?.repository]) : plan.kind;
 
 // The Diff on screen that carries a review, so the store's changes (the
 // pull request's detail read, a write) can update it.
@@ -325,7 +325,7 @@ function syncDiffReview(): void {
   const review = doc ? reviewFor(doc, shown.payload) : null;
   const detail = review ? pullRequestStore.detail(review.review.number) : null;
   const plan = review ? diffReviewPlan(review.review, shown.payload.kind === "text" ? diffRenderTier(shown.payload) : null, detail) : { kind: "none" as const };
-  if (planKey(plan) !== shown.planKey) {
+  if (planKey(plan, detail) !== shown.planKey) {
     void renderDiffIntoPreview(shown.documentId, shown.payload);
     return;
   }

@@ -1,4 +1,4 @@
-import { checkPendingReview, PENDING_CHANGED_MESSAGE, PENDING_CHANGED_STATE, PENDING_UNVERIFIABLE_MESSAGE, type PendingReviewOnGithub, type ShownPendingReview } from "../shared/github-contract";
+import { checkPendingReview, PENDING_CHANGED_MESSAGE, PENDING_CHANGED_STATE, PENDING_UNVERIFIABLE_MESSAGE, type GithubRepositoryRef, type PendingReviewOnGithub, type ShownPendingReview } from "../shared/github-contract";
 
 // A refusal the /api/github/* routes turn into an HTTP status plus a short,
 // user-facing message. Nothing else (stack, stderr, environment) reaches a
@@ -12,6 +12,14 @@ export class GithubError extends Error {
   constructor(readonly httpStatus: number, message: string, readonly state: string | null = null) {
     super(message);
   }
+}
+
+export function repositoryChanged(): GithubError {
+  return new GithubError(409, "The GitHub repository changed. Refresh the pull request.", "repository-changed");
+}
+
+export function assertWriteRepository(expected: GithubRepositoryRef, actual: GithubRepositoryRef): void {
+  if (expected.host !== actual.host || expected.owner !== actual.owner || expected.name !== actual.name) throw repositoryChanged();
 }
 
 // Submit or Discard sent with a pending review GitHub no longer has as shown

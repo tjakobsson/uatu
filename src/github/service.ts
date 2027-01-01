@@ -36,6 +36,7 @@ import type {
   DiffSide,
   GithubFakeScenario,
   GithubSummary,
+  GithubWriteTarget,
   PullRequestDetail,
   PullRequestList,
   PullRequestRevision,
@@ -77,14 +78,14 @@ export interface GithubService {
   refresh(repositoryId: string): Promise<GithubSummary>;
   pullRequest(repositoryId: string, number: number): Promise<PullRequestDetail>;
   pullRequests(repositoryId: string): Promise<PullRequestList>;
-  addComment(repositoryId: string, number: number, body: string): Promise<PullRequestWriteResult>;
-  addReviewThread(repositoryId: string, number: number, input: NewThreadInput): Promise<PullRequestWriteResult>;
-  replyToThread(repositoryId: string, number: number, threadId: string, body: string): Promise<PullRequestWriteResult>;
-  setThreadResolved(repositoryId: string, number: number, threadId: string, resolved: boolean): Promise<PullRequestWriteResult>;
-  editPendingComment(repositoryId: string, number: number, commentId: string, body: string): Promise<PullRequestWriteResult>;
-  deletePendingComment(repositoryId: string, number: number, commentId: string): Promise<PullRequestWriteResult>;
-  submitReview(repositoryId: string, number: number, input: SubmitReviewInput): Promise<PullRequestWriteResult>;
-  discardReview(repositoryId: string, number: number, shown: ShownPendingReview): Promise<PullRequestWriteResult>;
+  addComment(target: GithubWriteTarget, body: string): Promise<PullRequestWriteResult>;
+  addReviewThread(target: GithubWriteTarget, input: NewThreadInput): Promise<PullRequestWriteResult>;
+  replyToThread(target: GithubWriteTarget, threadId: string, body: string): Promise<PullRequestWriteResult>;
+  setThreadResolved(target: GithubWriteTarget, threadId: string, resolved: boolean): Promise<PullRequestWriteResult>;
+  editPendingComment(target: GithubWriteTarget, commentId: string, body: string): Promise<PullRequestWriteResult>;
+  deletePendingComment(target: GithubWriteTarget, commentId: string): Promise<PullRequestWriteResult>;
+  submitReview(target: GithubWriteTarget, input: SubmitReviewInput): Promise<PullRequestWriteResult>;
+  discardReview(target: GithubWriteTarget, shown: ShownPendingReview): Promise<PullRequestWriteResult>;
   // The file view's contents. Reading never touches the network; only the
   // fetch does, and only when the reviewer asks for it.
   fetchPullRequestHead(repositoryId: string, number: number): Promise<{ headOid: string }>;

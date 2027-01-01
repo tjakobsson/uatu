@@ -25,6 +25,7 @@ import {
   isGithubFakeScenario,
   type DiffSide,
   type GithubOff,
+  type GithubWriteTarget,
   type PullRequestFileFacts,
   type PullRequestFileRefusal,
   type PullRequestFileRevision,
@@ -170,8 +171,8 @@ export function githubRouteHandlers(
       : repositoryParam(await options.defaultRepositoryId?.() ?? null))),
     // The composer's Preview tab: the same sanitized renderer as posted bodies.
     markdown: write(async (_service, body) => ({ html: renderMarkdownToHtml(bodyText(body.body, true)).html })),
-    comment: write((service, body) => service.addComment(repositoryParam(body.repository), numberParam(body.number), bodyText(body.body))),
-    createThread: write((service, body) => service.addReviewThread(repositoryParam(body.repository), numberParam(body.number), {
+    comment: write((service, body) => service.addComment(writeTarget(body), bodyText(body.body))),
+    createThread: write((service, body) => service.addReviewThread(writeTarget(body), {
       headOid: stringParam(body.headOid, "headOid"),
       ...(body.baseOid !== undefined ? { baseOid: stringParam(body.baseOid, "baseOid") } : {}),
       path: stringParam(body.path, "path"),
@@ -181,22 +182,22 @@ export function githubRouteHandlers(
       ...(body.fromCheckout === true ? { fromCheckout: true } : {}),
     })),
     reply: write((service, body, request) => service.replyToThread(
-      repositoryParam(body.repository), numberParam(body.number), pathParam(request, "threadId"), bodyText(body.body))),
+      writeTarget(body), pathParam(request, "threadId"), bodyText(body.body))),
     resolve: write((service, body, request) => {
       if (typeof body.resolved !== "boolean") throw new BadRequest("resolved must be a boolean");
-      return service.setThreadResolved(repositoryParam(body.repository), numberParam(body.number), pathParam(request, "threadId"), body.resolved);
+      return service.setThreadResolved(writeTarget(body), pathParam(request, "threadId"), body.resolved);
     }),
     editPendingComment: write((service, body, request) => service.editPendingComment(
-      repositoryParam(body.repository), numberParam(body.number), pathParam(request, "commentId"), bodyText(body.body))),
+      writeTarget(body), pathParam(request, "commentId"), bodyText(body.body))),
     deletePendingComment: write((service, body, request) => service.deletePendingComment(
-      repositoryParam(body.repository), numberParam(body.number), pathParam(request, "commentId"))),
-    submitReview: write((service, body) => service.submitReview(repositoryParam(body.repository), numberParam(body.number), {
+      writeTarget(body), pathParam(request, "commentId"))),
+    submitReview: write((service, body) => service.submitReview(writeTarget(body), {
       headOid: stringParam(body.headOid, "headOid"),
       event: eventParam(body.event),
       body: typeof body.body === "string" ? bodyText(body.body, true) : "",
       shown: shownParam(body.pending),
     })),
-    discardReview: write((service, body) => service.discardReview(repositoryParam(body.repository), numberParam(body.number), shownParam(body.pending))),
+    discardReview: write((service, body) => service.discardReview(writeTarget(body), shownParam(body.pending))),
     // The explicit, narrow fetch of a pull request's head (design D7): a
     // credentialed Git write, so it is a write here too.
     fetchRefs: write(async (service, body) => {
@@ -342,6 +343,22 @@ async function readBody(request: Request): Promise<Record<string, unknown>> {
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new BadRequest("request body must be an object");
   return parsed as Record<string, unknown>;
+}
+
+function writeTarget(body: Record<string, unknown>): GithubWriteTarget {
+  const expected = body.expectedRepository;
+  if (!expected || typeof expected !== "object" || !("host" in expected && "owner" in expected && "name" in expected)) {
+    throw new BadRequest("missing expectedRepository");
+  }
+  return {
+    repository: repositoryParam(body.repository),
+    number: numberParam(body.number),
+    expectedRepository: {
+      host: stringParam(expected.host, "expectedRepository.host"),
+      owner: stringParam(expected.owner, "expectedRepository.owner"),
+      name: stringParam(expected.name, "expectedRepository.name"),
+    },
+  };
 }
 
 function repositoryParam(value: unknown): string {

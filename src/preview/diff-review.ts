@@ -63,7 +63,7 @@ import { tabBarBottomInset } from "../shell/tab-bar";
 import { onUiModeChange } from "../shell/ui-mode";
 import type { DiffStyle } from "../shared/types";
 import { createComposer, type Composer } from "./pr-composer";
-import { draftAlreadySent, lineDraftLocation, matchingComments, prDrafts, sameDiff } from "./pr-drafts";
+import { draftAlreadySent, lineDraftLocation, matchingComments, prDrafts, reviewTarget, sameDiff, sameGithubRepository } from "./pr-drafts";
 import { applyReviewWrite, checkLineRevision, confirmDiscardPendingComment, confirmDiscardReview, currentRepository, discardReviewLabel, openSubmitReviewDialog, reviewActionLabel, reviewDiscardedMessage, showToast, trackDialogFooter } from "./review-dialogs";
 import { anchorLabel, filePathHtml, filterJumpPaths, firstCommentLine, inlineComposerPrompt, lineOptionText, moveLineIndex } from "./diff-review-lines";
 import { inTreeOrder } from "../shared/tree-order";
@@ -204,7 +204,7 @@ export const REVIEW_KEYS_HINT = "Click a line number (or hover a line and click 
 export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail, repositoryId: string, options: FilesChangedOptions = {}): FilesChangedView {
   let detail = initial;
   let version = 0;
-  const draftTarget = { repositoryId, number: initial.summary.number };
+  const draftTarget = reviewTarget(repositoryId, initial);
   // The open inline composers, by line (composerKey), kept across
   // annotation re-renders. Several may hold drafts at once; an empty one
   // gives way when another line is opened.
@@ -273,7 +273,6 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
   let generation = 0;
   let observer: IntersectionObserver | null = null;
   let observerRoot: Element | null = null;
-  const target = { repository: repositoryId, number: initial.summary.number };
   const active = () => host.isConnected && currentRepository(repositoryId);
   let diffStyle: DiffStyle = appState.diffStyle;
   let narrow = false;
@@ -659,7 +658,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       },
       send: async body => {
         const before = detail;
-        const result = await githubApi.reply(target, thread.id, body);
+        const result = await githubApi.reply(draftTarget, thread.id, body);
         return async () => {
           const own = replyBoxes.get(thread.id) === reply && !reply?.value();
           if (own && active()) closeReply(thread.id);
@@ -752,8 +751,8 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
         refreshAnnotations();
       });
       slot.querySelector("[data-pending-discard]")?.addEventListener("click", async () => {
-        if (!(await confirmDiscardPendingComment(`your reply on ${where}`, detail.summary.number)) || !active()) return;
-        await write(() => githubApi.deletePendingComment(target, reply.id)).then(
+        if (!(await confirmDiscardPendingComment(`your reply on ${where}`, draftTarget)) || !active()) return;
+        await write(() => githubApi.deletePendingComment(draftTarget, reply.id)).then(
           applied => { if (applied) focusLater(`[data-thread-id="${CSS.escape(thread.id)}"] [data-thread-reply-open]`); },
           error => { if (active()) alertError(error); });
       });
@@ -794,7 +793,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       resolving.set(thread.id, resolved);
       refreshAnnotations();
       focusResolve();
-      void write(() => githubApi.resolve(target, thread.id, resolved))
+      void write(() => githubApi.resolve(draftTarget, thread.id, resolved))
         .then(() => { resolving.delete(thread.id); }, error => {
           resolving.delete(thread.id);
           forgetJustResolved(thread.id);
@@ -840,8 +839,8 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       refreshAnnotations();
     });
     element.querySelector("[data-pending-discard]")?.addEventListener("click", async () => {
-      if (!(await confirmDiscardPendingComment(where, detail.summary.number)) || !active()) return;
-      await write(() => githubApi.deletePendingComment(target, comment.id)).then(applied => {
+      if (!(await confirmDiscardPendingComment(where, draftTarget)) || !active()) return;
+      await write(() => githubApi.deletePendingComment(draftTarget, comment.id)).then(applied => {
         if (!applied) return;
         if (!handles.get(comment.path)?.focusLine({ side: fromSide(comment.side), lineNumber: comment.line })) focusBar();
       }, error => { if (active()) alertError(error); });
@@ -877,7 +876,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       onCancel: close,
       send: async body => {
         const before = detail;
-        const result = await githubApi.editPendingComment(target, comment.id, body);
+        const result = await githubApi.editPendingComment(draftTarget, comment.id, body);
         return async () => {
           const own = editBoxes.get(comment.id) === box && box?.value() === "";
           if (own) {
@@ -1005,7 +1004,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       send: async body => {
         const before = detail;
         checkLineRevision(revision);
-        const result = await githubApi.createThread(target, { headOid: revision.headRefOid, baseOid: revision.baseRefOid, path: file.path, line: position.line, side: position.side, body, ...(options.fromCheckout ? { fromCheckout: true } : {}) });
+        const result = await githubApi.createThread(draftTarget, { headOid: revision.headRefOid, baseOid: revision.baseRefOid, path: file.path, line: position.line, side: position.side, body, ...(options.fromCheckout ? { fromCheckout: true } : {}) });
         return async () => {
           const own = composerBoxes.get(key)?.box === box && box.value() === "";
           if (own && active()) closeComposer(key);
@@ -1561,7 +1560,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
 
   const view: FilesChangedView = {
     update(next) {
-      if (next.summary.number !== target.number || !currentRepository(repositoryId)) return;
+      if (next.summary.number !== draftTarget.number || !currentRepository(repositoryId) || !sameGithubRepository(next.repository, draftTarget.expectedRepository)) return;
       const revisionChanged = !sameDiff(detail.summary, next.summary);
       const rebuild = revisionChanged || !reviewFilesMatch(slots, next.files, options.only);
       detail = next;
@@ -1841,12 +1840,12 @@ export function renderReviewBar(bar: HTMLElement, detail: PullRequestDetail, rep
     bar.innerHTML = !open || !header ? `<span class="pr-review-bar-text">This pull request is ${pr.state.toLowerCase()}; reviewing is closed.</span>`
       : `<span class="pr-review-bar-actions"><button type="button" class="gh-button" data-review-open title="${escapeHtmlAttribute(paused ?? "Approve, comment or request changes, with a summary and any line comments")}"${paused ? ` aria-describedby="${reasonId}"` : ""}>${pausedMark}${reviewActionLabel(0)}</button></span>${reason}`;
   }
-  const target = { repository: repositoryId, number: pr.number };
+  const target = reviewTarget(repositoryId, detail);
   // Never scrolling: the bar may be pinned (the tabs row on touch), and a
   // plain focus() scrolls to where it would sit unpinned.
   const focusFinish = () => (bar.querySelector<HTMLElement>("[data-review-finish]") ?? bar.querySelector<HTMLElement>("[data-review-open]"))?.focus({ preventScroll: true });
   bar.querySelector("[data-review-discard]")?.addEventListener("click", async () => {
-    if (!(await confirmDiscardReview(count, pr.number)) || !bar.isConnected || !currentRepository(repositoryId)) return;
+    if (!(await confirmDiscardReview(count, target)) || !bar.isConnected || !currentRepository(repositoryId)) return;
     // The bar's pending review, as counted; a changed one is refused, and
     // the bar is read again so it shows GitHub's.
     await githubApi.discardReview(target, shownPendingReview(detail.pendingReview)).then(async result => {
@@ -1868,7 +1867,7 @@ export function renderReviewBar(bar: HTMLElement, detail: PullRequestDetail, rep
   const afterReview = () => bar.querySelector<HTMLElement>("[data-review-finish], [data-review-open]") ?? options.fallbackFocus?.() ?? null;
   for (const button of bar.querySelectorAll("[data-review-finish], [data-review-open]")) {
     button.addEventListener("click", () => {
-      openSubmitReviewDialog({ repositoryId, number: pr.number }, { fallbackFocus: afterReview });
+      if (button.isConnected) openSubmitReviewDialog({ repositoryId, number: pr.number, expectedRepository: detail.repository }, { fallbackFocus: afterReview });
     });
   }
   // A re-render keeps the bar's focused button focused.

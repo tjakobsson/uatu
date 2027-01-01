@@ -165,6 +165,7 @@ export class FakeGitHub implements GitHubTransport {
       },
     }),
     UatuPullRequestSummary: variables => this.pullRequestAnswer(variables, { checks: true }),
+    UatuPullRequestComparison: variables => this.pullRequestAnswer(variables),
     UatuPullRequestConversation: variables => this.pullRequestAnswer(variables, { checks: true }),
     UatuPullRequestThreads: variables => this.pullRequestAnswer(variables),
     UatuPullRequestWriteCheck: variables => this.pullRequestAnswer(variables),

@@ -51,6 +51,7 @@ import { mountLayoutToolbar } from "./layout";
 import { beginPreviewZoom, mountPreviewMedia, releasePreviewZoom } from "./media-zoom";
 import { loadDocument, renderSinglePayload, renderSplitPayloads, type RenderedDocument } from "./mount";
 import { refreshOutline } from "./outline";
+import { sameGithubRepository } from "./pr-drafts";
 import { preparePreviewHtml } from "./svg-images";
 import { hideViewToggle, syncViewToggle } from "./view-mode";
 import { registerPreviewViewHost } from "./view-host";
@@ -144,8 +145,11 @@ export function updatePullRequestFile(detail: PullRequestDetail): void {
   // A refresh can remove the open path from Files changed, or give it a
   // different base path. Recompute the chooser and invalidate any old read.
   const file = changedFile(state);
-  if ((before && previousFile?.status !== file?.status) || previousFile?.previousPath !== file?.previousPath || previousRev !== effectiveRev(state)) {
-    state.diff?.update(detail);
+  const remoteChanged = before && !sameGithubRepository(before.repository, detail.repository);
+  if (remoteChanged || (before && previousFile?.status !== file?.status) || previousFile?.previousPath !== file?.previousPath || previousRev !== effectiveRev(state)) {
+    // Even identical commits must not keep another repository's diff boxes.
+    if (remoteChanged) state.diff = null;
+    else state.diff?.update(detail);
     state.payload = state.other = null;
     state.local = null;
     state.readAt = null;

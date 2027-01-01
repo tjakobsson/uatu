@@ -1,7 +1,7 @@
 // The real GithubService: GitHub through `gh api` (src/github/gh.ts), one
 // narrow adapter per call (src/github/ops/), for the repositories of this
 // session. Identity is derived server-side from Git (src/github/remote.ts);
-// clients name a repository id and a pull request number only.
+// the displayed repository on a write can veto, never redirect, that choice.
 //
 // Refresh (design D6) is driven by requests, never by a timer: the browser
 // asks on branch/HEAD changes, view opens, focus (throttled) and Retry, and
@@ -41,10 +41,18 @@ import {
   statusForFailure,
 } from "./classify";
 import { GitHubApi } from "./api";
-import { assertShownPendingReview, GithubError } from "./error";
+import { assertShownPendingReview, assertWriteRepository, GithubError, repositoryChanged } from "./error";
 import { READ_ONLY_REASON } from "./availability";
 import { PULL_REQUEST_CONVERSATION, parseConversation } from "./ops/conversation";
-import { FILES_PAGE_LIMIT, filesPath, parseFilesPage, PATCH_BYTES_LIMIT, PULL_REQUEST_FILES } from "./ops/files";
+import {
+  FILES_PAGE_LIMIT,
+  filesPath,
+  parseFilesPage,
+  parsePullRequestComparison,
+  PATCH_BYTES_LIMIT,
+  PULL_REQUEST_COMPARISON,
+  PULL_REQUEST_FILES,
+} from "./ops/files";
 import { OPEN_PULL_REQUESTS, parseOpenPullRequests } from "./ops/list";
 import {
   ADD_COMMENT,
@@ -90,6 +98,7 @@ import type {
 import {
   GITHUB_BODY_MAX_LENGTH,
   type GithubRepositoryRef,
+  type GithubWriteTarget,
   type GithubSummary,
   type PullRequestDetail,
   type PullRequestFile,
@@ -180,10 +189,6 @@ function newState(repositoryId: string, identity: string | null): RepositoryStat
 }
 
 const FILES_CACHE_LIMIT = 20;
-
-function repositoryChanged(): GithubError {
-  return new GithubError(409, "The GitHub repository changed. Refresh the pull request.");
-}
 
 export class GhGithubService implements GithubService {
   readonly mock = false;
@@ -456,8 +461,10 @@ export class GhGithubService implements GithubService {
     const key = filesKey(number, conversation.parsed.summary);
     let files: { files: PullRequestFile[]; truncated: boolean } = { files: [], truncated: false };
     try {
-      files = state.files.get(key) ?? await this.readFiles(context, number, conversation.parsed.summary.changedFiles);
+      files = state.files.get(key) ?? await this.readFiles(context, number, key, conversation.parsed.summary.changedFiles);
     } catch (error) {
+      // A changed comparison invalidates the conversation's snapshot too.
+      if (error instanceof GithubError) throw error;
       const failure = this.asFailure(error, "files");
       if (failure.kind === "rate-limited") throw failure;
       unavailable.push("files");
@@ -481,7 +488,7 @@ export class GhGithubService implements GithubService {
     // A newer refresh may have observed a retarget while REST pages were in flight.
     if (this.noteCommits(state, detail.summary, readId)) {
       state.viewer = conversation.viewer;
-      state.details.set(number, detail);
+      if (!unavailable.includes("files")) state.details.set(number, detail);
     }
     // A concurrent summary for the same comparison still needs these paths.
     if (!unavailable.includes("files") && state.commits.get(number)?.filesKey === key && !state.files.has(key)) {
@@ -492,7 +499,7 @@ export class GhGithubService implements GithubService {
     return detail;
   }
 
-  private async readFiles(context: Context, number: number, changedFiles: number): Promise<{ files: PullRequestFile[]; truncated: boolean }> {
+  private async readFiles(context: Context, number: number, expectedKey: string, changedFiles = 0): Promise<{ files: PullRequestFile[]; truncated: boolean }> {
     const { base } = context;
     const files: PullRequestFile[] = [];
     let budget = PATCH_BYTES_LIMIT;
@@ -500,11 +507,22 @@ export class GhGithubService implements GithubService {
     for (let page = 1; page <= FILES_PAGE_LIMIT; page += 1) {
       const answer = await this.options.api.rest<unknown>(base.host, PULL_REQUEST_FILES, filesPath(base.owner, base.name, number, page));
       const parsed = parseFilesPage(answer.json, budget, new ParseNotes());
+      if (!Array.isArray(answer.json) || parsed.files.length !== answer.json.length) {
+        throw new GitHubFailure("unavailable", "GitHub returned an incomplete files page.", { operation: PULL_REQUEST_FILES });
+      }
       files.push(...parsed.files);
       budget -= parsed.patchBytes;
       if (parsed.patchesDropped) truncated = true;
       if (!parsed.full) break;
       if (page === FILES_PAGE_LIMIT) truncated = true;
+    }
+    // The PR can move between pages even if no other local read noticed.
+    // Never return, cache or authorize a comment with unverified pages.
+    const answer = await this.options.api.graphql(base.host, PULL_REQUEST_COMPARISON, { owner: base.owner, name: base.name, number });
+    const failure = this.options.api.sectionFailure(answer, []);
+    if (failure) throw failure;
+    if (filesKey(number, parsePullRequestComparison(answer.data)) !== expectedKey) {
+      throw new GithubError(409, "The pull request changed while loading its files. Refresh the pull request.");
     }
     if (changedFiles > files.length) truncated = true;
     return { files, truncated };
@@ -561,14 +579,15 @@ export class GhGithubService implements GithubService {
 
   // --- writes ----------------------------------------------------------------
 
-  addComment(repositoryId: string, number: number, body: string): Promise<PullRequestWriteResult> {
-    return this.write(repositoryId, number, {}, async (pre, context) => {
+  addComment(target: GithubWriteTarget, body: string): Promise<PullRequestWriteResult> {
+    return this.write(target, {}, async (pre, context) => {
       await this.mutate(context, ADD_COMMENT, { subjectId: pre.id, body: checkedBody(body) });
     });
   }
 
-  addReviewThread(repositoryId: string, number: number, input: NewThreadInput): Promise<PullRequestWriteResult> {
-    return this.write(repositoryId, number, {}, async (pre, context, state) => {
+  addReviewThread(target: GithubWriteTarget, input: NewThreadInput): Promise<PullRequestWriteResult> {
+    const { number } = target;
+    return this.write(target, {}, async (pre, context, state) => {
       const body = checkedBody(input.body);
       if (input.headOid !== pre.headRefOid || (input.baseOid !== undefined && input.baseOid !== pre.baseRefOid)) {
         throw new GithubError(409, "The pull request changed since this diff was loaded. Reload it before commenting.");
@@ -576,7 +595,8 @@ export class GhGithubService implements GithubService {
       if (!Number.isInteger(input.line) || input.line < 1) throw new GithubError(422, `Line ${input.line} is outside ${input.path}.`);
       // Reuse the potentially paginated list only for the exact comparison
       // GitHub just confirmed, never for a previous target of this head.
-      const files = state.files.get(filesKey(number, pre)) ?? await this.readFiles(context, number, 0);
+      const key = filesKey(number, pre);
+      const files = state.files.get(key) ?? await this.readFiles(context, number, key);
       if (!files.truncated && !files.files.some(file => file.path === input.path)) throw new GithubError(422, `${input.path} is not part of this pull request.`);
       if (input.fromCheckout) {
         // The document Diff view showed the checkout: it must still be the
@@ -595,37 +615,37 @@ export class GhGithubService implements GithubService {
     });
   }
 
-  replyToThread(repositoryId: string, number: number, threadId: string, body: string): Promise<PullRequestWriteResult> {
-    return this.write(repositoryId, number, {}, async (pre, context) => {
+  replyToThread(target: GithubWriteTarget, threadId: string, body: string): Promise<PullRequestWriteResult> {
+    return this.write(target, {}, async (pre, context) => {
       const text = checkedBody(body);
       const reviewId = pre.pending?.id ?? await this.startReview(context, pre);
       await this.mutate(context, REPLY_TO_THREAD, { pullRequestReviewThreadId: threadId, pullRequestReviewId: reviewId, body: text });
     });
   }
 
-  setThreadResolved(repositoryId: string, number: number, threadId: string, resolved: boolean): Promise<PullRequestWriteResult> {
-    return this.write(repositoryId, number, {}, async (_pre, context) => {
+  setThreadResolved(target: GithubWriteTarget, threadId: string, resolved: boolean): Promise<PullRequestWriteResult> {
+    return this.write(target, {}, async (_pre, context) => {
       await this.mutate(context, resolved ? RESOLVE_THREAD : UNRESOLVE_THREAD, { threadId });
     });
   }
 
-  editPendingComment(repositoryId: string, number: number, commentId: string, body: string): Promise<PullRequestWriteResult> {
-    return this.write(repositoryId, number, {}, async (pre, context) => {
+  editPendingComment(target: GithubWriteTarget, commentId: string, body: string): Promise<PullRequestWriteResult> {
+    return this.write(target, {}, async (pre, context) => {
       const text = checkedBody(body);
       if (!pre.pending?.commentIds.includes(commentId)) throw new GithubError(404, "That pending comment no longer exists.");
       await this.mutate(context, EDIT_PENDING_COMMENT, { pullRequestReviewCommentId: commentId, body: text });
     });
   }
 
-  deletePendingComment(repositoryId: string, number: number, commentId: string): Promise<PullRequestWriteResult> {
-    return this.write(repositoryId, number, {}, async (pre, context) => {
+  deletePendingComment(target: GithubWriteTarget, commentId: string): Promise<PullRequestWriteResult> {
+    return this.write(target, {}, async (pre, context) => {
       if (!pre.pending?.commentIds.includes(commentId)) throw new GithubError(404, "That pending comment no longer exists.");
       await this.mutate(context, DELETE_PENDING_COMMENT, { id: commentId });
     });
   }
 
-  submitReview(repositoryId: string, number: number, input: SubmitReviewInput): Promise<PullRequestWriteResult> {
-    return this.write(repositoryId, number, {}, async (pre, context) => {
+  submitReview(target: GithubWriteTarget, input: SubmitReviewInput): Promise<PullRequestWriteResult> {
+    return this.write(target, {}, async (pre, context) => {
       // What the dialog showed is what is published, or nothing is.
       assertShownPendingReview(input.shown, pre.pending);
       // An existing review already names its commit. Never start a new one
@@ -649,8 +669,8 @@ export class GhGithubService implements GithubService {
   }
 
   // GitHub deletes a pending review whatever the pull request's state.
-  discardReview(repositoryId: string, number: number, shown: ShownPendingReview): Promise<PullRequestWriteResult> {
-    return this.write(repositoryId, number, { anyState: true }, async (pre, context) => {
+  discardReview(target: GithubWriteTarget, shown: ShownPendingReview): Promise<PullRequestWriteResult> {
+    return this.write(target, { anyState: true }, async (pre, context) => {
       assertShownPendingReview(shown, pre.pending);
       if (pre.pending) await this.mutate(context, DISCARD_REVIEW, { pullRequestReviewId: pre.pending.id });
     });
@@ -759,8 +779,7 @@ export class GhGithubService implements GithubService {
   // --- internals ---------------------------------------------------------------
 
   private async write(
-    repositoryId: string,
-    number: number,
+    { repository: repositoryId, number, expectedRepository }: GithubWriteTarget,
     options: { anyState?: boolean },
     run: (pre: WritePrecondition, context: Context, state: RepositoryState) => Promise<void>,
   ): Promise<PullRequestWriteResult> {
@@ -774,6 +793,7 @@ export class GhGithubService implements GithubService {
       scope = await this.requireContext(repositoryId);
       const { state, context } = scope;
       this.assertCurrent(state);
+      assertWriteRepository(expectedRepository, context.base);
       const limit = this.hostLimits.get(context.base.host) ?? 0;
       if (limit > this.now()) throw this.githubError(new GitHubFailure("rate-limited", "", { retryAt: limit }), context);
       const answer = await this.options.api.graphql(context.base.host, WRITE_PRECONDITION, { owner: context.base.owner, name: context.base.name, number });
