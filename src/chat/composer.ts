@@ -8,9 +8,26 @@ import type { ChatApiClient } from "./client";
 import { AutomaticBackgroundNotices, actionOrigin, automaticBackgroundNote } from "./automatic-background";
 import { newRequestId } from "./ids";
 import { addAcceptedDraft, confirmAcceptedDraft, dropQueuedMessage, markDraftUnconfirmed, noteQueuedMessage, projectionFromSnapshot, removeAcceptedDraft, type ChatProjection } from "./projection";
-import { localHistoryOperation, parsePromptSlashCommand, sideQuestionOperation } from "./slash-commands";
+import {
+  localHistoryOperation,
+  parsePromptSlashCommand,
+  sideQuestionOperation,
+} from "./slash-commands";
 import { CHAT_ATTACHMENT_MAX_BYTES, CHAT_ATTACHMENT_MIME_TYPES, CHAT_ATTACHMENTS_PER_MESSAGE, isLiveConversationStatus, steerRefusedRequestId } from "./types";
-import type { AutomaticBackgroundFeedback, ChatCapability, ChatCommand, ChatEvent, ConversationConfiguration, ConversationItem, ConversationSnapshot, ConversationStatus, MessageAttachment, MessageDelivery, QueuedMessage, ReversibleHistoryResult } from "./types";
+import type {
+  AutomaticBackgroundFeedback,
+  ChatCapability,
+  ChatCommand,
+  ChatEvent,
+  ConversationConfiguration,
+  ConversationItem,
+  ConversationSnapshot,
+  ConversationStatus,
+  MessageAttachment,
+  MessageDelivery,
+  QueuedMessage,
+  ReversibleHistoryResult,
+} from "./types";
 
 export type PendingAttachment = MessageAttachment & { id: string; previewUrl: string };
 export type PendingAction = "remove" | "edit" | "queue" | "steer" | "send-now" | "discard";
@@ -91,7 +108,7 @@ export interface ComposerPresentation {
   error(message: string | null, id?: string): void;
   note(message: string | null, error?: boolean): void;
   announce(message: string, error?: boolean): void;
-  accepted(result: Awaited<ReturnType<ChatApiClient["prompt"]>>): void;
+  accepted(result: Awaited<ReturnType<ChatApiClient["prompt"]>>, agentId: string | undefined): void;
   heldByHold(): void;
 }
 
@@ -402,11 +419,13 @@ export class Composer {
       this.presentation.error("The agent changed. Choose the destination again.", id);
       return;
     }
-    if (target && text.trimStart().startsWith("/")) {
+    const side = sideQuestionOperation(text);
+    const candidate = text.trim();
+    if (target && (side || localHistoryOperation(candidate, this.conversation.commands(), true)
+      || parsePromptSlashCommand(candidate, this.conversation.commands()))) {
       this.presentation.error("Send an ordinary message to switch agents, or cancel the switch before using a command.", id);
       return;
     }
-    const side = sideQuestionOperation(text);
     const revision = current.conversation?.switchRevision ?? 0;
     if (side) { await this.askSide(id, text, side.question, revision); return; }
     const history = localHistoryOperation(text, this.conversation.commands(), this.conversation.declares("reversible-history"));
@@ -518,7 +537,7 @@ export class Composer {
         // Sent to the agent, confirmed later (D9): kept as an unconfirmed
         // draft that its row or a refusal settles, never resent.
         this.retries.delete(id);
-        this.presentation.accepted(accepted);
+        this.presentation.accepted(accepted, agentId);
         const draft = { requestId, messageId: `pending:${requestId}`, text, ...(refs.length ? { attachments: refs } : {}), unconfirmed: true as const, awaiting: true as const };
         boundedSet(this.unknown, id, [...(this.unknown.get(id) ?? []).filter(entry => entry.requestId !== requestId), draft].slice(-20), 100);
         this.update(id, p => ({ ...p, acceptedDrafts: p.acceptedDrafts.map(entry => entry.requestId === requestId ? draft : entry) }));
@@ -533,7 +552,7 @@ export class Composer {
       if (reload) { reload.messageId = accepted.messageId; if (!accepted.pending && accepted.operation !== "reload") retireReload(); }
       this.retries.delete(id);
       if (accepted.delivery !== "steer") this.conversation.consumeConfiguration(id, stage);
-      this.presentation.accepted(accepted);
+      this.presentation.accepted(accepted, agentId);
       if (target) {
         // Only the new snapshot knows the boundary, row ids and live cursor.
         this.update(id, p => removeAcceptedDraft(p, requestId));

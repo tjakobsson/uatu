@@ -1,11 +1,19 @@
 import { test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MultiAgentChatService } from "./agents";
 import { registeredChatAgents } from "./registered-agents";
-import { invokeUatuTool, UatuToolRegistry } from "./uatu-tools/registry";
+import {
+  invokeUatuTool,
+  UatuToolRegistry,
+} from "./uatu-tools/registry";
 import { createThreadToolGroup } from "./uatu-tools/thread-tools";
 
 // Separately authorized live run only, with an isolated CLI environment in
@@ -18,6 +26,30 @@ const restriction = "Synthetic read-only test. No files, shell, web, delegates o
 class FixtureFailure extends Error {}
 function check(ok: unknown, message: string): asserts ok {
   if (!ok) throw new FixtureFailure(message);
+}
+
+// Exercise the live thread against a second, independently bound synthetic
+// history. This tool is never registered with a CLI and sends no prompts.
+async function checkIsolation(router: MultiAgentChatService, caller: string) {
+  const other = `claude:${randomUUID()}`;
+  const binding = randomUUID();
+  const text = randomUUID();
+  const probe = createThreadToolGroup(async (id, cursor) => {
+    if (id === other) return { binding, items: [{ type: "user_message", id: "seed", createdAt: 1, text }] };
+    return router.readThread(id, cursor);
+  }).tools[0];
+  for (const [owner, outsider] of [[caller, other], [other, caller]]) {
+    const page = await invokeUatuTool(probe, {}, { conversationId: owner });
+    const part = page.content[0];
+    check(!page.isError && part?.type === "text", "independent thread unavailable");
+    const entry = JSON.parse(part.text).items.find((item: { role: string }) => item.role === "user");
+    check(entry?.ref && entry.text && (owner !== other || entry.text === text), "missing scoped user reference");
+    const own = await invokeUatuTool(probe, { ref: entry.ref }, { conversationId: owner });
+    check(!own.isError && own.content[0]?.type === "text" && JSON.parse(own.content[0].text).text.startsWith(entry.text),
+      "owner could not read its own reference");
+    const denied = await invokeUatuTool(probe, { ref: entry.ref }, { conversationId: outsider });
+    check(denied.isError === true && !JSON.stringify(denied).includes(entry.text), "cross-conversation read not safely refused");
+  }
 }
 
 test.skipIf(process.env.UATU_REAL_HANDOFF !== "1")("real thread_read handoff and native OpenCode resume", async () => {
@@ -157,6 +189,9 @@ test.skipIf(process.env.UATU_REAL_HANDOFF !== "1")("real thread_read handoff and
       }
       console.info(`${agent}: ${calls} thread_read calls; ${revision ? "fact served and answered" : "seed accepted"}`);
       if (previous) {
+        phase = "cross-conversation references";
+        await checkIsolation(router, caller);
+        console.info("Cross-conversation references refused in both directions");
         phase = "retired caller";
         // Use the uninstrumented tool so this cannot count as CLI evidence.
         check(!(await invokeUatuTool(tool, {}, { conversationId: caller })).isError, "active caller lost access");

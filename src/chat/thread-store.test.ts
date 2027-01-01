@@ -1,9 +1,18 @@
-import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  expect,
+  test,
+} from "bun:test";
+import {
+  mkdtempSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { InteractionConflictError } from "./adapter/errors";
-import { ThreadStore, type SwitchIntent } from "./thread-store";
+import {
+  type SwitchIntent,
+  ThreadStore,
+} from "./thread-store";
 import { ConversationNotFoundError } from "./workspace";
 
 const intent = (id = "a:1"): SwitchIntent => ({
@@ -11,6 +20,97 @@ const intent = (id = "a:1"): SwitchIntent => ({
   next: { id, title: "title", createdAt: 1, segments: [{ nativeId: id, at: 1, end: "cursor" }, { nativeId: "b:2", at: 2 }] },
 });
 const receipt = { revision: 1, fingerprint: "request-key", messageId: "id", configuration: {} };
+
+test("accepted native work outlives the action reservation until the writer exits", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "uatu-links-"));
+  const store = new ThreadStore(root, root);
+  const child = Bun.spawn([process.execPath, "-e", `
+    import { ThreadStore } from ${JSON.stringify(path.join(import.meta.dir, "thread-store.ts"))};
+    const writer = new ThreadStore(process.cwd(), process.cwd());
+    const release = writer.reserve("a:1", 0, true);
+    writer.execution("a:1", true);
+    release();
+    console.log("accepted");
+    await Bun.stdin.text();
+  `], { cwd: root, stdin: "pipe", stdout: "pipe" });
+  try {
+    const ready = await child.stdout.getReader().read();
+    expect(new TextDecoder().decode(ready.value).trim()).toBe("accepted");
+    store.execution("a:1", false);
+    expect(() => store.begin("a:1", 0, intent())).toThrow(InteractionConflictError);
+    child.stdin.end();
+    expect(await child.exited).toBe(0);
+    store.begin("a:1", 0, intent());
+  } finally {
+    if (child.exitCode === null) child.kill();
+    await child.exited;
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("switch transactions recheck active and returning sessions and exempt only the dispatched turn", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "uatu-links-"));
+  const store = new ThreadStore(root, root);
+  const peer = new ThreadStore(root, root);
+  try {
+    const request = intent();
+    const id = request.next.id;
+    store.begin(id, 0, request);
+    request.dispatched = true;
+    store.prepare(request);
+    peer.execution("b:2", true);
+    expect(() => store.commit(request, receipt)).toThrow(InteractionConflictError);
+    expect(() => peer.commit(request, receipt)).toThrow(InteractionConflictError);
+    peer.execution("b:2", false);
+    store.execution("b:2", true);
+    store.commit(request, receipt);
+    const back = { ...request, key: "return", target: "a", dispatched: false };
+    back.next.segments.push({ nativeId: id, at: 3 });
+    expect(() => peer.begin(id, 1, back)).toThrow(InteractionConflictError);
+    expect(() => store.begin(id, 1, back)).toThrow(InteractionConflictError);
+    store.execution("b:2", false);
+    peer.execution(id, true);
+    expect(() => store.begin(id, 1, back)).toThrow(InteractionConflictError);
+    peer.execution(id, false);
+    store.begin(id, 1, back);
+    back.dispatched = true;
+    for (const native of [id, "b:2"]) {
+      peer.execution(native, true);
+      expect(() => store.prepare(back)).toThrow(InteractionConflictError);
+      peer.execution(native, false);
+    }
+    store.prepare(back);
+    const accepted = { ...receipt, revision: 2 };
+    peer.execution("b:2", true);
+    expect(() => store.commit(back, accepted)).toThrow(InteractionConflictError);
+    peer.execution("b:2", false);
+    store.execution(id, true);
+    store.commit(back, accepted);
+    expect(() => peer.begin(id, 2, request)).toThrow(InteractionConflictError);
+  } finally {
+    store.close(); peer.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("retiring a store releases only its own execution reservations", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "uatu-links-"));
+  const peer = new ThreadStore(root, root);
+  try {
+    const store = new ThreadStore(root, root);
+    try {
+      store.execution("a:1", true);
+      peer.execution("a:1", true);
+    } finally { store.close(); }
+    expect(() => peer.begin("a:1", 0, intent())).toThrow(InteractionConflictError);
+    peer.execution("a:1", false);
+    peer.begin("a:1", 0, intent());
+  } finally {
+    peer.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("switches wait for every ordinary action, and pending intents fence writers across connections", () => {
   const root = mkdtempSync(path.join(tmpdir(), "uatu-links-"));

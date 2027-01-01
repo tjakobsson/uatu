@@ -1,4 +1,10 @@
-import { invokeUatuTool, uatuServerName, uatuToolJsonSchema, type UatuToolGroup } from "../uatu-tools/registry";
+// Local, process-scoped HTTP MCP transport for one Antigravity conversation.
+import {
+  invokeUatuTool,
+  uatuServerName,
+  type UatuToolGroup,
+  uatuToolJsonSchema,
+} from "../uatu-tools/registry";
 import { ANTIGRAVITY_AGENT } from "./descriptor";
 
 /** One ACP process, one credential, one immutable native session binding.

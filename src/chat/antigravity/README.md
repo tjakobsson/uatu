@@ -28,7 +28,10 @@ only that process's `antigravity:<sessionId>`. The shared reader checks
 current ownership. A permission title is not proof of the server's identity:
 MCP requests use the same permission cards as other tools.
 
-`uatu-tools` indicates transport support, not permission or successful use.
+`agent-switch` indicates support for switching away; `uatu-tools` reports
+advertised HTTP support and discovery availability, not permission to read.
+An installation without HTTP MCP supports ordinary chat but cannot receive
+a switch.
 Before a switch, check `threadLookupReady(nativeSessionId)` for a live,
 bound process that completed MCP initialization and `tools/list`. Missing
 support or discovery produces a warning and leaves ordinary chat usable.

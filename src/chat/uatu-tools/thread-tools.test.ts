@@ -1,7 +1,15 @@
-import { expect, test } from "bun:test";
+import {
+  expect,
+  test,
+} from "bun:test";
 import { buildHandoff } from "../handoff-context";
+import { LOCAL_COMMAND_OUTPUT } from "../turn-liveness";
 import type { ConversationItem } from "../types";
-import { invokeUatuTool, uatuToolJsonSchema, type UatuToolResult } from "./registry";
+import {
+  invokeUatuTool,
+  uatuToolJsonSchema,
+  type UatuToolResult,
+} from "./registry";
 import { createThreadToolGroup } from "./thread-tools";
 
 const a = "claude:a", b = "opencode:b";
@@ -12,6 +20,23 @@ function data(result: UatuToolResult) {
   if (content.type !== "text") throw new Error("expected text");
   return JSON.parse(content.text);
 }
+
+test("local command Markdown is neither handed off nor readable by page or reference", async () => {
+  const binding = "command-test";
+  const output = { type: "assistant_message" as const, id: "output", createdAt: 1, markdown: "private stdout" };
+  const reply = { ...output, id: "reply", markdown: "public prose" };
+  const items = [{ ...output, [LOCAL_COMMAND_OUTPUT]: true }, reply];
+  const handoff = buildHandoff({ binding, deliveryId: "d", items, hasOlder: false, text: "next" });
+  expect(handoff.text).not.toContain(output.markdown);
+  expect(handoff.text).toContain(reply.markdown);
+  const tool = createThreadToolGroup(async () => ({ binding, items })).tools[0];
+  const page = data(await invokeUatuTool(tool, {}, { conversationId: a }));
+  expect(page.items.map((item: { text: string }) => item.text)).toEqual([reply.markdown]);
+  // Even a reference minted before the row was marked must fail.
+  const prior = createThreadToolGroup(async () => ({ binding, items: [output] })).tools[0];
+  const { ref } = data(await invokeUatuTool(prior, {}, { conversationId: a })).items[0];
+  expect((await invokeUatuTool(tool, { ref }, { conversationId: a })).isError).toBe(true);
+});
 
 test("only authenticated roots can read, without selectors or leaking private failures", async () => {
   let allowed = true;

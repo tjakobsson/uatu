@@ -785,6 +785,11 @@ async function handleE2EChat(request: Request): Promise<Response> {
   const summaryJson = (summary: ConversationSummary) => Response.json(qualifyAgentSummary(descriptor, summary));
   const eventJson = (event: ChatEvent) => Response.json(qualifyAgentEvent(descriptor, event));
   switch (body.action) {
+    case "switchHistoryOffline":
+    case "switchHistoryOnline":
+      if (!switchFake) break;
+      switchFake.historyOffline = body.action === "switchHistoryOffline";
+      return Response.json({ ok: true });
     case "switchPrompts":
       if (switchFake) return Response.json(switchFake.prompts.map(({ conversationId, text }) => ({
         conversationId: qualifyConversationId(targetAgentId, conversationId),

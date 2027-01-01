@@ -12,7 +12,12 @@ import spikeRevival from "../../../tests/fixtures/claude-sdk/spike-cron-revival.
 import forkedRuns from "../../../tests/fixtures/claude-sdk/forked-runs-2.1.280.json";
 import type { NormalizedProviderEvent } from "../provider";
 import { createClaudeEventMemory, markTasksBackgrounded, normalizeClaudeMessage, normalizeContextUsage, normalizeTranscriptEntries } from "./normalization";
-import { CHAT_TEXT_SEAL, CHAT_TURN, INTERRUPTED_REPLY, type ChatTurnIdentity } from "../turn-liveness";
+import {
+  CHAT_TEXT_SEAL,
+  CHAT_TURN,
+  type ChatTurnIdentity,
+  INTERRUPTED_REPLY,
+} from "../turn-liveness";
 import { CHAT_TEXT_BLOCKS, CHAT_VISUAL_MESSAGE } from "../visual-identity";
 import { SIGTERM_GRACE_MS } from "../../session-contract/spawn";
 import { ClaudeProvider, presentationHookCommand, SDK_CLOSE_BUDGET_MS, SHUTDOWN_FLUSH_MARGIN_MS, SHUTDOWN_GRACE_MS, normalizePlanUtilization, normalizeSessionTotals, taskOutputKey, wakeupPromptMatches, WAKEUP_PAUSED_MESSAGE, WAKEUP_PAUSED_ONCE_MESSAGE, type ClaudeProviderOptions, type ClaudeQueryHandle, type ClaudeQueryInput, type ClaudeUserEnvelope } from "./provider";
@@ -348,6 +353,41 @@ test("looking up one Claude session reads only its own transcript, and only what
       expect(await provider.getSession(activeId)).toBeNull();
     } finally { await provider.dispose(); }
   });
+});
+
+test("only verified absence permits replacing a Claude session", async () => {
+  const { provider, configDir, workspace } = fixture();
+  const project = claudeProjectDir(workspace, configDir);
+  const id = "eeeeeeee-1111-4222-8333-444444444444";
+  const file = path.join(project, `${id}.jsonl`);
+  try {
+    expect(provider.describe().capabilities).toContain("agent-switch");
+    const pending = await provider.createSession("new");
+    expect(await provider.confirmSessionMissing(pending.id)).toBe(false);
+    expect(await provider.confirmSessionMissing("../invalid")).toBe(false);
+    writeFileSync(file, "not a transcript\n");
+    expect(await provider.getSession(id)).toBeNull();
+    expect(await provider.confirmSessionMissing(id)).toBe(false);
+    rmSync(file);
+    expect(await provider.confirmSessionMissing(id)).toBe(true);
+    // ENOTDIR is a failed lookup, not proof the session disappeared.
+    rmSync(project, { recursive: true });
+    writeFileSync(project, "unavailable");
+    expect(await provider.getSession(id)).toBeNull();
+    expect(await provider.confirmSessionMissing(id)).toBe(false);
+  } finally { await provider.dispose(); }
+});
+
+test("a surviving Claude fork or unreadable routing state prevents fresh-session fallback", async () => {
+  for (const state of ["{", JSON.stringify({ activeNative: { original: "fork" }, hiddenNative: ["fork"] })]) {
+    const { provider, configDir, workspace } = fixture();
+    try {
+      writeFileSync(path.join(workspace, ".uatu-test-state.json"), state);
+      writeFileSync(path.join(claudeProjectDir(workspace, configDir), "fork.jsonl"), "");
+      expect(await provider.getSession("original")).toBeNull();
+      expect(await provider.confirmSessionMissing("original")).toBe(false);
+    } finally { await provider.dispose(); }
+  }
 });
 
 test("a transcript rewritten in place by a larger one recording a foreign directory stops being offered", async () => {

@@ -72,6 +72,7 @@ test("switch Send refuses commands and incompatible images, submits once without
   const f = fixture();
   const target = { targetAgentId: "other", switchRevision: 0 };
   f.context.switchTarget = () => target;
+  f.context.commands = () => [{ name: "reload", description: "", argumentHint: "", kind: "command" }];
   f.setProjection({ status: "idle" });
   const refreshes: string[] = [];
   f.refresh(async id => { refreshes.push(id); return true; });
@@ -94,6 +95,18 @@ test("switch Send refuses commands and incompatible images, submits once without
   expect(f.prompts[0]!.slice(7)).toEqual([undefined, target]);
   expect(f.projection().items).toEqual([]);
   expect(refreshes).toEqual(["one"]);
+});
+
+test("a path beginning with a destination command is an ordinary switch prompt", async () => {
+  const f = fixture();
+  const target = { targetAgentId: "other", switchRevision: 0 };
+  f.context.switchTarget = () => target;
+  f.context.commands = () => [{ name: "build", description: "", argumentHint: "", kind: "command" }];
+  f.setProjection({ status: "idle" });
+  f.composer.edit("/build/notes.md");
+  await f.composer.submit();
+  expect(f.prompts[0]?.[2]).toBe("/build/notes.md");
+  expect(f.prompts[0]?.[8]).toEqual(target);
 });
 
 test("refusing a switch preserves the private draft; cancelling cannot retry the switch receipt", async () => {

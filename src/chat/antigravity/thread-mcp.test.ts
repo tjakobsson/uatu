@@ -1,4 +1,8 @@
-import { afterEach, expect, test } from "bun:test";
+import {
+  afterEach,
+  expect,
+  test,
+} from "bun:test";
 import { waitFor } from "../../../tests/wait";
 
 import { UatuToolRegistry } from "../uatu-tools/registry";
@@ -197,7 +201,8 @@ test("the MCP title still needs a decision; cancellation aborts pending reads", 
 for (const options of [{ http: false }, { discover: false }, { noThread: true }]) test(`ordinary chat without lookup: ${JSON.stringify(options)}`, async () => {
   const { provider, prompts, diagnostics } = fixture(options);
   const { id } = await provider.createSession("a");
-  expect(provider.describe().capabilities.includes("uatu-tools")).toBe(options.discover === false);
+  expect(provider.describe().capabilities).toContain("agent-switch");
+  expect(provider.describe().capabilities).not.toContain("uatu-tools");
   expect(provider.threadLookupReady(id)).toBe(false);
   if (!options.noThread) expect(diagnostics[0]).toContain("lookup unavailable");
   await provider.prompt(id, { id: "1", text: "ordinary", delivery: "queue" });
@@ -214,6 +219,24 @@ test("cold listing publishes transport support before any session handshake", as
   expect(provider.describe().capabilities).toContain("uatu-tools");
   expect(endpoints).toHaveLength(0);
   await events.return?.();
+});
+
+test("a dropped connection overrides HTTP advertising until rediscovery or cold recovery", async () => {
+  const { provider, endpoints, idle } = fixture();
+  const { id } = await provider.createSession("a");
+  const [endpoint] = endpoints;
+  const drop = () => fetch(endpoint.url, { method: "DELETE", headers: { authorization: endpoint.headers[0].value } });
+  await drop();
+  await provider.listSessions();
+  expect(provider.describe().capabilities).not.toContain("uatu-tools");
+  expect(provider.describe().capabilities).toContain("agent-switch");
+  await discover(endpoint);
+  expect(provider.describe().capabilities).toContain("uatu-tools");
+  await drop();
+  for (const release of [...idle]) release();
+  expect(provider.describe().capabilities).toContain("uatu-tools");
+  await provider.listMessages(id, { limit: 1 });
+  expect(provider.threadLookupReady(id)).toBe(true);
 });
 
 test("connection loss invalidates discovery until a fresh handshake, without replay", async () => {

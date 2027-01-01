@@ -5,11 +5,11 @@ import { FakeE2EChatService } from "./chat-service";
 // the handoff). Keep the ordinary fakes' identities and capabilities intact.
 class SwitchAgent extends FakeE2EChatService {
   readonly prompts: { conversationId: string; text: string }[] = [];
+  historyOffline = false;
 
-  override async status() {
-    const status = await super.status();
-    return status.state === "ready" && status.agent?.id === "opencode"
-      ? { ...status, version: "2.0.28" } : status;
+  override async history(...args: Parameters<FakeE2EChatService["history"]>) {
+    if (this.historyOffline) throw new Error("Fixture CLI offline");
+    return super.history(...args);
   }
 
   override async prompt(...args: Parameters<FakeE2EChatService["prompt"]>) {
@@ -19,6 +19,7 @@ class SwitchAgent extends FakeE2EChatService {
 
   override reset(): void {
     super.reset();
+    this.historyOffline = false;
     this.prompts.length = 0;
   }
 }
@@ -29,6 +30,15 @@ export const createSwitchAgents = (agents: readonly { descriptor: ChatAgentDescr
     agentId: descriptor.id,
     agentName: descriptor.name,
     loginCommand: descriptor.login.command,
-    capabilities: ["models", "variants", "modes", "commands", "permissions", "context", "uatu-tools"],
+    capabilities: [
+      "agent-switch",
+      "commands",
+      "context",
+      "models",
+      "modes",
+      "permissions",
+      "uatu-tools",
+      "variants",
+    ],
   }),
 }));

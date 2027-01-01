@@ -18,6 +18,20 @@ What each agent's SDK declares that the timeline does not handle is recorded, no
 
 ### Switching CLI within a conversation
 
+The `agent-switch` capability identifies CLIs that can participate. The
+receiver must additionally declare `uatu-tools` and establish lookup on
+the chosen session. A lost lookup connection must not prevent switching
+away from an otherwise idle session. Only a top-level conversation can be
+the source. If the active CLI is offline, earlier visits are read-only
+until a successful refresh. Workspace processes share execution reservations
+so another process cannot mistake an acknowledged, running turn for idle.
+
+An older-page read takes the current cursor and status from the live
+projection and asks the relevant native index for its page. Cold, changed
+or evicted histories may need a full scan to validate positions. The
+history tool and automatic handoff use the same filtered reader without
+visual capture, live interaction backfills or raw local command output.
+
 The public ID is stable. For example, `opencode:abc` stays selected after a switch to Claude Code. The summary now names `claude` and advances `switchRevision` to 1. Sending a prompt to switch back names `targetAgentId: "opencode"` and `switchRevision: 1`. The active binding then returns to `opencode:abc` at revision 2. Clients use the revision of the conversation they read, not one inferred from inventory. Stale writes are refused.
 
 `threads.ts` links native sessions on Send. `thread-store.ts` keeps membership, segment positions, pending intent and bounded receipts in the workspace's private state directory under `uatu/threads`. The native sessions retain their own messages. `thread-history.ts` joins visits at native page positions and qualifies rows by visit. A switch changes the live generation; subscribers resync on their existing conversation topic. Undo, Revert and Restore cannot cross the latest switch, even when both OpenCode visits use the same session.

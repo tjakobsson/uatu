@@ -5,14 +5,42 @@ import os from "node:os";
 import type { ContentBlock, RequestPermissionRequest, RequestPermissionResponse } from "@agentclientprotocol/sdk";
 
 import { indexHistory } from "./thread-pages";
-import { historyFacts, OperationOutcomeUnknownError, type TranscriptReadIntent } from "../provider";
-import { executionUpdate, handoffAdmission } from "./handoff";
+import {
+  historyFacts,
+  OperationOutcomeUnknownError,
+  type TranscriptReadIntent,
+} from "../provider";
+import {
+  executionUpdate,
+  handoffAdmission,
+} from "./handoff";
 import { settlesWithin } from "../managed-process";
 import { PendingInteractions, INTERRUPTED_REASON } from "../pending-interactions";
 import { AgentLoginRequiredError, UnsupportedVariantSelectionError, type ChatProvider, type SteerConfirmation, type NormalizedProviderEvent, type PendingPermission, type ProviderAttachment, type ProviderHistoryPage, type ProviderPermissionReply, type ProviderSession, type StoredMessageAccounting } from "../provider";
 import { PushQueue } from "../push-queue";
-import { CHAT_TURN, INTERRUPTED_REPLY, provisionalTurn, type ChatTurnIdentity, type ChatTurnToken } from "../turn-liveness";
-import { LOGIN_FAILED_NOTICE_CODE, type ChatAgent, type ChatCapability, type ChatCommand, type ChatLoginState, type ChatMode, type ChatModel, type ConversationConfiguration, type ConversationItem, type ConversationStatus, type MessageAttachment, type ModelSelection, type PermissionRequest, type TokenUsage } from "../types";
+import {
+  CHAT_TURN,
+  type ChatTurnIdentity,
+  type ChatTurnToken,
+  INTERRUPTED_REPLY,
+  provisionalTurn,
+} from "../turn-liveness";
+import {
+  type ChatAgent,
+  type ChatCapability,
+  type ChatCommand,
+  type ChatLoginState,
+  type ChatMode,
+  type ChatModel,
+  type ConversationConfiguration,
+  type ConversationItem,
+  type ConversationStatus,
+  LOGIN_FAILED_NOTICE_CODE,
+  type MessageAttachment,
+  type ModelSelection,
+  type PermissionRequest,
+  type TokenUsage,
+} from "../types";
 import { ConversationNotFoundError } from "../workspace";
 import type { UatuToolRegistry } from "../uatu-tools/registry";
 import { catalogFromSession, legacyModelId, variantFor, withAdvertisedLevels, type AcpCatalog } from "./catalog";
@@ -176,6 +204,7 @@ export class AntigravityProvider implements ChatProvider {
   private readonly uatuTools?: UatuToolRegistry;
   private readonly report: (message: string) => void;
   private httpSupported?: boolean;
+  private readonly lookupFailures = new WeakSet<AcpProcess>();
   private login: ChatLoginState | undefined;
   private permissionClock = 0;
   private loginNotices = 0;
@@ -199,11 +228,23 @@ export class AntigravityProvider implements ChatProvider {
   }
 
   describe(): ChatAgent {
-    const capabilities: ChatCapability[] = ["models", "variants", "modes", "commands", "permissions", "context", "immediate-steering", "send-now"];
+    const capabilities: ChatCapability[] = [
+      "agent-switch",
+      "commands",
+      "context",
+      "immediate-steering",
+      "models",
+      "modes",
+      "permissions",
+      "send-now",
+      "variants",
+    ];
     if (this.imageInput) capabilities.push("attachments");
-    // Transport support is provider-wide. Discovery belongs to one process:
-    // a failed handshake must not disable other sessions or a fresh attempt.
-    if (!this.disposed && this.threadGroup() && (this.httpSupported || [...this.processes].some(process => process.alive && process.thread?.ready))) capabilities.push("uatu-tools");
+    // Advertised HTTP is enough for a cold attempt. Once discovery fails,
+    // another listing isn't proof of recovery; a healthy sibling still is.
+    const live = [...this.processes].filter(process => process.alive && !this.released.has(process));
+    if (!this.disposed && this.threadGroup() && (live.some(process => process.thread?.ready)
+      || this.httpSupported && !live.some(process => this.lookupFailures.has(process)))) capabilities.push("uatu-tools");
     return { id: ANTIGRAVITY_AGENT.id, name: ANTIGRAVITY_AGENT.name, capabilities };
   }
 
@@ -229,10 +270,13 @@ export class AntigravityProvider implements ChatProvider {
       process.thread = serveThread(group, ready => {
         if (ready === discovered) return;
         discovered = ready;
+        if (ready) this.lookupFailures.delete(process);
+        else this.lookupFailures.add(process);
         this.lookupStatus(ready ? undefined : "agy has not discovered thread_read on this connection.");
       });
       return [process.thread.config];
     } catch {
+      this.lookupFailures.add(process);
       this.lookupStatus("Could not start the private loopback listener.");
       return [];
     }
@@ -400,15 +444,15 @@ export class AntigravityProvider implements ChatProvider {
     const index = (thread && this.threadPages.get(history)) || indexHistory(history.items);
     if (thread) this.threadPages.set(history, index);
     const { positions, timeline, report, firstPrompt } = index;
-    const forward = options.after !== undefined ? positions.after(options.after, options.limit) : undefined;
-    const end = forward?.end ?? positions.resolve(options.cursor);
-    const latest = options.cursor === undefined && !forward;
-    const start = forward?.start ?? Math.max(0, end - Math.max(1, options.limit - (latest && report ? 1 : 0)));
+    const forward = options.after === undefined ? undefined : options.after === null ? 0 : index.resolve(options.after);
+    const end = forward === undefined ? index.resolve(options.cursor) : Math.min(index.resolve(), forward + options.limit);
+    const latest = options.cursor === undefined && forward === undefined;
+    const start = forward ?? Math.max(0, end - Math.max(1, options.limit - (latest && report ? 1 : 0)));
     const page = timeline.slice(start, end);
     if (report && latest && page.length < options.limit) page.push(report);
-    const nextCursor = positions.cursor(start);
+    const nextCursor = index.cursor(start);
     const anchors = {
-      ...(latest ? positions.anchors(end, firstPrompt) : {}),
+      ...(latest ? positions.anchors(positions.length, firstPrompt) : {}),
       ...(nextCursor ? { nextCursor } : {}),
     };
     if (thread) return {
@@ -876,7 +920,10 @@ export class AntigravityProvider implements ChatProvider {
     // Owned from spawn until it and its group are gone, so dispose() ends a
     // child still in `initialize` and whatever a crashed leader left behind.
     this.processes.add(process);
-    void process.settled.then(() => this.processes.delete(process));
+    void process.settled.then(() => {
+      this.processes.delete(process);
+      if (!this.disposed && (process.thread || this.lookupFailures.has(process))) this.lookupStatus();
+    });
     try {
       await withDeadline(process.ready, this.setupDeadlineMs, "initialize");
     } catch (error) {

@@ -5,6 +5,7 @@ The agent chat surface — shared seam + machinery at the root; agent-specific s
 ## Rules across modules
 
 - Each native session belongs to one agent for life. The public conversation keeps its original ID across switches; use the summary's `agent` and `switchRevision`, not the ID prefix, for the current destination. Only the router resolves a public ID to the active native session.
+- Choose sources by `agent-switch` and require `uatu-tools` on destinations. The installed projection, not a pending snapshot or picker selection, supplies the client's write revision.
 - Agent-specific code lives below the seam, in `opencode/`, `claude/` and `antigravity/`, each with a `descriptor.ts` (the agent's id, name and declared login, which `cli.ts` registers; the Hub's Agent accounts read those whose login the Hub manages).
 - Each agent's `sdk-coverage.ts` holds the hand-kept annotations for the SDK coverage report (`bun run coverage:agents`, `scripts/agent-coverage.ts` → the dashboard issue #480, published by the `agent-coverage` workflow).
 - Keyboard submission steers by default, with Alt/Option+Enter queuing while a steering conversation is busy — the dock is one list, steers in OpenCode's inbox first, then the Uatu-held queue; an immediate-steering agent gets the same keys, but its steer goes to the running turn at once and never enters the dock.

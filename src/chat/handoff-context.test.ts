@@ -1,7 +1,21 @@
-import { expect, test } from "bun:test";
-import { formatQuote, quotedPrompt } from "../preview/quote";
-import { buildHandoff, eligibleHistory, stripHandoff } from "./handoff-context";
-import type { ConversationItem, UserMessageItem } from "./types";
+import {
+  expect,
+  test,
+} from "bun:test";
+import {
+  formatQuote,
+  quotedPrompt,
+} from "../preview/quote";
+import {
+  buildHandoff,
+  eligibleHistory,
+  hasHandoffHeader,
+  stripHandoff,
+} from "./handoff-context";
+import type {
+  ConversationItem,
+  UserMessageItem,
+} from "./types";
 
 const user = (id: string, text: string): UserMessageItem => ({ id, text, type: "user_message", createdAt: 1 });
 const firstPrompt = user("a", "initial question");
@@ -12,6 +26,9 @@ test("a switch without room for history keeps a unique delivery marker or refuse
   for (const items of [[], [review]]) {
     const tight = { ...input, items, requireCorrelation: true, window: 180 };
     const first = buildHandoff(tight);
+    expect(hasHandoffHeader(first.text)).toBe(true);
+    expect(Buffer.byteLength(first.text)).toBeLessThanOrEqual(135);
+    expect(first.text.includes("History omitted. Use thread_read({}).")).toBe(items.length > 0);
     expect(first.prefixBytes).toBeGreaterThan(0);
     expect(stripHandoff(first.text, first)).toEqual(input.text);
     expect(buildHandoff({ ...tight, deliveryId: "other" }).text).not.toEqual(first.text);
@@ -19,8 +36,19 @@ test("a switch without room for history keeps a unique delivery marker or refuse
   }
 });
 
+test("older history requires guidance even when only a marker would fit", () => {
+  const tight = { ...input, items: [], hasOlder: true, window: 180 };
+  const result = buildHandoff(tight);
+  expect(result.text).toContain("History omitted. Use thread_read({}).");
+  expect(stripHandoff(result.text, result)).toBe(input.text);
+  expect(() => buildHandoff({ ...tight, window: 100 })).toThrow("recoverable switch");
+});
+
 test("first or replacement session gets the original once; a resumed range stays a delta", () => {
   const first = buildHandoff({ ...input, firstPrompt, items: [firstPrompt, review] });
+  expect(hasHandoffHeader(first.text)).toBe(true);
+  expect(hasHandoffHeader(first.text.split("\n")[0])).toBe(false);
+  expect(hasHandoffHeader(input.text)).toBe(false);
   expect(first.text.match(/initial question/g)).toHaveLength(1);
   expect(first.text.indexOf("initial question")).toBeLessThan(first.text.indexOf("review"));
   expect(first.text).toContain('"agent":"claude"');

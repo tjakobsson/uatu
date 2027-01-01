@@ -3,6 +3,7 @@ import type { ClientMcpOptions } from "@opencode/client/mcp";
 import { z } from "zod";
 
 import { UatuToolRegistry } from "../../uatu-tools/registry";
+import { createOpenCodeV2Provider } from "./provider";
 import { connectOpenCodeUatuTools, type UatuToolsDiagnostic } from "./uatu-tools";
 
 // A WebSocket stand-in the test drives: the observed subclass listens on it
@@ -40,10 +41,12 @@ function connector(sockets: { connect(): FakeSocket }[]) {
 test("a refused connection names the server and the failure once per streak, and chat code keeps running", async () => {
   FakeSocket.instances = [];
   const diagnostics: UatuToolsDiagnostic[] = [];
+  const changes: string[] = [];
   const sockets: { connect(): FakeSocket }[] = [];
   const tools = connectOpenCodeUatuTools({
     registry: registry(), url: "http://opencode.test", authorization: "Basic x", directory: "/ws",
     resolveConversation: async () => null, onDiagnostic: diagnostic => diagnostics.push(diagnostic),
+    onConnectionChange: server => changes.push(server),
     connect: connector(sockets), WebSocket: FakeSocket as unknown as typeof WebSocket,
   });
   expect(tools.servers).toEqual(["uatu-fixture"]);
@@ -52,16 +55,51 @@ test("a refused connection names the server and the failure once per streak, and
   sockets[0]!.connect().close(1002, "Expected 101 status code");
   expect(diagnostics).toEqual([{ server: "uatu-fixture", kind: "refused", message: expect.stringContaining("OpenCode refused the uatu-fixture tool connection (close 1002: Expected 101 status code)") }]);
   expect(diagnostics[0]!.message).toContain("Chat continues without these tools");
+  expect(changes).toEqual([]);
   // A later success ends the streak; a drop after it is reported as a drop.
   const socket = sockets[0]!.connect();
   socket.open();
   expect(tools.connected?.("uatu-fixture")).toBe(true);
   socket.close(1001);
   expect(tools.connected?.("uatu-fixture")).toBe(false);
+  expect(changes).toEqual(["uatu-fixture", "uatu-fixture"]);
   expect(diagnostics.at(-1)).toEqual({ server: "uatu-fixture", kind: "dropped", message: expect.stringContaining("OpenCode dropped the uatu-fixture tool connection (close 1001)") });
   expect(diagnostics).toHaveLength(2);
   expect(FakeSocket.instances[0]!.init).toEqual({ headers: { authorization: "Basic x" } });
   await tools.close();
+});
+
+test("only thread connection changes publish switch readiness; render remains independent", async () => {
+  const registry = new UatuToolRegistry();
+  for (const name of ["render", "thread"]) registry.register({ name, safe: true, guidance: name, tools: [] });
+  const sockets: { connect(): FakeSocket }[] = [];
+  const provider = createOpenCodeV2Provider({
+    endpoint: "http://opencode.test", password: "pw", directory: "/ws", uatuTools: registry,
+    connectClientMcp: connector(sockets), uatuToolsWebSocket: FakeSocket as unknown as typeof WebSocket,
+    onUatuToolsDiagnostic: () => {},
+    fetch: Object.assign(async () => { throw new Error("unexpected network read"); }, { preconnect: () => {} }),
+  });
+  const events = provider.events(AbortSignal.timeout(1000))[Symbol.asyncIterator]();
+  try {
+    const render = sockets[0]!.connect();
+    render.open();
+    expect(provider.describe().capabilities).toContain("agent-switch");
+    expect(provider.describe().capabilities).not.toContain("uatu-tools");
+    const thread = sockets[1]!.connect();
+    thread.open();
+    expect((await events.next()).value).toMatchObject({ eventType: "uatu-thread", catalogsChanged: true });
+    expect(provider.describe().capabilities).toContain("uatu-tools");
+    thread.close();
+    expect((await events.next()).value).toMatchObject({ eventType: "uatu-thread", catalogsChanged: true });
+    expect(provider.describe().capabilities).not.toContain("uatu-tools");
+    sockets[1]!.connect().open();
+    render.close();
+    expect((await events.next()).value).toMatchObject({ eventType: "uatu-thread", catalogsChanged: true });
+    expect(provider.describe().capabilities).toContain("uatu-tools");
+  } finally {
+    await events.return?.();
+    await provider.dispose?.();
+  }
 });
 
 test("closing the connection on purpose reports nothing", async () => {

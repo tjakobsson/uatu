@@ -1,8 +1,14 @@
 // Workspace-local links and admission evidence. The SQLite database
 // contains opaque native positions, never the text of a conversation.
 import { Database } from "bun:sqlite";
-import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, realpathSync } from "node:fs";
+import {
+  createHash,
+  randomUUID,
+} from "node:crypto";
+import {
+  mkdirSync,
+  realpathSync,
+} from "node:fs";
 import path from "node:path";
 import { resolveAttachmentStateRoot } from "./attachment-store";
 import { InteractionConflictError } from "./adapter/errors";
@@ -20,8 +26,22 @@ export type Segment = {
   // The first user message on this visit. Returning to a session must not
   // include that session's earlier visits in a second segment.
   first?: string;
+  // An older pending steer may open the visit before the replacement that
+  // carries the actual context envelope.
+  envelopeRow?: string;
+  requestId?: string;
   envelope?: { prefixBytes: number; digest: string };
-  replacement?: { requestId: string; prefixBytes: number; digest: string };
+  replacement?: {
+    requestId: string;
+    prefixBytes: number;
+    digest: string;
+    pending?: {
+      after: string | null;
+      promptDigest: string;
+      replaceFirst: boolean;
+      steers: string[];
+    };
+  };
 };
 
 export type Thread = {
@@ -66,6 +86,8 @@ export function threadStateRoot() {
 // reserves the revision and the destination while that call is in flight.
 export class ThreadStore {
   private readonly db: Database;
+  private readonly executionToken = `execution:${randomUUID()}`;
+  private closed = false;
   constructor(workspace: string, root = threadStateRoot()) {
     let file = ":memory:";
     if (root !== ":memory:") {
@@ -85,7 +107,18 @@ export class ThreadStore {
     `);
   }
 
-  close() { this.db.close(); }
+  close() {
+    if (this.closed) return;
+    // The router retires its providers before closing this connection.
+    try { this.db.run("DELETE FROM reservations WHERE token=?", [this.executionToken]); }
+    finally { this.db.close(); this.closed = true; }
+  }
+  // A native turn can outlive the action that submitted it. One store's
+  // idle observation must never clear another writer, even in the same PID.
+  execution(nativeId: string, busy: boolean) {
+    if (busy) this.db.run("INSERT INTO reservations VALUES(?,?,?) ON CONFLICT(id,token) DO NOTHING", [nativeId, this.executionToken, process.pid]);
+    else this.db.run("DELETE FROM reservations WHERE id=? AND token=?", [nativeId, this.executionToken]);
+  }
   private read<T>(table: "threads" | "intents" | "receipts", id: string): T | undefined {
     const row = this.db.query<{ body: string }, [string]>(`SELECT body FROM ${table} WHERE ${table === "receipts" ? "key" : "id"}=?`).get(id);
     return row ? JSON.parse(row.body) as T : undefined;
@@ -116,13 +149,16 @@ export class ThreadStore {
       if (owner && owner !== id) throw new ConversationNotFoundError();
       requireRevision(this.thread(id), expected);
       if (this.intent(id)) throw new InteractionConflictError("An agent switch is pending. Refresh before trying again.");
-      if (serial) this.requireIdle(id, true);
+      if (serial) this.requireIdle(id, "history");
       this.db.run("INSERT INTO reservations VALUES(?,?,?)", [id, token, process.pid]);
     }).immediate();
     return () => { this.db.run("DELETE FROM reservations WHERE id=? AND token=?", [id, token]); };
   }
-  private requireIdle(id: string, historyOnly = false) {
-    const writers = this.db.query<{ pid: number }, [string, number]>("SELECT DISTINCT pid FROM reservations WHERE id=? AND (?=0 OR token LIKE 'history:%')").all(id, Number(historyOnly));
+  private requireIdle(id: string, mode: "all" | "history" | "ownDispatch" = "all") {
+    const writers = this.db.query<{ pid: number }, [string, number, string]>(`
+      SELECT DISTINCT pid FROM reservations
+      WHERE id=? AND (?=0 OR token LIKE 'history:%') AND token<>?
+    `).all(id, Number(mode === "history"), mode === "ownDispatch" ? this.executionToken : "");
     for (const { pid } of writers) {
       // Only a missing process proves abandonment. Never expire slow actions
       // or assume a process we cannot signal has exited.
@@ -133,24 +169,28 @@ export class ThreadStore {
           continue;
         }
       }
-      throw new InteractionConflictError(historyOnly ? "Conversation history is changing. Try again after this action finishes." : "Wait for the current chat action to finish before switching.");
+      throw new InteractionConflictError(mode === "history" ? "Conversation history is changing. Try again after this action finishes." : "Wait for the current chat action to finish before switching.");
     }
   }
-  private bind(root: string, native: string) {
+  private bind(root: string, native: string, ownDispatch = false) {
     const owner = this.owner(native);
     if (owner && owner !== root || !owner && native !== root && (this.thread(native) || this.intent(native))) {
       throw new InteractionConflictError("This agent session already belongs to a conversation.");
     }
     // Check both the source at begin and a newly discovered destination
     // before hiding it from direct writes.
-    this.requireIdle(native);
+    this.requireIdle(native, ownDispatch ? "ownDispatch" : "all");
     if (!owner) this.db.run("INSERT INTO members VALUES(?,?,?)", [native, root, agentOf(native)]);
   }
   begin(id: string, expected: number, intent: SwitchIntent) {
     this.db.transaction(() => {
-      requireRevision(this.thread(id), expected);
+      const thread = this.thread(id);
+      requireRevision(thread, expected);
       if (this.intent(id)) throw new InteractionConflictError("An agent switch is already pending.");
       this.bind(id, id);
+      if (thread && active(thread).nativeId !== id) this.requireIdle(active(thread).nativeId);
+      const returning = this.candidate(id, intent.target);
+      if (returning && returning !== id) this.requireIdle(returning);
       this.db.run("INSERT INTO intents VALUES(?,?)", [id, JSON.stringify(intent)]);
     }).immediate();
   }
@@ -159,18 +199,25 @@ export class ThreadStore {
       const id = intent.next.id;
       this.checkIntent(id, intent.key);
       this.bind(id, active(intent.next).nativeId);
-      this.db.run("UPDATE intents SET body=? WHERE id=?", [JSON.stringify(intent), id]);
+      const dispatchOwner = intent.dispatched ? this.executionToken : undefined;
+      this.db.run("UPDATE intents SET body=? WHERE id=?", [JSON.stringify({ ...intent, dispatchOwner }), id]);
     }).immediate();
   }
   private checkIntent(id: string, key: string) {
-    if (this.intent(id)?.key !== key) throw new InteractionConflictError("The pending switch has changed.");
+    const pending = this.read<SwitchIntent & { dispatchOwner?: string }>("intents", id);
+    if (pending?.key !== key) throw new InteractionConflictError("The pending switch has changed.");
+    const thread = this.thread(id);
+    this.requireIdle(thread ? active(thread).nativeId : id);
+    return { pending, thread };
   }
   commit(intent: SwitchIntent, receipt: SwitchReceipt) {
     this.db.transaction(() => {
       const { id } = intent.next;
-      this.checkIntent(id, intent.key);
-      requireRevision(this.thread(id), receipt.revision - 1);
-      this.bind(id, active(intent.next).nativeId);
+      const { pending, thread } = this.checkIntent(id, intent.key);
+      requireRevision(thread, receipt.revision - 1);
+      const destination = active(intent.next).nativeId;
+      // Only our newly dispatched destination may already be running.
+      this.bind(id, destination, pending.dispatchOwner === this.executionToken && active(pending.next).nativeId === destination);
       this.db.run("INSERT OR REPLACE INTO threads VALUES(?,?)", [id, JSON.stringify(intent.next)]);
       this.db.run("INSERT INTO receipts VALUES(?,?)", [intent.key, JSON.stringify(receipt)]);
       this.db.run("DELETE FROM receipts WHERE rowid <= (SELECT max(rowid) FROM receipts)-1024");

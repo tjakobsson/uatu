@@ -1265,7 +1265,16 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
       },
     },
     [p("/api/chat/conversations/:conversationId/prompts")]: {
-      POST: async (request: RouteRequest) => chatMutation(request, ["requestId", "text", "model", "mode", "variant", "attachments", "delivery", "targetAgentId"], async (id, body, context, operationReceipt) => {
+      POST: async (request: RouteRequest) => chatMutation(request, [
+        "attachments",
+        "delivery",
+        "mode",
+        "model",
+        "requestId",
+        "targetAgentId",
+        "text",
+        "variant",
+      ], async (id, body, context, operationReceipt) => {
         const requestId = bodyIdentity(body, "requestId");
         if (requestId instanceof Response) return requestId;
         if (typeof body.text !== "string") return chatError(400, "text must be a string");

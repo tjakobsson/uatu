@@ -14,7 +14,10 @@ import { ChatAdapter } from "../../adapter";
 import { SteerAlreadyDeliveredError, SteerWithdrawalUnconfirmedError } from "../../adapter/errors";
 import { LruProjectionStore, type ConversationProjection } from "../../adapter/conversation-projection";
 import { ProviderUpdateCoalescer } from "../../coalescer";
-import { HistoryChangedError, TimelinePositions } from "../../history-position";
+import {
+  HistoryChangedError,
+  TimelinePositions,
+} from "../../history-position";
 import { conversationTotals } from "../../conversation-totals";
 import { compactWorkers, workerSummary } from "../../compact-work";
 import { workerState, workerExecutionClockRuns, workerCanStop, workerStateLabel } from "../../worker-state";
@@ -26,8 +29,16 @@ import { MultiAgentChatService } from "../../agents";
 import { VisualReadError, VisualStore } from "../../visual-store";
 import type { WorkspaceChatService } from "../../service";
 import type { AssistantMessageItem, ChatEvent, ConversationSnapshot } from "../../types";
-import { CHAT_TEXT_SEAL, executionLive, INTERRUPTED_REPLY, type ChatTextSeal } from "../../turn-liveness";
-import { buildHandoff, stripHandoff } from "../../handoff-context";
+import {
+  CHAT_TEXT_SEAL,
+  type ChatTextSeal,
+  executionLive,
+  INTERRUPTED_REPLY,
+} from "../../turn-liveness";
+import {
+  buildHandoff,
+  stripHandoff,
+} from "../../handoff-context";
 import { eventPump } from "../../../../tests/e2e/opencode-v2-provider-harness";
 import { OPENCODE_AGENT } from "../descriptor";
 import type { ClientMcpOptions } from "@opencode/client/mcp";
@@ -8596,7 +8607,7 @@ describe("OpenCode 2.x provider: identity and catalogs", () => {
   test("declares the capabilities the 2.x stack backs", () => {
     const { provider } = fakeOpenCode({});
     expect(provider().describe()).toMatchObject({ id: "opencode", name: "OpenCode" });
-    expect(provider().describe().capabilities).toEqual(["modes", "models", "commands", "questions", "permissions", "subagents", "variants", "context", "context-total", "conversation-rename", "attachments", "reversible-history", "steering", "send-now", "background-tasks", "background-blocking-work", "side-generation"]);
+    expect(provider().describe().capabilities).toEqual(["modes", "models", "commands", "questions", "permissions", "subagents", "variants", "context", "context-total", "conversation-rename", "attachments", "reversible-history", "steering", "send-now", "background-tasks", "background-blocking-work", "side-generation", "agent-switch"]);
     expect(provider().describe().permissionScopeNote).toContain("until OpenCode restarts");
   });
 

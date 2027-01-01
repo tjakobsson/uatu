@@ -1,19 +1,45 @@
-import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  afterEach,
+  expect,
+  test,
+} from "bun:test";
+import {
+  mkdtempSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MultiAgentChatService, type RegisteredChatAgent } from "./agents";
+import {
+  MultiAgentChatService,
+  type RegisteredChatAgent,
+} from "./agents";
 import { NotificationFeed } from "./notification-feed";
 import { ConversationReplay } from "./replay";
 import { OperationOutcomeUnknownError } from "./provider";
 import { ConversationNotFoundError } from "./workspace";
-import { HistoryChangedError, TimelinePositions } from "./history-position";
-import { guardHistory, nativeRow, threadEvent, threadItem, threadState } from "./thread-history";
+import {
+  HistoryChangedError,
+  TimelinePositions,
+} from "./history-position";
+import {
+  guardHistory,
+  nativeRow,
+  threadEvent,
+  threadItem,
+  threadState,
+} from "./thread-history";
 import { buildHandoff } from "./handoff-context";
 import { createThreadToolGroup } from "./uatu-tools/thread-tools";
 import { invokeUatuTool } from "./uatu-tools/registry";
 import type { WorkspaceChatService } from "./service";
-import type { ChatActionContext, ConversationItem, ConversationSnapshot, ConversationStatus } from "./types";
+import type {
+  ChatActionContext,
+  ConversationItem,
+  ConversationSnapshot,
+  ConversationStatus,
+  QueuedMessage,
+  ReversibleHistoryState,
+} from "./types";
 
 const id = "a:same";
 const services: MultiAgentChatService[] = [];
@@ -26,6 +52,7 @@ function stack(agentId: string) {
     status: "idle" as ConversationStatus, deliveries: [] as string[], feed: new NotificationFeed(),
     before: async () => {}, after: async () => {}, beforeAllocation: async () => {}, failAfterCreate: false, outputs: [] as string[], replay: new ConversationReplay("g", "same", 128_000),
     window: 0, partialStream: false, lookup: true, onArchive: () => {},
+    reads: [] as string[], queued: [] as QueuedMessage[], reversible: undefined as ReversibleHistoryState | undefined,
   };
   const summary = () => ({ id: state.created > 1 ? "fresh" : "same", createdAt: 1, updatedAt: 2, title: state.title, status: state.status });
   const page = (cursor?: string, limit = 50, after?: string | null): ConversationSnapshot => {
@@ -35,13 +62,15 @@ function stack(agentId: string) {
     const start = forward?.start ?? Math.max(0, end - limit);
     return {
       conversation: summary(), generation: "test", cursor: "live", configuration: {},
+      queued: state.queued, reversibleHistory: state.reversible,
       items: state.rows.slice(start, end), olderCursor: positions.cursor(start),
       historyEndCursor: positions.cursor(end), firstPrompt: state.rows.find(row => row.type === "user_message"),
     };
   };
   const service: Partial<WorkspaceChatService> = {
     notificationFeed: state.feed,
-    status: async () => ({ state: "ready", version: "2", agent: { ...descriptor, capabilities: state.lookup ? ["uatu-tools", "context-total"] : [] } }),
+    status: async () => ({ state: "ready", version: "2", agent: { ...descriptor, capabilities: state.lookup ? ["agent-switch", "uatu-tools", "context-total"] : ["agent-switch"] } }),
+    commands: async () => [{ name: "model", kind: "command", description: "Models", argumentHint: "" }],
     models: async () => state.window ? [{ selection: { providerId: "test", modelId: "model" }, provider: "test", name: "test", default: true, inputLimit: state.window }] : [],
     taskOutput: async (_id, task) => { state.outputs.push(task); return null; },
     subscribe: async (_id, options) => {
@@ -58,10 +87,11 @@ function stack(agentId: string) {
     },
     listConversations: async () => state.created && !state.unavailable ? [summary()] : [],
     history: async (native, options) => {
+      state.reads.push(options?.threadRead ?? "normal");
       if (options?.threadRead === "archive") state.onArchive();
       if (state.unavailable) throw new Error("offline");
       if (native !== summary().id || state.missing && native === "same") throw new ConversationNotFoundError();
-      return page(options?.cursor, options?.limit, options?.after);
+      return options?.threadRead === "metadata" ? { ...page(undefined, 1), items: [] } : page(options?.cursor, options?.limit, options?.after);
     },
     renameConversation: async (_id, _request, title) => { state.title = title; return { conversation: summary() }; },
     prompt: async (native, requestId, text) => {
@@ -352,6 +382,71 @@ test("a partially loaded live projection is not a native segment boundary", asyn
     expect(stream.snapshot.olderCursor).toBeDefined();
     expect(stream.snapshot.items.at(-1)?.id).toBe("visit:1:m:79");
   } finally { stream.events.cancel(); }
+});
+
+test("loading earlier visits does not fold the active native history again", async () => {
+  const { router, a, b, send } = setup();
+  await router.prompt(id, "seed", "start");
+  await send("b", 0, "review");
+  const { olderCursor } = await router.history(id, { limit: 1 });
+  a.reads = []; b.reads = [];
+  expect((await router.history(id, { cursor: olderCursor })).items[0]).toMatchObject({ text: "start" });
+  expect(a.reads).toEqual(["archive"]);
+  expect(b.reads).toEqual(["metadata"]);
+});
+
+test("an offline active CLI leaves earlier visits readable but read-only until reconnected", async () => {
+  const { router, b, send } = setup();
+  await router.prompt(id, "seed", "start");
+  await send("b", 0, "review");
+  b.unavailable = true;
+  const page = await router.history(id);
+  expect(page.items[0]).toMatchObject({ text: "start" });
+  expect(page.items.at(-1)).toMatchObject({ code: "active-agent-unavailable" });
+  await expect(router.withMutation(id, 1, () => router.cancel(id, "cancel"))).rejects.toThrow("unavailable");
+  b.unavailable = false;
+  expect((await router.history(id)).items.at(-1)).toMatchObject({ text: "review" });
+  await router.withMutation(id, 1, async () => true);
+});
+
+test("a switch accepts an absolute path, and an empty departure stays empty after returning and paging", async () => {
+  const { router, a, send } = setup();
+  await send("b", 0, "/build/notes.md");
+  await send("a", 1, "review");
+  for (let i = 0; i < 8; i++) a.rows.push({ type: "assistant_message", createdAt: i + 2, id: `m:${i}`, markdown: "reply" });
+  let page = await router.history(id, { limit: 1 });
+  const rows = [...page.items];
+  for (let i = 0; i < 16 && page.olderCursor; i++) {
+    page = await router.history(id, { limit: 1, cursor: page.olderCursor });
+    rows.unshift(...page.items);
+  }
+  expect(page.olderCursor).toBeUndefined();
+  expect(rows.flatMap(row => row.type === "user_message" ? [row.text] : [])).toEqual(["/build/notes.md", "review"]);
+  expect(rows.some(row => row.segment === 0)).toBe(false);
+  expect(JSON.stringify(await router.readThread(id))).not.toContain("Uatu history");
+});
+
+test.each([true, false])("replacement keeps earlier delivered steers and recovers request correlation (uncertain: %s)", async uncertain => {
+  const { router, b, send } = setup();
+  await router.prompt(id, "seed", "original");
+  await send("b", 0, "review");
+  b.reversible = { staged: true, canUndo: false, canRedo: true, revertedMessages: [{ id: "message:0", text: b.deliveries[0]! }] };
+  b.rows = [];
+  b.queued = [{ delivery: "steer", id: "earlier", text: "preceding steer", queuedAt: 1 }];
+  b.before = async () => {
+    b.reversible = undefined;
+    b.queued = [];
+    b.rows.push({ type: "user_message", createdAt: 1, text: "preceding steer", id: "message:earlier" });
+  };
+  b.after = async () => {
+    const row = b.rows.at(-1)!;
+    if (row.type === "user_message") delete row.requestId;
+    if (uncertain) throw new OperationOutcomeUnknownError();
+  };
+  const result = router.prompt(id, "replacement", "edited", undefined, undefined, undefined, undefined, "queue", undefined, undefined, { switchRevision: 1 });
+  if (uncertain) await expect(result).rejects.toThrow("unknown"); else await result;
+  expect((await router.history(id)).items.slice(-2)).toMatchObject([{ text: "preceding steer" }, { text: "edited", requestId: "replacement" }]);
+  expect(b.deliveries).toHaveLength(2);
 });
 
 test("a rewritten original outside the recent page cannot be shared with a third agent", async () => {

@@ -4,7 +4,10 @@ import path from "node:path";
 
 import { installFakeAgy } from "../../../tests/fixtures/antigravity/fake-agy-path";
 import { AgentLoginRequiredError, type NormalizedProviderEvent, type SteerConfirmation } from "../provider";
-import { CHAT_TURN, INTERRUPTED_REPLY } from "../turn-liveness";
+import {
+  CHAT_TURN,
+  INTERRUPTED_REPLY,
+} from "../turn-liveness";
 import type { ConversationItem } from "../types";
 import { ConversationNotFoundError } from "../workspace";
 import { pathAgentRuntime } from "../path-agent-runtime";
@@ -1038,7 +1041,11 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
     });
 
     test("without ACP usage, a steered turn's tokens cover every input it carried", async () => {
-      const { fake, provider, upserts, waitFor, ended } = await setup({ prices });
+      let release!: () => void;
+      const { fake, provider, upserts, waitFor, ended, run } = await setup({ prices, idleTimer(callback) {
+        release = callback;
+        return () => {};
+      } });
       const session = await provider.createSession("a");
       await fake.setFlag("no-usage", true);
       await Bun.write(path.join(fake.stateDirectory, "home", ".gemini", "antigravity-cli", "brain", session.id, ".system_generated", "logs", "transcript.jsonl"), [
@@ -1054,6 +1061,17 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       await ended(session.id);
       await waitFor(() => carriers(upserts, session.id).length > 0, "the transcript's usage");
       expect(carriers(upserts, session.id)[0]!.usage).toEqual(expect.objectContaining({ input: 1500, output: 150, cacheRead: 200 }));
+      const sealed = await provider.listMessages(session.id, { limit: 100 });
+      expect(sealed.accounting).toHaveLength(1);
+      expect(sealed.historyEndCursor).toBeDefined();
+      release();
+      const replay = await provider.listMessages(session.id, { limit: 100 });
+      expect(replay.historyEndCursor).toBe(sealed.historyEndCursor);
+      expect(replay.accounting.map(entry => entry.usage?.input)).toEqual([1000, 500]);
+      await run(session.id, "after return");
+      const visit = await provider.readThreadPage(session.id, { limit: 100, cursor: sealed.historyEndCursor });
+      expect(visit.items).toEqual(replay.items.filter(item => item.type !== "context_report"));
+      expect((await provider.listMessages(session.id, { after: sealed.historyEndCursor, limit: 1 })).items).toMatchObject([{ text: "after return" }]);
     });
 
     test("a steer whose prompt reports no ACP usage takes its transcript tokens beside the opening prompt's ACP usage", async () => {

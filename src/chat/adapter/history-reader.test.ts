@@ -1,16 +1,13 @@
 import { describe, expect, spyOn, test } from "bun:test";
 
+import { EventQueue, FakeProvider, fixtureSession } from "../../../tests/chat/fake-provider";
+import { settlingScheduler } from "../../../tests/chat/settling-scheduler";
 import { ChatAdapter } from "../adapter";
-import { BackgroundRecovery, type BackgroundHistoryStage } from "./background-recovery";
-import { ConversationProjection, LruProjectionStore, mergeInteraction } from "./conversation-projection";
-import { decodeHistoryCursor, encodeHistoryCursor, HistoryReader, type HistoryReaderContext } from "./history-reader";
-import { Interactions } from "./interactions";
-import { ReversibleHistory } from "./reversible-history";
-import { WorkerAccounting, WorkerSourceRead, type AccountingHistoryStage } from "./worker-accounting";
 import { normalizeTranscriptEntries } from "../claude/normalization";
 import type { TranscriptEntry } from "../claude/transcript";
 import { ProviderUpdateCoalescer } from "../coalescer";
 import { compactWorkers } from "../compact-work";
+import { contextReadout } from "../context-readout";
 import type { AgentNotificationEvent } from "../notifications";
 import { createOpenCodeV2Memory, createOpenCodeV2Normalizer, normalizeStoredMessage, prepareStoredMessage } from "../opencode/v2/normalization";
 import { historyFacts, type ChatProvider, type NormalizedProviderEvent, type NormalizedProviderUpdate, type ProviderHistoryPage, type WorkerSourceGuard } from "../provider";
@@ -18,13 +15,27 @@ import { IdempotencyReceipts } from "../receipts";
 import { ConversationReplay, decodeReplayCursor } from "../replay";
 import type { ChatTaskScheduler } from "../task-scheduler";
 import { CHAT_TEXT_SEAL, CHAT_TURN, CHAT_TURN_CONTINUES, executionEvidence, executionLive, isVisualTurnLive, type ChatStatusLiveness, type ChatTextSeal, type ChatTurnIdentity } from "../turn-liveness";
-import { isLiveConversationStatus, type AssistantMessageItem, type BackgroundTaskItem, type ChatEvent, type ConversationItem, type ConversationSnapshot, type ConversationStatus, type ReversibleHistoryState, type ToolItem } from "../types";
-import { compactWorkerEvidence } from "../worker-dismissal-evidence";
+import {
+  type AssistantMessageItem,
+  type BackgroundTaskItem,
+  type ChatEvent,
+  type ConversationItem,
+  type ConversationSnapshot,
+  type ConversationStatus,
+  isLiveConversationStatus,
+  type ReversibleHistoryState,
+  steerRefusedNotice,
+  type ToolItem,
+} from "../types";
 import { visibleWorkers, workerDismissible } from "../worker-dismissal-client";
-import { contextReadout } from "../context-readout";
+import { compactWorkerEvidence } from "../worker-dismissal-evidence";
 import { ConversationNotFoundError } from "../workspace";
-import { EventQueue, FakeProvider, fixtureSession } from "../../../tests/chat/fake-provider";
-import { settlingScheduler } from "../../../tests/chat/settling-scheduler";
+import { BackgroundRecovery, type BackgroundHistoryStage } from "./background-recovery";
+import { ConversationProjection, LruProjectionStore, mergeInteraction } from "./conversation-projection";
+import { decodeHistoryCursor, encodeHistoryCursor, HistoryReader, type HistoryReaderContext } from "./history-reader";
+import { Interactions } from "./interactions";
+import { ReversibleHistory } from "./reversible-history";
+import { WorkerAccounting, WorkerSourceRead, type AccountingHistoryStage } from "./worker-accounting";
 
 const TEXT_ENDED_FACT = { [CHAT_TEXT_SEAL]: "ended" as const };
 
@@ -84,16 +95,17 @@ function coordinator(provider: FakeProvider & { waitForEventStream?: (signal: Ab
     rebuildChildAttribution: id => accounting.rebuildChildAttribution(id),
     dock: { scheduleDelivery: () => {}, publishPausedChanges: () => {}, wake: () => {} },
   });
+  const refusals: ConversationItem[] = [];
   const reader: HistoryReader = new HistoryReader({
     provider, projections: store, taskScheduler: undefined, historyReadTimeoutMs: 25_000, generation: "g",
     streamController: () => controller, disposed: () => disposed, requireSession,
-    configuration: id => provider.getConversationConfiguration(id), knownConfiguration: () => undefined,
+    configuration: id => provider.getConversationConfiguration(id), knownConfiguration: id => provider.configurations.get(id),
     summary: (session, status) => ({ id: session.id, title: session.title, createdAt: session.createdAt, updatedAt: session.updatedAt, status }),
     turnLive: id => liveTurns.has(id), reversibleHistoryOffered: () => reversibleHistory.available(),
     discardBufferedUpdates: id => coalescer?.discard(id),
     interactions, background, accounting, reversibleHistory,
     // No steering here: the Dock's stage correlates nothing and holds nothing.
-    dock: { steerCorrelations: () => new Map(), stageHistory: () => ({ correlate: item => item, reconcileInbox: async () => {}, addRefusalNotices: () => {}, queued: () => [] }) },
+    dock: { steerCorrelations: () => new Map(), stageHistory: () => ({ correlate: item => item, reconcileInbox: async () => {}, addRefusalNotices: items => { items.push(...refusals); }, queued: () => [] }) },
   });
   store.attach({
     create: id => {
@@ -162,6 +174,8 @@ function coordinator(provider: FakeProvider & { waitForEventStream?: (signal: Ab
 
   return {
     reader,
+    refusals,
+    reversibleHistory,
     interactions,
     accounting,
     store,
@@ -196,6 +210,87 @@ describe("linked visit reads", () => {
   const carrier: ConversationItem = { type: "assistant_message", id: "usage:first", createdAt: 2, markdown: "", usage: { costUsd: 1 } };
   const last = { ...prompt, id: "message:latest", createdAt: 10, text: "back on A" };
   const permission = { requestId: "ask", conversationId: "session", action: "read", resources: ["file"] };
+
+  test("metadata checks ownership and snapshots current controls without any transcript, recovery or configuration reads", async () => {
+    const unexpected = async (): Promise<never> => { throw new Error("unexpected provider read"); };
+    const provider = Object.assign(new FakeProvider(), {
+      waitForEventStream: unexpected, listMessages: unexpected, readThreadPage: unexpected,
+      getConversationConfiguration: unexpected, getReversibleHistoryState: unexpected,
+    });
+    provider.sessions = [fixtureSession("session")];
+    const adapter = coordinator(provider);
+    const options = { threadRead: "metadata" } as const;
+    try {
+      await expect(adapter.reader.history("outside", options)).rejects.toBeInstanceOf(ConversationNotFoundError);
+      expect(adapter.store.get("outside")).toBeUndefined();
+      const cold = await adapter.reader.history("session", options);
+      expect(cold.configuration).toEqual({});
+      expect(cold.reversibleHistory).toBeUndefined();
+      provider.configurations.set("session", { mode: "plan" });
+      const state = { staged: false, canUndo: true, canRedo: false, revertedMessages: [] };
+      adapter.reversibleHistory.remember("session", state);
+      const projection = adapter.projection("session");
+      projection.upsert(prompt);
+      projection.statusUpdate("running");
+      const page = await adapter.reader.history("session", options);
+      expect(page).toMatchObject({
+        conversation: { id: "session", status: "running" }, generation: "g", cursor: projection.replay.latestCursor(),
+        configuration: { mode: "plan" }, reversibleHistory: state, items: [], queued: [],
+      });
+      expect(page.cursor).not.toEqual(cold.cursor);
+      expect(page.historyStart).toBeUndefined();
+    } finally { await adapter.dispose(); }
+  });
+
+  test("a live destination retains only its accepted prompt and current steer refusal until persistence", async () => {
+    const provider = new FakeProvider();
+    provider.sessions = [fixtureSession("session")];
+    let rows = [prompt];
+    provider.listMessages = async () => ({ items: rows, accounting: [], ...historyFacts(rows, false) });
+    const adapter = coordinator(provider);
+    const accepted = { ...last, createdAt: 0, requestId: "accepted" };
+    const notice = steerRefusedNotice("current", "not delivered", 1);
+    const options = { threadRead: "page", threadFirst: accepted.id } as const;
+    try {
+      const projection = adapter.projection("session");
+      projection.upsert({ ...prompt, id: "message:stale", requestId: "old" });
+      adapter.refusals.push(steerRefusedNotice("old", "previous visit", 99));
+      adapter.reader.beginVisit("session");
+      projection.upsert(accepted);
+      projection.statusUpdate("running");
+      adapter.refusals.push(notice);
+      const page = await adapter.reader.history("session", options);
+      expect(page.items).toEqual([prompt, accepted, notice]);
+      rows = [prompt, last];
+      expect((await adapter.reader.history("session", options)).items).toEqual([prompt, last, notice]);
+      provider.listMessages = async () => ({ items: [carrier], accounting: [], nextCursor: "before", ...historyFacts([...rows, carrier], false) });
+      expect((await adapter.reader.history("session", options)).items).toEqual([carrier, notice]);
+      expect((await adapter.reader.history("session", { ...options, cursor: encodeHistoryCursor({ provider: "before" }) })).items).toEqual([carrier]);
+    } finally { await adapter.dispose(); }
+  });
+
+  for (const covered of [false, true]) test(`native visit order survives clock skew on ${covered ? "covered" : "legacy"} pages and guards`, async () => {
+    const provider = Object.assign(new FakeProvider(), covered ? { waitForEventStream: async () => {} } : {});
+    provider.sessions = [fixtureSession("session")];
+    const prior = { ...prompt, createdAt: 100 };
+    const native = [prior, last];
+    const state = { staged: false, canUndo: true, canRedo: false, revertedMessages: [] };
+    provider.agent.capabilities.push("reversible-history");
+    provider.getReversibleHistoryState = async () => state;
+    provider.undo = provider.redo = provider.restore = provider.revert = async () => ({ outcome: "changed", state });
+    provider.listMessages = async () => ({ items: native, accounting: [], ...historyFacts(native, covered) });
+    const adapter = coordinator(provider);
+    try {
+      expect((await adapter.reader.history("session", { threadRead: "page" })).items).toEqual(native);
+      expect((await adapter.reader.history("session")).items).toEqual([last, prior]);
+      provider.listMessages = async (_, { cursor }) => cursor
+        ? { items: [prior], accounting: [] }
+        : { items: [last], accounting: [], nextCursor: "before" };
+      let checked: readonly ConversationItem[] | undefined;
+      await adapter.reversibleHistory.reconcile("session", undefined, "front", rows => { checked = rows; });
+      expect(checked).toEqual(native);
+    } finally { await adapter.dispose(); }
+  });
 
   test("archives validate ownership before reading one native page without touching the live projection", async () => {
     const calls: unknown[] = [];

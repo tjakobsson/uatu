@@ -4,6 +4,9 @@ import { isLiveConversationStatus, type ConversationStatus } from "./types";
 // annotation survives page composition without becoming a public DTO field.
 export const INTERRUPTED_REPLY = Symbol("interrupted-reply");
 
+// Rendered as assistant Markdown, but not prose for another agent to read.
+export const LOCAL_COMMAND_OUTPUT = Symbol("local-command-output");
+
 // Agent-neutral turn liveness for image capture. Each agent's normalizer
 // writes these in-process annotations; the adapter and the router read only
 // them, never an agent's own markers. They survive object spreads and are

@@ -34,7 +34,10 @@ import type { ConversationItem, MessageAttachment, MessageDelivery, StructuredQu
 import { CONTEXT_COMPACTED_NOTICE_CODE, LOGIN_FAILED_NOTICE_CODE } from "../../types";
 import type { InboxDelta, PendingInboxEntry } from "../../provider";
 import { BackgroundWorkers, nativeProof, prepareNotification, prepareTool, shellBirthIdentity, shellCommandFingerprint, type ShellBirthIdentity, type BackgroundControls, type LauncherEvidence, type NativeProof, type PreparedTool, type PreparedNotification } from "./background";
-import { executionEvidence, INTERRUPTED_REPLY } from "../../turn-liveness";
+import {
+  executionEvidence,
+  INTERRUPTED_REPLY,
+} from "../../turn-liveness";
 import type { ListPrices, Pricer } from "./list-prices";
 import { nativeVisualMessageIdentity } from "../../visual-identity";
 

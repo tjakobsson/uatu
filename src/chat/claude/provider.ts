@@ -31,7 +31,12 @@ import {
   type TranscriptReadIntent,
   UnsupportedVariantSelectionError,
 } from "../provider";
-import type { ContextWindowItem, ContextWindowMetadata, ConversationItem, ScheduledWakeupItem } from "../types";
+import type {
+  ContextWindowItem,
+  ContextWindowMetadata,
+  ConversationItem,
+  ScheduledWakeupItem,
+} from "../types";
 import { claudeWindowAnswer, type ClaudeWindowAnswer, type WindowDiagnostic } from "./context-window";
 import { LOGIN_FAILED_NOTICE_CODE, TASK_OUTPUT_TAIL_MAX_BYTES, type AgentUsageReport, type BackgroundTaskOutput, type ChatAgent, type ChatLoginState, type ChatCommand, type ChatMode, type ChatModel, type ConversationConfiguration, type ModelSelection, type PermissionRequest, type PlanExtraUsage, type PlanModelWindow, type PlanUtilization, type PlanUtilizationWindow, type QuestionRequest, type ReversibleHistoryResult, type ReversibleHistoryState, type SessionModelTotals, type SessionTotals, type StructuredQuestion, type UsageReadMode, type UsageReadResult } from "../types";
 import { nextCronFire } from "./cron";
@@ -805,6 +810,7 @@ export class ClaudeProvider implements ChatProvider {
   // the wrong mode and a committed revert resurrects its discarded turns.
   private readonly stateFile: string;
   private durableRestore: Promise<void> | null = null;
+  private durableRestoreFailed = false;
   private persistChain: Promise<void> = Promise.resolve();
   private readonly forkSession: NonNullable<ClaudeProviderOptions["forkSession"]>;
   private readonly renameNativeSession: NonNullable<ClaudeProviderOptions["renameNativeSession"]>;
@@ -998,6 +1004,7 @@ export class ClaudeProvider implements ChatProvider {
       // be dispatched ahead of the rest, but the SDK has no inbox to deliver
       // into a running turn (opencode-v2-steering D2).
       capabilities: ["context", "permissions", "questions", "models", "modes", "variants", "commands", "attachments", "reversible-history", "subagents", "custom-model-id", "background-tasks", "scheduled-wakeups", "conversation-rename", "usage", "send-now",
+        "agent-switch",
         ...(this.uatuTools?.groups().length ? ["uatu-tools" as const] : [])],
       permissionScopeNote: CLAUDE_PERMISSION_SCOPE_NOTE,
     };
@@ -1402,6 +1409,23 @@ export class ClaudeProvider implements ChatProvider {
       sessionLifecycle: { kind: "created", id, directory: this.workspacePath, title: session.title },
     });
     return session;
+  }
+
+  /** A failed summary is not evidence that Claude lost a session. Only an
+   * absent directory entry can authorize replacement, never an unreadable
+   * transcript, a pending creation or a surviving fork. */
+  async confirmSessionMissing(id: string): Promise<boolean> {
+    await this.restoreDurableState();
+    if (this.durableRestoreFailed || this.pending.has(id) || this.live.has(id) || this.hiddenNative.has(id)) return false;
+    for (const candidate of new Set([id, this.nativeId(id)])) {
+      try {
+        await fs.lstat(sessionTranscriptPath(this.workspacePath, candidate, this.configDir));
+        return false;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
+      }
+    }
+    return true;
   }
 
   async getSession(id: string): Promise<ProviderSession | null> {
@@ -2704,7 +2728,8 @@ export class ClaudeProvider implements ChatProvider {
       let raw: string;
       try {
         raw = await fs.readFile(this.stateFile, "utf8");
-      } catch {
+      } catch (error) {
+        this.durableRestoreFailed = (error as NodeJS.ErrnoException).code !== "ENOENT";
         return;
       }
       try {
@@ -2792,6 +2817,7 @@ export class ClaudeProvider implements ChatProvider {
         }
       } catch {
         // A corrupt sidecar is dropped; the next persist rewrites it.
+        this.durableRestoreFailed = true;
       }
     })();
     return this.durableRestore;

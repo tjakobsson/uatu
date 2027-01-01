@@ -4,9 +4,21 @@ import { getChatVisuals } from "./visual-markdown";
 import { VISUAL_MAX_COUNT } from "./visual-types";
 import { CHAT_STATUS_REPEAT, executionLive, isReplyLive, isTextSealed, isVisualTurnLive, type ChatStatusLiveness } from "./turn-liveness";
 import { visualAdmissionIdentity, visualCaptureIdentity } from "./visual-identity";
-import { decodeReplayCursor } from "./replay";
-import { ConversationThreads, type SwitchSelection, type ThreadSend } from "./threads";
-import { active, revision, ThreadStore } from "./thread-store";
+import {
+  decodeReplayCursor,
+  encodeReplayCursor,
+} from "./replay";
+import type { HistoryReadOptions } from "./adapter/history-reader";
+import {
+  ConversationThreads,
+  type SwitchSelection,
+  type ThreadSend,
+} from "./threads";
+import {
+  active,
+  revision,
+  ThreadStore,
+} from "./thread-store";
 import {
   guardHistory,
   nativeRow,
@@ -21,7 +33,11 @@ import {
 import { stripHandoff } from "./handoff-context";
 import { HistoryChangedError } from "./history-position";
 import { threadWorkerEvidence } from "./thread-workers";
-import { parseQualifiedConversationId, taskReference } from "./thread-id";
+import {
+  agentOf,
+  parseQualifiedConversationId,
+  taskReference,
+} from "./thread-id";
 import type { TranscriptReadIntent } from "./provider";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
 import { NotificationFeed } from "./notification-feed";
@@ -29,7 +45,11 @@ import type { ChatActionContext, AutomaticBackgroundFeedback } from "./types";
 import { qualifyNotificationEvent } from "./notifications";
 import type { WorkspaceChatService } from "./service";
 import { ConversationNotFoundError } from "./workspace";
-import { BackgroundTasksUnsupportedError, InteractionConflictError, SideGenerationUnsupportedError } from "./adapter/errors";
+import {
+  BackgroundTasksUnsupportedError,
+  InteractionConflictError,
+  SideGenerationUnsupportedError,
+} from "./adapter/errors";
 import type {
   AgentChatStatus,
   BackgroundTaskOutput,
@@ -260,6 +280,9 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
       });
     }
     for (const agent of this.order) {
+      if (this.threads) agent.service.observeExecution?.((id, busy) => {
+        this.threads!.store.execution(qualifyConversationId(agent.descriptor.id, id), busy);
+      });
       const feed = agent.service.notificationFeed;
       if (!feed) continue;
       const publish = (event: import("./notifications").AgentNotificationEvent) => {
@@ -477,10 +500,33 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
     if (!this.threads) return publicSnapshot(await this.nativeHistory(id, options));
     await this.threads.recover(id);
     const thread = this.threads.resolve(id);
-    const page = thread
-      ? await threadHistory(thread, await this.nativeHistory(active(thread).nativeId, { ...options, cursor: undefined, threadRead: "page" }),
-        (nativeId, cursor, limit) => this.nativeHistory(nativeId, { ...options, cursor, limit, threadRead: "archive" }), options)
-      : publicSnapshot(await this.nativeHistory(id, options));
+    if (!thread) {
+      const page = publicSnapshot(await this.nativeHistory(id, options));
+      if (this.threads.resolve(id)) throw new HistoryChangedError();
+      return page;
+    }
+    const visit = active(thread);
+    let head: AgentConversationSnapshot;
+    try {
+      head = await this.nativeHistory(visit.nativeId, {
+        ...options, cursor: undefined, threadRead: options?.cursor ? "metadata" : "page",
+        threadFirst: visit.first,
+      });
+      if (!options?.cursor) this.threads.setReadable(thread, true);
+    } catch (error) {
+      if (error instanceof HistoryChangedError) throw error;
+      this.threads.setReadable(thread, false);
+      const agent = this.requireAgent(agentOf(visit.nativeId)).descriptor;
+      const generation = "offline";
+      head = {
+        conversation: { id: visit.nativeId, agent, title: thread.title, createdAt: thread.createdAt, updatedAt: visit.at, status: "failed" },
+        generation, cursor: encodeReplayCursor({ generation, sequence: 0 }), configuration: {},
+        items: [{ type: "notice", id: "active-offline", code: "active-agent-unavailable", level: "warning", createdAt: visit.at,
+          message: `${agent.name} is unavailable. Earlier messages are read-only. Retry to reconnect.` }],
+      };
+    }
+    const page = await threadHistory(thread, head,
+      (nativeId, cursor, limit) => this.nativeHistory(nativeId, { ...options, cursor, limit, threadRead: "archive" }), options);
     if (revision(thread) !== revision(this.threads.resolve(id))) throw new HistoryChangedError();
     return page;
   }
@@ -494,7 +540,7 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
     return qualifyAgentSnapshot(agent.descriptor, page);
   }
 
-  private async nativeHistory(id: string, options?: { cursor?: string; limit?: number; intent?: TranscriptReadIntent; threadRead?: "page" | "archive" }): Promise<AgentConversationSnapshot> {
+  private async nativeHistory(id: string, options?: Omit<HistoryReadOptions, "workers">): Promise<AgentConversationSnapshot> {
     const { agent, conversationId } = this.resolveNative(id);
     const page = agent.service.history(conversationId, options).then(snapshot =>
       this.enrichSnapshot(qualifyAgentSnapshot(agent.descriptor, snapshot), !options?.cursor));
@@ -536,7 +582,7 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
       if (thread) {
         // The native subscription snapshot is a partial projection, not a
         // page. Keep its stream boundary, but read a genuine page for rows.
-        const page = await this.nativeHistory(active(thread).nativeId, { threadRead: "page" });
+        const page = await this.nativeHistory(active(thread).nativeId, { threadRead: "page", threadFirst: active(thread).first });
         snapshot = await threadHistory(thread, { ...page, generation: source.snapshot.generation, cursor: source.snapshot.cursor },
           (nativeId, cursor, limit) => this.nativeHistory(nativeId, { cursor, limit, threadRead: "archive" }));
       } else snapshot = publicSnapshot(source.snapshot);
@@ -1071,7 +1117,7 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
     const visit = active(thread);
     const draft = result.restoredDraft;
     return { ...result, state: threadState(thread, result.state),
-      ...(draft && visit.envelope && result.state.revertedMessages[0]?.id === visit.first
+      ...(draft && visit.envelope && result.state.revertedMessages[0]?.id === (visit.envelopeRow ?? visit.first)
         ? { restoredDraft: { ...draft, text: stripHandoff(draft.text, visit.envelope) } } : {}) };
   }
 

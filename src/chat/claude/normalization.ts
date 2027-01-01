@@ -2,7 +2,13 @@ import { boundedSet } from "../../shared/bounded-map";
 import { measureChatWork } from "../performance";
 import { claudeWindowAnswer } from "./context-window";
 import { claudeTextBlockId } from "./normalization-types";
-import { CHAT_TEXT_SEAL, CHAT_TURN, provisionalTurn, type ChatTurnToken } from "../turn-liveness";
+import {
+  CHAT_TEXT_SEAL,
+  CHAT_TURN,
+  type ChatTurnToken,
+  LOCAL_COMMAND_OUTPUT,
+  provisionalTurn,
+} from "../turn-liveness";
 import { CHAT_TEXT_BLOCKS, nativeVisualMessageIdentity, type ChatTextBlock } from "../visual-identity";
 import type { NormalizedProviderEvent, NormalizedProviderUpdate } from "../provider";
 import { toolImageFields } from "../tool-images";
@@ -461,6 +467,7 @@ function normalizeMessage(
         type: "assistant_message",
         createdAt: envelope.createdAt,
         markdown: output,
+        ...COMMAND_OUTPUT,
         completedAt: envelope.createdAt,
       } }] };
     }
@@ -658,7 +665,8 @@ function normalizeMessage(
     // message. Its text is shown as it always was, but it names no model and
     // spends nothing — its zeroed usage is no API call's accounting, and as
     // a carrier it would read as an empty context window.
-    const synthetic = typeof record.local_command_source === "string" || raw === "<synthetic>";
+    const commandOutput = typeof record.local_command_source === "string";
+    const synthetic = commandOutput || raw === "<synthetic>";
     // The init message names the session's model in its full variant form
     // ("...[1m]"); assistant messages report the resolved base id. Keep the
     // variant id — it is what the catalog keys context windows by, so the
@@ -709,7 +717,7 @@ function normalizeMessage(
         }
       }
     }
-    updates.push(...contentBlockUpdates(blocks, envelope, memory, skippedBlocks, apiMessageId ? { apiMessageId, firstText } : undefined));
+    updates.push(...contentBlockUpdates(blocks, envelope, memory, skippedBlocks, commandOutput, apiMessageId ? { apiMessageId, firstText } : undefined));
     const usage = subagentFrame || synthetic ? undefined : tokensToUsage(message.usage);
     // Each assistant message's usage is ONE API call's accounting, and its
     // input + cache read + cache write is the window occupancy after that
@@ -973,6 +981,7 @@ function visualTurnIdentity(memory: ClaudeEventMemory) {
 
 // A native per-block completedAt seals that block's syntax, not the turn.
 const TEXT_BLOCK_COMPLETION = { [CHAT_TEXT_SEAL]: "completion" as const };
+const COMMAND_OUTPUT = { [LOCAL_COMMAND_OUTPUT]: true as const };
 
 function completeVisualTurn(memory: ClaudeEventMemory): void {
   if (memory.visualTurn) memory.visualTurn.completed = true;
@@ -1013,7 +1022,7 @@ function streamTextIdentity(apiMessageId: string, ordinal: number) {
   return { [CHAT_TEXT_BLOCKS]: [{ id: claudeTextBlockId(apiMessageId, ordinal), offset: 0 }], ...nativeVisualMessageIdentity("claude", apiMessageId), ...TEXT_BLOCK_COMPLETION };
 }
 
-function contentBlockUpdates(content: unknown[], envelope: Envelope, memory: ClaudeEventMemory, skipped: string[], identity?: { apiMessageId: string; firstText: number }): NormalizedProviderUpdate[] {
+function contentBlockUpdates(content: unknown[], envelope: Envelope, memory: ClaudeEventMemory, skipped: string[], commandOutput: boolean, identity?: { apiMessageId: string; firstText: number }): NormalizedProviderUpdate[] {
   const updates: NormalizedProviderUpdate[] = [];
   const texts: string[] = [];
   const textBlocks: ChatTextBlock[] = [];
@@ -1081,6 +1090,7 @@ function contentBlockUpdates(content: unknown[], envelope: Envelope, memory: Cla
       type: "assistant_message",
       createdAt: envelope.createdAt,
       markdown: texts.join("\n\n"),
+      ...(commandOutput ? COMMAND_OUTPUT : {}),
       completedAt: envelope.createdAt,
       ...(textBlocks.length ? { [CHAT_TEXT_BLOCKS]: textBlocks } : {}),
       ...nativeVisualMessageIdentity("claude", identity?.apiMessageId),

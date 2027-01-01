@@ -1,9 +1,26 @@
-import { expect, test } from "bun:test";
-import { FakeProvider, fixtureSession } from "../../../tests/chat/fake-provider";
+import {
+  expect,
+  test,
+} from "bun:test";
+import {
+  FakeProvider,
+  fixtureSession,
+} from "../../../tests/chat/fake-provider";
 import { ChatAdapter } from "../adapter";
-import { OperationOutcomeUnknownError, type ChatProvider, type SteerConfirmation } from "../provider";
-import { CHAT_TURN, executionEvidence, provisionalTurn } from "../turn-liveness";
-import type { ChatActionContext, ConversationItem } from "../types";
+import {
+  type ChatProvider,
+  OperationOutcomeUnknownError,
+  type SteerConfirmation,
+} from "../provider";
+import {
+  CHAT_TURN,
+  executionEvidence,
+  provisionalTurn,
+} from "../turn-liveness";
+import type {
+  ChatActionContext,
+  ConversationItem,
+} from "../types";
 import { LruProjectionStore } from "./conversation-projection";
 
 const switching: ChatActionContext = { receiptScope: "reader", automaticBackground: "off", switching: true, originalText: "Review this" };

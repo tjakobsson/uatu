@@ -23,26 +23,40 @@
 // fixed order, after final validation and with no `await` in between; see
 // `readPage`.
 
-import { HistoryReadChangedError, inHistory, preserveClosedTurn, sameConversationItems, snapshotTurns, turnEvidenceChanged, workerRepresentsFallback, type ConversationProjection, type ConversationProjectionStore } from "./conversation-projection";
+import type { ChatProvider, ConversationHistoryFacts, NormalizedProviderUpdate, ProviderHistoryPage, ProviderSession, TranscriptReadIntent } from "../provider";
+import { decodeReplayCursor } from "../replay";
+import { switchRowBlocker } from "../switch-blockers";
+import type { ChatTaskScheduler } from "../task-scheduler";
+import {
+  CONTEXT_COMPACTED_NOTICE_CODE,
+  type ConversationConfiguration,
+  type ConversationItem,
+  type ConversationSnapshot,
+  type ConversationStatus,
+  type ConversationSummary,
+  type NoticeItem,
+  type ToolItem,
+} from "../types";
+import { totalTokens } from "../usage";
+import { validatedWorkerDismissalSource, workerDismissalSourceStrength, WORKER_EVIDENCE_LIMIT, WorkerEvidenceError } from "../worker-dismissal-evidence";
+import { unverifyWorkerTask } from "../worker-state";
 import type { BackgroundRecovery } from "./background-recovery";
+import { HistoryReadChangedError, inHistory, preserveClosedTurn, sameConversationItems, snapshotTurns, turnEvidenceChanged, workerRepresentsFallback, type ConversationProjection, type ConversationProjectionStore } from "./conversation-projection";
 import type { Dock } from "./dock";
 import type { Interactions, QuestionSetRead } from "./interactions";
 import { sameReversibleHistory, type ReversibleHistory } from "./reversible-history";
 import { RECONSTRUCTION_READ_LIMIT, type AssociationRead, type CachedAssociationCounterproof, type WorkerAccounting, type WorkerSourceRead } from "./worker-accounting";
-import type { ChatProvider, ConversationHistoryFacts, NormalizedProviderUpdate, ProviderHistoryPage, ProviderSession, TranscriptReadIntent } from "../provider";
-import { decodeReplayCursor } from "../replay";
-import type { ChatTaskScheduler } from "../task-scheduler";
-import { CONTEXT_COMPACTED_NOTICE_CODE } from "../types";
-import type { ConversationConfiguration, ConversationItem, ConversationSnapshot, ConversationStatus, ConversationSummary, NoticeItem, ToolItem } from "../types";
-import { totalTokens } from "../usage";
-import { validatedWorkerDismissalSource, workerDismissalSourceStrength, WORKER_EVIDENCE_LIMIT, WorkerEvidenceError } from "../worker-dismissal-evidence";
-import { unverifyWorkerTask, workerIsActive, workerState } from "../worker-state";
 
 const DEFAULT_PAGE_SIZE = 50;
 
 /** What a read asks for: a page (by cursor and size) or compact worker evidence.
  * `intent` says whom the read is for; absent means a background read. */
-export type HistoryReadOptions = { cursor?: string; after?: string | null; limit?: number; workers?: true; intent?: TranscriptReadIntent; threadRead?: "page" | "archive" };
+export type HistoryReadOptions = {
+  cursor?: string; after?: string | null; limit?: number; workers?: true; intent?: TranscriptReadIntent;
+  threadRead?: "page" | "archive" | "metadata";
+  /** Accepted first native prompt of the active visit, even before persistence. */
+  threadFirst?: string;
+};
 
 /** One covered attempt's fences and read-owned evidence, as a native stream supplies them. */
 type HistoryCoverage = { signal: AbortSignal; projection: ConversationProjection; workerSources: WorkerSourceRead; cachedAssociations: readonly CachedAssociationCounterproof[]; refreshAttribution: boolean; assertCurrent: () => void; dirty: () => boolean; revertExclusions: Set<string>; merge: (items: ConversationItem[]) => ConversationItem[]; changed: (id: string) => boolean; conversation: () => ConversationSummary | undefined; inboxReconciled: boolean; markInboxReconciled: () => void; steerCorrelations: ReadonlyMap<string, string>; questionTick: number; replacement?: true };
@@ -90,13 +104,22 @@ export class HistoryReader {
   // or a commit of the unstaged view meanwhile overtakes them: their read no
   // longer covers what arrives after it.
   private readonly deferred = new Map<string, Set<{ overtaken: boolean }>>();
+  private readonly retiredRefusals = new WeakSet<ConversationItem>();
 
   constructor(private readonly ctx: HistoryReaderContext) {}
+
+  /** Called on switch acceptance, before another steer can enter the lane.
+   * Dock notices are process-local objects without native history positions. */
+  beginVisit(id: string): void {
+    const notices: ConversationItem[] = [];
+    this.ctx.dock.stageHistory(id).addRefusalNotices(notices);
+    for (const notice of notices) this.retiredRefusals.add(notice);
+  }
 
   /** Ordinary display reads without a cursor or size share one read per stream.
    * Linked pages and archives must never borrow an augmented snapshot. */
   history(id: string, options: Omit<HistoryReadOptions, "workers"> = {}): Promise<ConversationSnapshot> {
-    if (options.threadRead === "archive") return this.archive(id, options);
+    if (options.threadRead === "archive" || options.threadRead === "metadata") return this.detached(id, options);
     if (!this.ctx.provider.waitForEventStream) return this.read(id, options);
     const stream = this.ctx.streamController();
     const reusable = !options.threadRead && !options.cursor && options.after === undefined && options.limit === undefined;
@@ -112,15 +135,35 @@ export class HistoryReader {
     return promise;
   }
 
-  /** One confined page, never a stream handoff. A previous visit may share
-   * the active native id, so even opening its projection is inappropriate. */
-  private async archive(id: string, options: HistoryReadOptions): Promise<ConversationSnapshot> {
+  /** An earlier page still belongs to the present live conversation. Do not
+   * reconstruct the active transcript just to label an archived page. */
+  private metadata(id: string, session: ProviderSession): ConversationSnapshot {
+    const projection = this.ctx.projections.open(id);
+    const replayFloor = projection.replay.replayFloor();
+    const reversibleHistory = this.ctx.reversibleHistory.current(id);
+    return {
+      conversation: projection.withVisualStatus(this.ctx.summary(session, projection.status)),
+      configuration: this.ctx.knownConfiguration(id) ?? {},
+      generation: this.ctx.generation,
+      cursor: projection.replay.latestCursor(),
+      items: [],
+      queued: this.ctx.dock.stageHistory(id).queued(),
+      ...(reversibleHistory ? { reversibleHistory } : {}),
+      ...(replayFloor > 0 ? { replayFloor } : {}),
+    };
+  }
+
+  /** One confined read, never a stream handoff. Only metadata can open the
+   * live projection: a previous visit may share the active native id. */
+  private async detached(id: string, options: HistoryReadOptions): Promise<ConversationSnapshot> {
     const lifetime = new AbortController();
     const { signal } = lifetime;
     const timer = setTimeout(() => lifetime.abort(new Error("History page unavailable")), this.ctx.historyReadTimeoutMs);
     try {
       const expired = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
-      const { title, createdAt, updatedAt } = await Promise.race([this.ctx.requireSession(id), expired]);
+      const session = await Promise.race([this.ctx.requireSession(id), expired]);
+      if (options.threadRead === "metadata") return this.metadata(id, session);
+      const { title, createdAt, updatedAt } = session;
       const request = {
         cursor: options.cursor ? decodeHistoryCursor(options.cursor).provider : undefined,
         limit: options.limit ?? DEFAULT_PAGE_SIZE, intent: options.intent ?? "background",
@@ -157,17 +200,17 @@ export class HistoryReader {
 
   /** The provider's whole visible history, for providers without a native stream. Publishes nothing. */
   async visible(id: string, isCurrent: (() => boolean) | undefined, intent: TranscriptReadIntent): Promise<ConversationItem[]> {
-    const items: ConversationItem[] = [];
+    const pages: ConversationItem[][] = [];
     let cursor: string | undefined;
     do {
       if (isCurrent && !isCurrent()) throw new Error("reversible history reconciliation was cancelled");
       const page = await this.ctx.provider.listMessages(id, { cursor, limit: RECONSTRUCTION_READ_LIMIT, intent });
-      items.push(...page.items);
+      pages.push(page.items);
       cursor = page.nextCursor;
     } while (cursor !== undefined);
+    const items = pages.reverse().flat();
     if (!this.ctx.turnLive(id)) closeStaleActivity(items);
-    items.sort((left, right) => left.createdAt - right.createdAt);
-    return [...new Map(items.map(item => [item.id, item])).values()];
+    return items;
   }
 
   /**
@@ -769,13 +812,31 @@ export class HistoryReader {
     // The latest page carries the steer refusals published here, which the
     // provider's history does not hold. Read now, after the last await, so a
     // removal during the read, which retires them, is not undone by its commit.
-    if (!cursor) dockStage.addRefusalNotices(items);
+    if (!cursor && !threadPage) dockStage.addRefusalNotices(items);
+    // At acceptance the adapter publishes the prompt before the provider
+    // necessarily persists it. Only the exact visit anchor may bridge that
+    // gap: other projected prompts may belong to a prior visit or a revert.
+    if (threadPage && latest) {
+      const first = options.threadFirst;
+      const accepted = first && !threadPage.has(first) && this.ctx.turnLive(id) ? projection.get(first) : undefined;
+      if (accepted?.type === "user_message" && accepted.requestId && (page.timeline || page.facts || !page.nextCursor)
+        && !inHistory(page)(accepted.id) && !reversibleHistory?.revertedMessages.some(row => row.id === accepted.id)) {
+        items.push(accepted);
+        threadPage.add(accepted.id);
+      }
+      const notices: ConversationItem[] = [];
+      dockStage.addRefusalNotices(notices);
+      for (const notice of notices) if (!this.retiredRefusals.has(notice)) {
+        items.push(notice);
+        threadPage.add(notice.id);
+      }
+    }
     const reconciledVisibility = projection.reconciledHistoryVisibility;
     const previousReversibleHistory = reconciledVisibility?.state ?? this.ctx.reversibleHistory.current(id);
     const visibilityChanged = changedVisibility();
     // Keep the requested page and its recovery evidence separate from
     // whole-projection reconciliation and concurrent appends below.
-    const sought = threadPage ?? ((cursor || options.after !== undefined) && coverage ? new Set(items.map(item => item.id)) : undefined);
+    const sought = !threadPage && (cursor || options.after !== undefined) && coverage ? new Set(items.map(item => item.id)) : undefined;
     // The visibility changed after the timeline read above was decided: the
     // owner rereads, this time with the timeline.
     if (coverage && visibilityChanged && !visibleTimeline) throw new HistoryReadChangedError();
@@ -974,7 +1035,9 @@ export class HistoryReader {
       // before those publications can force another full read on every event.
       // Legacy reads have no change fence and still need the earlier cursor.
       cursor: coverage ? projection.replay.latestCursor() : replayCursor,
-      items: snapshotTurns(sought ? items.filter(item => sought.has(item.id)) : items),
+      items: snapshotTurns(threadPage ? nativePage(items, threadPage) : sought ? items.filter(item => sought.has(item.id)) : items),
+      // Only internal replacement reads carry the provider's raw order.
+      ...(coverage?.replacement ? { nativeItems: page.timeline ?? page.items } : {}),
       // A client joining or reloading mid-run gets the same held queue a
       // client that watched it build presents.
       queued: dockStage.queued(),
@@ -989,10 +1052,21 @@ export class HistoryReader {
   }
 }
 
+/** The merge fence sorts for display. Restore native positions before the
+ * thread reader slices at a visit boundary, retaining each row's updates. */
+function nativePage(items: ConversationItem[], order: Set<string>): ConversationItem[] {
+  const rows = new Map(items.map(item => [item.id, item]));
+  const result: ConversationItem[] = [];
+  for (const id of order) {
+    const item = rows.get(id);
+    if (item) result.push(item);
+  }
+  return result;
+}
+
 function liveOnly(item: ConversationItem): boolean {
-  if (item.type === "question" || item.type === "permission") return item.status === "pending";
-  if (item.type === "scheduled_wakeup") return item.status === "pending" || item.status === "paused";
-  return item.type === "background_task" && workerIsActive(workerState(item.status, item.stateUncertain, item.activity));
+  return (item.type === "question" || item.type === "permission" || item.type === "scheduled_wakeup" || item.type === "background_task")
+    && switchRowBlocker(item) !== undefined;
 }
 
 /**

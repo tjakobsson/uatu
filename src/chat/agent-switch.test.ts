@@ -1,17 +1,48 @@
-import { expect, test } from "bun:test";
+import {
+  expect,
+  test,
+} from "bun:test";
 import { parseHTML } from "linkedom";
-import { conversation, deferred, html, installDomGlobals, isolatedChatSuite, questionApi, snapshot, stubConversationSelect, type, waitUntil } from "../../tests/chat/ui-harness";
-import { supportsSwitch, switchBlocker, targetProblem } from "./agent-switch";
+import {
+  conversation,
+  deferred,
+  html,
+  installDomGlobals,
+  isolatedChatSuite,
+  questionApi,
+  snapshot,
+  stubConversationSelect,
+  type,
+  waitUntil,
+} from "../../tests/chat/ui-harness";
+import {
+  supportsSwitch,
+  switchBlocker,
+  targetProblem,
+} from "./agent-switch";
 import { ChatApiClient } from "./client";
 import { contextReadout } from "./context-readout";
 import { resolveSessionTotals } from "./conversation-totals";
-import { conversationOrder, projectionFromSnapshot } from "./projection";
-import type { AgentChatStatus, ChatModel, ConversationItem, ConversationSnapshot } from "./types";
+import {
+  conversationOrder,
+  projectionFromSnapshot,
+} from "./projection";
+import type {
+  AgentChatStatus,
+  ChatModel,
+  ConversationItem,
+  ConversationSnapshot,
+} from "./types";
 
 const source = conversation("test:one");
 const target = { ...source.agent, id: "other", name: "Other" };
 const statuses: AgentChatStatus[] = [source.agent, target].map(agent => ({
-  agent, availability: { state: "ready", version: "2", login: "ok", agent: { ...agent, capabilities: ["uatu-tools", "models", "reversible-history"] } },
+  agent, availability: { state: "ready", version: "2", login: "ok", agent: { ...agent, capabilities: [
+    "agent-switch",
+    "models",
+    "reversible-history",
+    "uatu-tools",
+  ] } },
 }));
 const boundary: ConversationItem = { type: "notice", id: "switch", createdAt: 11, level: "info", code: "agent-switch", message: "Switched to Other", segment: 1, sourceAgent: "other" };
 const earlier: ConversationItem = { id: "old", type: "user_message", createdAt: 20, text: "original", segment: 0, sourceAgent: "test" };
@@ -78,21 +109,19 @@ isolatedChatSuite(import.meta.path, () => {
   test("legacy agents and missing logins cannot receive a handoff", () => {
     expect(supportsSwitch(statuses[0])).toBe(true);
     expect(supportsSwitch({ agent: target, availability: { state: "ready", version: "1", agent: { ...target, capabilities: [] } } })).toBe(false);
-    expect(targetProblem({ agent: target, availability: { state: "ready", version: "2", agent: { ...target, capabilities: ["uatu-tools"] }, login: "missing" } })).toContain("Log in");
+    expect(targetProblem({ agent: target, availability: { state: "ready", version: "2", agent: { ...target, capabilities: [
+      "agent-switch",
+      "uatu-tools",
+    ] }, login: "missing" } })).toContain("Log in");
   });
 
   test("losing MCP lookup blocks receiving, not leaving a supported CLI", () => {
-    for (const id of ["opencode", "antigravity", "claude", "unknown"]) {
-      const agent = { ...target, id };
-      const status: AgentChatStatus = { agent, availability: { state: "ready", version: "2.0.13", agent: { ...agent, capabilities: [] } } };
-      expect(supportsSwitch(status)).toBe(id !== "unknown");
-      expect(targetProblem(status)).toContain("history sharing");
-      if (id === "opencode") {
-        status.availability = { state: "ready", version: "1.18.18", agent: { ...agent, capabilities: ["uatu-tools"] } };
-        expect(supportsSwitch(status)).toBe(false);
-        expect(targetProblem(status)).toContain("history sharing");
-      }
-    }
+    const status: AgentChatStatus = { agent: target, availability: { state: "ready", version: "1", agent: { ...target, capabilities: ["agent-switch"] } } };
+    expect(supportsSwitch(status)).toBe(true);
+    expect(targetProblem(status)).toContain("history sharing");
+    status.availability = { state: "ready", version: "2", agent: { ...target, capabilities: ["uatu-tools"] } };
+    expect(supportsSwitch(status)).toBe(false);
+    expect(targetProblem(status)).toContain("history sharing");
   });
 
   test("uncertain workers block only their own visit", () => {

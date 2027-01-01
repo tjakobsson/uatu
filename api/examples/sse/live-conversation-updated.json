@@ -4,11 +4,11 @@
     "ws": "uatu",
     "topic": "conversation",
     "key": "opencode:conversation-1",
-    "cursor": "eyJ2IjoxLCJnIjoiZ2VuZXJhdGlvbi0xIiwicyI6M30",
+    "cursor": "eyJ2IjoxLCJnIjoidmlzaXQtMTpnZW5lcmF0aW9uLTEiLCJzIjozfQ",
     "event": {
       "kind": "data",
       "data": {
-        "generation": "generation-1",
+        "generation": "visit-1:generation-1",
         "sequence": 3,
         "conversationId": "opencode:conversation-1",
         "type": "conversation.updated",

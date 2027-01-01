@@ -39,6 +39,7 @@ export type OpenCodeUatuToolsOptions = {
   // chain's root), else null.
   resolveConversation: (sessionID: string | undefined) => Promise<UatuCallAttribution | null>;
   onDiagnostic?: (diagnostic: UatuToolsDiagnostic) => void;
+  onConnectionChange?: (server: string) => void;
   connect?: ConnectClientMcp;
   WebSocket?: typeof WebSocket;
 };
@@ -80,8 +81,10 @@ export function connectOpenCodeUatuTools(options: OpenCodeUatuToolsOptions): Ope
       directory: options.directory,
       headers: { authorization: options.authorization },
       WebSocket: observedSocket(options.WebSocket ?? globalThis.WebSocket, server, report, () => closing, attached => {
+        if (closing || open.has(server) === attached) return;
         if (attached) open.add(server);
         else open.delete(server);
+        options.onConnectionChange?.(server);
       }),
       tools: clientTools(group, options.resolveConversation),
     });

@@ -10,7 +10,12 @@ import type { ListPrices } from "./list-prices";
 import { stableProviderId } from "../message-id";
 import { measureChatWork } from "../../performance";
 import { HistoryReuse, historyVersion } from "../../history-reuse";
-import { HistoryChangedError, TimelinePositions, messageRowsIdentity } from "../../history-position";
+import {
+  HistoryChangedError,
+  messageRowsIdentity,
+  TimelinePositions,
+} from "../../history-position";
+import { hasHandoffHeader } from "../../handoff-context";
 import { ThreadPages } from "./thread-page";
 import { historyFacts, BackgroundTaskUnavailableError, InterruptNotAppliedError, OperationOutcomeUnknownError, InvalidQuestionAnswerError, ReversibleHistoryTargetError, type PendingInboxEntry } from "../../provider";
 import type {
@@ -32,7 +37,21 @@ import type {
 import { pendingPermissionFields, number as numberField, remember } from "../normalization";
 import { BackgroundControls, BackgroundWorkers, launcherChanged, nativeLauncherTaskId, nativeNotificationTaskId, retainLauncherEvidence, sameLauncherIdentity, shellBirthIdentity, shellCommandFingerprint, workerExecutionIds, type ControlRead, type LauncherEvidence, type WorkerOccurrenceEvidence, type WorkerHistoryOutcome } from "./background";
 import { createOpenCodeV2Memory, createOpenCodeV2Normalizer, formPresentation, modelSelection, normalizeStoredMessage, pendingInboxEntry, prepareStoredMessage, storedAccounting, storedExecutionLiveness, storedPromptId, supportedFormFields, type V2Evidence } from "./normalization";
-import type { ChatAccountChange, ChatAgent, ChatCommand, ChatLoginState, ChatMode, ChatModel, ConversationConfiguration, ConversationItem, MessageDelivery, ModelSelection, RestoredDraft, ReversibleHistoryResult, ReversibleHistoryState } from "../../types";
+import type {
+  ChatAccountChange,
+  ChatAgent,
+  ChatCommand,
+  ChatLoginState,
+  ChatMode,
+  ChatModel,
+  ConversationConfiguration,
+  ConversationItem,
+  MessageDelivery,
+  ModelSelection,
+  RestoredDraft,
+  ReversibleHistoryResult,
+  ReversibleHistoryState,
+} from "../../types";
 import { TASK_OUTPUT_TAIL_MAX_BYTES } from "../../types";
 import { catalogContextWindow } from "../context-window";
 import { SessionChanges } from "./session-changes";
@@ -125,6 +144,9 @@ export function createOpenCodeV2Provider(options: {
       authorization,
       directory: options.directory,
       resolveConversation: sessionID => provider.resolveUatuConversation(sessionID),
+      onConnectionChange: server => {
+        if (server === "uatu-thread") provider.threadConnectionChanged();
+      },
       ...(options.onUatuToolsDiagnostic ? { onDiagnostic: options.onUatuToolsDiagnostic } : {}),
       ...(options.connectClientMcp ? { connect: options.connectClientMcp } : {}),
       ...(options.uatuToolsWebSocket ? { WebSocket: options.uatuToolsWebSocket } : {}),
@@ -267,6 +289,10 @@ export class OpenCodeV2Provider implements ChatProvider {
     return this.uatuTools?.connected?.("uatu-thread") === true;
   }
 
+  threadConnectionChanged(): void {
+    this.inject({ eventType: "uatu-thread", outcome: "handled", catalogsChanged: true, updates: [] });
+  }
+
   /**
    * Whether a pending ask is for a safe Uatu tool on Uatu's own connection
    * (`OpenCodeUatuTools.approves`) and was answered "once" here. The
@@ -342,7 +368,8 @@ export class OpenCodeV2Provider implements ChatProvider {
       // inbox entry OpenCode delivers at the next step boundary and can
       // cancel before then (opencode-v2-steering D2).
       capabilities: ["modes", "models", "commands", "questions", "permissions", "subagents", "variants", "context", "context-total", "conversation-rename", "attachments", "reversible-history", "steering", "send-now", "background-tasks", "background-blocking-work", "side-generation",
-        ...(this.uatuTools ? ["uatu-tools" as const] : [])],
+        "agent-switch",
+        ...(this.uatuTools && (!this.uatuTools.servers.includes("uatu-thread") || this.threadLookupReady()) ? ["uatu-tools" as const] : [])],
       permissionScopeNote: OPENCODE_PERMISSION_SCOPE_NOTE,
     };
   }
@@ -3249,7 +3276,7 @@ function reversibleContext(messages: StoredMessage[], info: SessionRecord | null
         draft: { text: item.text, ...(item.attachments?.length ? { attachments: item.attachments } : {}) },
         // The switch proof covers the exact prefix bytes, including the final
         // newline when an image is the entire request.
-        summary: /^\[Uatu delivery [^\n]+\]\n/.test(item.text) || item.text.startsWith('Uatu history "') && item.text.includes("\nEnd Uatu history. New user request:\n")
+        summary: hasHandoffHeader(item.text)
           ? item.text : item.text.trim() || item.attachments?.map(attachment => attachment.name).join(", ") || "Message",
       }];
     } catch {

@@ -1,10 +1,26 @@
 // Reuse covered native message positions to seek earlier OpenCode visits.
-import { HistoryChangedError, TimelinePositions, messageRowsIdentity } from "../../history-position";
-import type { ProviderHistoryPage, StoredMessageAccounting } from "../../provider";
-import type { BackgroundTaskItem, ConversationItem } from "../../types";
+import {
+  HistoryChangedError,
+  messageRowsIdentity,
+  TimelinePositions,
+} from "../../history-position";
+import type {
+  ProviderHistoryPage,
+  StoredMessageAccounting,
+} from "../../provider";
+import type {
+  BackgroundTaskItem,
+  ConversationItem,
+} from "../../types";
 import { BackgroundWorkers } from "./background";
 import type { Pricer } from "./list-prices";
-import { normalizeStoredMessage, prepareStoredMessage, storedAccounting, storedExecutionLiveness, storedPromptId } from "./normalization";
+import {
+  normalizeStoredMessage,
+  prepareStoredMessage,
+  storedAccounting,
+  storedExecutionLiveness,
+  storedPromptId,
+} from "./normalization";
 
 type Message = Record<string, unknown>;
 type Options = { cursor?: string; limit: number };

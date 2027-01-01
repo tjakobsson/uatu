@@ -495,7 +495,9 @@ export class ChatApiClient {
   private mutateConversation<T>(id: string, suffix: string, body: object, parse: (value: unknown) => T, method = "POST"): Promise<T> {
     const path = appUrl(`/api/chat/conversations/${encodeURIComponent(id)}${suffix}`);
     const installed = this.installed?.(id);
-    return this.mutate(path, { switchRevision: installed ? installed.switchRevision ?? 0 : undefined, ...body }, parse, method);
+    // Omission means zero on unlinked controls. A switch or a prompt
+    // supplies its own captured revision, including an explicit zero.
+    return this.mutate(path, { switchRevision: installed?.switchRevision, ...body }, parse, method);
   }
 
   private async mutate<T>(path: string, body: unknown, parse: (value: unknown) => T, method = "POST"): Promise<T> {

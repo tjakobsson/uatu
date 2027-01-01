@@ -4,7 +4,8 @@ import type { ChatActionContext, AutomaticBackgroundFeedback } from "./types";
 import { NotificationFeed } from "./notification-feed";
 import { createAttachmentStore, type AttachmentStore, type StoredAttachment } from "./attachment-store";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
-import type { ChatProvider, TranscriptReadIntent } from "./provider";
+import type { ChatProvider } from "./provider";
+import type { HistoryReadOptions } from "./adapter/history-reader";
 import type { ReplaySubscription } from "./replay";
 import type {
   BackgroundTaskOutput,
@@ -24,6 +25,8 @@ import type {
   ReversibleHistoryResult, AgentUsageReport, UsageReadMode, UsageReadResult, ChatAccountChange } from "./types";
 
 export interface WorkspaceChatService {
+  observeExecution?(sink: (id: string, busy: boolean) => void): void;
+  confirmSessionMissing?(id: string): Promise<boolean>;
   readonly notificationFeed?: NotificationFeed;
   status(): Promise<ChatAvailability>;
   retry(): Promise<ChatAvailability>;
@@ -53,7 +56,7 @@ export interface WorkspaceChatService {
    */
   subscribeActivity(options?: { signal?: AbortSignal }): Promise<ConversationInventorySubscription>;
   createConversation(allocated?: (id: string) => void): Promise<ConversationSnapshot>;
-  history(id: string, options?: { cursor?: string; after?: string | null; limit?: number; intent?: TranscriptReadIntent; threadRead?: "page" | "archive" }): Promise<ConversationSnapshot>;
+  history(id: string, options?: Omit<HistoryReadOptions, "workers">): Promise<ConversationSnapshot>;
   workerEvidence?(id: string): Promise<import("./worker-dismissal-evidence").WorkerEvidenceSnapshot>;
   subscribe(id: string, options?: { cursor?: string; signal?: AbortSignal }): Promise<{
     snapshot: ConversationSnapshot;
@@ -173,6 +176,10 @@ export class LazyChatService implements WorkspaceChatService {
   // Outlives any one adapter: a watcher stays attached while the adapter is
   // built, retried, or replaced — and each of those is itself a change.
   private readonly activityChanges = new ConversationInventoryBroadcaster();
+  private executionSink?: (id: string, busy: boolean) => void;
+
+  observeExecution(sink: (id: string, busy: boolean) => void) { this.executionSink = sink; }
+  async confirmSessionMissing(id: string) { return (await this.requireAdapter()).confirmSessionMissing(id); }
 
   constructor(options: LazyChatServiceOptions) {
     this.workspacePath = options.workspacePath;
@@ -292,7 +299,7 @@ export class LazyChatService implements WorkspaceChatService {
   async activity(): Promise<ChatActivity> { return this.adapter?.activity() ?? { working: false, awaiting: false, unresolved: false }; }
   async subscribeActivity(options: { signal?: AbortSignal } = {}) { return this.activityChanges.subscribe(options.signal); }
   async createConversation(allocated?: (id: string) => void) { return (await this.requireAdapter()).createConversation(allocated); }
-  async history(id: string, options?: { cursor?: string; after?: string | null; limit?: number; intent?: TranscriptReadIntent; threadRead?: "page" | "archive" }) { return (await this.requireAdapter()).history(id, options); }
+  async history(id: string, options?: Omit<HistoryReadOptions, "workers">) { return (await this.requireAdapter()).history(id, options); }
   async workerEvidence(id: string) { return (await this.requireAdapter()).workerEvidence(id); }
   async subscribe(id: string, options?: { cursor?: string; signal?: AbortSignal }) { return (await this.requireAdapter()).subscribe(id, options); }
   async prompt(id: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[], delivery?: MessageDelivery, context?: ChatActionContext, operationReceipt?: string) { return (await this.requireAdapter()).prompt(id, requestId, text, model, mode, variant, attachments, delivery, context, operationReceipt); }
@@ -391,6 +398,9 @@ export class LazyChatService implements WorkspaceChatService {
         // A retired adapter's late tick is harmless: it only prompts a re-read
         // of the current adapter.
         onActivityChange: () => this.activityChanges.invalidate(),
+        onExecutionChange: (id, busy) => {
+          if (this.adapter === adapter || (!busy && !this.adapter)) this.executionSink?.(id, busy);
+        },
         onNotification: event => { if (this.adapter === adapter) this.notificationFeed.publish(event); },
       });
       // Shutdown or a retry may have superseded this build while the probe

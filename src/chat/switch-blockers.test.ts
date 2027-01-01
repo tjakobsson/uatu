@@ -1,6 +1,13 @@
-import { expect, test } from "bun:test";
+import {
+  expect,
+  test,
+} from "bun:test";
 import { switchRowBlocker } from "./switch-blockers";
-import { CHAT_TURN, executionEvidence, provisionalTurn } from "./turn-liveness";
+import {
+  CHAT_TURN,
+  executionEvidence,
+  provisionalTurn,
+} from "./turn-liveness";
 import type { ConversationItem } from "./types";
 
 test("live activity, uncertain workers and paused wakeups block even on serialized rows", () => {

@@ -1,4 +1,7 @@
-import { expect, test } from "bun:test";
+import {
+  expect,
+  test,
+} from "bun:test";
 import { ThreadPages } from "./thread-page";
 
 test("small pages touch only requested message bodies after the prefix fold", async () => {

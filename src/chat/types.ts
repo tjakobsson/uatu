@@ -34,6 +34,8 @@ export type ChatStartupDiagnostics = {
 // have to pick one to believe. Extended one key at a time, by the change that
 // adds the feature behind it.
 export type ChatCapability =
+  // Eligible source. A recipient additionally needs working history tools.
+  | "agent-switch"
   | "modes"
   | "models"
   | "commands"

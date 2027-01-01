@@ -1,13 +1,34 @@
 // Join bounded pages from native visits and map their rows, controls and
 // stream cursors into one stable public conversation.
-import type { AgentConversationSnapshot, AgentConversationSummary } from "./agents";
+import type {
+  AgentConversationSnapshot,
+  AgentConversationSummary,
+} from "./agents";
 import { HistoryChangedError } from "./history-position";
-import { decodeReplayCursor, encodeReplayCursor } from "./replay";
+import {
+  decodeReplayCursor,
+  encodeReplayCursor,
+} from "./replay";
 import { stripHandoff } from "./handoff-context";
-import { active, revision, type Thread, type Segment } from "./thread-store";
-import type { ChatEvent, ConversationItem, QueuedMessage, ReversibleHistoryState, UserMessageItem } from "./types";
+import {
+  active,
+  revision,
+  type Segment,
+  type Thread,
+} from "./thread-store";
+import type {
+  ChatEvent,
+  ConversationItem,
+  QueuedMessage,
+  ReversibleHistoryState,
+  UserMessageItem,
+} from "./types";
 import { InteractionConflictError } from "./adapter/errors";
-import { agentOf, publicRow, visitKey } from "./thread-id";
+import {
+  agentOf,
+  publicRow,
+  visitKey,
+} from "./thread-id";
 import { ConversationNotFoundError } from "./workspace";
 import { INTERRUPTED_REPLY } from "./turn-liveness";
 
@@ -30,13 +51,13 @@ export function nativeRow(thread: Thread, id: string) {
 
 export function cleanPrompt(visit: Segment, item: UserMessageItem) {
   if (visit.replacement && visit.replacement.requestId === item.requestId) return stripHandoff(item.text, visit.replacement);
-  return visit.envelope && item.id === visit.first ? stripHandoff(item.text, visit.envelope) : item.text;
+  return visit.envelope && item.id === (visit.envelopeRow ?? visit.first) ? stripHandoff(item.text, visit.envelope) : item.text;
 }
 
 function visibleQueue(visit: Segment, queued: QueuedMessage[]) {
   const proof = visit.replacement;
   if (!proof) return queued;
-  return queued.map(row => row.requestId === proof.requestId || `message:${row.id}` === visit.first
+  return queued.map(row => row.requestId === proof.requestId || `message:${row.id}` === (visit.envelopeRow ?? visit.first)
     ? { ...row, text: stripHandoff(row.text, proof) } : row);
 }
 
@@ -52,7 +73,10 @@ export function threadItem(thread: Thread, segment: number, item: ConversationIt
       ...line, id: publicRow(segment, line.id), parentId: publicRow(segment, line.parentId),
     })) } : {}),
   };
-  if (item.type === "user_message") return { ...item, ...fields, text: cleanPrompt(visit, item) };
+  if (item.type === "user_message") return {
+    ...item, ...fields, text: cleanPrompt(visit, item),
+    ...(visit.requestId && item.id === (visit.envelopeRow ?? visit.first) ? { requestId: visit.requestId } : {}),
+  };
   if (item.type === "scheduled_wakeup" && item.firedTurnId) {
     return { ...item, ...fields, firedTurnId: publicRow(segment, item.firedTurnId) };
   }
@@ -78,7 +102,7 @@ export function threadState(thread: Thread, state: ReversibleHistoryState): Reve
     ...state, canUndo: state.canUndo && !state.revertedMessages.some(row => row.id === visit.first),
     revertedMessages: state.revertedMessages.map(row => ({
       id: publicRow(revision(thread), row.id),
-      text: row.id === visit.first && visit.envelope ? stripHandoff(row.text, visit.envelope) : row.text,
+      text: row.id === (visit.envelopeRow ?? visit.first) && visit.envelope ? stripHandoff(row.text, visit.envelope) : row.text,
     })),
   };
 }
@@ -154,6 +178,13 @@ export async function visitRows(thread: Thread, current: AgentConversationSnapsh
   for (let pages = 0; index > stop && items.length < limit && pages < 8; pages++) {
     const visit = thread.segments[index]!;
     const latest = index === revision(thread);
+    if (!latest && !visit.end && !visit.lastItem) {
+      // This native session was empty on departure. It can contain a
+      // later visit now; no cursor into that visit belongs here.
+      index--;
+      cursor = undefined;
+      continue;
+    }
     const remaining = limit - items.length;
     const token = older(index, cursor)!;
     if (visited.has(token)) throw new HistoryChangedError();
@@ -162,7 +193,8 @@ export async function visitRows(thread: Thread, current: AgentConversationSnapsh
     try {
       page = latest && !cursor && current ? current : await read(visit.nativeId, cursor ?? visit.end, remaining);
     } catch (error) {
-      if (latest || !current && !(error instanceof ConversationNotFoundError) || error instanceof HistoryChangedError) throw error;
+      if (error instanceof HistoryChangedError || latest && current?.generation !== "offline" ||
+        !current && !(error instanceof ConversationNotFoundError)) throw error;
       items.unshift({ id: `gap:${index}`, segment: index, type: "notice", level: "warning", createdAt: visit.at,
         code: "history-unavailable", message: `History from ${agentOf(visit.nativeId)} is unavailable. Reopen to retry.` });
       index--; cursor = undefined;

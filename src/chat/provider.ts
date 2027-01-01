@@ -443,6 +443,7 @@ export interface ChatProvider {
   describe(): ChatAgent;
   /** Whether this session has a working conversation-scoped history tool. */
   threadLookupReady?(sessionId: string): boolean;
+  confirmSessionMissing?(id: string): Promise<boolean>;
   listCommands(): Promise<ChatCommand[]>;
   listModels(): Promise<ChatModel[]>;
   /**

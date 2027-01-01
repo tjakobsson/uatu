@@ -2,9 +2,18 @@
 // every call revalidates the native caller's thread binding.
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { eligibleHistory, historySlice, itemPage, rememberPage } from "../handoff-context";
+import {
+  eligibleHistory,
+  historySlice,
+  itemPage,
+  rememberPage,
+} from "../handoff-context";
 import type { ConversationItem } from "../types";
-import { uatuToolError, type UatuTool, type UatuToolGroup } from "./registry";
+import {
+  type UatuTool,
+  uatuToolError,
+  type UatuToolGroup,
+} from "./registry";
 
 type Read = (callerId: string, cursor?: string) => Promise<{
   items: ConversationItem[];

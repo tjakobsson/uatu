@@ -2539,6 +2539,10 @@ components:
         return HTTP 409; malformed revisions and target IDs return HTTP 400.
         An unknown target returns HTTP 404. Use an ordinary message, not a
         slash command or immediate steer.
+        In workspace chat status, a ready agent advertising `agent-switch`
+        can be a source. A live target must also advertise `uatu-tools`
+        for history lookup and have known agent metadata and a usable login.
+        Missing metadata is not evidence of support.
         Only acceptance changes the binding. Unfinished work, uncertain liveness,
         pending input or interactions, wakeups and staged history block switching.
       required: [requestId, text]
@@ -2658,7 +2662,13 @@ components:
         existing IDs. Later visits qualify IDs to disambiguate identical
         provider rows, even on return to a previous agent. Use segment and
         sourceAgent for attribution, not the ID.
+        History includes an `agent-switch` notice at the start of each later
+        segment. An `active-agent-unavailable` notice for the current segment
+        means the snapshot is a read-only fallback for the requesting actor.
+        Preserve drafts and refresh before enabling sends or switches. An
+        earlier segment's notice does not make the current visit read-only.
       examples:
+        - { id: 'switch:1', type: notice, createdAt: 1724100100000, segment: 1, sourceAgent: claude, level: info, code: agent-switch, message: Switched to Claude Code }
         - { id: 'visit:1:usage:msg-7', type: assistant_message, createdAt: 1724100200001, segment: 1, sourceAgent: claude, markdown: '', usage: { input: 42, output: 9 } }
         - { id: 'visit:2:notice:steer-refused:request-7', type: notice, createdAt: 1724100300001, segment: 2, sourceAgent: antigravity, level: warning, code: steer-refused, message: The agent refused this steer. }
       oneOf:

@@ -3,7 +3,13 @@
 // changes the active binding; staging never rewrites the projection.
 import type { ChatProjection } from "./projection";
 import { switchRowBlocker } from "./switch-blockers";
-import { isLiveConversationStatus, type AgentChatStatus, type ConversationConfiguration, type ConversationSnapshot, type ConversationSummary } from "./types";
+import {
+  type AgentChatStatus,
+  type ConversationConfiguration,
+  type ConversationSnapshot,
+  type ConversationSummary,
+  isLiveConversationStatus,
+} from "./types";
 
 export type SwitchTarget = { targetAgentId: string; switchRevision: number };
 export type StagedSwitch = SwitchTarget & { conversationId: string; configuration?: ConversationConfiguration };
@@ -16,6 +22,7 @@ export function sameBinding(view: ChatProjection, summary: ConversationSummary):
 
 export class AgentSwitchState {
   target?: StagedSwitch;
+  offline = false;
   private readonly known = new Map<string, ConversationConfiguration>();
   private readonly staged = new Map<string, ConversationConfiguration>();
 
@@ -31,6 +38,7 @@ export class AgentSwitchState {
   }
 
   submissionBlocker(view: ChatProjection, listed: ConversationSummary | undefined, loading: boolean, status?: AgentChatStatus): string | undefined {
+    if (this.offline) return "Active agent unavailable. Retry before sending.";
     if ((listed?.switchRevision ?? 0) > (view.conversation?.switchRevision ?? 0)) return "Agent changed. Wait for the conversation to refresh.";
     if (this.needsConfirmation(view)) return "Confirm the new agent before sending your draft.";
     if (!this.target) return;
@@ -41,6 +49,9 @@ export class AgentSwitchState {
 
   install(previous: ChatProjection | null, snapshot: ConversationSnapshot, hasDraft: () => boolean) {
     const { id, switchRevision = 0, agent } = snapshot.conversation;
+    this.offline = snapshot.items.some(item => item.type === "notice" && item.code === "active-agent-unavailable"
+      && (item.segment ?? switchRevision) === switchRevision);
+    if (this.offline) this.target = undefined;
     const changed = previous?.conversationId === id && !sameBinding(previous, snapshot.conversation);
     const reset = changed || (this.drafts[id] ?? 0) !== switchRevision;
     if (reset) {
@@ -73,13 +84,7 @@ export class AgentSwitchState {
 }
 
 export function supportsSwitch(status?: AgentChatStatus): boolean {
-  if (status?.availability.state !== "ready" || !status.availability.agent) return false;
-  const { version, agent } = status.availability;
-  if (status.agent.id === "opencode" && /^1(?:\.|$)/.test(version)) return false;
-  // Only the receiver needs live MCP lookup. Keep the way out available
-  // when a supported CLI loses its tools during the conversation.
-  return agent.capabilities.includes("uatu-tools") || status.agent.id === "claude"
-    || status.agent.id === "antigravity" || status.agent.id === "opencode" && /^2(?:\.|$)/.test(version);
+  return status?.availability.state === "ready" && !!status.availability.agent?.capabilities.includes("agent-switch");
 }
 
 export function targetProblem(status?: AgentChatStatus): string | undefined {

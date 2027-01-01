@@ -29,7 +29,19 @@ test("chat status lists OpenCode, Claude Code and Antigravity in that order, wit
 test("Antigravity declares the capabilities its spec lists, and none it does not", () => {
   const provider = new AntigravityProvider({ workspacePath: "/workspace", executable: "/nonexistent/agy" });
   const declared = provider.describe();
-  expect(declared).toEqual({ id: "antigravity", name: "Antigravity", capabilities: ["models", "variants", "modes", "commands", "permissions", "context", "immediate-steering", "send-now"] });
+  expect(declared.id).toBe("antigravity");
+  expect(declared.name).toBe("Antigravity");
+  expect([...declared.capabilities].sort()).toEqual([
+    "agent-switch",
+    "commands",
+    "context",
+    "immediate-steering",
+    "models",
+    "modes",
+    "permissions",
+    "send-now",
+    "variants",
+  ]);
   for (const absent of ["steering", "conversation-rename", "reversible-history", "background-tasks", "questions", "subagents", "scheduled-wakeups", "side-generation", "usage", "custom-model-id", "uatu-tools"]) {
     expect(declared.capabilities).not.toContain(absent as never);
   }

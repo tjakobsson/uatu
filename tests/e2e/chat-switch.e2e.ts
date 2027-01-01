@@ -1,7 +1,14 @@
-import type { APIRequestContext, Locator, Page } from "@playwright/test";
+import type {
+  APIRequestContext,
+  Locator,
+  Page,
+} from "@playwright/test";
 
 import { openChatPanel } from "./chat-helpers";
-import { expect, test } from "./fixtures";
+import {
+  expect,
+  test,
+} from "./fixtures";
 
 const title = "Review the cache policy";
 const turns = [
@@ -69,6 +76,138 @@ for (const touch of [false, true]) test.describe(`switch agent on ${touch ? "tou
     await expect(page.locator("#chat-switch-message")).toContainText(`shares conversation context with ${turn.name}`);
     await expect(page.locator("#chat-input")).toHaveValue(turn.prompt);
   }
+
+  test("inspecting, dismissing and retrying an unavailable destination preserves the active composer", async ({ page, request }) => {
+    const { id } = await boot(page, request);
+    await control(request, { action: "failStartup", agent: "claude" });
+    await open(page);
+    await expectConversation(page, id, "OpenCode");
+    const input = page.locator("#chat-input");
+    const error = page.locator("#chat-composer-error");
+    const state = page.locator("#chat-state");
+    await input.fill("/btw");
+    await activate(page.locator("#chat-send"));
+    await expect(error).toBeVisible();
+    const message = await error.innerText();
+    const announcement = await state.textContent();
+    const unchanged = async () => {
+      await expect(input).toBeVisible();
+      await expect(input).toHaveValue("/btw");
+      await expect(error).toHaveText(message);
+      await expect(state).toHaveText(announcement!);
+      await expect(page.locator("#chat-send")).toBeEnabled();
+      await expectConversation(page, id, "OpenCode");
+    };
+    for (const retry of [false, true]) {
+      await activate(picker(page));
+      const option = page.locator('#chat-agent-menu [data-agent-id="claude"]');
+      await expect(option).toHaveAttribute("aria-disabled", "true");
+      if (touch) await option.tap({ force: true });
+      else await option.press("Enter");
+      const repair = page.locator("#chat-agent-menu .chat-unavailable__retry");
+      await expect(repair).toBeVisible();
+      await unchanged();
+      if (retry) await activate(repair);
+      else if (touch) await activate(picker(page));
+      else await page.keyboard.press("Escape");
+      await expect(page.locator("#chat-agent-menu")).toBeHidden();
+      await unchanged();
+    }
+    await input.fill("Send to the original agent");
+    await activate(page.locator("#chat-send"));
+    await expect.poll(() => prompts(request, "opencode")).toHaveLength(1);
+    expect(await prompts(request, "claude")).toEqual([]);
+  });
+
+  test("a destination command is refused but an absolute path can start a handoff", async ({ page, request }) => {
+    await boot(page, request);
+    const turn = { ...turns[1]!, prompt: "/build notes" };
+    await control(request, { action: "commands", agent: turn.agent, commands: [
+      { name: "build", kind: "command", argumentHint: "", description: "Build" },
+    ] });
+    const input = page.locator("#chat-input");
+    await input.fill(turn.prompt);
+    await stage(page, turn);
+    await activate(page.locator("#chat-send"));
+    await expect(page.locator("#chat-composer-error")).toContainText("ordinary message");
+    await expect(input).toHaveValue(turn.prompt);
+    expect(await prompts(request, turn.agent)).toEqual([]);
+    await input.fill("/build/notes.md");
+    await activate(page.locator("#chat-send"));
+    await expect.poll(() => prompts(request, turn.agent)).toHaveLength(1);
+    expect((await prompts(request, turn.agent))[0]!.text).toContain("/build/notes.md");
+  });
+
+  test("recovered history is read-only until the active agent returns", async ({ page, request }) => {
+    const { id } = await boot(page, request);
+    await control(request, { action: "item", conversationId: id,
+      item: { id: "old", type: "user_message", createdAt: 1, text: "Recovered prompt" } });
+    const turn = turns[1]!;
+    const input = page.locator("#chat-input");
+    await input.fill(turn.prompt);
+    await stage(page, turn);
+    await activate(page.locator("#chat-send"));
+    await expectConversation(page, id, turn.name);
+    const delivery = (await prompts(request, turn.agent))[0]!;
+    await control(request, { action: "status", conversationId: delivery.conversationId, status: "idle" });
+    await expect(page.locator("#chat-stop")).toBeDisabled();
+    // Keep the outage active across outstanding reads from the old page.
+    await control(request, { action: "switchHistoryOffline", agent: turn.agent });
+    await open(page);
+    await expect(page.locator("#chat-items")).toContainText("Recovered prompt");
+    await expect(page.locator('[data-notice-code="active-agent-unavailable"]')).toBeVisible();
+    await input.fill("Private draft");
+    await expect(picker(page)).toBeDisabled();
+    await expect(page.locator("#chat-send")).toBeDisabled();
+    await input.press(touch ? "Control+Enter" : "Enter");
+    expect(await prompts(request, turn.agent)).toEqual([delivery]);
+    await control(request, { action: "switchHistoryOnline", agent: turn.agent });
+    await activate(page.locator("#chat-switch-notice").getByRole("button", { name: "Retry" }));
+    await expectConversation(page, id, turn.name);
+    await expect(page.locator("#chat-items")).toContainText(turn.prompt);
+    await expect(picker(page)).toBeEnabled();
+    await expect(input).toHaveValue("Private draft");
+    await expect(page.locator("#chat-send")).toBeEnabled();
+  });
+
+  test("reopening another conversation does not replace the preferred creation agent", async ({ page, request }) => {
+    const { id } = await boot(page, request);
+    const create = page.locator("#chat-new-conversation");
+    await activate(create);
+    await activate(page.locator('#chat-agent-menu [data-agent-id="claude"]'));
+    await expect(picker(page)).toHaveText("Claude Code");
+    await page.locator("#chat-conversation-select").selectOption(id);
+    await expect(picker(page)).toHaveText("OpenCode");
+    await open(page);
+    await expect(picker(page)).toHaveText("OpenCode");
+    await activate(create);
+    await expect(page.locator("#chat-agent-menu .is-default")).toHaveAttribute("data-agent-id", "claude");
+    await page.keyboard.press("Escape");
+    await page.locator("#chat-input").fill("Use this agent now");
+    await activate(page.locator("#chat-send"));
+    await expect(page.locator("#chat-stop")).toBeEnabled();
+    await activate(create);
+    await expect(page.locator("#chat-agent-menu .is-default")).toHaveAttribute("data-agent-id", "opencode");
+  });
+
+  test("a direct opening missing from inventory uses the installed agent, not the public ID", async ({ page, request }) => {
+    const { id, url } = await boot(page, request);
+    const turn = turns[1]!;
+    await page.locator("#chat-input").fill(turn.prompt);
+    await stage(page, turn);
+    await activate(page.locator("#chat-send"));
+    await expectConversation(page, id, turn.name);
+    await page.route("**/api/chat/conversations", route => route.fulfill({ json: { conversations: [] } }), { times: 1 });
+    const catalogs: string[] = [];
+    page.on("request", request => {
+      const url = new URL(request.url());
+      if (url.pathname.endsWith("/api/chat/models")) catalogs.push(url.searchParams.get("agent")!);
+    });
+    await open(page, `${url}&conversation=${encodeURIComponent(id)}`);
+    await expect(page.locator("#chat-input")).toHaveAttribute("placeholder", /Claude Code/);
+    await expect(page.locator("#chat-items")).toContainText(turn.prompt);
+    expect(new Set(catalogs)).toEqual(new Set([turn.agent]));
+  });
 
   test("one conversation hands off to Claude Code, Antigravity and back to the original OpenCode session", async ({ page, request, browser, baseURL }) => {
     const { id, url } = await boot(page, request);

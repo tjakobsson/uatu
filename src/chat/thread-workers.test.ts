@@ -1,9 +1,19 @@
-import { expect, test } from "bun:test";
+import {
+  expect,
+  test,
+} from "bun:test";
 import { threadItem } from "./thread-history";
 import { threadWorkerEvidence } from "./thread-workers";
 import type { Thread } from "./thread-store";
-import type { BackgroundTaskItem, ToolItem } from "./types";
-import { compactWorkerEvidence, WORKER_EVIDENCE_LIMIT, type WorkerEvidenceSnapshot } from "./worker-dismissal-evidence";
+import type {
+  BackgroundTaskItem,
+  ToolItem,
+} from "./types";
+import {
+  compactWorkerEvidence,
+  WORKER_EVIDENCE_LIMIT,
+  type WorkerEvidenceSnapshot,
+} from "./worker-dismissal-evidence";
 import { workerDismissalIdentities } from "./worker-dismissal-identity";
 import { parseConversationItem } from "./validation";
 

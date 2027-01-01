@@ -57,17 +57,30 @@ describe("API contract structure", () => {
     const validateItem = compile(schemas.ConversationItem!);
     const validatePrompt = compile(schemas.ChatPromptRequest!);
     const validateConflict = compile(schemas.ChatSwitchConflict!);
-    const example = async (name: string) => {
-      const fixture = await readJson<{ data: { event: { data: unknown } } }>(`api/examples/sse/live-conversation-${name}.json`);
-      return parseChatEvent(fixture.data.event.data);
+    const { encodeReplayCursor } = await import("../src/chat/replay");
+    const { toPublicCursor } = await import("../src/chat/thread-history");
+    const { publicRow } = await import("../src/chat/thread-id");
+    const thread = {
+      id: "opencode:conversation-1", title: "API contract follow-up", createdAt: 1724100000000,
+      segments: [{ nativeId: "opencode:conversation-1", at: 1724100000000 }, { nativeId: "claude:session-2", at: 1724100100000 }],
     };
-    const updated = await example("updated");
-    const boundary = await example("switch");
-    if (updated.type !== "conversation.updated" || boundary.type !== "item.upsert") throw new Error("Unexpected switch fixtures");
+    const example = async (name: string, sequence: number) => {
+      const { data } = await readJson<{ data: { key: string; cursor: string; event: { data: unknown } } }>(`api/examples/sse/live-conversation-${name}.json`);
+      const event = parseChatEvent(data.event.data);
+      const native = { generation: "generation-1", sequence };
+      expect(data.key).toBe(thread.id);
+      expect(data.cursor).toBe(toPublicCursor(thread, encodeReplayCursor(native)));
+      expect(event.conversationId).toBe(data.key);
+      expect(encodeReplayCursor(event)).toBe(data.cursor);
+      return event;
+    };
+    const reply = await example("switch", 2);
+    const updated = await example("updated", 3);
+    if (updated.type !== "conversation.updated" || reply.type !== "item.upsert") throw new Error("Unexpected switch fixtures");
     const { conversation } = updated;
-    const { item } = boundary;
+    const { item } = reply;
     expect(conversation).toMatchObject({ id: "opencode:conversation-1", agent: { id: "claude" }, switchRevision: 1 });
-    expect(item).toMatchObject({ type: "notice", code: "agent-switch", segment: 1, sourceAgent: "claude" });
+    expect(item).toMatchObject({ type: "assistant_message", id: publicRow(1, "message:msg-7"), segment: 1, sourceAgent: "claude" });
     const { switchRevision: _revision, ...legacy } = conversation;
     const { switchRevision: _field, ...properties } = summarySchema.properties;
     const previous = compile({ ...summarySchema, properties });

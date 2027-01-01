@@ -9,7 +9,10 @@
  * with 409 and the client answers by refreshing.
  */
 
-import type { ConversationItem, UserMessageItem } from "./types";
+import type {
+  ConversationItem,
+  UserMessageItem,
+} from "./types";
 
 export type HistoryAnchors = {
   /** Latest page only. Same format as nextCursor, but immediately after

@@ -3,7 +3,11 @@ import { describe, expect, test } from "bun:test";
 import { createClaudeEventMemory, describeSessionScopedUpdates, normalizeClaudeMessage, normalizeTranscriptEntries, sessionScopedSuggestions } from "./normalization";
 import { latestRateLimit, planChip } from "../composer-status";
 import { PLAN_WARNING_UTILIZATION } from "../types";
-import { CHAT_TURN, type ChatTurnIdentity } from "../turn-liveness";
+import {
+  CHAT_TURN,
+  type ChatTurnIdentity,
+  LOCAL_COMMAND_OUTPUT,
+} from "../turn-liveness";
 import { CHAT_TEXT_BLOCKS, CHAT_VISUAL_MESSAGE, visualAdmissionIdentity, visualCaptureIdentity, type ChatVisualIdentity } from "../visual-identity";
 import { parseConversationItem } from "../validation";
 import forkedRuns from "../../../tests/fixtures/claude-sdk/forked-runs-2.1.280.json";
@@ -411,15 +415,30 @@ describe("forked runs and typed command output", () => {
     const memory = createClaudeEventMemory();
     normalizeClaudeMessage({ type: "system", subtype: "init", uuid: "i1", session_id: PARENT, model: "claude-haiku-4-5" }, memory, "live", PARENT);
     const normalized = normalizeClaudeMessage(synthetic, memory, "live", PARENT);
-    expect(normalized.updates).toEqual([{ kind: "upsert", item: {
-      id: `message:${synthetic.uuid as string}`, type: "assistant_message", createdAt: Date.parse(synthetic.timestamp as string),
+    const expected = {
+      [LOCAL_COMMAND_OUTPUT]: true,
+      id: `message:${synthetic.uuid as string}`, type: "assistant_message" as const, createdAt: Date.parse(synthetic.timestamp as string),
       markdown: "math.ts:2 — function named `add` now returns subtraction (`a - b`) instead of addition, inverting the function's contract",
       completedAt: Date.parse(synthetic.timestamp as string),
-    } }]);
+    };
+    expect(normalized.updates).toEqual([{ kind: "upsert", item: expected }]);
     expect(normalized.assistantModel).toBeUndefined();
     expect(normalized.assistantUsage).toBeUndefined();
     // The conversation's model is still the one the session named.
     expect(memory.lastModel).toBe("claude-haiku-4-5");
+  });
+
+  test("live stderr retains its output marker through row composition but not JSON", () => {
+    const frame = {
+      ...synthetic,
+      local_command_source: "<local-command-stderr>command failed</local-command-stderr>",
+      message: { role: "assistant", content: [{ type: "text", text: "command failed" }] },
+    };
+    const update = normalizeClaudeMessage(frame, createClaudeEventMemory(), "live", PARENT).updates[0];
+    if (update.kind !== "upsert") throw new Error("expected an assistant row");
+    const row = { ...update.item };
+    expect(LOCAL_COMMAND_OUTPUT in row).toBe(true);
+    expect(LOCAL_COMMAND_OUTPUT in JSON.parse(JSON.stringify(row))).toBe(false);
   });
 
   test("the stored command output renders on reopen as the live one did; the caveat does not show", async () => {
@@ -441,14 +460,19 @@ describe("forked runs and typed command output", () => {
     }
   });
 
-  test("a stored local command record with no output markup shows nothing; stdout alone is kept", () => {
+  test("only stored stdout and stderr render, marked as local command output", () => {
     const entry = (uuid: string, content: string) => ({ kind: "system" as const, subtype: "local_command", content, uuid, timestamp: 1, message: {}, parentUuid: null, isSidechain: false, parentToolUseId: null });
     const { items } = normalizeTranscriptEntries([
       entry("a", "<command-name>/memory</command-name>\n<command-message>memory</command-message>\n<command-args></command-args>"),
       entry("b", "<local-command-stdout>Running in the background as @code-review</local-command-stdout>\n<forked-skill-launch>{\"agentId\":\"x\"}</forked-skill-launch>"),
       entry("c", "<local-command-stdout></local-command-stdout>"),
+      entry("d", "<local-command-stderr>command failed</local-command-stderr>"),
     ]);
-    expect(items).toEqual([expect.objectContaining({ id: "message:b", markdown: "Running in the background as @code-review" })]);
+    expect(items).toEqual([
+      expect.objectContaining({ id: "message:b", markdown: "Running in the background as @code-review" }),
+      expect.objectContaining({ id: "message:d", markdown: "command failed" }),
+    ]);
+    expect(items.every(item => LOCAL_COMMAND_OUTPUT in item)).toBe(true);
   });
 
   test("a typed command's run is a foreground run row from start to settle, never a background one", () => {

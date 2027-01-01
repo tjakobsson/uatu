@@ -1,4 +1,8 @@
-import { HistoryChangedError, type HistoryAnchors, type TimelinePositions } from "../history-position";
+import {
+  type HistoryAnchors,
+  HistoryChangedError,
+  type TimelinePositions,
+} from "../history-position";
 import {
   CHAT_TURN,
   type ChatTurnIdentity,

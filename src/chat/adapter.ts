@@ -6,21 +6,46 @@ import { boundedSet } from "../shared/bounded-map";
 import { ProviderUpdateCoalescer } from "./coalescer";
 import { chatTask, chatTimeout, clearChatTimeout, type ChatTaskScheduler } from "./task-scheduler";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
-import type { NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle, TranscriptReadIntent } from "./provider";
-import { InterruptNotAppliedError, OperationOutcomeUnknownError, UnsupportedVariantSelectionError, type ChatProvider, type ProviderAttachment, type ProviderSession } from "./provider";
+import type {
+  NormalizedProviderEvent,
+  NormalizedProviderUpdate,
+  NormalizedSessionLifecycle,
+} from "./provider";
+import {
+  type ChatProvider,
+  InterruptNotAppliedError,
+  OperationOutcomeUnknownError,
+  type ProviderAttachment,
+  type ProviderSession,
+  UnsupportedVariantSelectionError,
+} from "./provider";
 import { IdempotencyReceipts } from "./receipts";
 import { CommandAttachmentsError, ConversationRenameUnsupportedError, InvalidConversationTitleError, InvalidModelSelectionError, InvalidModeSelectionError, InvalidVariantSelectionError, SideGenerationUnsupportedError, UnknownAttachmentError, UsageUnsupportedError } from "./adapter/errors";
 import { ConversationReplay, type ReplaySubscription } from "./replay";
 import { Interactions } from "./adapter/interactions";
-import { ReversibleHistory, type ReversibleHistoryGuard } from "./adapter/reversible-history";
-import { Dock, type DockDispatchInput, type PromptAcceptance } from "./adapter/dock";
-import { HistoryReader } from "./adapter/history-reader";
+import {
+  ReversibleHistory,
+  type ReversibleHistoryGuard,
+} from "./adapter/reversible-history";
+import {
+  Dock,
+  type DockDispatchInput,
+  type PromptAcceptance,
+} from "./adapter/dock";
+import {
+  type HistoryReadOptions,
+  HistoryReader,
+} from "./adapter/history-reader";
 import { BackgroundRecovery } from "./adapter/background-recovery";
 import { WorkerAccounting } from "./adapter/worker-accounting";
 import { ConversationProjection, LruProjectionStore, snapshotTurns, StreamProvenance, type ConversationProjectionStore } from "./adapter/conversation-projection";
 import { parsePromptSlashCommand, sideQuestionOperation } from "./slash-commands";
 import { isLiveConversationStatus } from "./types";
-import { assertHandoffBoundary, assertSwitchLaneFree, SwitchAdmission } from "./adapter/switch";
+import {
+  assertHandoffBoundary,
+  assertSwitchLaneFree,
+  SwitchAdmission,
+} from "./adapter/switch";
 import type { ChatActionContext, AutomaticBackgroundFeedback } from "./types";
 import type {
   BackgroundTaskOutput,
@@ -112,6 +137,7 @@ export type ChatAdapterOptions = {
   // deduplicated here). The service forwards it to whoever watches the
   // workspace's activity summary.
   onActivityChange?: () => void;
+  onExecutionChange?: (id: string, busy: boolean) => void;
   onNotification?: (event: AgentNotificationEvent) => void;
 };
 
@@ -147,6 +173,8 @@ export class ChatAdapter {
   // Stops retain an observer, and the admission lane permits one per session.
   private readonly stoppingTurns = new Map<string, { resumed: boolean; status?: ConversationStatus }>();
   private readonly onActivityChange: (() => void) | undefined;
+  private readonly onExecutionChange?: ChatAdapterOptions["onExecutionChange"];
+  private readonly executing = new Set<string>();
   private lastActivity: ChatActivity = { working: false, awaiting: false, unresolved: false };
   private readonly coalesceWindowMs: number | undefined;
   private readonly taskScheduler: ChatTaskScheduler | undefined;
@@ -191,6 +219,7 @@ export class ChatAdapter {
     this.id = options.id ?? randomUUID;
     const historyReadTimeoutMs = options.historyReadTimeoutMs ?? DEFAULT_HISTORY_READ_TIMEOUT_MS;
     this.onActivityChange = options.onActivityChange;
+    this.onExecutionChange = options.onExecutionChange;
     this.receipts = new IdempotencyReceipts({
       maxEntries: options.receiptEntries ?? 1_000,
       maxBytes: options.receiptBytes ?? 512 * 1024,
@@ -425,8 +454,12 @@ export class ChatAdapter {
     return { version: 1, conversationId: id, complete: true, entries: compactWorkerEvidence(snapshot.items) };
   }
 
-  async history(id: string, options: { cursor?: string; after?: string | null; limit?: number; intent?: TranscriptReadIntent; threadRead?: "page" | "archive" } = {}): Promise<ConversationSnapshot> {
-    if (options.threadRead === "archive") return this.historyReader.history(id, options);
+  async confirmSessionMissing(id: string) {
+    return this.provider.confirmSessionMissing ? this.provider.confirmSessionMissing(id) : !await this.provider.getSession(id);
+  }
+
+  async history(id: string, options: Omit<HistoryReadOptions, "workers"> = {}): Promise<ConversationSnapshot> {
+    if (options.threadRead === "archive" || options.threadRead === "metadata") return this.historyReader.history(id, options);
     if (this.provider.waitForEventStream && !this.pumpPromise) void this.startEventPump().catch(() => undefined);
     const read = this.historyReader.history(id, options);
     const need = options.cursor || options.limit !== undefined ? undefined : this.priceNeeds.get(id);
@@ -490,6 +523,7 @@ export class ChatAdapter {
   // nothing else would ever settle its adapter-level records. If it returns,
   // its activity is re-derived from new events.
   private forgetActivity(conversationId: string): void {
+    this.recordExecution(conversationId, false);
     this.background.forgetConversation(conversationId);
     this.dock.forget(conversationId);
     this.interactions.forgetConversation(conversationId);
@@ -542,13 +576,12 @@ export class ChatAdapter {
     this.inventory.dispose();
     // The provider's own resources retire with the adapter: live agent
     // sessions must not keep working with no event consumer left.
-    if (this.provider.reconcileBackgroundTasks) {
-      return this.disposalPromise = Promise.allSettled([this.stopEventPump(), this.provider.dispose?.()])
-        .then(() => this.background.settled()).then(() => undefined);
-    }
-    return this.disposalPromise = this.stopEventPump()
-      .then(() => this.provider.dispose?.())
-      .then(() => undefined, () => undefined);
+    const retired = this.provider.reconcileBackgroundTasks
+      ? Promise.allSettled([this.stopEventPump(), this.provider.dispose?.()]).then(() => this.background.settled()).then(() => undefined)
+      : this.stopEventPump().then(() => this.provider.dispose?.()).then(() => undefined, () => undefined);
+    return this.disposalPromise = retired.finally(() => {
+      for (const id of this.executing) this.recordExecution(id, false);
+    });
   }
 
   async prompt(conversationId: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[], delivery?: MessageDelivery, context?: ChatActionContext, operationReceipt?: string): Promise<PromptAcceptance> {
@@ -699,7 +732,7 @@ export class ChatAdapter {
     // overwrite a turn that started during validation with our own "sending".
     const switchAttachments = input.switching ? await this.locateAttachments(input.attachments) : undefined;
     if (input.switching) {
-      await this.switchAdmission.verifyNative(initialSession, text);
+      await this.switchAdmission.verifyNative(initialSession, input.originalText ?? text);
       projection = this.switchAdmission.verifyLocal(initialSession);
       if (input.beforeSwitchDispatch) {
         await input.beforeSwitchDispatch();
@@ -727,6 +760,7 @@ export class ChatAdapter {
       const accepted: { messageId: string; text?: string; operation?: "reload" } = slash
         ? await this.provider.command(conversationId, { id: input.messageId, name: slash.name, arguments: slash.arguments, listed: slash.command, model: input.model, mode, variant })
         : await this.provider.prompt(conversationId, { id: input.messageId, text, delivery: "queue", ...(input.switching ? { handoff: true } : {}), ...(providerAttachments.length ? { attachments: providerAttachments } : {}), model: input.model, mode, variant });
+      if (input.switching) this.historyReader.beginVisit(conversationId);
       // A dispatch wakes the agent, which takes its pending steers with it.
       woke();
       // "sending" ends at acceptance, BEFORE the rename side-work below —
@@ -1420,6 +1454,13 @@ export class ChatAdapter {
     return this.projections.open(id);
   }
 
+  private recordExecution(id: string, busy: boolean) {
+    if (!this.onExecutionChange || busy === this.executing.has(id)) return;
+    this.onExecutionChange(id, busy);
+    if (busy) this.executing.add(id);
+    else this.executing.delete(id);
+  }
+
   private createProjection(id: string): ConversationProjection {
     const projection = new ConversationProjection(new ConversationReplay(this.generation, id, this.replayBytes, this.replayClock), (status, sourceTransition) => {
       // `background` is not a live turn: the process is up for the tasks,
@@ -1430,6 +1471,7 @@ export class ChatAdapter {
         this.liveTurns.set(id, status);
         if (stop) stop.resumed = true;
       } else this.liveTurns.delete(id);
+      this.recordExecution(id, isLiveConversationStatus(status) || status === "background" || status === "scheduled");
       // Background work still counts as working for the workspace summary,
       // through its own set so the composer rules above stay untouched.
       this.background.trackActivity(id, projection, status);

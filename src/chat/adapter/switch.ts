@@ -1,10 +1,18 @@
 // Switch admission runs inside the ordinary per-session prompt lane. Native
 // evidence is asynchronous; the final local check must not yield before send.
-import type { ChatProvider, ProviderSession } from "../provider";
+import type {
+  ChatProvider,
+  ProviderSession,
+} from "../provider";
 import { parsePromptSlashCommand } from "../slash-commands";
 import { switchRowBlocker } from "../switch-blockers";
 import { isVisualTurnLive } from "../turn-liveness";
-import type { ChatActionContext, ConversationItem, ConversationSummary, ReversibleHistoryState } from "../types";
+import type {
+  ChatActionContext,
+  ConversationItem,
+  ConversationSummary,
+  ReversibleHistoryState,
+} from "../types";
 import type { ConversationProjection } from "./conversation-projection";
 import type { Dock } from "./dock";
 import { InteractionConflictError } from "./errors";
@@ -34,7 +42,7 @@ export function assertHandoffBoundary(boundary: NonNullable<ChatActionContext["h
   }
 }
 
-function assertIdleRows(items: readonly ConversationItem[]): void {
+export function assertIdleRows(items: readonly ConversationItem[]): void {
   for (const item of items) {
     const blocker = switchRowBlocker(item);
     if (blocker) throw new InteractionConflictError(blocker);
