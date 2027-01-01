@@ -203,6 +203,31 @@ describe("history cursor", () => {
   });
 });
 
+test("covered history stops when its original tick falls outside the departure window", async () => {
+  const provider = Object.assign(new FakeProvider(), { waitForEventStream: async () => {} });
+  provider.sessions = [fixtureSession("session")];
+  const fixture = coordinator(provider);
+  let reads = 0;
+  let fresh = false;
+  provider.listMessages = async () => {
+    reads++;
+    if (!fresh) {
+      // Bound the regression even if immediate retries starve the timeout.
+      if (reads > 1) throw new Error("retried with expired departure evidence");
+      for (let i = 0; i < 2_049; i++) fixture.interactions.forgetConversation(`other:${i}`);
+    }
+    return { items: [{ id: "message:new", type: "user_message", createdAt: 1, text: "Recovered" }], accounting: [] };
+  };
+  try {
+    await expect(fixture.history("session")).rejects.toThrow("History read expired");
+    expect(reads).toBe(1);
+    expect(fixture.projection("session").has("message:new")).toBe(false);
+    fresh = true;
+    await fixture.history("session");
+    expect(fixture.projection("session").has("message:new")).toBe(true);
+  } finally { await fixture.dispose(); }
+});
+
 // Design D9: every stage prepares without visible effects and commits only
 // with the projection, in one fixed order. The reader over stages that record
 // what they do, real projections, and a provider page.

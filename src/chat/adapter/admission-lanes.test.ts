@@ -14,6 +14,34 @@ import { AdmissionLanes } from "./admission-lanes";
 
 const attachment = { id: "11111111-2222-4333-8444-555555555555", name: "test.png", mimeType: "image/png" };
 
+test("Send now cannot resume a moved conversation through an older session lookup", async () => {
+  const provider = new FakeProvider();
+  const session = fixtureSession("moving");
+  provider.agent.capabilities.push("steering", "send-now");
+  provider.sessions = [session];
+  const settle = settlingScheduler();
+  const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), taskScheduler: settle.scheduler });
+  const pump = adapter.startEventPump();
+  const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  try {
+    provider.emitStatus(session.id, "running");
+    await settle.eventsApplied(provider);
+    const steer = await adapter.prompt(session.id, "pending", "wait", undefined, undefined, undefined, [], "steer");
+    provider.emitStatus(session.id, "interrupted");
+    await settle.eventsApplied(provider);
+    provider.getSession = async () => { started.resolve(); await finish.promise; return session; };
+    const sending = adapter.sendNow(session.id, steer.messageId, "resume");
+    await started.promise;
+    provider.emit({ conversationId: session.id, eventType: "session.moved", outcome: "handled", updates: [],
+      sessionLifecycle: { ...session, kind: "departed" } });
+    await settle.eventsApplied(provider);
+    finish.resolve();
+    await expect(sending).rejects.toBeInstanceOf(ConversationNotFoundError);
+    expect(provider.interrupts).toEqual([]);
+    expect(adapter.activity().working).toBe(false);
+  } finally { finish.resolve(); await adapter.dispose(); await pump; }
+});
+
 test("retirement affects the running admission, not another lane or a later checked operation", async () => {
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const drained = Promise.withResolvers<void>();

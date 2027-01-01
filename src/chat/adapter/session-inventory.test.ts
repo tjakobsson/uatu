@@ -9,6 +9,29 @@ import {
 import { settlingScheduler } from "../../../tests/chat/settling-scheduler";
 import { ChatAdapter } from "../adapter";
 
+test("a first list captured before departure cannot install the departed session", async () => {
+  const provider = new FakeProvider();
+  const moving = fixtureSession("moving"), staying = fixtureSession("staying");
+  const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  provider.listSessions = async () => {
+    started.resolve();
+    await finish.promise;
+    return [moving, staying];
+  };
+  const settle = settlingScheduler();
+  const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), taskScheduler: settle.scheduler });
+  const pump = adapter.startEventPump();
+  try {
+    const listing = adapter.listConversations();
+    await started.promise;
+    provider.emit({ eventType: "session.moved", conversationId: moving.id, outcome: "handled", updates: [],
+      sessionLifecycle: { ...moving, kind: "departed", sparse: true } });
+    await settle.eventsApplied(provider);
+    finish.resolve();
+    expect((await listing).map(session => session.id)).toEqual([staying.id]);
+  } finally { finish.resolve(); await adapter.dispose(); await pump; }
+});
+
 test("the departure of a session evicted from picker bookkeeping invalidates a large list", async () => {
   const provider = new FakeProvider();
   const settle = settlingScheduler();

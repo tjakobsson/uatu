@@ -578,7 +578,11 @@ either 2,048-entry membership cache has evicted an id, a departure with no
 retained record can trigger an extra scoped refresh. A child's departure
 also withdraws mirrored permissions and questions, including those queued
 behind a parent flush or captured by an earlier read. A new read after
-return can establish membership again.
+return can establish membership again. A move during the first list read
+excludes that session even if no picker has seen it yet. An older session
+lookup cannot authorize Send now or restore a cached parent. If the
+bounded departure history no longer covers the read, the caller needs
+a fresh read, not retries with the old starting point.
 
 With two independent OpenCode 2.7.0 servers sharing isolated storage in linked
 Git worktrees, both `session.get` reads saw the new location and the destination

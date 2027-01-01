@@ -163,6 +163,12 @@ export class Interactions {
     return (this.departures.get(id) ?? this.departureFloor) > tick;
   }
 
+  /** Losing coverage can't prove an empty inventory. Only a new read
+   * can recover: retrying with the original tick would spin. */
+  assertDepartureCoverage(tick: number): void {
+    if (tick < this.departureFloor) throw new Error("History read expired");
+  }
+
   private stalePending(item: ConversationItem, id: string, tick: number): boolean {
     return (item.type === "permission" || item.type === "question") && item.status === "pending"
       && (this.departedSince(id, tick) || this.departedSince(item.conversationId ?? id, tick));
@@ -589,8 +595,9 @@ export class Interactions {
     return {
       reconcileFreshness: projection => {
         // Outside the bounded window even an apparent absence is unknown.
-        // Do not seed or replace the timeline from that read.
-        if (questionTick < this.departureFloor) throw new HistoryReadChangedError();
+        // Retrying keeps the original announcement tick, so only a new
+        // read can recover. Fail before seeding or replacing the timeline.
+        this.assertDepartureCoverage(questionTick);
         reconcileQuestionFreshness?.(projection);
         // Check after all awaits and the final merge. A newer projected
         // request belongs to its own publication, not this stale read.

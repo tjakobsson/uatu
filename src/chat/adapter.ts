@@ -291,11 +291,16 @@ export class ChatAdapter {
   }
 
   async listConversations(): Promise<ConversationSummary[]> {
+    // The first list may still be on the wire when a session leaves. It
+    // isn't in the picker's bounded records yet, so filter the read itself.
+    const started = this.interactions.tick();
+    const departed = (id: string) => this.interactions.departedSince(id, started);
     const sessions = await this.provider.listSessions();
     const accepted: ConversationSummary[] = [];
     for (let session of sessions) {
+      if (departed(session.id)) continue;
       const metadata = await this.classifyInventorySession(session);
-      if (!metadata.inWorkspace) continue;
+      if (!metadata.inWorkspace || departed(session.id)) continue;
       // Subagent children stay out of the picker: they are reached from the
       // parent's subagent rows, and listing them as peers buries the real
       // conversations under machine-titled entries.
@@ -304,7 +309,7 @@ export class ChatAdapter {
         try {
           let page = await this.provider.listMessages(session.id, { limit: 100, timeline: true, intent: "background" });
           let items = [...(page.timeline ?? page.items)];
-          while (!page.timeline && page.nextCursor) {
+          while (!page.timeline && page.nextCursor && !departed(session.id)) {
             page = await this.provider.listMessages(session.id, { cursor: page.nextCursor, limit: 100, intent: "background" });
             if (page.timeline) items = [...page.timeline];
             else items.push(...page.items);
@@ -313,9 +318,11 @@ export class ChatAdapter {
             // A wakeup's prompt was the agent's, not a title the user gave.
             .filter(item => item.type === "user_message" && item.origin === undefined && item.text.trim())
             .sort((left, right) => left.createdAt - right.createdAt)[0];
-          if (firstUserMessage?.type === "user_message") {
+          if (firstUserMessage?.type === "user_message" && !departed(session.id)) {
             const renamed = await this.provider.renameSession(session.id, deriveConversationTitle(firstUserMessage.text));
+            if (departed(session.id)) continue;
             const renamedMetadata = await this.classifyInventorySession(renamed);
+            if (departed(session.id)) continue;
             if (!renamedMetadata.inWorkspace) throw new ConversationNotFoundError();
             this.sessions.observe(renamed.id, renamedMetadata);
             session = renamed;
@@ -324,10 +331,12 @@ export class ChatAdapter {
           // A title repair must not make an otherwise usable conversation disappear.
         }
       }
-      this.sessions.shown(session.id);
       accepted.push(this.summary(session));
     }
-    return accepted.sort((left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id));
+    this.interactions.assertDepartureCoverage(started);
+    const current = accepted.filter(session => !departed(session.id));
+    for (const session of current) this.sessions.shown(session.id);
+    return current.sort((left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id));
   }
 
   models(): Promise<ChatModel[]> {
@@ -1285,10 +1294,11 @@ export class ChatAdapter {
     // routes should answer 500, not 404, when the provider is unreachable.
     const started = this.interactions.tick();
     const session = await this.provider.getSession(id);
-    if (!session || !await this.isInWorkspace(session)) throw new ConversationNotFoundError();
+    if (!session || session.id !== id || !await this.isInWorkspace(session)
+      || this.interactions.departedSince(id, started)) throw new ConversationNotFoundError();
     // Independent servers may miss the return event. A fresh scoped read
     // must restore the Dock before subscription or inbox reconciliation.
-    if (session.id === id && !this.interactions.departedSince(id, started)) this.dock.arrived(id);
+    this.dock.arrived(id);
     return session;
   }
 

@@ -26,7 +26,7 @@ async function exercise(run: (ctx: {
   id: string;
   second: string;
   send(type: string, data: unknown, envelope?: string): Promise<void>;
-}) => Promise<void>, active = false, failActiveRead = false) {
+}) => Promise<void>, { active = false, failActiveRead = false }: { active?: boolean; failActiveRead?: boolean } = {}) {
   const events = injectableEvents();
   const transport = (async (input: Request | string | URL, init?: RequestInit) => {
     const request = new Request(input, init);
@@ -93,7 +93,7 @@ test("a move into the workspace discovers a running conversation without another
     expect(adapter.activity().working).toBe(false);
     await inventory.next();
     inventory.cancel();
-  }, true));
+  }, { active: true }));
 
 test("a stale move in cannot import foreign work, and unrelated moves do not invalidate the picker", () =>
   exercise(async ({ adapter, id, send }) => {
@@ -105,7 +105,7 @@ test("a stale move in cannot import foreign work, and unrelated moves do not inv
     expect(adapter.activity().working).toBe(false);
     inventory.cancel();
     expect((await changed).done).toBe(true);
-  }, true));
+  }, { active: true }));
 
 test("moving a parent retires background work even across a stream gap, without stopping the worker", () =>
   exercise(async ({ adapter, fake, id, send }) => {
@@ -148,7 +148,7 @@ test("an unavailable activity read does not hide the arrival or manufacture a st
     expect((await duplicate).done).toBe(true);
     await send("session.execution.started", { sessionID: id });
     expect(adapter.activity().working).toBe(true);
-  }, true, true));
+  }, { active: true, failActiveRead: true }));
 
 for (const kind of ["permission", "question"] as const) test(`a departing child takes its mirrored ${kind} with it, without changing picker membership`, () =>
   exercise(async ({ adapter, fake, id, send }) => {

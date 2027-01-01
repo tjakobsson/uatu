@@ -219,6 +219,12 @@ open a projection or wake the conversation. After return, a subscriber
 receives those queue changes on its current replay. Uatu-held input remains
 paused until a new submission; if its turn already completed by the time
 acceptance arrives, the Dock retries the skipped drain, not the submission.
+For a direct steer already dispatched but not yet acknowledged at departure,
+the adapter keeps the original request identity and input references in
+memory (up to 64 retired admissions). A confirmed return can restore the
+unconfirmed input without sending it. Native inbox or history evidence
+reconciles the same submission. A still-running transport does not grant
+local discard, and the record does not survive process shutdown.
 Busy prompts are either queued messages
 Uatu holds or, on OpenCode 2.x, steers sent to the native inbox with
 `resume: true`. Queued messages deliver in submission order, one per completed

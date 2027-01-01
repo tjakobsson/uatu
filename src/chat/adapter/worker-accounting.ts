@@ -217,6 +217,9 @@ export type WorkerAccountingContext = {
 export class WorkerAccounting {
   // Session parentage, cached: filled by lookups and by inventory records.
   private readonly sessionParents = new Map<string, string | null>();
+  // Concurrent lookups share an identity until a record or move supersedes
+  // them. No tombstones: eviction loses authority, not a negative result.
+  private readonly parentLookups = new Map<string, { readers: number }>();
   private readonly nativeAccountingReads = new Map<string, { controller: AbortController; promise: Promise<void>; callers: number; sources: WorkerSourceRead }>();
   private readonly nativeAssociationReads = new Set<CachedAssociationRead>();
   // A subagent's own cost and model, kept per message within the child session.
@@ -294,11 +297,13 @@ export class WorkerAccounting {
 
   /** Parentage a session record states: inventory classification feeds the tree. */
   rememberParent(id: string, parentId: string | null): void {
+    this.parentLookups.delete(id);
     boundedSet(this.sessionParents, id, parentId, SESSION_PARENT_LIMIT);
   }
 
   /** After a move the old parent must no longer qualify a pending request. */
   forgetParent(id: string): void {
+    this.parentLookups.delete(id);
     this.sessionParents.delete(id);
   }
 
@@ -1269,9 +1274,20 @@ export class WorkerAccounting {
   async parentOf(id: string): Promise<string | null> {
     const known = this.sessionParents.get(id);
     if (known !== undefined) return known;
-    const parentId = (await this.ctx.provider.getSession(id))?.parentId ?? null;
-    this.rememberParent(id, parentId);
-    return parentId;
+    const read = this.parentLookups.get(id) ?? { readers: 0 };
+    boundedSet(this.parentLookups, id, read, SESSION_PARENT_LIMIT);
+    read.readers++;
+    try {
+      const session = await this.ctx.provider.getSession(id);
+      if (this.parentLookups.get(id) !== read) return this.knownParent(id) ?? null;
+      if (!session || session.id !== id) return null;
+      const parentId = session.parentId ?? null;
+      this.rememberParent(id, parentId);
+      return parentId;
+    } finally {
+      read.readers--;
+      if (read.readers === 0 && this.parentLookups.get(id) === read) this.parentLookups.delete(id);
+    }
   }
 
   /**
