@@ -88,6 +88,7 @@ for (const touch of [false, true]) test.describe(`switch agent on ${touch ? "tou
         expect(accepted.ok(), `${turn.name}: ${accepted.status()} ${await accepted.text()}`).toBe(true);
         expect(decodeURIComponent(new URL(accepted.url()).pathname)).toBe(`/api/chat/conversations/${id}/prompts`);
         if (index) expect(accepted.request().postDataJSON()).toMatchObject({ targetAgentId: turn.agent, switchRevision: index - 1 });
+        else expect(accepted.request().postDataJSON()).toMatchObject({ switchRevision: 0 });
         const deliveries = await prompts(request, turn.agent);
         const native = deliveries.at(-1)!;
         expect(deliveries).toHaveLength(index === 3 ? 2 : 1);
@@ -97,7 +98,8 @@ for (const touch of [false, true]) test.describe(`switch agent on ${touch ? "tou
             expect(native.text.split(fact).length - 1, fact).toBe(previous.agent === turn.agent ? 0 : 1);
           }
         }
-        const conversationId = `${turn.agent}:${native.conversationId}`;
+        const { conversationId } = native;
+        expect(conversationId.startsWith(`${turn.agent}:`)).toBe(true);
         if (turn.agent === "opencode") expect(conversationId).toBe(id);
         await control(request, { action: "item", conversationId,
           item: { id: `reply-${index}`, type: "assistant_message", createdAt: Date.now(), markdown: turn.reply } });
@@ -122,6 +124,66 @@ for (const touch of [false, true]) test.describe(`switch agent on ${touch ? "tou
     } finally {
       await other.close();
     }
+  });
+
+  test("a switch in another tab requires confirmation before sending a private draft", async ({ page, request, context }) => {
+    const { id, url } = await boot(page, request);
+    const other = await context.newPage();
+    await open(other, url);
+    await expectConversation(other, id, "OpenCode");
+    const draft = "Keep this private until confirmed";
+    const input = page.locator("#chat-input");
+    await input.fill(draft);
+    await other.bringToFront();
+    const turn = turns[1]!;
+    await other.locator("#chat-input").fill(turn.prompt);
+    if (touch) await stage(other, turn);
+    else {
+      const trigger = picker(other);
+      const active = other.getByRole("menuitem", { name: /OpenCode/ });
+      await trigger.press("Enter");
+      await expect(active).toBeFocused();
+      await other.keyboard.press("Escape");
+      await expect(trigger).toBeFocused();
+      await other.keyboard.press("Space");
+      await expect(active).toBeFocused();
+      await other.keyboard.press("ArrowDown");
+      await expect(other.getByRole("menuitem", { name: turn.name })).toBeFocused();
+      await other.keyboard.press("Enter");
+      await expect(trigger).toBeFocused();
+      await expect(other.locator("#chat-switch-message")).toContainText(turn.name);
+    }
+    await activate(other.locator("#chat-send"));
+    await expectConversation(other, id, turn.name);
+    const delivery = (await prompts(request, turn.agent))[0]!;
+    expect(delivery.text).toContain(turn.prompt);
+    await page.bringToFront();
+    await expectConversation(page, id, turn.name);
+    await expect(page.locator("#chat-stop")).toBeEnabled();
+    await control(request, { action: "status", conversationId: delivery.conversationId, status: "idle" });
+    await expect(page.locator("#chat-stop")).toBeDisabled();
+    await expect(input).toHaveValue(draft);
+    const send = page.locator("#chat-send");
+    await expect(send).toBeDisabled();
+    if (!touch) await input.press("Enter");
+    const confirm = page.getByRole("button", { name: `Use ${turn.name}` });
+    if (touch) {
+      // Blurring the input on mousedown moves this button out from under
+      // the finger before click. One tap with the composer focused must work.
+      await expect(input).toBeFocused();
+      await confirm.tap();
+    } else await confirm.press("Enter");
+    await expect(confirm).toBeHidden();
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue(draft);
+    await expect(send).toBeEnabled();
+    expect(await prompts(request, turn.agent)).toEqual([delivery]);
+    if (touch) await send.tap();
+    else await input.press("Enter");
+    await expect.poll(() => prompts(request, turn.agent)).toEqual([
+      delivery, { conversationId: delivery.conversationId, text: draft },
+    ]);
+    expect(await prompts(request, "opencode")).toEqual([]);
   });
 
   test("work arriving after selection blocks the switch without scheduling it", async ({ page, request }) => {

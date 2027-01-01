@@ -7,7 +7,7 @@ import { NotificationFeed } from "./notification-feed";
 import { ConversationReplay } from "./replay";
 import { OperationOutcomeUnknownError } from "./provider";
 import { ConversationNotFoundError } from "./workspace";
-import { TimelinePositions } from "./history-position";
+import { HistoryChangedError, TimelinePositions } from "./history-position";
 import { guardHistory, nativeRow, threadEvent, threadItem, threadState } from "./thread-history";
 import { buildHandoff } from "./handoff-context";
 import { createThreadToolGroup } from "./uatu-tools/thread-tools";
@@ -24,7 +24,8 @@ function stack(agentId: string) {
   const state = {
     created: agentId === "a" ? 1 : 0, missing: false, unavailable: false, title: agentId, rows: [] as ConversationItem[],
     status: "idle" as ConversationStatus, deliveries: [] as string[], feed: new NotificationFeed(),
-    before: async () => {}, after: async () => {}, failAfterCreate: false, outputs: [] as string[], replay: new ConversationReplay("g", "same", 128_000),
+    before: async () => {}, after: async () => {}, beforeAllocation: async () => {}, failAfterCreate: false, outputs: [] as string[], replay: new ConversationReplay("g", "same", 128_000),
+    window: 0, partialStream: false, lookup: true, onArchive: () => {},
   };
   const summary = () => ({ id: state.created > 1 ? "fresh" : "same", createdAt: 1, updatedAt: 2, title: state.title, status: state.status });
   const page = (cursor?: string, limit = 50, after?: string | null): ConversationSnapshot => {
@@ -40,21 +41,24 @@ function stack(agentId: string) {
   };
   const service: Partial<WorkspaceChatService> = {
     notificationFeed: state.feed,
-    status: async () => ({ state: "ready", version: "2", agent: { ...descriptor, capabilities: ["uatu-tools"] } }),
-    models: async () => [],
+    status: async () => ({ state: "ready", version: "2", agent: { ...descriptor, capabilities: state.lookup ? ["uatu-tools", "context-total"] : [] } }),
+    models: async () => state.window ? [{ selection: { providerId: "test", modelId: "model" }, provider: "test", name: "test", default: true, inputLimit: state.window }] : [],
     taskOutput: async (_id, task) => { state.outputs.push(task); return null; },
     subscribe: async (_id, options) => {
       const { snapshot, subscription } = state.replay.handoff(cursor => ({ ...page(), generation: "g", cursor }), options?.cursor, options?.signal);
+      if (state.partialStream) { snapshot.items = state.rows.slice(-1); delete snapshot.olderCursor; }
       return { snapshot, events: subscription };
     },
     createConversation: async allocated => {
       state.created++;
+      await state.beforeAllocation();
       allocated?.(summary().id);
       if (state.failAfterCreate) throw new Error("session lookup lost");
       return page();
     },
     listConversations: async () => state.created && !state.unavailable ? [summary()] : [],
     history: async (native, options) => {
+      if (options?.threadRead === "archive") state.onArchive();
       if (state.unavailable) throw new Error("offline");
       if (native !== summary().id || state.missing && native === "same") throw new ConversationNotFoundError();
       return page(options?.cursor, options?.limit, options?.after);
@@ -232,6 +236,44 @@ test("restart after uncertain acceptance reconciles the exact handoff without re
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("an offline destination leaves the original conversation readable but cannot authorize a resend", async () => {
+  const { router, b, send } = setup();
+  await router.prompt(id, "seed", "keep this");
+  b.after = async () => { throw new OperationOutcomeUnknownError(); };
+  await expect(send("b", 0, "lost")).rejects.toThrow("unknown");
+  b.unavailable = true;
+  expect((await router.history(id)).items).toMatchObject([{ text: "keep this" }]);
+  await expect(router.prompt(id, "retry", "new")).rejects.toThrow("pending");
+  b.unavailable = false;
+  expect((await router.history(id)).conversation.agent.id).toBe("b");
+  expect(b.deliveries).toHaveLength(1);
+});
+
+test("MCP can reach a prior available visit when the immediately preceding CLI lost its session", async () => {
+  const { router, b, send } = setup();
+  await router.prompt(id, "seed", "keep this");
+  await send("b", 0, "review");
+  await send("c", 1, "other");
+  b.missing = true;
+  const page = await router.readThread("c:same");
+  expect(page.items).toMatchObject([{ text: "keep this" }, { code: "history-unavailable" }]);
+});
+
+test("an invalidated read of a returning caller's earlier prefix retries without widening its history", async () => {
+  const { router, a, send } = setup();
+  await router.prompt(id, "seed", "old");
+  await send("b", 0, "review");
+  await send("a", 1, "return");
+  let calls = 0;
+  a.onArchive = () => { if (!calls++) throw new HistoryChangedError(); };
+  const { items } = await router.readThread(id);
+  expect(calls).toBe(2);
+  expect(items.flatMap(row => row.type === "user_message" ? [row.text] : [])).toEqual(["old", "review"]);
+  a.rows[0]!.id = "foreign";
+  await expect(router.readThread(id)).rejects.toThrow("history changed");
+  expect(calls).toBe(4);
+});
+
 test("failure after native creation keeps the provisional target private and reusable across restart", async () => {
   const root = mkdtempSync(join(tmpdir(), "uatu-allocated-"));
   try {
@@ -287,6 +329,66 @@ test("a stale native destination cannot receive a delta based on history it lost
   await expect(send("a", 1, "resume")).rejects.toThrow("history changed");
   expect(a.deliveries).toEqual(["original"]);
   expect((await router.listConversations())[0]?.agent.id).toBe("b");
+});
+
+test("a stalled provisional creation cannot block other inventory entries", async () => {
+  const { router, b, send } = setup();
+  await router.listConversations();
+  const entered = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  b.beforeAllocation = async () => { entered.resolve(); await finish.promise; };
+  const accepted = send("b", 0, "review");
+  await entered.promise;
+  try { expect((await router.listConversations()).map(row => row.id)).toEqual([id]); }
+  finally { finish.resolve(); await accepted; }
+});
+
+test("a partially loaded live projection is not a native segment boundary", async () => {
+  const { router, b, send } = setup();
+  await send("b", 0, "review");
+  for (let i = 0; i < 80; i++) b.rows.push({ type: "user_message", createdAt: i + 2, id: `m:${i}`, text: "test" });
+  b.partialStream = true;
+  const stream = await router.subscribe(id);
+  try {
+    expect(stream.snapshot.olderCursor).toBeDefined();
+    expect(stream.snapshot.items.at(-1)?.id).toBe("visit:1:m:79");
+  } finally { stream.events.cancel(); }
+});
+
+test("a rewritten original outside the recent page cannot be shared with a third agent", async () => {
+  const { router, a, b, c, send } = setup();
+  await router.prompt(id, "seed", "original");
+  await send("b", 0, "review");
+  for (let i = 0; i < 60; i++) b.rows.push({ type: "assistant_message", createdAt: i + 2, id: `reply:${i}`, markdown: "reply" });
+  a.rows[0] = { type: "user_message", createdAt: 1, id: "foreign", text: "unrelated" };
+  await expect(send("c", 1, "other")).rejects.toThrow("history changed");
+  expect(c.deliveries).toEqual([]);
+});
+
+test("source work arriving during history transfer vetoes dispatch", async () => {
+  const { router, a, b, send } = setup();
+  await router.prompt(id, "seed", "original");
+  a.onArchive = () => { a.status = "running"; };
+  await expect(send("b", 0, "review")).rejects.toThrow("finish");
+  expect(b.deliveries).toEqual([]);
+});
+
+test("a disconnected source can leave, but a full returning session rejects new input", async () => {
+  const { router, a, send } = setup();
+  await router.prompt(id, "seed", "original");
+  a.rows.push({ type: "assistant_message", id: "usage:first", createdAt: 2, markdown: "", usage: { input: 600, output: 140 } });
+  a.lookup = false;
+  await send("b", 0, "review");
+  a.lookup = true;
+  a.window = 1000;
+  await expect(send("a", 1, "too much input for this window")).rejects.toThrow("does not fit");
+  expect(a.deliveries).toEqual(["original"]);
+});
+
+test("fired wakeups and their opening turns share the visit namespace", () => {
+  const thread = { id, title: "title", createdAt: 1, segments: [{ nativeId: id, at: 1 }, { nativeId: "b:same", at: 2 }] };
+  expect(threadItem(thread, 1, { type: "scheduled_wakeup", id: "wakeup:q", createdAt: 2,
+    wakeupId: "q", status: "fired", firedTurnId: "message:w", prompt: "go", recurring: false, schedule: "once" }))
+    .toMatchObject({ id: "visit:1:wakeup:q", firedTurnId: "visit:1:message:w" });
 });
 
 test("a missing native destination starts fresh with all remaining visits, not just its missed delta", async () => {

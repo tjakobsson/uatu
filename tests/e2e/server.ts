@@ -786,10 +786,13 @@ async function handleE2EChat(request: Request): Promise<Response> {
   const eventJson = (event: ChatEvent) => Response.json(qualifyAgentEvent(descriptor, event));
   switch (body.action) {
     case "switchPrompts":
-      if (switchFake) return Response.json(switchFake.prompts);
+      if (switchFake) return Response.json(switchFake.prompts.map(({ conversationId, text }) => ({
+        conversationId: qualifyConversationId(targetAgentId, conversationId),
+        text,
+      })));
       break;
     case "switchAgents": {
-      switchAgents ??= createSwitchAgents();
+      switchAgents ??= createSwitchAgents(E2E_FAKE_AGENTS);
       switchRouter ??= new MultiAgentChatService({
         workspacePath: E2E_WORKSPACE_ROOT,
         agents: switchAgents,

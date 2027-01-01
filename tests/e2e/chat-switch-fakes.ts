@@ -1,6 +1,4 @@
-import { ANTIGRAVITY_AGENT } from "../../src/chat/antigravity/descriptor";
-import { CLAUDE_CODE_AGENT } from "../../src/chat/claude/descriptor";
-import { OPENCODE_AGENT } from "../../src/chat/opencode/descriptor";
+import type { ChatAgentDescriptor } from "../../src/chat/types";
 import { FakeE2EChatService } from "./chat-service";
 
 // Inspect the native delivery, not the public snapshot (which should hide
@@ -25,7 +23,7 @@ class SwitchAgent extends FakeE2EChatService {
   }
 }
 
-export const createSwitchAgents = () => [OPENCODE_AGENT, CLAUDE_CODE_AGENT, ANTIGRAVITY_AGENT].map(descriptor => ({
+export const createSwitchAgents = (agents: readonly { descriptor: ChatAgentDescriptor }[]) => agents.map(({ descriptor }) => ({
   descriptor,
   service: new SwitchAgent({
     agentId: descriptor.id,

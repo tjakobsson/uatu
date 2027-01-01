@@ -14,7 +14,7 @@ afterEach(() => {
 });
 
 describe("chat API client", () => {
-  test("only a fresh current snapshot advances the public conversation's write revision", async () => {
+  test("only the installed projection supplies the public conversation's write revision", async () => {
     const id = "opencode:c/1";
     const channel = new FakeChannel();
     const bodies: unknown[] = [];
@@ -31,17 +31,19 @@ describe("chat API client", () => {
     const switchTo = { targetAgentId: "claude", switchRevision: 0 };
     await client.prompt(id, "first", "Review", undefined, undefined, undefined, undefined, "queue", switchTo);
     await client.cancel(id, "before-snapshot");
-    await client.snapshot(id);
+    let installed = await client.snapshot(id);
+    client.bindProjections(key => key === id ? installed.conversation : undefined);
     revision = 3;
     await client.conversations();
     client.stream(id, "cursor", { event() {}, resync() {}, error(error) { throw error; } });
     channel.deliver(id, { type: "conversation.updated", conversationId: id, generation: "g", sequence: 1, conversation: summary() }, "next");
     await client.snapshot(id, "older-page");
     await client.prompt(id, "ordinary", "Continue");
-    await client.snapshot(id);
+    installed = await client.snapshot(id);
     revision = 1;
     await client.snapshot(id);
     await client.cancel(id, "current");
+    await client.prompt(id, "stale", "Continue", undefined, undefined, undefined, undefined, undefined, { switchRevision: 0 });
     await client.cancel("claude:c/1", "other");
     await client.prompt(id, "first", "Review", undefined, undefined, undefined, undefined, "queue", switchTo);
     expect(bodies).toEqual([
@@ -49,6 +51,7 @@ describe("chat API client", () => {
       { requestId: "before-snapshot" },
       { requestId: "ordinary", text: "Continue", switchRevision: 1 },
       { requestId: "current", switchRevision: 3 },
+      { requestId: "stale", text: "Continue", switchRevision: 0 },
       { requestId: "other" },
       { requestId: "first", text: "Review", delivery: "queue", ...switchTo },
     ]);
@@ -62,7 +65,8 @@ describe("chat API client", () => {
       calls.push(JSON.parse(String(init.body)));
       return Response.json({ error: "Refresh this conversation" }, { status: 409 });
     });
-    await client.snapshot(id);
+    const installed = await client.snapshot(id);
+    client.bindProjections(key => key === id ? installed.conversation : undefined);
     const writes = [
       () => client.prompt(id, "r", "Review", undefined, undefined, undefined, undefined, undefined, { targetAgentId: "claude" }),
       () => client.cancel(id, "r"), () => client.renameConversation(id, "r", "Title"),

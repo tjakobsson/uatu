@@ -1,3 +1,5 @@
+// Fold authoritative evidence across linked sessions without changing
+// the identity of a worker when its CLI is selected again.
 import type { Thread } from "./thread-store";
 import { ownedWorkerIdentity } from "./worker-dismissal-identity";
 import {

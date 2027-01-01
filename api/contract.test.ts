@@ -78,6 +78,11 @@ describe("API contract structure", () => {
     expect(validateItem(item)).toBe(true);
     const prompt = { requestId: "review", text: "Review", targetAgentId: "claude", switchRevision: 0 };
     expect(validatePrompt(prompt)).toBe(true);
+    const ordinary = { requestId: "follow-up", text: "Explain" };
+    expect(validatePrompt(ordinary)).toBe(true);
+    expect(validatePrompt({ ...ordinary, switchRevision: 1 })).toBe(true);
+    expect(validatePrompt({ ...ordinary, targetAgentId: "claude" })).toBe(false);
+    expect(validatePrompt({ ...prompt, targetAgentId: "claude:private" })).toBe(false);
     expect(validatePrompt({ ...prompt, nativeId: "hidden" })).toBe(false);
     expect(validatePrompt({ ...prompt, targetAgentId: "" })).toBe(false);
     expect(validatePrompt({ ...prompt, text: "" })).toBe(false);
@@ -85,6 +90,9 @@ describe("API contract structure", () => {
     expect(validatePrompt({ ...prompt, text: "", attachments: [image] })).toBe(false);
     expect(validatePrompt({ ...prompt, text: "", attachments: [{ ...image, id: "image" }] })).toBe(true);
     expect(validateConflict({ error: "Pending interaction" })).toBe(true);
+    expect(validateConflict({ error: "Sign in", code: "agent-login-required" })).toBe(true);
+    expect(validateConflict({ error: "Unknown outcome", code: "operation_outcome_unknown" })).toBe(true);
+    expect(validateConflict({ error: "Pending interaction", code: "chat_error" })).toBe(false);
     expect(validateConflict({ error: "Pending interaction", blocker: "interaction" })).toBe(false);
     for (const invalid of [-1, 0.1, null, "1", Number.MAX_SAFE_INTEGER + 1]) {
       expect(validateSummary({ ...conversation, switchRevision: invalid })).toBe(false);
@@ -188,6 +196,23 @@ describe("API contract structure", () => {
     // Published as present only as `true`, on both carriers.
     expect(validate({ ...live[0]!, usage: { costUsd: 0.01, costEstimated: false } })).toBe(false);
     expect(validate({ ...worker, workerSession: { ...worker.workerSession, costEstimated: false } })).toBe(false);
+  });
+  test("later visits qualify usage and steer-refused examples like the workspace", async () => {
+    const { publicRow } = await import("../src/chat/thread-id");
+    const { steerRefusedNotice } = await import("../src/chat/types");
+    const { parseConversationItem } = await import("../src/chat/validation");
+    const { components: { schemas } } = await readYaml<{ components: { schemas: Record<string, object> } }>("api/openapi.yaml");
+    const schema = schemas.ConversationItem as { examples: unknown[] };
+    const validate = createAjv().compile(schemaForAjv(schema, schemas));
+    const items = schema.examples.map(item => {
+      expect(validate(item), JSON.stringify(validate.errors)).toBe(true);
+      return parseConversationItem(item);
+    });
+    expect(items).toContainEqual(expect.objectContaining({
+      type: "assistant_message", id: publicRow(1, "usage:msg-7"), segment: 1, markdown: "", usage: { input: 42, output: 9 },
+    }));
+    const notice = steerRefusedNotice("request-7", "The agent refused this steer.", 1724100300001);
+    expect(items).toContainEqual({ ...notice, id: publicRow(2, notice.id), segment: 2, sourceAgent: "antigravity" });
   });
   test("a steer-refused notice fits the closed notice schema and names its request through its id", async () => {
     const { parseConversationItem } = await import("../src/chat/validation");

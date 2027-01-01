@@ -115,8 +115,39 @@ test("refusing a switch preserves the private draft; cancelling cannot retry the
   expect(f.prompts).toHaveLength(1);
   f.context.switchTarget = () => undefined;
   await f.composer.submit();
-  expect(f.prompts[1]?.[8]).toBeUndefined();
+  expect(f.prompts[1]?.[8]).toEqual({ switchRevision: 0 });
   expect(f.prompts[1]?.[1]).not.toBe(f.prompts[0]?.[1]);
+});
+
+test("a definite pre-dispatch failure restores the switch draft but an ambiguous server failure does not", async () => {
+  for (const [status, code, restored] of [[409, "chat_error", true], [409, "operation_outcome_unknown", false], [502, "chat_error", false]] as const) {
+    const f = fixture({ prompt: async () => { throw new ChatTransportError("Dispatch failed", status, code); } });
+    const target = { targetAgentId: "other", switchRevision: 0 };
+    f.context.switchTarget = () => target;
+    f.setProjection({ status: "idle" });
+    f.composer.edit("private draft");
+    await f.composer.attach([image()]);
+    await f.composer.submit();
+    expect(f.texts.get("one")).toBe(restored ? "private draft" : "");
+    expect(f.composer.pendingAttachments()).toHaveLength(restored ? 1 : 0);
+    expect(f.composer.acceptedDrafts("one")).toHaveLength(restored ? 0 : 1);
+  }
+});
+
+test("Undo waiting for command discovery cannot follow a switch", async () => {
+  const f = fixture();
+  f.context.commandsAvailable = () => false;
+  f.context.reloadCommands = async () => {
+    f.setProjection({ conversation: { id: "one", title: "Test", createdAt: 1, updatedAt: 1, status: "idle", switchRevision: 1 } });
+    return true;
+  };
+  let calls = 0;
+  f.transport.undo = async () => { calls++; throw new Error("unexpected"); };
+  f.composer.edit("/undo");
+  await f.composer.submit();
+  expect(calls).toBe(0);
+  expect(f.texts.get("one")).toBe("/undo");
+  expect(f.errors.at(-1)?.[0]).toContain("destination changed");
 });
 
 test("a late receipt cannot attach the previous visit's request or images to a reused message id", async () => {

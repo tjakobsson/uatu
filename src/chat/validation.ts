@@ -270,7 +270,15 @@ export function parseAgentChatStatuses(value: unknown): AgentChatStatus[] {
 
 export function parseConversationSummary(value: unknown): ConversationSummary {
   const record = expectRecord(value, "conversation summary");
-  expectKeys(record, ["id", "title", "createdAt", "updatedAt", "status", "agent", "switchRevision"], "conversation summary");
+  expectKeys(record, [
+    "agent",
+    "createdAt",
+    "id",
+    "status",
+    "switchRevision",
+    "title",
+    "updatedAt",
+  ], "conversation summary");
   expectIdentity(record.id, "conversation id");
   expectString(record.title, "conversation title");
   expectTimestamp(record.createdAt, "createdAt");
@@ -528,7 +536,26 @@ export function parseConversationItem(value: unknown): ConversationItem {
       if (record.label !== undefined) expectNonEmptyString(record.label, "reasoning label");
       break;
     case "tool":
-      expectTimelineKeys(record, ["id", "type", "createdAt", "name", "status", "completedAt", "input", "output", "error", "images", "imagesOmitted", "childConversationId", "model", "usage", "descendants", "elapsedMs", "workerSession", "workerSegment"], type);
+      expectTimelineKeys(record, [
+        "childConversationId",
+        "completedAt",
+        "createdAt",
+        "descendants",
+        "elapsedMs",
+        "error",
+        "id",
+        "images",
+        "imagesOmitted",
+        "input",
+        "model",
+        "name",
+        "output",
+        "status",
+        "type",
+        "usage",
+        "workerSegment",
+        "workerSession",
+      ], type);
       expectOptionalCount(record.workerSegment, "workerSegment");
       expectWorkerSession(record.workerSession);
       expectOptionalTimestamp(record.completedAt, "completedAt");
@@ -665,8 +692,8 @@ export function parseConversationItem(value: unknown): ConversationItem {
         "toolUseIds",
         "type",
         "usage",
-        "workerSession",
         "workerSegment",
+        "workerSession",
       ], type);
       expectOptionalCount(record.workerSegment, "workerSegment");
       if (record.activity !== undefined) {

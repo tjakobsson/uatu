@@ -113,16 +113,16 @@ export function createPlanUsageReadout(context: PlanUsageContext): { sync(): voi
   // by agent, by kind of agent, or by model — one at a time, the reader's
   // choice, remembered. Totals the agent tallies itself (Claude Code) come per
   // model only: no control, no total line, the block as it has always read.
-  let paintedSession: { session: ConversationTotals; items: readonly ConversationItem[] } | undefined;
+  let paintedSession: { session: ConversationTotals; items: readonly ConversationItem[]; partial: boolean } | undefined;
   const receiptView = (session: ConversationTotals): ReceiptView => session.receipt ? context.receiptView() ?? "agents" : "models";
-  const paintPlanSession = (session: ConversationTotals | undefined, items: readonly ConversationItem[]) => {
+  const paintPlanSession = (session: ConversationTotals | undefined, items: readonly ConversationItem[], partial: boolean) => {
     if (!planSession || !planSessionCost || !planSessionModels) return;
-    paintedSession = session ? { session, items } : undefined;
+    paintedSession = session ? { session, items, partial } : undefined;
     planSession.hidden = !session;
     if (!session) return;
     // "This conversation", or "since HH:MM" when the tally began after the
     // conversation's first message (a workspace restarted mid-conversation).
-    const title = sessionTotalsTitle(session, items);
+    const title = partial ? "Loaded history · partial cost" : sessionTotalsTitle(session, items);
     if (planSessionTitle) planSessionTitle.textContent = title;
     planSession.setAttribute("aria-label", title);
     const parts = [formatCost(session.costUsd, session.costEstimated)];
@@ -149,7 +149,7 @@ export function createPlanUsageReadout(context: PlanUsageContext): { sync(): voi
   };
   const chooseReceiptView = (view: ReceiptView, focus: boolean) => {
     context.chooseReceiptView(view);
-    if (paintedSession) paintPlanSession(paintedSession.session, paintedSession.items);
+    if (paintedSession) paintPlanSession(paintedSession.session, paintedSession.items, paintedSession.partial);
     if (focus) planSessionViews?.querySelector<HTMLElement>(`[data-receipt-view="${view}"]`)?.focus();
   };
   planSessionViews?.addEventListener("click", event => {
@@ -219,6 +219,8 @@ export function createPlanUsageReadout(context: PlanUsageContext): { sync(): voi
     // them (Claude Code), else folded from the priced usage carriers
     // (OpenCode). Either way the chip and the block below read one figure.
     const totals = projection && declares("context") ? resolveSessionTotals(projection.items) : undefined;
+    const partial = !!projection?.conversation?.switchRevision && (!!projection.olderCursor ||
+      projection.items.some(item => item.type === "notice" && item.code === "history-unavailable"));
     // One chip for the plan and the standing together. It can be shown for
     // a standing alone, so a login with no plan is not left with nowhere to
     // say it is rate limited.
@@ -235,7 +237,7 @@ export function createPlanUsageReadout(context: PlanUsageContext): { sync(): voi
       return;
     }
     const hasWindows = Boolean(plan && planHasRows(plan));
-    planUsageSummary.textContent = chip.text;
+    planUsageSummary.textContent = partial && chip.kind === "cost" ? `${chip.text} · partial` : chip.text;
     planUsage.dataset.level = chip.level;
     planUsage.dataset.summary = chip.kind;
     // Touch shows the chip as a one-line indicator in the Chat header (short
@@ -244,7 +246,7 @@ export function createPlanUsageReadout(context: PlanUsageContext): { sync(): voi
     // 83%"); either adds a standing with its reset where its words omit it.
     const standingName = standing && chip.kind !== "rate-limit" ? ` · ${rateLimitBadgeLabel(standing)}` : "";
     const estimateName = chip.kind === "cost" && totals?.costEstimated ? ` · ${ESTIMATE_LABEL.toLowerCase()}` : "";
-    const desktopLabel = chip.kind === "rate-limit" ? chip.text : `${chip.kind === "plan" ? "Plan usage" : "Conversation cost"}: ${chip.text}${estimateName}${standingName}`;
+    const desktopLabel = chip.kind === "rate-limit" ? chip.text : `${chip.kind === "plan" ? "Plan usage" : partial ? "Partial conversation cost" : "Conversation cost"}: ${chip.text}${estimateName}${standingName}`;
     const pill = usagePill(summary, standing, chip.level);
     planUsageSummary.dataset.labelDesktop = desktopLabel;
     planUsageSummary.dataset.labelTouch = pill ? usagePillLabel(pill, summary, standing) : desktopLabel;
@@ -265,7 +267,7 @@ export function createPlanUsageReadout(context: PlanUsageContext): { sync(): voi
     // Folded totals are a fresh object per fold, so they are keyed by what
     // they say: a restated carrier that moved the cost repaints, one that
     // did not is a no-op.
-    const totalsKey = totals ? JSON.stringify([totals.costUsd, totals.costEstimated, totals.models, totals.receipt?.lines]) : undefined;
+    const totalsKey = totals ? JSON.stringify([partial, totals.costUsd, totals.costEstimated, totals.models, totals.receipt?.lines]) : undefined;
     if (report === paintedPlanReport && totalsKey === paintedTotalsKey && sameStanding) return;
     paintedPlanReport = report;
     paintedTotalsKey = totalsKey;
@@ -286,7 +288,7 @@ export function createPlanUsageReadout(context: PlanUsageContext): { sync(): voi
         : "This login reports no plan limits · open for this conversation's cost and per-model usage" + (totals?.costEstimated ? " · " + ESTIMATE_LABEL.toLowerCase() : "");
     planUsageSummary.title = planSummaryBaseTitle;
     paintPlanRows();
-    paintPlanSession(totals, projection?.items ?? []);
+    paintPlanSession(totals, projection?.items ?? [], partial);
     if (own?.plan) noteUsageReport({ plan: own.plan, reportedAt: own.createdAt });
   };
   // The read time and its age beside the plan name, and the stale mark on

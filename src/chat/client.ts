@@ -98,12 +98,19 @@ const INVENTORY_INTERRUPTED = "Chat inventory connection interrupted; reconnecti
 export class ChatApiClient {
   private startupReadMs = 65_000;
   private readonly agentReady = new Map<string, boolean>();
-  private readonly bindings = new Map<string, { revision: number; agentId: string }>();
+  private installed?: (id: string) => ConversationSummary | undefined;
   constructor(
     private readonly fetcher: FetchLike = (input, init) => fetch(input, init),
     private readonly live: () => LiveChannel = liveChannel,
     private readonly readBudgets: { ordinaryMs?: number; startupMs?: number } = {},
   ) {}
+
+  // Reads are speculative: even a successful head can belong to a failed
+  // range, an abandoned selection or a closed drill-down. Ask the projection
+  // owner at dispatch rather than maintaining a second cursor in transport.
+  bindProjections(installed: (id: string) => ConversationSummary | undefined): void {
+    this.installed = installed;
+  }
 
   async status(signal?: AbortSignal): Promise<AgentChatStatus[]> {
     const statuses = await this.get(appUrl("/api/chat/status"), parseAgentChatStatuses, signal);
@@ -158,17 +165,10 @@ export class ChatApiClient {
   async snapshot(conversationId: string, cursor?: string, signal?: AbortSignal): Promise<ConversationSnapshot> {
     const query = new URLSearchParams({ limit: "50" });
     if (cursor) query.set("cursor", cursor);
-    const binding = this.bindings.get(conversationId);
+    const agent = this.installed?.(conversationId)?.agent;
     // Before the first snapshot any cold agent could be the active one.
-    const cold = binding ? this.agentReady.get(binding.agentId) === false : [...this.agentReady.values()].includes(false);
-    const snapshot = await this.get(appUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}?${query}`), parseConversationSnapshot, signal, cold ? this.coldReadBudget() : undefined);
-    // Only a current projection can advance the write precondition. Inventory,
-    // older pages and stream updates can arrive before the reader sees a switch.
-    const { id, switchRevision: revision, agent } = snapshot.conversation;
-    if (!cursor && !signal?.aborted && id === conversationId && agent && revision && revision > (this.bindings.get(id)?.revision ?? 0)) {
-      this.bindings.set(id, { revision, agentId: agent.id });
-    }
-    return snapshot;
+    const cold = agent ? this.agentReady.get(agent.id) === false : [...this.agentReady.values()].includes(false);
+    return this.get(appUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}?${query}`), parseConversationSnapshot, signal, cold ? this.coldReadBudget() : undefined);
   }
 
   prompt(conversationId: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[], delivery?: MessageDelivery, switching?: { targetAgentId?: string; switchRevision?: number }): Promise<{
@@ -494,7 +494,8 @@ export class ChatApiClient {
 
   private mutateConversation<T>(id: string, suffix: string, body: object, parse: (value: unknown) => T, method = "POST"): Promise<T> {
     const path = appUrl(`/api/chat/conversations/${encodeURIComponent(id)}${suffix}`);
-    return this.mutate(path, { switchRevision: this.bindings.get(id)?.revision, ...body }, parse, method);
+    const installed = this.installed?.(id);
+    return this.mutate(path, { switchRevision: installed ? installed.switchRevision ?? 0 : undefined, ...body }, parse, method);
   }
 
   private async mutate<T>(path: string, body: unknown, parse: (value: unknown) => T, method = "POST"): Promise<T> {

@@ -8,7 +8,7 @@ The reference is T3 Code's [portable handoff](https://github.com/pingdotgg/t3cod
 
 ## Goals / Non-Goals
 
-**Goals:** Keep existing conversation links working, bound history reads independently of transcript length, and make delivery, access and file rollback depend on verified native ownership.
+**Goals:** Keep existing conversation links working, bound warm, verified history reads independently of transcript length, and make delivery, access and file rollback depend on verified native ownership.
 
 **Non-goals:** Switching mid-turn, moving live processes, combining unrelated existing conversations, editing native transcript files, changing login or permission settings, enabling unrelated MCP groups for Antigravity, or changing the legacy OpenCode 1.x stack.
 
@@ -46,7 +46,7 @@ Enforce Undo, Revert, Redo and Restore at the current segment's lower bound **be
 
 Read only visible, accepted conversation rows up to a verified boundary. Allow user text, attributed assistant text (label partial work), attached notes and excerpts parsed using `src/preview/quote.ts`, and a small set of outcomes: tool name and terminal status, command exit status, file operation and relative path. Exclude reasoning, tool payloads, assistant usage-only rows, attachment bytes and links to private blobs, pending or reverted content, interaction responses, child transcripts, side answers and earlier synthetic context. Never follow a file path to generate history.
 
-For a first visit, select from the whole eligible range; for a verified resume, start after the last delivered native turn for that binding. Fall back to a fresh session and bounded context only on positive evidence that resume is impossible, not a transient failure. Prioritize the original request when missing, recent exchanges, notes before their excerpts, then outcomes. Keep chronological order after selection. Use a 16,000-token ceiling, reserving room for the new prompt, attachments, instructions, tools and response; use conservative UTF-8 byte estimates without reliable counts. Bound source reads as well as output, with first-turn and recent-page reads plus references for skipped ranges. Never truncate the draft. Fail clearly if the new request cannot fit.
+For a first visit, select from the whole eligible range; for a verified resume, start after the last delivered native turn for that binding. Fall back to a fresh session and bounded context only on positive evidence that resume is impossible, not a transient failure. Prioritize the original request when missing, recent exchanges, notes before their excerpts, then outcomes. Keep chronological order after selection. Use a 16,000-token ceiling, reserving room for the new prompt, attachments, instructions, tools and response; use conservative UTF-8 byte estimates without reliable counts. Bound warm, verified history reads as well as output, with first-turn and recent-page reads plus references for skipped ranges. Never truncate the draft. Fail clearly if the new request cannot fit.
 
 Deliver attributed historical data separately from the reader's instructions. Prefer a provider context channel; if inline delivery is required, use a delimited envelope with recorded delivery ID, byte extent and digest bound to the exact native prompt. Strip only verified Uatu-added content on live normalization, replay, title generation, copy, undo and later handoffs. A pasted lookalike is ordinary user text. Do not ask a second model to summarize or assume a model will call MCP before acting.
 
@@ -63,7 +63,7 @@ An ACP schema or a configured server is not proof of working tool calls. Block r
 - **A different provider receives conversation text.** → Name the destination before Send, disclose sharing and apply identical exclusions to automatic and on-demand reads. Text deliberately included by the user can itself contain sensitive information.
 - **Native transcripts change outside Uatu.** → Verify range identity and ownership before reads or mutations, invalidate affected positions and report gaps. Do not infer completion or replay submissions.
 - **A provider accepts just before a crash.** → Persist intent and correlate provider evidence. Keep unresolved deliveries visibly blocked rather than promise exactly-once execution without evidence.
-- **A large thread spans many switches.** → Index segment boundaries; exercise bounded reads, stream recovery and the existing large Claude transcript budgets. Never materialize the whole history for a page or MCP slice.
+- **A large thread spans many switches.** → Index segment boundaries; exercise bounded reads, stream recovery and the existing large Claude transcript budgets. A cold, changed, disconnected, oversized or evicted native history may require a scan or replay to validate positions. Reuse verified indexes for bounded warm page and MCP reads. Always bound the handoff and tool response; never persist a second transcript.
 
 ## Migration Plan
 

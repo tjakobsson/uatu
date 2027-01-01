@@ -1299,7 +1299,13 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
         }
         const selection = targetAgentId !== undefined || body.switchRevision !== undefined
           ? { targetAgentId, switchRevision: body.switchRevision as number | undefined } : undefined;
-        return run(() => deps.chatService.prompt(id, requestId, body.text as string, model, mode, variant, attachments, delivery, withPrompterAdmission(id, context), operationReceipt, selection), 202);
+        const result = await run(() => deps.chatService.prompt(id, requestId, body.text as string, model, mode, variant, attachments, delivery, withPrompterAdmission(id, context), operationReceipt, selection), 202);
+        // An ambiguous native dispatch is a typed operation_outcome_unknown.
+        // A server-side refusal before dispatch is safe to restore, unlike a
+        // lost HTTP acknowledgement or an upstream proxy failure.
+        return targetAgentId && result.status >= 500
+          ? chatError(409, "Could not prepare the destination agent. Check its availability and try again")
+          : result;
       }),
     },
     // Multipart rather than JSON: image bytes ride the request as a file
@@ -1591,7 +1597,8 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
     // of an accepted switch still names the previous binding.
     const execute = () => operation(id, body, context, token ?? undefined);
     if (keys.includes("targetAgentId") || !deps.chatService.withMutation) return execute();
-    try { return await deps.chatService.withMutation(id, revision, execute); }
+    const changesHistory = keys.includes("title") || /\/(undo|redo|revert|restore)$/.test(new URL(request.url).pathname);
+    try { return await deps.chatService.withMutation(id, revision, execute, changesHistory); }
     catch (error) { return normalizedChatError(error); }
   }
 }

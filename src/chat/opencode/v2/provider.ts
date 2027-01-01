@@ -10,7 +10,8 @@ import type { ListPrices } from "./list-prices";
 import { stableProviderId } from "../message-id";
 import { measureChatWork } from "../../performance";
 import { HistoryReuse, historyVersion } from "../../history-reuse";
-import { TimelinePositions, messageRowsIdentity } from "../../history-position";
+import { HistoryChangedError, TimelinePositions, messageRowsIdentity } from "../../history-position";
+import { ThreadPages } from "./thread-page";
 import { historyFacts, BackgroundTaskUnavailableError, InterruptNotAppliedError, OperationOutcomeUnknownError, InvalidQuestionAnswerError, ReversibleHistoryTargetError, type PendingInboxEntry } from "../../provider";
 import type {
   ChatProvider,
@@ -21,6 +22,7 @@ import type {
   ProviderHistoryPage,
   ProviderPermissionReply,
   ProviderSession,
+  TranscriptReadIntent,
   StoredMessageAccounting,
   WorkerSourceGuard,
   WorkerRecoverySource,
@@ -37,7 +39,14 @@ import { SessionChanges } from "./session-changes";
 import type { UatuToolRegistry } from "../../uatu-tools/registry";
 import { OPENCODE_AGENT } from "../descriptor";
 import { connectOpenCodeUatuTools, type ConnectClientMcp, type OpenCodeUatuTools, type UatuToolsDiagnostic } from "./uatu-tools";
-import { V2NativeHistory, pendingOutcomeSignature, parentCounterproofMaxFacts, parentCounterproofMaxBytes, type PendingOutcomeRead } from "./native-history";
+import {
+  type PendingOutcomeRead,
+  ThreadReadInvalidatedError,
+  V2NativeHistory,
+  parentCounterproofMaxBytes,
+  parentCounterproofMaxFacts,
+  pendingOutcomeSignature,
+} from "./native-history";
 
 /**
  * The OpenCode 2.x provider: the same `ChatProvider` seam as the 1.x stack,
@@ -126,6 +135,7 @@ export function createOpenCodeV2Provider(options: {
 
 export class OpenCodeV2Provider implements ChatProvider {
   private readonly nativeHistory: V2NativeHistory;
+  private readonly threadPages = new ThreadPages();
   // Only verified, workspace-confined parentage is reusable; never session
   // status, cost, timestamps, or failed checks. Match the live worker budget.
   private readonly childParents = new HistoryReuse<readonly [string, string]>(4 * 1024 * 1024, 8_192);
@@ -514,6 +524,46 @@ export class OpenCodeV2Provider implements ChatProvider {
     return { ...(model ? { model } : {}), ...(mode ? { mode } : {}), ...(variant ? { variant } : {}) };
   }
 
+  // An older visit and the current one can share the same session. A
+  // streamed append retires in-flight reads of both. Recheck under the same
+  // deadline, without relaxing the original cursor's prefix validation.
+  async readThreadPage(sessionId: string, options: { cursor?: string; limit: number; intent?: TranscriptReadIntent }): Promise<ProviderHistoryPage> {
+    const signal = this.readSignal(AbortSignal.timeout(25_000));
+    for (let attempt = 0; ; attempt++) {
+      try { return await this.readArchivedPosition(sessionId, options, signal); }
+      catch (error) {
+        if (!(error instanceof ThreadReadInvalidatedError) || attempt >= 2 || signal.aborted) throw error;
+      }
+    }
+  }
+
+  private async readArchivedPosition(sessionId: string, options: { cursor?: string; limit: number }, signal: AbortSignal) {
+    const { info } = await this.coveredRead(signal, () => this.classifiedSessionLookup(sessionId, signal));
+    if (!info || info.id !== sessionId) throw new HistoryChangedError();
+    const record = this.sessionChanges.snapshotRecord(sessionId);
+    return this.nativeHistory.threadRead(sessionId, async watch => {
+      const { messages } = await this.nativeHistory.complete(sessionId, signal);
+      const boundary = stringValue(asRecord(info.revert).messageID);
+      const associations: { unchanged(): boolean }[] = [];
+      const page = await this.threadPages.read(sessionId, messages, boundary, options, async children => {
+        // Verify associations only. Do not recover child transcripts, infer
+        // outcomes, adopt workers, or register active controls on this path.
+        watch(children);
+        const verified = new Set<string>();
+        const deadline = AbortSignal.any([signal, AbortSignal.timeout(1_000)]);
+        await this.verifyChildren(children, sessionId, deadline, child => {
+          const snapshot = this.sessionChanges.snapshotRecord(child);
+          if (snapshot) associations.push(snapshot);
+          verified.add(child);
+        }, true);
+        return verified;
+      }, this.listPrices?.snapshot());
+      signal.throwIfAborted();
+      if (!record?.unchanged() || associations.some(child => !child.unchanged())) throw new ThreadReadInvalidatedError();
+      return page;
+    });
+  }
+
   /**
    * History is read whole and paged locally, as on 1.x: the revert boundary
    * hides the reverted suffix, and each assistant record is paired with the
@@ -813,7 +863,7 @@ export class OpenCodeV2Provider implements ChatProvider {
     const normalized = new Map<string, { item: import("../../types").ConversationItem; index: number }>();
     const origins = new Map<string, number>();
     visible.forEach((message, index) => {
-      for (let item of normalizeStoredMessage(message, true, { workers, parent: sessionId }, prepared[index], executionLiveness.get(messageIdentity(message)), prices)) {
+      for (let item of normalizeStoredMessage(message, true, { workers, parent: sessionId }, prepared[index], executionLiveness.get(messageIdentity(message)), prices, executionLiveness.interrupted.has(messageIdentity(message)))) {
         if (!origins.has(item.id)) origins.set(item.id, index);
         if (optionalEnrichment && item.type === "tool" && item.childConversationId && !verified.has(item.childConversationId)) {
           const { childConversationId: _unverified, ...transcript } = item;
@@ -3197,7 +3247,10 @@ function reversibleContext(messages: StoredMessage[], info: SessionRecord | null
         id: item.id,
         providerId,
         draft: { text: item.text, ...(item.attachments?.length ? { attachments: item.attachments } : {}) },
-        summary: item.text.trim() || item.attachments?.map(attachment => attachment.name).join(", ") || "Message",
+        // The switch proof covers the exact prefix bytes, including the final
+        // newline when an image is the entire request.
+        summary: /^\[Uatu delivery [^\n]+\]\n/.test(item.text) || item.text.startsWith('Uatu history "') && item.text.includes("\nEnd Uatu history. New user request:\n")
+          ? item.text : item.text.trim() || item.attachments?.map(attachment => attachment.name).join(", ") || "Message",
       }];
     } catch {
       return [];

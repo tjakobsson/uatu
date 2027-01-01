@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { waitFor } from "../../../tests/wait";
 
 import { UatuToolRegistry } from "../uatu-tools/registry";
 import { createThreadToolGroup } from "../uatu-tools/thread-tools";
@@ -144,7 +145,7 @@ test("parallel new sessions isolate credentials and attribution; exit, idle, loa
   expect(item.text).toBe(`Earlier: antigravity:${a.id}`);
   expect((await read(second, { ref: item.ref })).result.isError).toBe(true);
   exits.get(a.id)!();
-  while (provider.threadLookupReady(a.id)) await Bun.sleep(1);
+  await waitFor(() => !provider.threadLookupReady(a.id), "the exited ACP process to retire its thread endpoint");
   expect(provider.threadLookupReady(a.id)).toBe(false);
   await expect(read(first)).rejects.toThrow();
   expect((await earlier(second)).text).toBe(`Earlier: antigravity:${b.id}`);
@@ -170,7 +171,7 @@ for (const load of ["hang", "fail"] as const) test(`load ${load} leaves no acces
 test("the MCP title still needs a decision; cancellation aborts pending reads", async () => {
   const { provider, endpoints, permission, started, aborted } = fixture({ holdRead: true });
   const { id } = await provider.createSession("a");
-  await provider.prompt(id, { id: "1", text: "permission", delivery: "queue" });
+  await provider.prompt(id, { id: "1", text: "permission", delivery: "queue", handoff: true });
   for await (const event of provider.events(AbortSignal.timeout(1000))) {
     if (event.eventType === "session/request_permission") break;
   }
@@ -196,20 +197,35 @@ test("the MCP title still needs a decision; cancellation aborts pending reads", 
 for (const options of [{ http: false }, { discover: false }, { noThread: true }]) test(`ordinary chat without lookup: ${JSON.stringify(options)}`, async () => {
   const { provider, prompts, diagnostics } = fixture(options);
   const { id } = await provider.createSession("a");
-  expect(provider.describe().capabilities).not.toContain("uatu-tools");
+  expect(provider.describe().capabilities.includes("uatu-tools")).toBe(options.discover === false);
   expect(provider.threadLookupReady(id)).toBe(false);
   if (!options.noThread) expect(diagnostics[0]).toContain("lookup unavailable");
   await provider.prompt(id, { id: "1", text: "ordinary", delivery: "queue" });
   expect(prompts).toEqual(["ordinary"]);
 });
 
+test("cold listing publishes transport support before any session handshake", async () => {
+  const { provider, endpoints } = fixture();
+  expect(provider.describe().capabilities).not.toContain("uatu-tools");
+  const events = provider.events(AbortSignal.timeout(1000))[Symbol.asyncIterator]();
+  const tick = events.next();
+  await provider.listSessions();
+  expect((await tick).value).toMatchObject({ eventType: "uatu-thread", catalogsChanged: true });
+  expect(provider.describe().capabilities).toContain("uatu-tools");
+  expect(endpoints).toHaveLength(0);
+  await events.return?.();
+});
+
 test("connection loss invalidates discovery until a fresh handshake, without replay", async () => {
   const { provider, endpoints, prompts, diagnostics } = fixture();
   const { id } = await provider.createSession("a");
-  await provider.prompt(id, { id: "1", text: "ordinary", delivery: "queue" });
+  const healthy = await provider.createSession("b");
+  await provider.prompt(id, { id: "1", text: "ordinary", delivery: "queue", handoff: true });
   const [endpoint] = endpoints;
   await fetch(endpoint.url, { method: "DELETE", headers: { authorization: endpoint.headers[0].value } });
   expect(provider.threadLookupReady(id)).toBe(false);
+  expect(provider.threadLookupReady(healthy.id)).toBe(true);
+  expect(provider.describe().capabilities).toContain("uatu-tools");
   expect(diagnostics[0]).toContain("lookup unavailable");
   expect((await read(endpoint)).error).toBeDefined();
   await discover(endpoint);

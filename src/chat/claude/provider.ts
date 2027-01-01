@@ -9,6 +9,7 @@ import { claudeUatuToolOptions } from "./uatu-tools";
 import { HistoryChangedError } from "../history-position";
 import { PendingInteractions, type InteractionRegistration, type PendingInteraction, type Synchronous } from "../pending-interactions";
 import { PushQueue } from "../push-queue";
+import { threadPage } from "./thread-page";
 
 import {
   BackgroundTaskUnavailableError,
@@ -16,11 +17,11 @@ import {
   InvalidQuestionAnswerError,
   type NormalizedProviderEvent,
   type NormalizedProviderUpdate,
+  OperationOutcomeUnknownError,
   type PendingBackgroundTask,
   type PendingPermission,
   type PendingQuestion,
   type PendingScheduledWakeup,
-  type ProviderAttachment,
   type ProviderHistoryPage,
   type ProviderPermissionReply,
   type ProviderSession,
@@ -30,7 +31,7 @@ import {
   type TranscriptReadIntent,
   UnsupportedVariantSelectionError,
 } from "../provider";
-import type { ContextWindowItem, ContextWindowMetadata, ConversationItem, MessageDelivery, ScheduledWakeupItem } from "../types";
+import type { ContextWindowItem, ContextWindowMetadata, ConversationItem, ScheduledWakeupItem } from "../types";
 import { claudeWindowAnswer, type ClaudeWindowAnswer, type WindowDiagnostic } from "./context-window";
 import { LOGIN_FAILED_NOTICE_CODE, TASK_OUTPUT_TAIL_MAX_BYTES, type AgentUsageReport, type BackgroundTaskOutput, type ChatAgent, type ChatLoginState, type ChatCommand, type ChatMode, type ChatModel, type ConversationConfiguration, type ModelSelection, type PermissionRequest, type PlanExtraUsage, type PlanModelWindow, type PlanUtilization, type PlanUtilizationWindow, type QuestionRequest, type ReversibleHistoryResult, type ReversibleHistoryState, type SessionModelTotals, type SessionTotals, type StructuredQuestion, type UsageReadMode, type UsageReadResult } from "../types";
 import { nextCronFire } from "./cron";
@@ -443,6 +444,7 @@ type LiveSession = {
   // Set by interrupt(): the turn's terminal result reports the user's
   // cancellation, not a failure of its own.
   interrupted?: boolean;
+  replyIds?: Set<string>;
   // The latest context probe's turn; an older probe's answer is discarded.
   reportGeneration?: number;
   // The login answered the usage read with no windows: later reads are for
@@ -731,6 +733,7 @@ export class ClaudeProvider implements ChatProvider {
   // attributed model on the wire may be an alias, not the requested default.
   private readonly windowBindings = new WeakMap<ContextWindowItem, { selection: string; resolvedModel: string; resolutionKey: string }>();
   private readonly usageContexts = new Map<string, { contextKey: string; model?: ModelSelection }>();
+  private readonly interruptedReplies = new Map<string, true>();
   private readonly latestContextUsage = new Map<string, Extract<ConversationItem, { type: "assistant_message" | "context_report" }>>();
   private readonly windowDiagnosticRecords: WindowDiagnostic[] = [];
   private readonly onWindowDiagnostic?: (diagnostic: WindowDiagnostic) => void;
@@ -1459,6 +1462,14 @@ export class ClaudeProvider implements ChatProvider {
   }
 
   async listMessages(sessionId: string, options: { cursor?: string; after?: string | null; limit: number; timeline?: boolean; intent?: TranscriptReadIntent }): Promise<ProviderHistoryPage> {
+    return this.historyPage(sessionId, options, false);
+  }
+
+  readThreadPage(sessionId: string, options: { cursor?: string; limit: number; intent?: TranscriptReadIntent }): Promise<ProviderHistoryPage> {
+    return this.historyPage(sessionId, options, true);
+  }
+
+  private async historyPage(sessionId: string, options: { cursor?: string; after?: string | null; limit: number; timeline?: boolean; intent?: TranscriptReadIntent }, thread: boolean): Promise<ProviderHistoryPage> {
     await this.restoreDurableState();
     // A catalog can enrich later reads. Native history remains readable while
     // the optional probe is pending; unresolved model readouts stay unknown.
@@ -1478,6 +1489,7 @@ export class ClaudeProvider implements ChatProvider {
       if (child && !this.liveChild(sessionId)) throw new Error(`unknown Claude subagent transcript: ${sessionId}`);
       if (!child && !this.pending.has(sessionId) && !this.live.has(sessionId)) throw new Error(`unknown Claude conversation: ${sessionId}`);
       if (options.cursor !== undefined) throw new HistoryChangedError();
+      if (thread) return { items: [], accounting: [] };
       return { items: this.recoveredWindows(sessionId, []), accounting: [], facts: { launchers: [], pricedCarriers: [], item: () => undefined }, ...(options.timeline ? { timeline: [] } : {}) };
     }
     // Everything below reads the reading synchronously: it is valid until
@@ -1487,6 +1499,9 @@ export class ClaudeProvider implements ChatProvider {
       const context = this.usageContexts.get(`${sessionId}:${item.id}`);
       return context ? { ...item, ...context } : item;
     };
+    // The indexed page already respects a staged revert. Avoid enumerating
+    // launchers and priced carriers across the entire visible transcript.
+    if (thread) return threadPage(reading, options.cursor, options.limit, id => this.interruptedReplies.has(`${sessionId}:${id}`));
     const page = reading.page(options.cursor, options.limit, options.after);
     const items = page.items.map(withContext);
     return {
@@ -1552,13 +1567,13 @@ export class ClaudeProvider implements ChatProvider {
   // `delivery` is accepted for the seam's sake and not read: this agent does
   // not declare `steering`, so the adapter never asks it to steer, and every
   // prompt it receives is a dispatch onto an idle session.
-  async prompt(sessionId: string, input: { id: string; text: string; delivery: MessageDelivery; attachments?: ProviderAttachment[]; model?: ModelSelection; mode?: string; variant?: string }): Promise<{ messageId: string }> {
+  async prompt(sessionId: string, input: Parameters<ChatProvider["prompt"]>[1]): Promise<{ messageId: string }> {
     await this.restoreDurableState();
     if (this.disposed) throw new Error("Claude provider is disposed");
     // An accepted prompt is admitted work until the provider accepts it or
     // queues its rollback: shutdown lets it finish within its grace, and
     // drains its rollback (a staged revert's included) before it returns.
-    const running = this.promptAdmitted(sessionId, input);
+    const running = this.promptAdmitted(sessionId, input.handoff && !isPromptUuid(input.id) ? { ...input, id: randomUUID() } : input);
     const tracked = running.then(() => undefined, () => undefined);
     this.prompts.add(tracked);
     try {
@@ -1568,7 +1583,7 @@ export class ClaudeProvider implements ChatProvider {
     }
   }
 
-  private async promptAdmitted(sessionId: string, input: { id: string; text: string; delivery: MessageDelivery; attachments?: ProviderAttachment[]; model?: ModelSelection; mode?: string; variant?: string }): Promise<{ messageId: string }> {
+  private async promptAdmitted(sessionId: string, input: Parameters<ChatProvider["prompt"]>[1]): Promise<{ messageId: string }> {
     if (parseSubagentId(sessionId)) throw new Error("a subagent transcript is read-only");
     if (input.mode !== undefined) {
       const modes = await this.listModes();
@@ -1720,12 +1735,12 @@ export class ClaudeProvider implements ChatProvider {
       outcome: "handled",
       eventType: "prompt.accepted",
     });
-    // A replacement for a staged revert, and any prompt reaching this point
-    // during the shutdown grace, is acknowledged (and the revert finalized)
+    // A handoff, replacement for a staged revert, or prompt reaching this
+    // point during shutdown is acknowledged (and any revert finalized)
     // only once the SDK has taken its input from the still-open query; one
     // it never takes is refused and rolled back, so a revert's boundary and
     // Redo stay. Any other prompt is acknowledged here, as before.
-    const awaitsDelivery = stagedBefore !== undefined || this.disposed;
+    const awaitsDelivery = input.handoff || stagedBefore !== undefined || this.disposed;
     if (!awaitsDelivery) {
       accept();
       this.retitleFromFirstPrompt(sessionId, input.text);
@@ -1761,7 +1776,7 @@ export class ClaudeProvider implements ChatProvider {
       type: "user",
       // Keep the accepted row's identity when the SDK writes its transcript.
       // Synthetic command IDs and test-provider labels are not SDK UUIDs.
-      ...(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(input.id) ? { uuid: input.id } : {}),
+      ...(isPromptUuid(input.id) ? { uuid: input.id } : {}),
       message: { role: "user", content },
       parent_tool_use_id: null,
       session_id: sessionId,
@@ -1775,12 +1790,19 @@ export class ClaudeProvider implements ChatProvider {
     // Taken counts only while the SDK's transport is open: its cleanup can
     // close it before the output reader sees the stream end, and its input
     // loop then still takes an envelope it can no longer write.
-    if (!await session.queue.offer(envelope) || session.query.cleanupPerformed === true) {
+    const taken = await session.queue.offer(envelope);
+    if (taken && input.handoff && (session.query.cleanupPerformed || session.ended || this.live.get(sessionId) !== session)) {
+      // The write may have reached the native transcript. Do not roll back
+      // its binding or convert a cleanup failure into a safe-to-retry error.
+      if (session.pendingTurns === 0) await this.retireSession(session).catch(() => undefined);
+      throw new OperationOutcomeUnknownError();
+    }
+    if (!taken || session.query.cleanupPerformed === true) {
       return rollBack(new Error("Claude Code session closed before it took the prompt"));
     }
     session.pendingTurns += 1;
     accept();
-    this.retitleFromFirstPrompt(sessionId, input.text);
+    if (!input.handoff) this.retitleFromFirstPrompt(sessionId, input.text);
     if (stagedBefore) {
       // Acceptance finalizes the committed revert: the staged record and its
       // commit marker are dropped; a lost write here is healed by the
@@ -1818,6 +1840,7 @@ export class ClaudeProvider implements ChatProvider {
     // have their own stop control; an interrupt does not touch them.
     if (session.pendingTurns === 0 && !session.unpromptedTurn) return;
     const cancelSequence = ++session.cancelSequence;
+    const replies = session.replyIds ??= new Set();
     session.interrupted = true;
     try {
       await session.query.interrupt();
@@ -1828,6 +1851,7 @@ export class ClaudeProvider implements ChatProvider {
       if (session.cancelSequence === cancelSequence) session.cancelSequence -= 1;
       throw error;
     }
+    for (const id of replies) boundedSet(this.interruptedReplies, `${sessionId}:${id}`, true, 8192);
     this.emit(sessionId, {
       updates: [{ kind: "status", status: "interrupted" }],
       outcome: "handled",
@@ -2175,6 +2199,9 @@ export class ClaudeProvider implements ChatProvider {
         const normalized = normalizeClaudeMessage(message, memory, "live", session.id);
         for (const update of normalized.updates) {
           if (update.kind !== "upsert" || (update.item.type !== "assistant_message" && update.item.type !== "context_report")) continue;
+          if (update.item.type === "assistant_message" && update.item.markdown) {
+            (session.replyIds ??= new Set()).add(update.item.id);
+          }
           if (update.item.type === "assistant_message" && !update.item.usage) continue;
           const rawModel = update.item.type === "assistant_message" ? (message as { message?: { model?: string } }).message?.model : undefined;
           if (rawModel && session.windowResolved && stripWindowMarker(rawModel) !== stripWindowMarker(session.windowResolved)) {
@@ -2243,6 +2270,7 @@ export class ClaudeProvider implements ChatProvider {
         // own echo: report interrupted, not a turn failure.
         const wasInterrupted = session.interrupted;
         if (session.interrupted && normalized.eventType === "result") {
+          for (const id of session.replyIds ?? []) boundedSet(this.interruptedReplies, `${session.id}:${id}`, true, 8192);
           session.interrupted = false;
           normalized.updates = normalized.updates.map(update =>
             update.kind === "status" ? { kind: "status", status: "interrupted" } : update);
@@ -2263,6 +2291,7 @@ export class ClaudeProvider implements ChatProvider {
         // for this very session — or background work is still live (D7) —
         // retire the query; the next prompt resumes fresh.
         if (normalized.eventType === "result") {
+          session.replyIds = undefined;
           session.pendingTurns = Math.max(0, session.pendingTurns - 1);
           session.unpromptedTurn = false;
           session.resultsSeen += 1;
@@ -4917,6 +4946,10 @@ export class ClaudeProvider implements ChatProvider {
       sessionLifecycle: { kind: "updated", id: sessionId, directory: this.workspacePath, title },
     });
   }
+}
+
+function isPromptUuid(id: string): boolean {
+  return /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
 }
 
 function deriveTitle(firstPrompt: string | null): string {

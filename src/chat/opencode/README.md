@@ -11,4 +11,5 @@ The OpenCode stack: the loopback server runtime, its chat-service wrapper, and o
 - `sdk-coverage.ts` — hand-kept annotations for the SDK coverage report.
 - `v1/` — the 1.x provider on `@opencode-ai/sdk` and its normalization.
 - `v2/` — the 2.x provider on `@opencode/client` and its normalization.
+- `v2/thread-page.ts` — indexes covered native history for bounded handoff and earlier-visit reads.
 - `v2/uatu-tools.ts` — Client MCP connections, session attribution and permission handling for Uatu tool groups.

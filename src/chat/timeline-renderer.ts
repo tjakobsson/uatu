@@ -1,4 +1,5 @@
 import { appUrl } from "../shared/app-url";
+import { publicRow } from "./thread-id";
 import { backgroundTasksByTool } from "./background-tasks";
 import { activeInteractionRequests } from "./interaction-order";
 import { workerExecutionClockRuns, workerState, workerStateLabel } from "./worker-state";
@@ -1574,7 +1575,7 @@ export function renderItem(item: ConversationItem, open: boolean, activeRequest:
   // names the wakeup and the prompt it carried, and points back at the
   // wakeup's row when the turn is attributed to one (spec).
   if (item.type === "user_message" && item.origin === "wakeup") {
-    const back = item.wakeupId ? ` <button type="button" class="chat-wakeup-link" data-chat-jump="${escapeHtmlAttribute(`wakeup:${item.wakeupId}`)}">Show schedule</button>` : "";
+    const back = item.wakeupId ? ` <button type="button" class="chat-wakeup-link" data-chat-jump="${escapeHtmlAttribute(publicRow(item.segment ?? 0, `wakeup:${item.wakeupId}`))}">Show schedule</button>` : "";
     return `<div class="chat-item chat-wakeup-turn" data-chat-item-id="${id}"${stamp} role="note" aria-label="Wakeup turn"><div class="chat-wakeup-turn-head">${WAKEUP_ICON}<span class="chat-wakeup-turn-label">Wakeup</span>${back}</div>${item.text ? `<div class="chat-wakeup-turn-prompt">${escapeHtml(item.text)}</div>` : ""}</div>`;
   }
   if (item.type === "user_message") {

@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 import { conversation, deferred, html, installDomGlobals, isolatedChatSuite, questionApi, snapshot, stubConversationSelect, type, waitUntil } from "../../tests/chat/ui-harness";
-import { supportsSwitch, targetProblem } from "./agent-switch";
+import { supportsSwitch, switchBlocker, targetProblem } from "./agent-switch";
+import { ChatApiClient } from "./client";
 import { contextReadout } from "./context-readout";
 import { resolveSessionTotals } from "./conversation-totals";
-import { conversationOrder } from "./projection";
+import { conversationOrder, projectionFromSnapshot } from "./projection";
 import type { AgentChatStatus, ChatModel, ConversationItem, ConversationSnapshot } from "./types";
 
 const source = conversation("test:one");
@@ -17,10 +18,127 @@ const earlier: ConversationItem = { id: "old", type: "user_message", createdAt: 
 const latest: ConversationItem = { ...earlier, id: "new", text: "review", createdAt: 1, segment: 1, sourceAgent: "other" };
 
 isolatedChatSuite(import.meta.path, () => {
+  test("failed and superseded range reads leave writes on the installed agent until reconnect completes", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const id = source.id;
+    const page = deferred<Response>(), superseded = deferred<Response>(), reconnect = deferred<Response>();
+    let heads = 0, paging = false, streams = 0;
+    let resync!: () => void;
+    const writes: number[] = [];
+    const api = new ChatApiClient(async (url, init) => {
+      if (init?.body) {
+        writes.push(JSON.parse(String(init.body)).switchRevision);
+        return Response.json({ error: "Stale" }, { status: 409 });
+      }
+      if (!String(url).includes("/conversations/")) return Response.json({});
+      if (String(url).includes("cursor=")) { paging = true; return page.promise; }
+      heads++;
+      if (heads === 1) return Response.json(snapshot(id));
+      if (heads === 3) return superseded.promise;
+      if (heads > 3) return reconnect.promise;
+      return Response.json({ ...snapshot(id), generation: "next", conversation: { ...source, agent: target, switchRevision: 1 }, olderCursor: "older" });
+    });
+    const fake = questionApi(document, { stream: handlers => { streams++; resync = handlers.resync; } });
+    api.stream = fake.stream;
+    api.inventoryStream = fake.inventoryStream;
+    api.status = async () => statuses;
+    api.conversations = async () => [source];
+    api.models = async () => [];
+    try {
+      const { initChat } = await import("./ui");
+      initChat(api);
+      await waitUntil(() => streams === 1);
+      const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
+      type(input, "draft");
+      resync();
+      await waitUntil(() => paging, () => `older page after ${heads} reads and ${streams} installs: ${document.querySelector(".chat-read-error")?.textContent}`);
+      await expect(api.cancel(id, "cancel")).rejects.toMatchObject({ status: 409 });
+      page.resolve(Response.json({ error: "Range changed" }, { status: 409 }));
+      await waitUntil(() => heads === 3);
+      await expect(api.undo(id, "undo")).rejects.toMatchObject({ status: 409 });
+      resync();
+      superseded.resolve(Response.json({ ...snapshot(id), generation: "lost", conversation: { ...source, agent: target, switchRevision: 1 } }));
+      await waitUntil(() => heads === 4);
+      await expect(api.question(id, "q", "answer", { kind: "rejected" })).rejects.toMatchObject({ status: 409 });
+      await expect(api.prompt(id, "send", "draft")).rejects.toMatchObject({ status: 409 });
+      expect(streams).toBe(1);
+      expect(writes).toEqual([0, 0, 0, 0]);
+      reconnect.resolve(Response.json({ ...snapshot(id), generation: "back", conversation: { ...source, switchRevision: 2 } }));
+      await waitUntil(() => streams === 2 && !document.querySelector<HTMLButtonElement>("#chat-switch-confirm")!.hidden);
+      expect(input.value).toBe("draft");
+      await expect(api.cancel(id, "current")).rejects.toMatchObject({ status: 409 });
+      expect(writes.at(-1)).toBe(2);
+    } finally { window.dispatchEvent(new Event("pagehide")); }
+  });
+
   test("legacy agents and missing logins cannot receive a handoff", () => {
     expect(supportsSwitch(statuses[0])).toBe(true);
     expect(supportsSwitch({ agent: target, availability: { state: "ready", version: "1", agent: { ...target, capabilities: [] } } })).toBe(false);
     expect(targetProblem({ agent: target, availability: { state: "ready", version: "2", agent: { ...target, capabilities: ["uatu-tools"] }, login: "missing" } })).toContain("Log in");
+  });
+
+  test("losing MCP lookup blocks receiving, not leaving a supported CLI", () => {
+    for (const id of ["opencode", "antigravity", "claude", "unknown"]) {
+      const agent = { ...target, id };
+      const status: AgentChatStatus = { agent, availability: { state: "ready", version: "2.0.13", agent: { ...agent, capabilities: [] } } };
+      expect(supportsSwitch(status)).toBe(id !== "unknown");
+      expect(targetProblem(status)).toContain("history sharing");
+      if (id === "opencode") {
+        status.availability = { state: "ready", version: "1.18.18", agent: { ...agent, capabilities: ["uatu-tools"] } };
+        expect(supportsSwitch(status)).toBe(false);
+        expect(targetProblem(status)).toContain("history sharing");
+      }
+    }
+  });
+
+  test("uncertain workers block only their own visit", () => {
+    const worker: ConversationItem = { id: "worker", createdAt: 1, type: "background_task", taskId: "task", description: "", status: "completed", stateUncertain: true };
+    const view = projectionFromSnapshot({ ...snapshot(source.id), conversation: { ...source, switchRevision: 2 }, items: [worker] });
+    expect(switchBlocker(view)).toBeUndefined();
+    expect(switchBlocker({ ...view, items: [{ ...worker, segment: 2 }] })).toContain("unknown");
+  });
+
+  test("a child response uses its own installed revision, not the parent or an abandoned child read", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const fake = questionApi(document, { capabilities: ["subagents"] });
+    const writes: number[] = [];
+    let childRevision = 1, opened = false;
+    const api = new ChatApiClient(async (url, init) => {
+      if (init?.body) {
+        writes.push(JSON.parse(String(init.body)).switchRevision);
+        return Response.json({ error: "Stale" }, { status: 409 });
+      }
+      if (String(url).includes("/child?")) return Response.json({ ...snapshot("child"), conversation: { ...conversation("child"), switchRevision: childRevision } });
+      return Response.json({ ...snapshot("one"), conversation: { ...conversation("one"), switchRevision: 4 }, items: [{
+        id: "tool:agent1", type: "tool", createdAt: 1, name: "task", status: "completed",
+        input: JSON.stringify({ description: "Child", subagent_type: "explore", prompt: "go" }), childConversationId: "child",
+      }] });
+    });
+    api.status = fake.status;
+    api.conversations = fake.conversations;
+    api.inventoryStream = fake.inventoryStream;
+    api.stream = id => { if (id === "child") opened = true; return { close() {} }; };
+    try {
+      const { initChat } = await import("./ui");
+      initChat(api);
+      const worker = () => document.querySelector('[data-worker-item="tool:agent1"]');
+      await waitUntil(() => !!worker());
+      worker()!.dispatchEvent(new window.Event("click", { bubbles: true }));
+      await waitUntil(() => opened);
+      childRevision = 2;
+      await api.snapshot("child");
+      await expect(api.permission("child", "p", "deny", "rejected")).rejects.toMatchObject({ status: 409 });
+      await expect(api.cancel("one", "stop")).rejects.toMatchObject({ status: 409 });
+      expect(writes).toEqual([1, 4]);
+    } finally { window.dispatchEvent(new Event("pagehide")); }
   });
 
   test("native clocks cannot reorder visits; totals span visits but occupancy does not", () => {

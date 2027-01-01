@@ -11,6 +11,7 @@ The Claude Code stack: its PATH runtime configuration, sessions, history, models
 - `provider.ts` — per-conversation Claude Agent SDK sessions.
 - `runtime.ts` — probe runtime and the PATH runtime configuration.
 - `sdk-coverage.ts` — hand-kept annotations for the SDK coverage report.
+- `thread-page.ts` — bounded transcript reads for earlier visits, including interrupted-reply evidence.
 - `transcript-index.ts` — incremental reading of one transcript file behind every history page, undo turn and paused cron.
 - `transcript-one-pass.ts` — one bounded pass over a transcript the index does not hold, stopping once its question is answered.
 - `transcript-scan-check.ts` — the debug boot check that the scan worker runs a scan.

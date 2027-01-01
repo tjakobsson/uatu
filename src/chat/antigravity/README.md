@@ -7,6 +7,7 @@ The Antigravity stack.
 - `catalog.ts` — models and thinking levels.
 - `connection.ts` — one `agy acp` process over the official ACP SDK, owned from spawn to group cleanup.
 - `descriptor.ts` — the agent's id, name and declared login.
+- `handoff.ts` — translates the first ACP execution evidence or refusal into a switch outcome.
 - `normalization.ts` — normalization.
 - `prices.ts` — the generated models.dev snapshot.
 - `pricing.ts` — turn cost from the `prices.ts` snapshot.
@@ -14,6 +15,7 @@ The Antigravity stack.
 - `runtime.ts` — the `agy` PATH runtime.
 - `sdk-coverage.ts` — hand-kept annotations for the SDK coverage report.
 - `thread-mcp.ts` — authenticated HTTP MCP for the registry's `thread_read` only.
+- `thread-pages.ts` — indexes the native replay for bounded reads of an unchanged visit.
 - `transcript.ts` — `agy`'s own transcript, read-only, for what replay omits.
 
 ## History lookup

@@ -18,6 +18,103 @@ function fixture() {
   return { provider, adapter, projection, send };
 }
 
+test("a workspace child cannot be a switch source or destination even if listed as top-level", async () => {
+  const { adapter, provider, send } = fixture();
+  provider.getSession = async id => ({ ...fixtureSession(id), parentId: "b" });
+  try {
+    await expect(adapter.assertSwitchIdle("a")).rejects.toThrow("top-level");
+    await expect(send()).rejects.toThrow("top-level");
+    expect(provider.prompts).toEqual([]);
+  } finally { await adapter.dispose(); }
+});
+
+test.each(["ordinary", "switch"])("%s first: the same principal and request ID have independent prompt and switch receipts", async first => {
+  const { adapter, provider, projection, send } = fixture();
+  const ordinary = () => adapter.prompt("a", "switch", "ordinary", undefined, undefined, undefined, undefined, "queue",
+    { receiptScope: switching.receiptScope, automaticBackground: "off" });
+  const [one, two] = first === "ordinary" ? [ordinary, send] as const : [send, ordinary] as const;
+  try {
+    const a = await one();
+    projection.statusUpdate("completed");
+    const b = await two();
+    expect(b.messageId).not.toBe(a.messageId);
+    expect(await one()).toEqual(a);
+    expect(await two()).toEqual(b);
+    expect(provider.prompts.map(p => p.text).sort()).toEqual(["ordinary", "private context\nReview this"]);
+  } finally { await adapter.dispose(); }
+});
+
+test("final source validation follows destination checks inside the lane and refusal revokes admission", async () => {
+  const { adapter, provider, projection, send } = fixture();
+  const order: string[] = [];
+  provider.listPendingInbox = async () => { order.push("destination"); return []; };
+  const context = {
+    ...switching,
+    admit: () => () => { order.push("revoked"); },
+    beforeSwitchDispatch: async () => {
+      order.push("source");
+      await expect(adapter.assertSwitchIdle("a")).rejects.toThrow("in progress");
+      throw new Error("source changed");
+    },
+  };
+  try {
+    await expect(send(context)).rejects.toThrow("source changed");
+    expect(order).toEqual(["destination", "source", "revoked"]);
+    expect(projection.status).toBe("idle");
+    expect(provider.prompts).toEqual([]);
+    const retry = { ...context, beforeSwitchDispatch: async () => { order.push("retry"); } };
+    await send(retry);
+    await send(retry);
+    expect(order.slice(3)).toEqual(["destination", "retry"]);
+    expect(provider.prompts).toHaveLength(1);
+  } finally { await adapter.dispose(); }
+});
+
+test("destination work starting during final source validation prevents dispatch", async () => {
+  const { adapter, provider, projection, send } = fixture();
+  try {
+    await expect(send({ ...switching, beforeSwitchDispatch: async () => {
+      projection.statusUpdate("running");
+    } })).rejects.toThrow("current turn");
+    expect(projection.status).toBe("running");
+    expect(provider.prompts).toEqual([]);
+  } finally { await adapter.dispose(); }
+});
+
+test("lost history lookup permits switching away but never receiving or bypassing source work", async () => {
+  const { adapter, provider, projection, send } = fixture();
+  provider.threadLookupReady = () => false;
+  try {
+    await adapter.assertSwitchIdle("a", false);
+    await expect(adapter.assertSwitchIdle("a")).rejects.toThrow("lookup");
+    await expect(send()).rejects.toThrow("lookup");
+    projection.statusUpdate("running");
+    await expect(adapter.assertSwitchIdle("a", false)).rejects.toThrow("current turn");
+    expect(provider.prompts).toEqual([]);
+  } finally { await adapter.dispose(); }
+});
+
+test.each([true, false])("a changed handoff boundary stops admission (expected replacement: %s)", async replacing => {
+  const { adapter, provider, send } = fixture();
+  provider.agent.capabilities.push("reversible-history");
+  const state = {
+    staged: !replacing, canUndo: true, canRedo: !replacing,
+    revertedMessages: replacing ? [] : [{ id: "first", text: "hidden" }],
+  };
+  provider.getReversibleHistoryState = async () => state;
+  provider.undo = provider.redo = provider.restore = provider.revert = async () => ({ outcome: "changed", state });
+  let admitted = false;
+  try {
+    await expect(send({
+      receiptScope: switching.receiptScope, automaticBackground: "off",
+      handoffBoundary: { first: "first", replacing },
+      admit: () => { admitted = true; return () => {}; },
+    })).rejects.toThrow("Conversation history changed");
+    expect(admitted).toBe(false);
+    expect(provider.prompts).toEqual([]);
+  } finally { await adapter.dispose(); }
+});
+
 test("switch preflight checks native work without changing it or blocking other sessions", async () => {
   const { adapter, provider, projection } = fixture();
   try {

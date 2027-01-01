@@ -12,9 +12,8 @@ The agent chat surface — shared seam + machinery at the root; agent-specific s
 ## Modules
 
 - `adapter.ts` — the adapter coordinator: the provider handle, the event pump's one dispatch order, the admission lane, receipts, live turns, configurations and the activity signal, over its modules in [`adapter/`](./adapter/README.md).
-- `agents.ts` — the multi-agent registry + router: qualified conversation ids, per-agent status, merged inventory.
 - `agent-switch.ts` — the header picker's staged destination and reasons the current conversation cannot switch yet.
-- `threads.ts`, `thread-store.ts` and `thread-history.ts` — switch admission, workspace-local links and ordered visits, including the Undo boundary. `handoff-context.ts` filters context for both the automatic handoff and `uatu-tools/thread-tools.ts`'s read-only MCP lookup.
+- `agents.ts` — the multi-agent registry + router: qualified conversation ids, per-agent status, merged inventory.
 - `ansi.ts` — renders tool output as terminal text against the terminal's palette.
 - `antigravity/` — the Antigravity stack; see [its README](./antigravity/README.md).
 - `attachment-view.ts` — the one contract for the attributes that let an attachment open in the media viewer.
@@ -26,6 +25,7 @@ The agent chat surface — shared seam + machinery at the root; agent-specific s
 - `context-meter.ts` — the context-occupancy meter and its readout.
 - `conversation-totals.ts` — folds priced usage carriers and task rows into the cost receipt.
 - `draft-insert.ts` — Attaches Preview quotes to a selected or new conversation's draft.
+- `handoff-context.ts` — filters and budgets attributed history for the automatic handoff and MCP lookup.
 - `history-position.ts` — names where an older-history page continues, valid while the conversation only grows.
 - `loaded-range.ts` — re-reads a conversation's loaded history as one consistent snapshot while it streams.
 - `login-action.ts` — says where a missing login is fixed: the Hub's Settings, or the agent's own command outside a Hub.
@@ -50,8 +50,14 @@ The agent chat surface — shared seam + machinery at the root; agent-specific s
 - `service.ts` — the lazy service.
 - `surface-visibility.ts` — says whether the chat is the surface in front, which the hub switcher's viewed acknowledgement also reads; it imports nothing, so reading it does not load the chat panel.
 - `surface.ts` — the desktop chat panel: open state, split fraction, divider drag and what is stored.
+- `switch-blockers.ts` — row-level reasons a CLI cannot switch yet, shared by the picker and workspace.
 - `tab-label.ts` — Composes the accessible name of the touch Chat tab.
 - `task-inspection.ts` — drives the running-task drill-down: an agent task's live child transcript, a shell task's output tail, and the re-read from disk that follows a run which streams nothing.
+- `thread-history.ts` — composes native visits into a single timeline and enforces the latest Undo boundary.
+- `thread-id.ts` — scopes native row and call identifiers to the visit that produced them.
+- `thread-store.ts` — retains workspace-local session links, reservations and delivery evidence.
+- `thread-workers.ts` — preserves worker dismissal identities on return visits.
+- `threads.ts` — coordinates handoff admission, recovery and inventory.
 - `timeline-renderer.ts` — the timeline renderer.
 - `tool-images.ts` — Keeps tool result images as thumbnails or reports that a screenshot was not retained.
 - `turn-liveness.ts` — holds the agent-neutral facts each normalizer writes so image capture knows when a reply's text is final and its turn has ended.
@@ -60,5 +66,6 @@ The agent chat surface — shared seam + machinery at the root; agent-specific s
 - `uatu-tools/registry.ts` — Agent-neutral tool groups, schema checks and conversation attribution. See [Uatu agent tools](../../docs/architecture/chat-agents.md#uatu-agent-tools).
 - `uatu-tools/render-requests.ts` — Tracks the prompting user, claims, page holders, request limits and timeouts.
 - `uatu-tools/render-tools.ts` — The `uatu-render` group: open a page, inspect it, interact with it and capture screenshots.
+- `uatu-tools/thread-tools.ts` — read-only `thread_read` lookup for the current conversation, with bounded text slices and opaque cursors.
 - `ui.ts` — `initChat`, which coordinates the feature modules, and the Composer's DOM presentation.
 - `validation.ts` — client validation.

@@ -1,3 +1,5 @@
+// MCP access to eligible history. References are hints, not authority:
+// every call revalidates the native caller's thread binding.
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { eligibleHistory, historySlice, itemPage, rememberPage } from "../handoff-context";

@@ -1,3 +1,5 @@
+// Join bounded pages from native visits and map their rows, controls and
+// stream cursors into one stable public conversation.
 import type { AgentConversationSnapshot, AgentConversationSummary } from "./agents";
 import { HistoryChangedError } from "./history-position";
 import { decodeReplayCursor, encodeReplayCursor } from "./replay";
@@ -5,8 +7,9 @@ import { stripHandoff } from "./handoff-context";
 import { active, revision, type Thread, type Segment } from "./thread-store";
 import type { ChatEvent, ConversationItem, QueuedMessage, ReversibleHistoryState, UserMessageItem } from "./types";
 import { InteractionConflictError } from "./adapter/errors";
-import { publicRow, visitKey } from "./thread-id";
+import { agentOf, publicRow, visitKey } from "./thread-id";
 import { ConversationNotFoundError } from "./workspace";
+import { INTERRUPTED_REPLY } from "./turn-liveness";
 
 type ReadPage = (nativeId: string, cursor: string | undefined, limit: number) => Promise<AgentConversationSnapshot>;
 
@@ -39,7 +42,7 @@ function visibleQueue(visit: Segment, queued: QueuedMessage[]) {
 
 export function threadItem(thread: Thread, segment: number, item: ConversationItem): ConversationItem {
   const visit = thread.segments[segment]!;
-  const fields = { id: publicRow(segment, item.id), segment, sourceAgent: visit.nativeId.split(":")[0]! };
+  const fields = { id: publicRow(segment, item.id), segment, sourceAgent: agentOf(visit.nativeId) };
   const workerSegment = item.type === "tool" || item.type === "background_task"
     ? thread.segments.findIndex(row => row.nativeId === visit.nativeId) : segment;
   const owner = workerSegment === segment ? {} : { workerSegment };
@@ -50,6 +53,9 @@ export function threadItem(thread: Thread, segment: number, item: ConversationIt
     })) } : {}),
   };
   if (item.type === "user_message") return { ...item, ...fields, text: cleanPrompt(visit, item) };
+  if (item.type === "scheduled_wakeup" && item.firedTurnId) {
+    return { ...item, ...fields, firedTurnId: publicRow(segment, item.firedTurnId) };
+  }
   if (item.type === "permission" || item.type === "question") {
     return { ...item, ...fields,
       ...(item.conversationId === visit.nativeId ? { conversationId: thread.id } : {}),
@@ -134,10 +140,13 @@ function position(thread: Thread, value?: string): [number, string | undefined] 
   return [tuple[0], tuple[1] ?? undefined];
 }
 
-export async function threadHistory(thread: Thread, current: AgentConversationSnapshot, read: ReadPage,
-  options: { cursor?: string; limit?: number; after?: number; strict?: boolean } = {}): Promise<AgentConversationSnapshot> {
+// A history-only read starts at the last closed visit. It never needs a
+// duplicate read of that page just to supply active presentation metadata.
+export async function visitRows(thread: Thread, current: AgentConversationSnapshot | undefined, read: ReadPage,
+  options: { cursor?: string; limit?: number; after?: number } = {}) {
   const limit = options.limit ?? 50;
-  let [index, cursor] = position(thread, options.cursor);
+  let [index, cursor] = position(thread, options.cursor ?? (current ? undefined : older(revision(thread) - 1)));
+  if (!current && index >= revision(thread)) throw new HistoryChangedError();
   const items: ConversationItem[] = [];
   const visited = new Set<string>();
   const stop = options.after ?? -1;
@@ -151,11 +160,11 @@ export async function threadHistory(thread: Thread, current: AgentConversationSn
     visited.add(token);
     let page: AgentConversationSnapshot;
     try {
-      page = latest && !cursor ? current : await read(visit.nativeId, cursor ?? visit.end, remaining);
+      page = latest && !cursor && current ? current : await read(visit.nativeId, cursor ?? visit.end, remaining);
     } catch (error) {
-      if (latest || options.strict && !(error instanceof ConversationNotFoundError) || error instanceof HistoryChangedError) throw error;
+      if (latest || !current && !(error instanceof ConversationNotFoundError) || error instanceof HistoryChangedError) throw error;
       items.unshift({ id: `gap:${index}`, segment: index, type: "notice", level: "warning", createdAt: visit.at,
-        code: "history-unavailable", message: `History from ${visit.nativeId.split(":")[0]} is unavailable. Reopen to retry.` });
+        code: "history-unavailable", message: `History from ${agentOf(visit.nativeId)} is unavailable. Reopen to retry.` });
       index--; cursor = undefined;
       continue;
     }
@@ -167,13 +176,20 @@ export async function threadHistory(thread: Thread, current: AgentConversationSn
       rows = rows.slice(0, last + 1);
     }
     const first = rows.findIndex(row => row.type === "user_message" && row.id === visit.first);
-    const staged = latest && (current.reversibleHistory?.revertedMessages.some(row => row.id === visit.first)
+    const staged = latest && current && (current.reversibleHistory?.revertedMessages.some(row => row.id === visit.first)
       || (first < 0 && visit.replacement && current.queued?.some(row => row.requestId === visit.replacement!.requestId)));
     if (staged) rows = [];
     else if (first >= 0 && index) rows = rows.slice(first);
     const next = staged || first >= 0 && index ? undefined : page.olderCursor;
     if (index && first < 0 && !next && !staged && rows.some(row => row.type === "user_message") && visit.first) throw new HistoryChangedError();
     const mapped = rows.map(row => threadItem(thread, index, row));
+    if (visit.interrupted && !cursor) {
+      for (let i = mapped.length - 1; i >= 0; --i) {
+        const row = mapped[i]!;
+        if (row.type === "user_message") break;
+        if (row.type === "assistant_message") Object.assign(row, { [INTERRUPTED_REPLY]: true });
+      }
+    }
     if (!next && index) mapped.unshift({
       type: "notice", id: `switch:${index}`, createdAt: Math.min(visit.at, (mapped[0]?.createdAt ?? visit.at) - 1),
       segment: index, sourceAgent: page.conversation.agent.id, level: "info", code: "agent-switch",
@@ -183,13 +199,19 @@ export async function threadHistory(thread: Thread, current: AgentConversationSn
     if (!next) index--;
     cursor = next;
   }
+  return { items, olderCursor: index > stop ? older(index, cursor) : undefined };
+}
+
+export async function threadHistory(thread: Thread, current: AgentConversationSnapshot, read: ReadPage,
+  options: { cursor?: string; limit?: number } = {}): Promise<AgentConversationSnapshot> {
+  const { items, olderCursor } = await visitRows(thread, current, read, options);
   const result = publicSnapshot(current);
   const start = items.find(row => row.type === "user_message" || row.type === "assistant_message");
   return {
     ...result, conversation: threadSummary(thread, current.conversation), items,
     ...(current.queued ? { queued: visibleQueue(active(thread), current.queued) } : {}),
     generation: generation(thread, current.generation), cursor: toPublicCursor(thread, current.cursor),
-    olderCursor: index > stop ? older(index, cursor) : undefined,
+    olderCursor,
     historyStart: start ? { id: start.id, createdAt: start.createdAt } : undefined,
     ...(current.reversibleHistory ? { reversibleHistory: threadState(thread, current.reversibleHistory) } : {}),
   };

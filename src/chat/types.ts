@@ -194,6 +194,8 @@ export type ConversationStatus = "idle" | "sending" | "running" | "completed" | 
 
 /** Server-only, verified Hub context; never included in shared replay/DTOs. */
 export type ChatActionContext = Readonly<{
+  beforeSwitchDispatch?: () => Promise<void>;
+  handoffBoundary?: { first: string; replacing: boolean };
   switching?: boolean;
   originalText?: string;
   receiptScope: string;

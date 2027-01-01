@@ -9,3 +9,19 @@ export function publicRow(segment: number, id: string): string {
 export function visitKey(segment: number, id: string): string {
   return segment ? `visit:${segment}:${id}` : id;
 }
+
+export function taskReference(key: string) {
+  const match = /^visit:(\d+):(.+)$/.exec(key);
+  return match ? { segment: Number(match[1]), taskId: match[2]! } : { segment: 0, taskId: key };
+}
+
+/** Split only native IDs. Public IDs must first pass through the binding store. */
+export function parseQualifiedConversationId(qualified: string): { agentId: string; conversationId: string } | null {
+  const boundary = qualified.indexOf(":");
+  if (boundary <= 0 || boundary === qualified.length - 1) return null;
+  return { agentId: qualified.slice(0, boundary), conversationId: qualified.slice(boundary + 1) };
+}
+
+export function agentOf(nativeId: string): string {
+  return parseQualifiedConversationId(nativeId)?.agentId ?? "";
+}

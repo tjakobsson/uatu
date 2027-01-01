@@ -37,6 +37,12 @@ test("switches wait for every ordinary action, and pending intents fence writers
     expect(() => first.reserve(id, 0)).toThrow(InteractionConflictError);
     expect(() => first.reserve(id, undefined)).toThrow(InteractionConflictError);
     const releaseCurrent = first.reserve(id, 1);
+    const releaseHistory = first.reserve(id, 1, true);
+    expect(() => second.reserve(id, 1, true)).toThrow("history is changing");
+    // Permission and Stop remain usable during a history-writing request.
+    second.reserve(id, 1)();
+    releaseHistory();
+    second.reserve(id, 1, true)();
     expect(() => second.begin(id, 1, request)).toThrow(InteractionConflictError);
     releaseCurrent();
     second.begin(id, 1, request);

@@ -41,23 +41,29 @@ test.skipIf(process.env.UATU_REAL_HANDOFF !== "1")("real thread_read handoff and
       + "\n" + "-".repeat(1500) + "\nReply only READY without tools.";
     const uatuTools = new UatuToolRegistry();
     const agents = registeredChatAgents({ workspacePath, uatuTools });
-    const group = createThreadToolGroup((id, cursor) => router.readThread(id, cursor));
+    const group = createThreadToolGroup(async (id, cursor) => {
+      try { return await router.readThread(id, cursor); }
+      catch (error) {
+        console.info("Thread read refused:", error instanceof Error ? error.constructor.name : "unknown");
+        throw error;
+      }
+    });
     const tool = group.tools[0];
     let caller = "";
     let expected = "";
     let calls = 0;
     let served = false;
-    let invalidCall = false;
+    let invalidCall: string | undefined;
     uatuTools.register({ ...group, tools: [{
       ...tool,
       async handler(args, context) {
         calls++;
         if (!expected || context.conversationId !== caller || context.rootConversationId !== caller || calls > 4) {
-          invalidCall = true;
+          invalidCall = !expected ? "unexpected original-session call" : calls > 4 ? "tool-call limit" : "caller mismatch";
           throw new FixtureFailure("unexpected tool caller or call count");
         }
         const result = await tool.handler(args, context);
-        if (result.isError) invalidCall = true;
+        if (result.isError) invalidCall = `thread_read rejected ${args.ref ? "slice" : args.cursor ? "continuation" : "initial page"}`;
         for (const part of result.content) {
           if (part.type !== "text" || result.isError) continue;
           const slice = JSON.parse(part.text);
@@ -122,7 +128,9 @@ test.skipIf(process.env.UATU_REAL_HANDOFF !== "1")("real thread_read handoff and
         const { conversation, items } = await router.history(id);
         check(conversation.id === id && conversation.agent.id === agent && (conversation.switchRevision ?? 0) === revision,
           "wrong public thread, receiver or revision");
-        check(!invalidCall && !["failed", "interrupted", "retrying"].includes(conversation.status), "tool or turn failed");
+        check(!invalidCall, `${invalidCall} after ${calls} calls`);
+        check(!["failed", "interrupted", "retrying"].includes(conversation.status),
+          `turn ${conversation.status} after ${calls} calls (fact served: ${served})`);
         for (const item of items) {
           check(!(item.type === "notice" && (item.level === "error" || item.code === "login-failed")), "agent error or login required");
           check(!(item.type === "question" && item.status === "pending"), "unexpected question");

@@ -18,8 +18,7 @@ import index from "./index.html";
 import { parseCommand, serveRemovedText, usageText, versionText, type WatchOptions } from "./cli/parse";
 import { MultiAgentChatService } from "./chat/agents";
 import { createThreadToolGroup } from "./chat/uatu-tools/thread-tools";
-import { resolveAttachmentStateRoot } from "./chat/attachment-store";
-import path from "node:path";
+import { threadStateRoot } from "./chat/thread-store";
 import { RenderRequests } from "./chat/uatu-tools/render-requests";
 import { UatuToolRegistry } from "./chat/uatu-tools/registry";
 import { createRenderToolGroup } from "./chat/uatu-tools/render-tools";
@@ -228,7 +227,7 @@ async function runWatch(options: WatchOptions, childPolicy: ReturnType<typeof re
   try {
     chatService = new MultiAgentChatService({
       workspacePath: chatRoot,
-      threadStateRoot: path.join(resolveAttachmentStateRoot(), "..", "threads"),
+      threadStateRoot: threadStateRoot(),
       agents: registeredChatAgents({ workspacePath: chatRoot, metrics, uatuTools }),
     });
     watchSession = createWatchSession(rootEntries, options.follow, {

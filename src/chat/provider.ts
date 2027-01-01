@@ -466,6 +466,8 @@ export interface ChatProvider {
    * `intent` says whom the read is for (default `background`; only a `front` read moves what stays cached).
    */
   listMessages(sessionId: string, options: { cursor?: string; after?: string | null; limit: number; signal?: AbortSignal; timeline?: boolean; intent?: TranscriptReadIntent }): Promise<ProviderHistoryPage>;
+  /** Read an archived visit without adding live requests or updating the active projection. */
+  readThreadPage?(id: string, options: { cursor?: string; limit: number; intent?: TranscriptReadIntent }): Promise<ProviderHistoryPage>;
   // Revalidates the exact native marker (including non-user/unknown targets)
   // before covered recovery commits a page's revertVisibility evidence. A
   // changed expected marker also invalidates any provider transcript reuse:

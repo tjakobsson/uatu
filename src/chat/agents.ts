@@ -5,12 +5,23 @@ import { VISUAL_MAX_COUNT } from "./visual-types";
 import { CHAT_STATUS_REPEAT, executionLive, isReplyLive, isTextSealed, isVisualTurnLive, type ChatStatusLiveness } from "./turn-liveness";
 import { visualAdmissionIdentity, visualCaptureIdentity } from "./visual-identity";
 import { decodeReplayCursor } from "./replay";
-import { ConversationThreads, type SwitchSelection } from "./threads";
+import { ConversationThreads, type SwitchSelection, type ThreadSend } from "./threads";
 import { active, revision, ThreadStore } from "./thread-store";
-import { guardHistory, nativeRow, publicSnapshot, threadEvent, threadHistory, threadState, threadSummary, toNativeCursor, toPublicCursor } from "./thread-history";
+import {
+  guardHistory,
+  nativeRow,
+  publicSnapshot,
+  threadEvent,
+  threadHistory,
+  threadState,
+  threadSummary,
+  toNativeCursor,
+  toPublicCursor,
+} from "./thread-history";
 import { stripHandoff } from "./handoff-context";
 import { HistoryChangedError } from "./history-position";
 import { threadWorkerEvidence } from "./thread-workers";
+import { parseQualifiedConversationId, taskReference } from "./thread-id";
 import type { TranscriptReadIntent } from "./provider";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
 import { NotificationFeed } from "./notification-feed";
@@ -78,11 +89,7 @@ export function qualifyConversationId(agentId: string, conversationId: string): 
   return `${agentId}:${conversationId}`;
 }
 
-export function parseQualifiedConversationId(qualified: string): { agentId: string; conversationId: string } | null {
-  const boundary = qualified.indexOf(":");
-  if (boundary <= 0 || boundary === qualified.length - 1) return null;
-  return { agentId: qualified.slice(0, boundary), conversationId: qualified.slice(boundary + 1) };
-}
+export { parseQualifiedConversationId };
 
 export type MultiAgentChatServiceOptions = {
   workspacePath: string;
@@ -134,7 +141,7 @@ export interface MultiAgentWorkspaceChatService {
     /** Internal transport hint: a visual resync is owed at this native cursor. */
     replayVisualResyncCursor?: string;
   }>;
-  withMutation?<T>(id: string, expected: number | undefined, run: () => Promise<T>): Promise<T>;
+  withMutation?<T>(id: string, expected: number | undefined, run: () => Promise<T>, changesHistory?: boolean): Promise<T>;
   prompt(id: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[], delivery?: MessageDelivery, context?: ChatActionContext, operationReceipt?: string, selection?: SwitchSelection): Promise<{
     messageId: string;
     pending: boolean;
@@ -242,9 +249,10 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
       this.threads = new ConversationThreads(new ThreadStore(options.workspacePath, options.threadStateRoot), {
         agent: id => this.requireAgent(id),
         create: (id, allocated) => this.createConversation(id, allocated),
-        read: (id, cursor, limit) => this.nativeHistory(id, { cursor, limit, intent: "front" }),
-        send: input => this.nativePrompt(input.id, input.requestId, input.text, input.model, input.mode, input.variant,
-          input.attachments, input.delivery, input.context, input.operationReceipt),
+        archive: (id, cursor, limit) => this.readNativePage(id, cursor, limit, "archive"),
+        read: (id, cursor, limit) => this.readNativePage(id, cursor, limit, "page"),
+        send: input => this.nativePrompt(input),
+        invalidate: () => this.inventoryHub.tick(),
         changed: id => {
           this.inventoryHub.tick();
           for (const notify of this.switchListeners.get(id) ?? []) notify();
@@ -470,14 +478,23 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
     await this.threads.recover(id);
     const thread = this.threads.resolve(id);
     const page = thread
-      ? await threadHistory(thread, await this.nativeHistory(active(thread).nativeId, { ...options, cursor: undefined }),
-        (nativeId, cursor, limit) => this.nativeHistory(nativeId, { ...options, cursor, limit }), options)
+      ? await threadHistory(thread, await this.nativeHistory(active(thread).nativeId, { ...options, cursor: undefined, threadRead: "page" }),
+        (nativeId, cursor, limit) => this.nativeHistory(nativeId, { ...options, cursor, limit, threadRead: "archive" }), options)
       : publicSnapshot(await this.nativeHistory(id, options));
     if (revision(thread) !== revision(this.threads.resolve(id))) throw new HistoryChangedError();
     return page;
   }
 
-  private async nativeHistory(id: string, options?: { cursor?: string; limit?: number; intent?: TranscriptReadIntent }): Promise<AgentConversationSnapshot> {
+  // Internal context reads never resolve workspace image paths or publish
+  // historical items to the currently subscribed presentation.
+  private async readNativePage(id: string, cursor: string | undefined, limit: number | undefined, threadRead: "page" | "archive") {
+    const { agent, conversationId } = this.resolveNative(id);
+    const page = await agent.service.history(conversationId, { cursor, limit, intent: "background", threadRead });
+    if (page.conversation.id !== conversationId) throw new ConversationNotFoundError();
+    return qualifyAgentSnapshot(agent.descriptor, page);
+  }
+
+  private async nativeHistory(id: string, options?: { cursor?: string; limit?: number; intent?: TranscriptReadIntent; threadRead?: "page" | "archive" }): Promise<AgentConversationSnapshot> {
     const { agent, conversationId } = this.resolveNative(id);
     const page = agent.service.history(conversationId, options).then(snapshot =>
       this.enrichSnapshot(qualifyAgentSnapshot(agent.descriptor, snapshot), !options?.cursor));
@@ -516,8 +533,13 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
     });
     let snapshot: AgentConversationSnapshot;
     try {
-      snapshot = thread ? await threadHistory(thread, source.snapshot,
-        (nativeId, cursor, limit) => this.nativeHistory(nativeId, { cursor, limit })) : publicSnapshot(source.snapshot);
+      if (thread) {
+        // The native subscription snapshot is a partial projection, not a
+        // page. Keep its stream boundary, but read a genuine page for rows.
+        const page = await this.nativeHistory(active(thread).nativeId, { threadRead: "page" });
+        snapshot = await threadHistory(thread, { ...page, generation: source.snapshot.generation, cursor: source.snapshot.cursor },
+          (nativeId, cursor, limit) => this.nativeHistory(nativeId, { cursor, limit, threadRead: "archive" }));
+      } else snapshot = publicSnapshot(source.snapshot);
     } catch (error) { source.events.cancel(); throw error; }
     const listeners = this.switchListeners.get(id) ?? new Set();
     this.switchListeners.set(id, listeners);
@@ -864,8 +886,8 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
       ...(replayNeedsVisualResync || initialVisualResync ? { replayVisualResyncCursor: snapshot.cursor } : {}) };
   }
 
-  withMutation<T>(id: string, expected: number | undefined, run: () => Promise<T>) {
-    return this.threads ? this.threads.mutation(id, expected, run) : run();
+  withMutation<T>(id: string, expected: number | undefined, run: () => Promise<T>, changesHistory = false) {
+    return this.threads ? this.threads.mutation(id, expected, run, changesHistory) : run();
   }
 
   async readThread(callerId: string, cursor?: string) {
@@ -874,12 +896,13 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
   }
 
   async prompt(id: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[], delivery?: MessageDelivery, context?: ChatActionContext, operationReceipt?: string, selection?: SwitchSelection) {
-    if (this.threads) return this.threads.send({ id, requestId, text, model, mode, variant, attachments, delivery, context, operationReceipt }, selection);
+    const request = { id, requestId, text, model, mode, variant, attachments, delivery, context, operationReceipt };
+    if (this.threads) return this.threads.send(request, selection);
     if (selection?.targetAgentId || selection?.switchRevision) throw new UnknownAgentError(selection.targetAgentId ?? "unavailable");
-    return this.nativePrompt(id, requestId, text, model, mode, variant, attachments, delivery, context, operationReceipt);
+    return this.nativePrompt(request);
   }
 
-  private async nativePrompt(id: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[], delivery?: MessageDelivery, context?: ChatActionContext, operationReceipt?: string) {
+  private async nativePrompt({ id, requestId, text, model, mode, variant, attachments, delivery, context, operationReceipt }: ThreadSend) {
     const { agent, conversationId } = this.resolveNative(id);
     const { conversation, ...accepted } = await agent.service.prompt(conversationId, requestId, text, model, mode, variant, attachments, delivery, context, operationReceipt);
     return {
@@ -1091,11 +1114,11 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
 
   async taskOutput(id: string, taskId: string, options: { tailBytes: number }) {
     const thread = this.threads?.resolve(id);
-    const match = thread && /^visit:(\d+):(.+)$/.exec(taskId);
-    const segment = thread?.segments[match ? Number(match[1]) : 0];
+    const ref = thread ? taskReference(taskId) : undefined;
+    const segment = thread?.segments[ref?.segment ?? 0];
     if (thread && !segment) throw new InteractionConflictError("Unknown task segment.");
     const { agent, conversationId } = this.resolveNative(segment?.nativeId ?? id);
-    return agent.service.taskOutput(conversationId, match ? match[2]! : taskId, options);
+    return agent.service.taskOutput(conversationId, ref?.taskId ?? taskId, options);
   }
 
   async usage(agentId: string): Promise<AgentUsageReport | null> { return this.requireAgent(agentId).service.usage(); }

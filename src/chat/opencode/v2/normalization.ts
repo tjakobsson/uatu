@@ -34,7 +34,7 @@ import type { ConversationItem, MessageAttachment, MessageDelivery, StructuredQu
 import { CONTEXT_COMPACTED_NOTICE_CODE, LOGIN_FAILED_NOTICE_CODE } from "../../types";
 import type { InboxDelta, PendingInboxEntry } from "../../provider";
 import { BackgroundWorkers, nativeProof, prepareNotification, prepareTool, shellBirthIdentity, shellCommandFingerprint, type ShellBirthIdentity, type BackgroundControls, type LauncherEvidence, type NativeProof, type PreparedTool, type PreparedNotification } from "./background";
-import { executionEvidence } from "../../turn-liveness";
+import { executionEvidence, INTERRUPTED_REPLY } from "../../turn-liveness";
 import type { ListPrices, Pricer } from "./list-prices";
 import { nativeVisualMessageIdentity } from "../../visual-identity";
 
@@ -699,18 +699,24 @@ import { boundReplayedName, contractImageMime, errorMessage as storedErrorMessag
  * are not execution boundaries. The suffix is live only while session status
  * also says the execution is running. This contract is specific to 2.x;
  * classic/1.x histories have no persisted equivalent and retain the fallback. */
-export function storedExecutionLiveness(messages: readonly unknown[]): ReadonlyMap<string, boolean> {
+export function storedExecutionLiveness(messages: readonly unknown[]) {
   const liveness = new Map<string, boolean>();
-  let ended = false;
+  const interrupted = new Set<string>();
+  let ended = false, stopped = false;
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = record(messages[index]);
-    if (message.type === "idle") ended = true;
+    if (message.type === "idle") {
+      ended = true;
+      stopped = message.outcome === "interrupted";
+    }
     else if (message.type === "assistant") {
       const id = optionalString(message.id);
+      if (record(message.error).type === "aborted") stopped = true;
+      if (id && stopped) interrupted.add(id);
       if (id) liveness.set(id, !ended);
     }
   }
-  return liveness;
+  return Object.assign(liveness, { interrupted });
 }
 
 /**
@@ -720,7 +726,7 @@ export function storedExecutionLiveness(messages: readonly unknown[]): ReadonlyM
  * carrier, as on 1.x. Idle markers and agent/model/location switches carry
  * nothing for the timeline.
  */
-export function normalizeStoredMessage(value: unknown, mintUsageCarrier = true, background?: { workers: BackgroundWorkers; parent: string }, prepared = prepareStoredMessage(value), executionLive?: boolean, prices?: Pricer): ConversationItem[] {
+export function normalizeStoredMessage(value: unknown, mintUsageCarrier = true, background?: { workers: BackgroundWorkers; parent: string }, prepared = prepareStoredMessage(value), executionLive?: boolean, prices?: Pricer, interrupted = false): ConversationItem[] {
   const { message, createdAt } = prepared;
   const id = string(message.id, "message id");
   switch (message.type) {
@@ -737,7 +743,8 @@ export function normalizeStoredMessage(value: unknown, mintUsageCarrier = true, 
       const textEnd = completed.completedAt === undefined ? {} : TEXT_ENDED;
       const items = assistantContentUpdates(id, array(message.content), createdAt, undefined, tools).flatMap(update => {
         const item = update.kind === "upsert" || update.kind === "text" ? update.item : undefined;
-        return item ? [item.type === "assistant_message" ? { ...item, ...completed, ...textEnd } : item] : [];
+        return item ? [item.type === "assistant_message" ? { ...item, ...completed, ...textEnd,
+          ...(interrupted || record(message.error).type === "aborted" ? { [INTERRUPTED_REPLY]: true } : {}) } : item] : [];
       });
       if (background) for (const tool of tools.values()) items.push(...background.workers.launchPrepared(background.parent, tool, createdAt).flatMap(update => update.kind === "upsert" ? [update.item] : []));
       const model = modelSelection(message.model);

@@ -1,4 +1,7 @@
+// The automatic handoff and read-only thread tool share this allowlist,
+// context budget and verified native prompt envelope.
 import { createHash } from "node:crypto";
+import { INTERRUPTED_REPLY } from "./turn-liveness";
 import { parseQuote, splitQuotedPrompt } from "../preview/quote";
 import type { ConversationItem, UserMessageItem } from "./types";
 
@@ -29,7 +32,7 @@ type Entry = {
   text: string;
 };
 
-const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+export const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
 // Hints only, never authorization. Retain no transcript bodies. Eviction or
 // restart can require paging again to rediscover an older item.
@@ -74,7 +77,7 @@ export function eligibleHistory(items: readonly ConversationItem[], binding: str
         break;
       }
       case "assistant_message":
-        add("assistant", item.markdown, item.completedAt === undefined);
+        add("assistant", item.markdown, item.completedAt === undefined || INTERRUPTED_REPLY in item && item[INTERRUPTED_REPLY] === true);
         break;
       case "turn_status":
         if (item.status === "interrupted" || item.status === "failed") {

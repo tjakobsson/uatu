@@ -9,7 +9,7 @@ import { ConversationInventoryBroadcaster, type ConversationInventorySubscriptio
 import type { NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle, TranscriptReadIntent } from "./provider";
 import { InterruptNotAppliedError, OperationOutcomeUnknownError, UnsupportedVariantSelectionError, type ChatProvider, type ProviderAttachment, type ProviderSession } from "./provider";
 import { IdempotencyReceipts } from "./receipts";
-import { CommandAttachmentsError, ConversationRenameUnsupportedError, InteractionConflictError, InvalidConversationTitleError, InvalidModelSelectionError, InvalidModeSelectionError, InvalidVariantSelectionError, SideGenerationUnsupportedError, UnknownAttachmentError, UsageUnsupportedError } from "./adapter/errors";
+import { CommandAttachmentsError, ConversationRenameUnsupportedError, InvalidConversationTitleError, InvalidModelSelectionError, InvalidModeSelectionError, InvalidVariantSelectionError, SideGenerationUnsupportedError, UnknownAttachmentError, UsageUnsupportedError } from "./adapter/errors";
 import { ConversationReplay, type ReplaySubscription } from "./replay";
 import { Interactions } from "./adapter/interactions";
 import { ReversibleHistory, type ReversibleHistoryGuard } from "./adapter/reversible-history";
@@ -20,8 +20,7 @@ import { WorkerAccounting } from "./adapter/worker-accounting";
 import { ConversationProjection, LruProjectionStore, snapshotTurns, StreamProvenance, type ConversationProjectionStore } from "./adapter/conversation-projection";
 import { parsePromptSlashCommand, sideQuestionOperation } from "./slash-commands";
 import { isLiveConversationStatus } from "./types";
-import { CHAT_TURN, executionLive, isVisualTurnLive, type ChatTurnIdentity } from "./turn-liveness";
-import { workerIsActive, workerState } from "./worker-state";
+import { assertHandoffBoundary, assertSwitchLaneFree, SwitchAdmission } from "./adapter/switch";
 import type { ChatActionContext, AutomaticBackgroundFeedback } from "./types";
 import type {
   BackgroundTaskOutput,
@@ -163,6 +162,7 @@ export class ChatAdapter {
   private readonly background: BackgroundRecovery;
   private readonly accounting: WorkerAccounting;
   private readonly dock: Dock;
+  private readonly switchAdmission: SwitchAdmission;
   private readonly historyReader: HistoryReader;
   // Mirrors a running OpenCode TUI: once this adapter accepts a prompt, the
   // next conversation starts from that process-local selection. A fresh
@@ -257,6 +257,16 @@ export class ChatAdapter {
       background: this.background,
       streamController: () => this.pumpController,
       ensureStream: () => { if (!this.pumpPromise) void this.startEventPump().catch(() => undefined); },
+    });
+    this.switchAdmission = new SwitchAdmission({
+      provider: this.provider,
+      interactions: this.interactions,
+      dock: this.dock,
+      disposed: () => this.disposed,
+      projection: id => this.projection(id),
+      sideQuestion: id => this.sideQuestions.has(id),
+      stopping: id => this.stoppingTurns.has(id),
+      summary: session => this.summary(session),
     });
     this.reversibleHistory = new ReversibleHistory({
       provider: this.provider,
@@ -415,7 +425,8 @@ export class ChatAdapter {
     return { version: 1, conversationId: id, complete: true, entries: compactWorkerEvidence(snapshot.items) };
   }
 
-  async history(id: string, options: { cursor?: string; after?: string | null; limit?: number; intent?: TranscriptReadIntent } = {}): Promise<ConversationSnapshot> {
+  async history(id: string, options: { cursor?: string; after?: string | null; limit?: number; intent?: TranscriptReadIntent; threadRead?: "page" | "archive" } = {}): Promise<ConversationSnapshot> {
+    if (options.threadRead === "archive") return this.historyReader.history(id, options);
     if (this.provider.waitForEventStream && !this.pumpPromise) void this.startEventPump().catch(() => undefined);
     const read = this.historyReader.history(id, options);
     const need = options.cursor || options.limit !== undefined ? undefined : this.priceNeeds.get(id);
@@ -574,6 +585,7 @@ export class ChatAdapter {
       // the draft to restore.
       const attachmentRefs = await this.validateAttachments(attachments);
       const reversible = await this.reversibleHistory.read(conversationId);
+      if (context?.handoffBoundary) assertHandoffBoundary(context.handoffBoundary, reversible);
       return { session, projection, text, model, mode, variant, variantModel, configuration: currentConfiguration, attachments: attachmentRefs, replacement: reversible?.staged === true, delivery };
     });
   }
@@ -687,12 +699,13 @@ export class ChatAdapter {
     // overwrite a turn that started during validation with our own "sending".
     const switchAttachments = input.switching ? await this.locateAttachments(input.attachments) : undefined;
     if (input.switching) {
-      if (text.startsWith("/") && parseSlashCommand(text, await this.provider.listCommands())) {
-        throw new InteractionConflictError("Send an ordinary prompt to switch agents.");
+      await this.switchAdmission.verifyNative(initialSession, text);
+      projection = this.switchAdmission.verifyLocal(initialSession);
+      if (input.beforeSwitchDispatch) {
+        await input.beforeSwitchDispatch();
+        // The source check yielded the lane to events, not to other sends.
+        projection = this.switchAdmission.verifyLocal(initialSession);
       }
-      await this.checkSwitchIdle(initialSession);
-      projection = this.projection(conversationId);
-      this.checkLocalSwitchIdle(initialSession, projection);
     }
     projection.statusUpdate("sending");
     const woke = this.dock.dispatching(conversationId);
@@ -794,54 +807,13 @@ export class ChatAdapter {
     return isLiveConversationStatus(projection.status) || this.liveTurns.has(conversationId);
   }
 
-  async assertSwitchIdle(id: string): Promise<void> {
-    if (this.promptAdmissions.has(id)) throw new InteractionConflictError("Another action is in progress. Try switching agents again when it finishes.");
+  async assertSwitchIdle(id: string, receiving = true): Promise<void> {
+    assertSwitchLaneFree(this.promptAdmissions.has(id));
     return this.enqueuePromptAdmission(id, async () => {
       const session = await this.requireSession(id);
-      await this.checkSwitchIdle(session);
-      this.checkLocalSwitchIdle(session, this.projection(id));
+      await this.switchAdmission.verifyNative(session);
+      this.switchAdmission.verifyLocal(session, receiving);
     });
-  }
-
-  private checkLocalSwitchIdle(session: ProviderSession, projection: ConversationProjection): void {
-    const id = session.id;
-    if (this.disposed || this.provider.threadLookupReady?.(id) === false) {
-      throw new InteractionConflictError("Conversation history lookup is unavailable for this agent.");
-    }
-    this.dock.assertSwitchIdle(id, projection);
-    if (this.sideQuestions.has(id)) throw new InteractionConflictError("Wait for the side answer before switching agents.");
-    if (this.stoppingTurns.has(id) || isVisualTurnLive(this.summary(session))) {
-      throw new InteractionConflictError("Wait for the current turn to finish before switching agents.");
-    }
-    if (projection.status === "scheduled") throw new InteractionConflictError("Resolve scheduled wakeups before switching agents.");
-    if (projection.status === "background") throw new InteractionConflictError("Wait for background work to finish before switching agents.");
-    assertIdleRows(projection.items());
-  }
-
-  /** Read native evidence without recovering, cancelling or draining any work. */
-  private async checkSwitchIdle(session: ProviderSession): Promise<void> {
-    const id = session.id;
-    const provider = this.provider;
-    const [requests, inbox, history, tasks, workers, scheduled, paused, tail] = await Promise.all([
-      this.interactions.readPending(id),
-      provider.listPendingInbox?.(id),
-      provider.getReversibleHistoryState?.(id),
-      provider.listBackgroundTasks?.(),
-      provider.reconcileBackgroundTasks?.(id, { fresh: true }),
-      provider.listScheduledWakeups?.(),
-      provider.listPausedWakeups?.(id),
-      provider.listMessages(id, { limit: 32, intent: "background" }),
-    ]);
-    for (const result of requests) {
-      if (result.status === "rejected") throw new InteractionConflictError("Could not verify outstanding requests before switching agents.");
-      if (result.value.length) throw new InteractionConflictError("Answer outstanding requests before switching agents.");
-    }
-    if (inbox?.length) throw new InteractionConflictError("Resolve pending input before switching agents.");
-    if (history?.staged || tail.revertVisibility?.state.staged) throw new InteractionConflictError("Finish the staged history change before switching agents.");
-    if (tasks?.some(task => task.conversationId === id)) throw new InteractionConflictError("Wait for background work to finish before switching agents.");
-    if (scheduled?.some(wakeup => wakeup.conversationId === id) || paused?.length) throw new InteractionConflictError("Resolve scheduled wakeups before switching agents.");
-    assertIdleRows(workers ?? tail.facts?.backgroundTasks ?? []);
-    assertIdleRows(tail.items);
   }
 
   // OpenCode applies prompts to one conversation in admission order. Keep the
@@ -1483,28 +1455,6 @@ export class ChatAdapter {
     const summary = { id: session.id, title: session.title, createdAt: session.createdAt, updatedAt: session.updatedAt, status };
     const projection = this.projections.get(session.id);
     return projection?.status === status ? projection.withVisualStatus(summary) : summary;
-  }
-}
-
-function assertIdleRows(items: readonly ConversationItem[]): void {
-  for (const item of items) {
-    if ((item.type === "question" || item.type === "permission") && item.status === "pending") {
-      throw new InteractionConflictError("Answer outstanding requests before switching agents.");
-    }
-    if (item.type === "background_task" && workerIsActive(workerState(item.status, item.stateUncertain, item.activity))) {
-      throw new InteractionConflictError("Background work is running or its status is unknown.");
-    }
-    if (item.type === "scheduled_wakeup" && (item.status === "pending" || item.status === "paused")) {
-      throw new InteractionConflictError("Resolve scheduled wakeups before switching agents.");
-    }
-    // A provisional text token is sealed by the ordered status stream.
-    // Claude's stored messages have no matching result frame, so replay
-    // alone leaves that token open even after the session finished.
-    const authoritative = (item as ChatTurnIdentity)[CHAT_TURN]?.authority === "authoritative";
-    if (authoritative && executionLive(item) || item.type === "turn_status" && isLiveConversationStatus(item.status)
-      || (item.type === "tool" || item.type === "command" || item.type === "reasoning") && (item.status === "pending" || item.status === "running")) {
-      throw new InteractionConflictError("Wait for the current turn to finish before switching agents.");
-    }
   }
 }
 

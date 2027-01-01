@@ -36,13 +36,13 @@ import { CONTEXT_COMPACTED_NOTICE_CODE } from "../types";
 import type { ConversationConfiguration, ConversationItem, ConversationSnapshot, ConversationStatus, ConversationSummary, NoticeItem, ToolItem } from "../types";
 import { totalTokens } from "../usage";
 import { validatedWorkerDismissalSource, workerDismissalSourceStrength, WORKER_EVIDENCE_LIMIT, WorkerEvidenceError } from "../worker-dismissal-evidence";
-import { unverifyWorkerTask } from "../worker-state";
+import { unverifyWorkerTask, workerIsActive, workerState } from "../worker-state";
 
 const DEFAULT_PAGE_SIZE = 50;
 
 /** What a read asks for: a page (by cursor and size) or compact worker evidence.
  * `intent` says whom the read is for; absent means a background read. */
-export type HistoryReadOptions = { cursor?: string; after?: string | null; limit?: number; workers?: true; intent?: TranscriptReadIntent };
+export type HistoryReadOptions = { cursor?: string; after?: string | null; limit?: number; workers?: true; intent?: TranscriptReadIntent; threadRead?: "page" | "archive" };
 
 /** One covered attempt's fences and read-owned evidence, as a native stream supplies them. */
 type HistoryCoverage = { signal: AbortSignal; projection: ConversationProjection; workerSources: WorkerSourceRead; cachedAssociations: readonly CachedAssociationCounterproof[]; refreshAttribution: boolean; assertCurrent: () => void; dirty: () => boolean; revertExclusions: Set<string>; merge: (items: ConversationItem[]) => ConversationItem[]; changed: (id: string) => boolean; conversation: () => ConversationSummary | undefined; inboxReconciled: boolean; markInboxReconciled: () => void; steerCorrelations: ReadonlyMap<string, string>; questionTick: number; replacement?: true };
@@ -52,7 +52,7 @@ type CoveredOwner = { stream: AbortController | null; recovery: { dirty: boolean
 
 /** What the coordinator lends the history reader (design D9, D11). */
 export type HistoryReaderContext = {
-  provider: Pick<ChatProvider, "listMessages" | "waitForEventStream" | "reconcileBackgroundTasks" | "getHistoryRevertBoundary" | "watchWorkerAssociations">;
+  provider: Pick<ChatProvider, "listMessages" | "readThreadPage" | "waitForEventStream" | "reconcileBackgroundTasks" | "getHistoryRevertBoundary" | "watchWorkerAssociations">;
   projections: Pick<ConversationProjectionStore, "get" | "open">;
   taskScheduler: ChatTaskScheduler | undefined;
   /** Total deadline for one covered read's transcript, inbox and stream handoff. */
@@ -93,11 +93,13 @@ export class HistoryReader {
 
   constructor(private readonly ctx: HistoryReaderContext) {}
 
-  /** A display page. Without a cursor or size, concurrent callers on one stream share one read. */
+  /** Ordinary display reads without a cursor or size share one read per stream.
+   * Linked pages and archives must never borrow an augmented snapshot. */
   history(id: string, options: Omit<HistoryReadOptions, "workers"> = {}): Promise<ConversationSnapshot> {
+    if (options.threadRead === "archive") return this.archive(id, options);
     if (!this.ctx.provider.waitForEventStream) return this.read(id, options);
     const stream = this.ctx.streamController();
-    const reusable = !options.cursor && options.after === undefined && options.limit === undefined;
+    const reusable = !options.threadRead && !options.cursor && options.after === undefined && options.limit === undefined;
     const pending = this.reusable.get(id);
     if (reusable && pending?.stream === stream && !pending.recovery.ended) return pending.promise;
     const recovery: { dirty: boolean; ended?: true } = { dirty: false };
@@ -108,6 +110,38 @@ export class HistoryReader {
       void promise.finally(() => { if (this.reusable.get(id) === owner) this.reusable.delete(id); }).catch(() => undefined);
     }
     return promise;
+  }
+
+  /** One confined page, never a stream handoff. A previous visit may share
+   * the active native id, so even opening its projection is inappropriate. */
+  private async archive(id: string, options: HistoryReadOptions): Promise<ConversationSnapshot> {
+    const lifetime = new AbortController();
+    const { signal } = lifetime;
+    const timer = setTimeout(() => lifetime.abort(new Error("History page unavailable")), this.ctx.historyReadTimeoutMs);
+    try {
+      const expired = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+      const { title, createdAt, updatedAt } = await Promise.race([this.ctx.requireSession(id), expired]);
+      const request = {
+        cursor: options.cursor ? decodeHistoryCursor(options.cursor).provider : undefined,
+        limit: options.limit ?? DEFAULT_PAGE_SIZE, intent: options.intent ?? "background",
+      };
+      const provider = this.ctx.provider;
+      const read = provider.readThreadPage
+        ? provider.readThreadPage(id, request)
+        : provider.listMessages(id, { ...request, signal });
+      const page = await Promise.race([read, expired]);
+      return {
+        conversation: { id, title, createdAt, updatedAt, status: "idle" },
+        configuration: {}, generation: this.ctx.generation, cursor: "",
+        items: page.items.filter(item => !liveOnly(item)),
+        ...(page.nextCursor ? { olderCursor: encodeHistoryCursor({ provider: page.nextCursor }) } : {}),
+        ...(!request.cursor && page.historyEndCursor ? { historyEndCursor: encodeHistoryCursor({ provider: page.historyEndCursor }) } : {}),
+        ...(!request.cursor && page.firstPrompt ? { firstPrompt: page.firstPrompt } : {}),
+      };
+    } finally {
+      clearTimeout(timer);
+      lifetime.abort(); // Release the fallback provider's worker-source lease.
+    }
   }
 
   /** Compact worker evidence: the complete source's worker rows. */
@@ -458,6 +492,9 @@ export class HistoryReader {
     const items = (workerSource ?? (coverage?.replacement ? page.timeline ?? page.items : page.items))
       .filter(item => !options.workers || item.type === "tool" || item.type === "background_task")
       .map(item => dockStage.correlate(item));
+    // The same native session can span multiple visits. Neither a timestamp
+    // nor a native id proves which visit owns an out-of-page row.
+    const threadPage = options.threadRead === "page" ? new Set(items.map(item => item.id)) : undefined;
     if (options.workers && items.length > WORKER_EVIDENCE_LIMIT) throw new WorkerEvidenceError("capacity", "worker dismissal source capacity reached");
     const sourceProjection = projectionOf();
     // Reads can still fail or lose admission after these decisions. Keep
@@ -553,7 +590,7 @@ export class HistoryReader {
     // row on the page. They render, as an out-of-page background task
     // already does, and merge in place when their page loads.
     const outOfPage = page.timeline ?? (page.facts ? [...page.facts.pricedCarriers, ...page.facts.launchers] : undefined);
-    if (outOfPage && !cursor) {
+    if (outOfPage && !cursor && !threadPage) {
       const held = new Set(items.map(item => item.id));
       // Without the timeline, the readings and resets that matter to the
       // meter are the page's own rows, the priced carriers and the
@@ -738,7 +775,7 @@ export class HistoryReader {
     const visibilityChanged = changedVisibility();
     // Keep the requested page and its recovery evidence separate from
     // whole-projection reconciliation and concurrent appends below.
-    const sought = (cursor || options.after !== undefined) && coverage ? new Set(items.map(item => item.id)) : undefined;
+    const sought = threadPage ?? ((cursor || options.after !== undefined) && coverage ? new Set(items.map(item => item.id)) : undefined);
     // The visibility changed after the timeline read above was decided: the
     // owner rereads, this time with the timeline.
     if (coverage && visibilityChanged && !visibleTimeline) throw new HistoryReadChangedError();
@@ -761,6 +798,19 @@ export class HistoryReader {
     }
     interactionStage.reconcileFreshness(projection);
     backgroundStage.reconcileFreshness(projection);
+    // Take the change fence before our own recovery publications. Only the
+    // latest page owns live requests and appends newer than the page read.
+    if (threadPage && latest) {
+      let stored: ReturnType<typeof inHistory> | undefined;
+      for (const item of items) {
+        if (threadPage.has(item.id)) continue;
+        if (liveOnly(item)) threadPage.add(item.id);
+        else if (coverage?.changed(item.id)) {
+          stored ??= inHistory(page);
+          if (!stored(item.id)) threadPage.add(item.id);
+        }
+      }
+    }
     if (this.ctx.provider.waitForEventStream) {
       reconcileWorkerSource();
       // A concurrent projection publication can carry pre-counterproof lines
@@ -877,7 +927,7 @@ export class HistoryReader {
         if (!projection.recover(recoveryUpdates, () => {
           coverage?.assertCurrent(); coverage?.workerSources.assertCurrent();
           return !this.ctx.disposed() && this.ctx.projections.get(id) === projection && interactionStage.current();
-        }, removed || !!visibilityChanged, coveredLaunchFor, backgroundStage.vetoOnlyRows)) throw new HistoryReadChangedError();
+        }, removed || !!visibilityChanged, coveredLaunchFor, backgroundStage.vetoOnlyRows, threadPage ? "resync" : "rows")) throw new HistoryReadChangedError();
       }
       // Publication and eligibility share the covering read's final fence.
       accountingStage.commit();
@@ -937,6 +987,12 @@ export class HistoryReader {
       ...(readThrough !== undefined ? { readThrough } : {}),
     };
   }
+}
+
+function liveOnly(item: ConversationItem): boolean {
+  if (item.type === "question" || item.type === "permission") return item.status === "pending";
+  if (item.type === "scheduled_wakeup") return item.status === "pending" || item.status === "paused";
+  return item.type === "background_task" && workerIsActive(workerState(item.status, item.stateUncertain, item.activity));
 }
 
 /**

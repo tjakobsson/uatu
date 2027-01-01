@@ -12,7 +12,7 @@ import spikeRevival from "../../../tests/fixtures/claude-sdk/spike-cron-revival.
 import forkedRuns from "../../../tests/fixtures/claude-sdk/forked-runs-2.1.280.json";
 import type { NormalizedProviderEvent } from "../provider";
 import { createClaudeEventMemory, markTasksBackgrounded, normalizeClaudeMessage, normalizeContextUsage, normalizeTranscriptEntries } from "./normalization";
-import { CHAT_TEXT_SEAL, CHAT_TURN, type ChatTurnIdentity } from "../turn-liveness";
+import { CHAT_TEXT_SEAL, CHAT_TURN, INTERRUPTED_REPLY, type ChatTurnIdentity } from "../turn-liveness";
 import { CHAT_TEXT_BLOCKS, CHAT_VISUAL_MESSAGE } from "../visual-identity";
 import { SIGTERM_GRACE_MS } from "../../session-contract/spawn";
 import { ClaudeProvider, presentationHookCommand, SDK_CLOSE_BUDGET_MS, SHUTDOWN_FLUSH_MARGIN_MS, SHUTDOWN_GRACE_MS, normalizePlanUtilization, normalizeSessionTotals, taskOutputKey, wakeupPromptMatches, WAKEUP_PAUSED_MESSAGE, WAKEUP_PAUSED_ONCE_MESSAGE, type ClaudeProviderOptions, type ClaudeQueryHandle, type ClaudeQueryInput, type ClaudeUserEnvelope } from "./provider";
@@ -170,6 +170,87 @@ function collect(provider: ClaudeProvider): { events: NormalizedProviderEvent[];
   })();
   return { events, stop: () => abort.abort() };
 }
+
+test("Claude handoff thread pages retain native positions and flag known interrupted replies", async () => {
+  const { provider, queries, workspace, configDir } = fixture();
+  const { events, stop } = collect(provider);
+  try {
+    const { id } = await provider.createSession("ignored");
+    await provider.prompt(id, { id: "p", text: "first", delivery: "queue" });
+    const base = { timestamp: "2026-09-01T12:00:00Z", session_id: id, isSidechain: false, cwd: workspace };
+    const prompt = { ...base, type: "user", uuid: "p", parentUuid: null, message: { role: "user", content: "first" } };
+    const reply = { ...base, type: "assistant", uuid: "a1", parentUuid: "p", message: { role: "assistant", content: [{ type: "text", text: "partial" }] } };
+    writeFileSync(path.join(claudeProjectDir(workspace, configDir), `${id}.jsonl`), `${JSON.stringify(prompt)}\n${JSON.stringify(reply)}\n`);
+    queries[0]!.push(reply);
+    await waitFor(() => events.some(event => event.updates.some(update => update.kind === "upsert" && update.item.id === "message:a1")));
+    const native = await provider.listMessages(id, { limit: 1 });
+    await provider.interrupt(id);
+    const page = await provider.readThreadPage(id, { limit: 1 });
+    expect(page.facts).toBeUndefined();
+    expect(page.firstPrompt?.text).toBe("first");
+    expect(page.nextCursor).toBe(native.nextCursor);
+    expect(INTERRUPTED_REPLY in page.items[0]!).toBe(true);
+    expect(INTERRUPTED_REPLY in native.items[0]!).toBe(false);
+    expect((await provider.readThreadPage(id, { cursor: page.nextCursor, limit: 1 })).items[0]?.type).toBe("user_message");
+  } finally { stop(); await provider.dispose(); }
+});
+
+test("Claude handoff recognizes a stored interrupt marker across a page boundary", async () => {
+  const { provider, workspace, configDir } = fixture();
+  try {
+    const id = crypto.randomUUID();
+    const base = { timestamp: "2026-09-01T12:00:00Z", session_id: id, isSidechain: false, cwd: workspace };
+    const rows = [
+      { ...base, type: "user", uuid: "p", parentUuid: null, message: { role: "user", content: "first" } },
+      { ...base, type: "assistant", uuid: "a1", parentUuid: "p", message: { role: "assistant", content: [{ type: "text", text: "partial" }] } },
+      { ...base, type: "user", uuid: "stop", parentUuid: "a1", message: { role: "user", content: "[Request interrupted by user]" } },
+    ];
+    writeFileSync(path.join(claudeProjectDir(workspace, configDir), `${id}.jsonl`), rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+    const last = await provider.readThreadPage(id, { limit: 1 });
+    const prior = await provider.readThreadPage(id, { limit: 1, cursor: last.nextCursor });
+    expect(INTERRUPTED_REPLY in prior.items[0]!).toBe(true);
+  } finally { await provider.dispose(); }
+});
+
+test("Claude handoff waits for SDK input and uses the same UUID without a synthetic title", async () => {
+  const { provider, queries } = fixture();
+  try {
+    const session = await provider.createSession("ignored");
+    let accepted = false;
+    const pending = provider.prompt(session.id, { id: "handoff", text: "synthetic history", delivery: "queue", handoff: true }).then(result => { accepted = true; return result; });
+    await waitFor(() => queries.length === 1);
+    expect(accepted).toBe(false);
+    queries[0]!.consumeInput();
+    const result = await pending;
+    expect(result.messageId).toMatch(/^[a-f0-9-]{36}$/);
+    expect(queries[0]!.taken[0]!.envelope.uuid).toBe(result.messageId);
+    expect((await provider.getSession(session.id))?.title).toBe(session.title);
+  } finally { await provider.dispose(); }
+});
+
+test("Claude handoff refuses a session lost during its window read", async () => {
+  let reading = false;
+  const { provider, queries } = fixture(query => {
+    query.getContextUsage = () => { reading = true; return new Promise(() => {}); };
+  }, { defaultReadWaitMs: 5000 });
+  const { events, stop } = collect(provider);
+  try {
+    const session = await provider.createSession("ignored");
+    const pending = provider.prompt(session.id, { id: crypto.randomUUID(), text: "history", delivery: "queue", handoff: true });
+    await waitFor(() => reading);
+    queries[0]!.fail(new Error("lost query"));
+    await expect(pending).rejects.toThrow("ended before");
+    expect(events.some(event => event.eventType === "prompt.accepted")).toBe(false);
+  } finally { stop(); await provider.dispose(); }
+});
+
+test("Claude handoff taken by a closed transport stays uncertain", async () => {
+  const { provider } = fixture(query => { query.cleanupPerformed = true; query.consumeInput(); });
+  try {
+    const session = await provider.createSession("ignored");
+    await expect(provider.prompt(session.id, { id: crypto.randomUUID(), text: "history", delivery: "queue", handoff: true })).rejects.toMatchObject({ name: "OperationOutcomeUnknownError" });
+  } finally { await provider.dispose(); }
+});
 
 test("Claude history is read incrementally, survives appends and reconciles native file mutations", async () => {
   const { provider, configDir, workspace, queries } = fixture();

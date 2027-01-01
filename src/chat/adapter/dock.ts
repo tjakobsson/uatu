@@ -29,6 +29,7 @@ import { ChatQueueFullError, CommandSteeringError, InteractionConflictError, Que
 import { inHistory, type ConversationProjection } from "./conversation-projection";
 import type { BackgroundRecovery } from "./background-recovery";
 import type { ReversibleHistory } from "./reversible-history";
+import { assertSwitchLaneFree } from "./switch";
 import { boundedSet } from "../../shared/bounded-map";
 import { hasVerifiedBlockingWork } from "../blocking-work";
 import { OperationOutcomeUnknownError, type ChatProvider, type InboxDelta, type NormalizedProviderUpdate, type ProviderAttachment, type ProviderSession, type SteerConfirmation } from "../provider";
@@ -131,6 +132,7 @@ export type DockDispatchInput = {
   text: string;
   originalText?: string;
   switching?: boolean;
+  beforeSwitchDispatch?: ChatActionContext["beforeSwitchDispatch"];
   requestId: string;
   attachments?: MessageAttachment[];
   model?: ModelSelection;
@@ -300,10 +302,9 @@ export class Dock {
    * request replays the receipt and never revalidates.
    */
   accept(conversationId: string, requestId: string, context: ChatActionContext | undefined, operationReceipt: string | undefined, prepare: () => Promise<DockSubmission>): Promise<PromptAcceptance> {
-    return this.steerActionReceipt(this.actionReceiptKey("prompt", conversationId, requestId, context, operationReceipt), async () => {
-      if (context?.switching && this.ctx.ownsOrdering(conversationId)) {
-        throw new InteractionConflictError("Another action is in progress. Try switching agents again when it finishes.");
-      }
+    const action = context?.switching ? "switch-prompt" : "prompt";
+    return this.steerActionReceipt(this.actionReceiptKey(action, conversationId, requestId, context, operationReceipt), async () => {
+      if (context?.switching) assertSwitchLaneFree(this.ctx.ownsOrdering(conversationId));
       return this.ctx.admit(conversationId, async () => {
         const submission = await prepare();
         // Admitted: whatever runs next can start the agent, whose tool calls
@@ -460,6 +461,7 @@ export class Dock {
       text,
       originalText: context?.originalText,
       switching: context?.switching,
+      beforeSwitchDispatch: context?.beforeSwitchDispatch,
       requestId,
       ...(attachmentRefs.length ? { attachments: attachmentRefs } : {}),
       ...(variantModel ? { model: variantModel } : {}),

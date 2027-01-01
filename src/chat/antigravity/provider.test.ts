@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { installFakeAgy } from "../../../tests/fixtures/antigravity/fake-agy-path";
 import { AgentLoginRequiredError, type NormalizedProviderEvent, type SteerConfirmation } from "../provider";
-import { CHAT_TURN } from "../turn-liveness";
+import { CHAT_TURN, INTERRUPTED_REPLY } from "../turn-liveness";
 import type { ConversationItem } from "../types";
 import { ConversationNotFoundError } from "../workspace";
 import { pathAgentRuntime } from "../path-agent-runtime";
@@ -59,6 +59,87 @@ async function setup(options: { idleReleaseMs?: number; idleTimer?: AntigravityP
 }
 
 describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
+  describe("Antigravity handoff", () => {
+    test("thread pages reuse positions, preserve native cursors and refresh on append", async () => {
+      const { provider, run } = await setup();
+      const { id } = await provider.createSession("ignored");
+      await run(id, "first");
+      const native = await provider.listMessages(id, { limit: 2 });
+      const page = await provider.readThreadPage(id, { limit: 2 });
+      expect(page.items).toEqual(native.items);
+      expect(page.nextCursor).toBeDefined();
+      expect(page.nextCursor).toBe(native.nextCursor);
+      expect(page.firstPrompt?.text).toBe("first");
+      expect(page.facts).toBeUndefined();
+      const items = (provider as unknown as { conversations: Map<string, { items: ConversationItem[] }> }).conversations.get(id)!.items;
+      const iterator = items[Symbol.iterator];
+      items[Symbol.iterator] = () => { throw new Error("revisited whole history"); };
+      try {
+        expect((await provider.readThreadPage(id, { limit: 2, cursor: page.nextCursor })).items.length).toBeGreaterThan(0);
+      } finally { items[Symbol.iterator] = iterator; }
+      await run(id, "next");
+      const latest = await provider.readThreadPage(id, { limit: 2 });
+      expect(latest.historyEndCursor).not.toBe(page.historyEndCursor);
+      expect(latest.items).toEqual((await provider.listMessages(id, { limit: 2 })).items);
+    });
+
+    test("assistant output confirms before the result; cancellation marks that reply only", async () => {
+      const { provider, run, ended } = await setup();
+      const { id } = await provider.createSession("ignored");
+      await run(id, "first");
+      await provider.prompt(id, { id: "p", text: "pause: wait", delivery: "queue", handoff: true });
+      await provider.interrupt(id);
+      await ended(id, 2);
+      const page = await provider.readThreadPage(id, { limit: 50 });
+      expect(page.items.filter(item => INTERRUPTED_REPLY in item)).toEqual([expect.objectContaining({ markdown: "Hello, " })]);
+    });
+
+    test("login refusal publishes no turn and does not reserve a user position", async () => {
+      const { provider, fake, events, run } = await setup();
+      const { id } = await provider.createSession("ignored");
+      await fake.setFlag("auth-missing", true);
+      await expect(provider.prompt(id, { id: "p", text: "not sent", delivery: "queue", handoff: true })).rejects.toThrow("Authentication required");
+      expect(events.some(event => event.notificationTurns?.length)).toBe(false);
+      await fake.setFlag("auth-missing", false);
+      expect((await run(id, "retry", { handoff: true })).messageId).toBe(`${id}.u1`);
+      expect((await provider.listMessages(id, { limit: 50 })).items.filter(item => item.type === "user_message").map(item => item.text)).toEqual(["retry"]);
+    });
+
+    test("a tool confirms delivery before permission is answered", async () => {
+      const { provider, pendingPermission, ended } = await setup();
+      const { id } = await provider.createSession("ignored");
+      await provider.prompt(id, { id: "p", text: "command: run", delivery: "queue", handoff: true });
+      await provider.replyPermission(id, (await pendingPermission(id)).requestId, "once", "allow");
+      await ended(id);
+    });
+
+    test("a refusal result without execution does not mint a user row", async () => {
+      const { provider, events } = await setup();
+      const { id } = await provider.createSession("ignored");
+      await expect(provider.prompt(id, { id: "p", text: "refuse: no", delivery: "queue", handoff: true })).rejects.toThrow("refused");
+      expect(events.some(event => event.notificationTurns?.length)).toBe(false);
+      expect((await provider.readThreadPage(id, { limit: 50 })).firstPrompt).toBeUndefined();
+    });
+
+    test("process exit before evidence leaves no invented history", async () => {
+      const { provider, fake } = await setup();
+      const { id } = await provider.createSession("ignored");
+      await fake.setFlag("crash-on-prompt", true);
+      await expect(provider.prompt(id, { id: "p", text: "unknown", delivery: "queue", handoff: true })).rejects.toMatchObject({ name: "OperationOutcomeUnknownError" });
+      expect((await provider.listMessages(id, { limit: 50 })).items.some(item => item.type === "user_message")).toBe(false);
+    });
+
+    for (const cancel of [true, false]) test(`${cancel ? "cancellation" : "timeout"} without execution stays uncertain despite title updates`, async () => {
+      const { provider, events, waitFor } = await setup({ setupDeadlineMs: cancel ? 5000 : 1000 });
+      const { id } = await provider.createSession("ignored");
+      const pending = provider.prompt(id, { id: "p", text: "hold: wait", delivery: "queue", handoff: true }).catch(error => error);
+      await waitFor(() => events.some(event => event.sessionLifecycle?.kind === "updated"));
+      expect(events.some(event => event.notificationTurns?.length)).toBe(false);
+      if (cancel) await provider.interrupt(id);
+      expect(await pending).toMatchObject({ name: "OperationOutcomeUnknownError" });
+    });
+  });
+
   describe("processes (D2)", () => {
     test("a conversation's process starts on first need, serves its prompt, and is released after the idle bound", async () => {
       const { fake, provider, run, waitFor } = await setup({ idleReleaseMs: 150 });

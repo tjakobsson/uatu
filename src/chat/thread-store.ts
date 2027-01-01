@@ -1,3 +1,5 @@
+// Workspace-local links and admission evidence. The SQLite database
+// contains opaque native positions, never the text of a conversation.
 import { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, realpathSync } from "node:fs";
@@ -6,6 +8,7 @@ import { resolveAttachmentStateRoot } from "./attachment-store";
 import { InteractionConflictError } from "./adapter/errors";
 import type { ConversationConfiguration } from "./types";
 import { ConversationNotFoundError } from "./workspace";
+import { agentOf } from "./thread-id";
 
 export type Segment = {
   nativeId: string;
@@ -13,6 +16,7 @@ export type Segment = {
   // The provider position *after* this visit, fixed when the reader leaves.
   end?: string;
   lastItem?: string;
+  interrupted?: true;
   // The first user message on this visit. Returning to a session must not
   // include that session's earlier visits in a second segment.
   first?: string;
@@ -53,12 +57,16 @@ export function requireRevision(thread: Thread | undefined, expected: number | u
   if ((expected ?? 0) !== revision(thread)) throw new InteractionConflictError("The conversation changed agents. Refresh and check the destination before sending.");
 }
 
+export function threadStateRoot() {
+  return path.join(resolveAttachmentStateRoot(), "..", "threads");
+}
+
 // Only bindings, native positions and receipts live here. Bodies remain in
 // the native histories. A transaction never spans a CLI call: an intent
 // reserves the revision and the destination while that call is in flight.
 export class ThreadStore {
   private readonly db: Database;
-  constructor(workspace: string, root = path.join(resolveAttachmentStateRoot(), "..", "threads")) {
+  constructor(workspace: string, root = threadStateRoot()) {
     let file = ":memory:";
     if (root !== ":memory:") {
       const key = createHash("sha256").update(realpathSync(workspace)).digest("hex");
@@ -98,19 +106,23 @@ export class ThreadStore {
   }
   // Ordinary actions can overlap (e.g. send and interrupt). Each holds its
   // own reservation, admitted under the same SQLite write lock as begin.
-  reserve(id: string, expected: number | undefined): () => void {
-    const token = randomUUID();
+  reserve(id: string, expected: number | undefined, changesHistory = false): () => void {
+    // History changes must not overlap a replacement decision. Cancel,
+    // permission replies and other controls remain independent.
+    const serial = changesHistory && !!expected;
+    const token = (serial ? "history:" : "") + randomUUID();
     this.db.transaction(() => {
       const owner = this.owner(id);
       if (owner && owner !== id) throw new ConversationNotFoundError();
       requireRevision(this.thread(id), expected);
       if (this.intent(id)) throw new InteractionConflictError("An agent switch is pending. Refresh before trying again.");
+      if (serial) this.requireIdle(id, true);
       this.db.run("INSERT INTO reservations VALUES(?,?,?)", [id, token, process.pid]);
     }).immediate();
     return () => { this.db.run("DELETE FROM reservations WHERE id=? AND token=?", [id, token]); };
   }
-  private requireIdle(id: string) {
-    const writers = this.db.query<{ pid: number }, [string]>("SELECT DISTINCT pid FROM reservations WHERE id=?").all(id);
+  private requireIdle(id: string, historyOnly = false) {
+    const writers = this.db.query<{ pid: number }, [string, number]>("SELECT DISTINCT pid FROM reservations WHERE id=? AND (?=0 OR token LIKE 'history:%')").all(id, Number(historyOnly));
     for (const { pid } of writers) {
       // Only a missing process proves abandonment. Never expire slow actions
       // or assume a process we cannot signal has exited.
@@ -121,7 +133,7 @@ export class ThreadStore {
           continue;
         }
       }
-      throw new InteractionConflictError("Wait for the current chat action to finish before switching.");
+      throw new InteractionConflictError(historyOnly ? "Conversation history is changing. Try again after this action finishes." : "Wait for the current chat action to finish before switching.");
     }
   }
   private bind(root: string, native: string) {
@@ -132,7 +144,7 @@ export class ThreadStore {
     // Check both the source at begin and a newly discovered destination
     // before hiding it from direct writes.
     this.requireIdle(native);
-    if (!owner) this.db.run("INSERT INTO members VALUES(?,?,?)", [native, root, native.split(":")[0]!]);
+    if (!owner) this.db.run("INSERT INTO members VALUES(?,?,?)", [native, root, agentOf(native)]);
   }
   begin(id: string, expected: number, intent: SwitchIntent) {
     this.db.transaction(() => {
