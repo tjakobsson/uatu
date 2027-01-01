@@ -33,7 +33,16 @@ async function read(endpoint: Endpoint, args = {}) {
 }
 
 // Real ACP client and HTTP transport; only the agy end of stdio is synthetic.
-function fixture(options: { http?: boolean; discover?: boolean; load?: "hang" | "fail"; noThread?: boolean; holdRead?: boolean } = {}) {
+function fixture(options: {
+  discover?: boolean;
+  dropOnModeChange?: boolean;
+  holdRead?: boolean;
+  http?: boolean;
+  load?:
+    | "fail"
+    | "hang";
+  noThread?: boolean;
+} = {}) {
   const registry = new UatuToolRegistry();
   const seen: string[] = [];
   const diagnostics: string[] = [];
@@ -46,7 +55,12 @@ function fixture(options: { http?: boolean; discover?: boolean; load?: "hang" | 
   const sessions: string[] = ["existing"];
   const exits = new Map<string, () => void>();
   const permission = Promise.withResolvers<string>();
-  registry.register({ name: "render", guidance: "not for agy", safe: true, tools: [] });
+  registry.register({
+    guidance: "not for agy",
+    name: "render",
+    safe: true,
+    tools: [],
+  });
   const group = createThreadToolGroup(async caller => {
     seen.push(caller);
     return {
@@ -100,13 +114,21 @@ function fixture(options: { http?: boolean; discover?: boolean; load?: "hang" | 
         if (method === "session/load" && options.load === "hang") return;
         return reply(method === "session/new" ? { sessionId } : {});
       }
+      if (method === "session/set_mode" && options.dropOnModeChange) {
+        const endpoint = endpoints[0]!;
+        await fetch(endpoint.url, { method: "DELETE", headers: { authorization: endpoint.headers[0].value } });
+        return reply({});
+      }
       if (method === "session/prompt") {
         pending = id;
         prompts.push(params.prompt[0].text);
         if (params.prompt[0].text !== "permission") return reply({ stopReason: "end_turn" });
         send({ id: 88, method: "session/request_permission", params: {
           sessionId: params.sessionId, toolCall: { toolCallId: "ask", title: "MCP Tool thread_read" },
-          options: [{ kind: "allow_once", optionId: "yes", name: "Allow" }, { kind: "reject_once", optionId: "no", name: "Reject" }],
+          options: [
+            { kind: "allow_once", optionId: "yes", name: "Allow" },
+            { kind: "reject_once", optionId: "no", name: "Reject" },
+          ],
         } });
       }
       if (method === "session/cancel") send({ id: pending, result: { stopReason: "cancelled" } });
@@ -118,10 +140,16 @@ function fixture(options: { http?: boolean; discover?: boolean; load?: "hang" | 
     };
   };
   const provider = new AntigravityProvider({
-    executable: "fixture", workspacePath: "/workspace", homeDirectory: "/nonexistent", env: { FIXTURE: "yes" },
-    spawn, uatuTools: registry, setupDeadlineMs: 1000, termGraceMs: 1,
+    env: { FIXTURE: "yes" },
+    executable: "fixture",
+    homeDirectory: "/nonexistent",
     idleTimer(release) { idle.add(release); return () => idle.delete(release); },
     onDiagnostic: message => diagnostics.push(message),
+    setupDeadlineMs: 1000,
+    spawn,
+    termGraceMs: 1,
+    uatuTools: registry,
+    workspacePath: "/workspace",
   });
   providers.push(provider);
   return { provider, endpoints, seen, beforeBind, idle, exits, prompts, diagnostics, permission, started, aborted };
@@ -164,7 +192,10 @@ test("parallel new sessions isolate credentials and attribution; exit, idle, loa
   await expect(read(endpoints[2])).rejects.toThrow();
 });
 
-for (const load of ["hang", "fail"] as const) test(`load ${load} leaves no access`, async () => {
+for (const load of [
+  "fail",
+  "hang",
+] as const) test(`load ${load} leaves no access`, async () => {
   const { provider, endpoints, seen } = fixture({ load });
   await expect(provider.listMessages("existing", { limit: 1 })).rejects.toThrow(load === "hang" ? "did not answer" : "Load refused");
   expect(seen).toEqual([]);
@@ -198,15 +229,33 @@ test("the MCP title still needs a decision; cancellation aborts pending reads", 
   expect(endpoints[1].headers).not.toEqual(endpoints[0].headers);
 });
 
-for (const options of [{ http: false }, { discover: false }, { noThread: true }]) test(`ordinary chat without lookup: ${JSON.stringify(options)}`, async () => {
+for (const options of [
+  { discover: false },
+  { http: false },
+  { noThread: true },
+]) test(`ordinary chat without lookup: ${JSON.stringify(options)}`, async () => {
   const { provider, prompts, diagnostics } = fixture(options);
   const { id } = await provider.createSession("a");
   expect(provider.describe().capabilities).toContain("agent-switch");
   expect(provider.describe().capabilities).not.toContain("uatu-tools");
   expect(provider.threadLookupReady(id)).toBe(false);
   if (!options.noThread) expect(diagnostics[0]).toContain("lookup unavailable");
+  await expect(provider.prompt(id, { id: "switch", text: "handoff", delivery: "queue", handoff: true })).rejects.toThrow("lookup unavailable");
   await provider.prompt(id, { id: "1", text: "ordinary", delivery: "queue" });
   expect(prompts).toEqual(["ordinary"]);
+});
+
+test("a disconnect during configuration blocks handoff dispatch until rediscovery", async () => {
+  const { provider, endpoints, prompts } = fixture({ dropOnModeChange: true });
+  const { id } = await provider.createSession("a");
+  expect(provider.threadLookupReady(id)).toBe(true);
+  const input = { id: "switch", text: "handoff", delivery: "queue", handoff: true, mode: "plan" } as const;
+  await expect(provider.prompt(id, input)).rejects.toThrow("lookup unavailable");
+  expect(prompts).toEqual([]);
+  expect(provider.threadLookupReady(id)).toBe(false);
+  await discover(endpoints[0]!);
+  expect((await provider.prompt(id, input)).messageId).toBe(`${id}.u1`);
+  expect(prompts).toEqual(["handoff"]);
 });
 
 test("cold listing publishes transport support before any session handshake", async () => {

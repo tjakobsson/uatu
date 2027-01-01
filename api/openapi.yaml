@@ -2545,7 +2545,9 @@ components:
         Missing metadata is not evidence of support.
         Only acceptance changes the binding. Unfinished work, uncertain liveness,
         pending input or interactions, wakeups and staged history block switching.
-      required: [requestId, text]
+      required:
+        - requestId
+        - text
       properties:
         requestId: { type: string, minLength: 1, maxLength: 512 }
         text: { type: string }
@@ -2558,7 +2560,10 @@ components:
           items:
             $ref: '#/components/schemas/MessageAttachment'
             required: [id]
-        delivery: { enum: [steer, queue] }
+        delivery:
+          enum:
+            - queue
+            - steer
         targetAgentId: { type: string, minLength: 1, maxLength: 512, pattern: '^[^:\u0000-\u001f\u007f]+$' }
         switchRevision: { $ref: '#/components/schemas/SwitchRevision' }
       anyOf:
@@ -2578,7 +2583,10 @@ components:
       required: [error]
       properties:
         error: { type: string, minLength: 1 }
-        code: { enum: [agent-login-required, operation_outcome_unknown] }
+        code:
+          enum:
+            - agent-login-required
+            - operation_outcome_unknown
       additionalProperties: false
       examples:
         - { error: Resolve pending messages before switching agents. }
@@ -2602,6 +2610,44 @@ components:
       properties: { id: { type: string, minLength: 1, maxLength: 512 }, title: { type: string }, createdAt: { type: number, minimum: 0 }, updatedAt: { type: number, minimum: 0 }, status: { $ref: '#/components/schemas/ConversationStatus' }, agent: { $ref: '#/components/schemas/ChatAgentDescriptor' }, switchRevision: { $ref: '#/components/schemas/SwitchRevision' } }
       additionalProperties: false
     ConversationInventoryEvent: { type: object, required: [type], properties: { type: { const: conversation.inventory }, catalogs: { type: object, description: "Agent id to opaque catalog revision. Re-read an agent's models when its revision changes; reconnect frames carry current revisions to recover missed updates.", additionalProperties: { type: string, minLength: 1, maxLength: 512 } } }, additionalProperties: false }
+    SessionModelTotals:
+      type: object
+      required:
+        - cacheRead
+        - cacheWrite
+        - costUsd
+        - id
+        - input
+        - output
+      properties:
+        cacheRead: { type: number, minimum: 0 }
+        cacheWrite: { type: number, minimum: 0 }
+        costUsd: { type: number, minimum: 0 }
+        id: { type: string, minLength: 1, description: "Raw model ID reported by the agent." }
+        input: { type: number, minimum: 0 }
+        output: { type: number, minimum: 0 }
+      additionalProperties: false
+    SessionTotals:
+      type: object
+      description: Cumulative usage for the reporting agent's session, not the entire public conversation.
+      required:
+        - apiDurationMs
+        - costUsd
+        - durationMs
+        - linesAdded
+        - linesRemoved
+        - models
+      properties:
+        apiDurationMs: { type: number, minimum: 0 }
+        costUsd: { type: number, minimum: 0 }
+        durationMs: { type: number, minimum: 0 }
+        linesAdded: { type: number, minimum: 0 }
+        linesRemoved: { type: number, minimum: 0 }
+        models:
+          type: array
+          items: { $ref: '#/components/schemas/SessionModelTotals' }
+        since: { type: number, minimum: 0, description: "Unix epoch milliseconds from which the tally is complete." }
+      additionalProperties: false
     ContextWindowMetadata:
       type: object
       required: [source, freshness]
@@ -2706,7 +2752,46 @@ components:
         - { type: object, required: [id, type, createdAt, entries], description: "The agent's live task list: one presentation per conversation, upserted in place as items progress — never an entry per update. Present only for agents that keep a task list.", properties: { segment: { $ref: '#/components/schemas/ConversationSegment' }, sourceAgent: { $ref: '#/components/schemas/ConversationSourceAgent' }, id: { type: string }, type: { const: task_progress }, createdAt: { type: number }, entries: { type: array, items: { $ref: '#/components/schemas/TaskProgressEntry' } } }, additionalProperties: false }
         - { type: object, required: [id, type, createdAt, status], properties: { segment: { $ref: '#/components/schemas/ConversationSegment' }, sourceAgent: { $ref: '#/components/schemas/ConversationSourceAgent' }, id: { type: string }, type: { const: turn_status }, createdAt: { type: number }, status: { $ref: '#/components/schemas/ConversationStatus' }, message: { type: string } }, additionalProperties: false }
         - { type: object, required: [id, type, createdAt, level, message], properties: { segment: { $ref: '#/components/schemas/ConversationSegment' }, sourceAgent: { $ref: '#/components/schemas/ConversationSourceAgent' }, id: { type: string }, type: { const: notice }, createdAt: { type: number }, level: { enum: [info, warning, error] }, message: { type: string }, code: { type: string, minLength: 1, maxLength: 512, description: "A machine-readable kind for notices the surface reacts to: `rate-limit-warning` and `rate-limit-rejected` carry the current rate-limit standing and are data for the composer, never a timeline row — a client MUST treat them the way it treats `context_report`. The standing occupies one item id for the conversation's life, upserted as it changes and removed when requests are allowed again. `agent-switch` marks the start of a new segment on the receiving agent. `refusal-fallback` names a model swap. `context-compacted` marks completed compaction. Clear the context readout until a newer usage measurement or `context_report` arrives. `login-failed` marks a turn that failed because the agent's login is missing, expired, or refused; `message` is the agent's own words, and a client offers a way to log in. `reauthenticating` is the one item an agent occupies while it signs in again mid-session, removed when that finishes. `steer-refused` answers an immediate steer the agent refused after it was sent: `message` is the agent's reason. Restore a draft only for a matching local submission in the same segment. Compare the full ID with `notice:steer-refused:<requestId>` in the initial segment or `visit:<segment>:notice:steer-refused:<requestId>` in later segments. Absent otherwise." }, resetsAt: { type: number, minimum: 0, description: "When the rate-limit standing's window resets." } }, additionalProperties: false }
-        - { type: object, required: [id, type, createdAt, total], description: "The agent's own statement of how full the context window is, at the point in the timeline where it was reported (after a turn, after a compaction). Data for the context readout, never rendered as a row: a client MUST treat it like the empty-markdown usage carrier. The readout uses whichever of a report or a usage carrier is newest in the timeline.", properties: { segment: { $ref: '#/components/schemas/ConversationSegment' }, sourceAgent: { $ref: '#/components/schemas/ConversationSourceAgent' }, id: { type: string }, type: { const: context_report }, createdAt: { type: number }, contextKey: { type: string, minLength: 1, maxLength: 512 }, window: { $ref: '#/components/schemas/ContextWindowMetadata' }, total: { type: integer, minimum: 0, description: "Tokens occupying the window." }, max: { type: integer, minimum: 1, description: "The window the total was measured against. Absent when the agent did not state one; the reporting model's known limit then applies." }, model: { $ref: '#/components/schemas/ModelSelection' }, categories: { type: array, items: { type: object, required: [name, tokens, kind], properties: { name: { type: string, minLength: 1 }, tokens: { type: integer, minimum: 0 }, kind: { enum: [used, free, buffer, deferred], description: "`used` rows occupy the window and sum to `total`; `free` is the remaining window; `buffer` a compaction reserve; `deferred` rows are out-of-window tool schemas listed for awareness only." } }, additionalProperties: false } }, plan: { $ref: '#/components/schemas/PlanUtilization' } }, additionalProperties: false }
+        - type: object
+          required:
+            - createdAt
+            - id
+            - total
+            - type
+          description: "The agent's own statement of how full the context window is, at the point in the timeline where it was reported (after a turn, after a compaction). Data for the context readout, never rendered as a row: a client MUST treat it like the empty-markdown usage carrier. The readout uses whichever of a report or a usage carrier is newest in the timeline."
+          properties:
+            categories:
+              type: array
+              items:
+                type: object
+                required:
+                  - kind
+                  - name
+                  - tokens
+                properties:
+                  kind:
+                    enum:
+                      - buffer
+                      - deferred
+                      - free
+                      - used
+                    description: "`used` rows occupy the window and sum to `total`; `free` is the remaining window; `buffer` a compaction reserve; `deferred` rows are out-of-window tool schemas listed for awareness only."
+                  name: { type: string, minLength: 1 }
+                  tokens: { type: integer, minimum: 0 }
+                additionalProperties: false
+            contextKey: { type: string, minLength: 1, maxLength: 512 }
+            createdAt: { type: number }
+            id: { type: string }
+            max: { type: integer, minimum: 1, description: "The window the total was measured against. Absent when the agent did not state one; the reporting model's known limit then applies." }
+            model: { $ref: '#/components/schemas/ModelSelection' }
+            plan: { $ref: '#/components/schemas/PlanUtilization' }
+            segment: { $ref: '#/components/schemas/ConversationSegment' }
+            session: { $ref: '#/components/schemas/SessionTotals' }
+            sourceAgent: { $ref: '#/components/schemas/ConversationSourceAgent' }
+            total: { type: integer, minimum: 0, description: "Tokens occupying the window." }
+            type: { const: context_report }
+            window: { $ref: '#/components/schemas/ContextWindowMetadata' }
+          additionalProperties: false
         - { $ref: '#/components/schemas/ContextWindowItem' }
         - type: object
           required: [id, type, createdAt, taskId, description, status]

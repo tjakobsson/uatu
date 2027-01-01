@@ -6,12 +6,21 @@
 import { ReversibleHistoryTargetError, type ChatProvider, type TranscriptReadIntent } from "../provider";
 import { chatTask, chatTimeout, clearChatTimeout, type ChatTaskScheduler } from "../task-scheduler";
 import type { ConversationItem, ConversationSnapshot, MessageAttachment, RestoredDraft, ReversibleHistoryResult, ReversibleHistoryState } from "../types";
-import { sameConversationItems, type ConversationProjection } from "./conversation-projection";
+import {
+  type ConversationProjection,
+  sameConversationItems,
+} from "./conversation-projection";
 import type { Dock } from "./dock";
 import { ReversibleHistoryUnsupportedError } from "./errors";
 
-export type ReversibleOperation = "undo" | "redo" | "revert" | "restore";
-export type ReversibleHistoryGuard = (nativeItems: readonly ConversationItem[], state: ReversibleHistoryState) => void;
+export type ReversibleOperation =
+  | "redo"
+  | "restore"
+  | "revert"
+  | "undo";
+export type ReversibleHistoryGuard = (nativeItems: readonly ConversationItem[], state: ReversibleHistoryState) =>
+  | "nothing-to-undo"
+  | void;
 export type RevertLifecycle = "staged" | "committed" | "cleared";
 
 type RevertReconciliation = {
@@ -117,11 +126,14 @@ export class ReversibleHistory {
       this.ctx.admit(conversationId, async () => {
         const provider = this.requireProvider();
         await this.ctx.requireSession(conversationId);
+        let visitExhausted = false;
         const before = guard || operation === "revert" || operation === "restore"
-          ? await this.reconcile(conversationId, undefined, "front", guard)
+          ? await this.reconcile(conversationId, undefined, "front", guard && ((items, state) => {
+            visitExhausted = guard(items, state) === "nothing-to-undo";
+          }))
           : await provider.getReversibleHistoryState(conversationId);
         this.remember(conversationId, before);
-        if (operation === "undo" && !before.canUndo) {
+        if (operation === "undo" && (visitExhausted || !before.canUndo)) {
           return { outcome: "nothing-to-undo", state: before };
         }
         if (operation === "redo" && !before.canRedo) {

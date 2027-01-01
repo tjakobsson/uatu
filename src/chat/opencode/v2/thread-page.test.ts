@@ -11,7 +11,18 @@ test("small pages touch only requested message bodies after the prefix fold", as
     id: `u${i}`, type: "user", time: { created: i },
     get text() { reads++; return `body ${i}`; },
   }));
-  const read = (cursor?: string) => pages.read("s", messages, undefined, { cursor, limit: 3 }, async () => new Set());
+  let folds = 0;
+  const read = (cursor?: string) => pages.read(messages, undefined, {
+    cursor,
+    limit: 3,
+  }, async () => new Set(), async () => {
+    folds++;
+    return {
+      current: () => true,
+      origins: new Map(),
+      rows: new Map(),
+    };
+  });
   const latest = await read();
   expect(reads).toBeGreaterThanOrEqual(messages.length);
   reads = 0;
@@ -20,4 +31,5 @@ test("small pages touch only requested message bodies after the prefix fold", as
   expect(reads).toBe(30);
   expect((await read()).firstPrompt?.text).toBe("body 0");
   expect(reads).toBe(34);
+  expect(folds).toBe(1);
 });

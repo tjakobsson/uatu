@@ -25,6 +25,7 @@ import type {
   ReversibleHistoryResult, AgentUsageReport, UsageReadMode, UsageReadResult, ChatAccountChange } from "./types";
 
 export interface WorkspaceChatService {
+  setThreadLookup?(linked: (id: string) => boolean): void;
   observeExecution?(sink: (id: string, busy: boolean) => void): void;
   confirmSessionMissing?(id: string): Promise<boolean>;
   readonly notificationFeed?: NotificationFeed;
@@ -177,7 +178,9 @@ export class LazyChatService implements WorkspaceChatService {
   // built, retried, or replaced — and each of those is itself a change.
   private readonly activityChanges = new ConversationInventoryBroadcaster();
   private executionSink?: (id: string, busy: boolean) => void;
+  private linked?: (id: string) => boolean;
 
+  setThreadLookup(linked: (id: string) => boolean) { this.linked = linked; }
   observeExecution(sink: (id: string, busy: boolean) => void) { this.executionSink = sink; }
   async confirmSessionMissing(id: string) { return (await this.requireAdapter()).confirmSessionMissing(id); }
 
@@ -391,6 +394,7 @@ export class LazyChatService implements WorkspaceChatService {
       // incompatible server reports "ready" and then fails every operation.
       await provider.listModels();
       const adapter = this.createAdapter({
+        isThreadMember: id => this.linked?.(id) ?? false,
         provider,
         workspacePath: this.workspacePath,
         resolveAttachment: id => this.attachmentStore.resolve(id),

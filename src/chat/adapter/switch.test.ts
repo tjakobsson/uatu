@@ -45,7 +45,37 @@ test("a workspace child cannot be a switch source or destination even if listed 
   } finally { await adapter.dispose(); }
 });
 
-test.each(["ordinary", "switch"])("%s first: the same principal and request ID have independent prompt and switch receipts", async first => {
+test("switch preflight and final dispatch use indexed pages and native work checks, not full history", async () => {
+  const { adapter, provider, send } = fixture();
+  const full = async (): Promise<never> => { throw new Error("unexpected full fold"); };
+  provider.listMessages = full;
+  provider.getReversibleHistoryState = full;
+  provider.reconcileBackgroundTasks = full;
+  let checks = 0, pages = 0;
+  provider.verifySwitchIdle = async () => { checks++; };
+  provider.readThreadPage = async (_, options) => {
+    expect(options.limit).toBeLessThanOrEqual(50);
+    pages++;
+    return {
+      accounting: [],
+      items: [{ type: "background_task", id: "task:t", taskId: "t", description: "historical", status: "running", createdAt: 5 }],
+    };
+  };
+  try {
+    const snapshot = await adapter.history("a", { limit: 50, threadRead: "admission" });
+    expect(snapshot.items).toEqual([]);
+    await adapter.assertSwitchIdle("a");
+    await send();
+    expect(checks).toBe(2);
+    expect(pages).toBeGreaterThanOrEqual(3);
+    expect(provider.prompts).toHaveLength(1);
+  } finally { await adapter.dispose(); }
+});
+
+test.each([
+  "ordinary",
+  "switch",
+])("%s first: the same principal and request ID have independent prompt and switch receipts", async first => {
   const { adapter, provider, projection, send } = fixture();
   const ordinary = () => adapter.prompt("a", "switch", "ordinary", undefined, undefined, undefined, undefined, "queue",
     { receiptScope: switching.receiptScope, automaticBackground: "off" });
@@ -129,6 +159,28 @@ test.each([true, false])("a changed handoff boundary stops admission (expected r
     })).rejects.toThrow("Conversation history changed");
     expect(admitted).toBe(false);
     expect(provider.prompts).toEqual([]);
+  } finally { await adapter.dispose(); }
+});
+
+test("replacing a switched prompt requires handoff delivery without starting another switch", async () => {
+  const { adapter, provider, send } = fixture();
+  provider.agent.capabilities.push("reversible-history");
+  const state = {
+    canRedo: true,
+    canUndo: false,
+    revertedMessages: [{ id: "first", text: "hidden" }],
+    staged: true,
+  };
+  provider.getReversibleHistoryState = async () => state;
+  provider.undo = provider.redo = provider.restore = provider.revert = async () => ({ outcome: "changed", state });
+  try {
+    await send({
+      automaticBackground: "off",
+      handoffBoundary: { first: "first", replacing: true },
+      originalText: "Review this",
+      receiptScope: switching.receiptScope,
+    });
+    expect(provider.prompts).toMatchObject([{ handoff: true, text: "private context\nReview this" }]);
   } finally { await adapter.dispose(); }
 });
 
@@ -283,7 +335,12 @@ test("the provisional ID reaches the coordinator before fallible post-creation r
   } finally { await adapter.dispose(); }
 });
 
-test.each(["undo", "redo", "revert", "restore"] as const)("guarded %s checks the whole visible history before interruption or mutation", async operation => {
+test.each([
+  "redo",
+  "restore",
+  "revert",
+  "undo",
+] as const)("guarded %s checks the whole visible history before interruption or mutation", async operation => {
   const { adapter, provider, projection } = fixture();
   try {
     provider.agent.capabilities.push("reversible-history");

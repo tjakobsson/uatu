@@ -29,6 +29,28 @@ The live run above preceded the last recovery fixes. Offline tests now cover res
 
 The parallel recovery run reported 4,045 passes and two failures. The new forward-seek test incorrectly expected an old worker backfill outside the requested range; it now verifies the one admitted message and passes. The existing worker-alias overlap test passed ten focused repetitions. The final rerun passed all 402 tests across the five focused history, handoff, switch and Antigravity files, all six browser switch journeys, typecheck and the build. The full parallel run was not repeated.
 
+## Subsequent handoff checks
+
+A later live run used OpenCode 2.7.0, Claude Code 2.1.358 and Antigravity
+1.6.6. Each receiving CLI made two calls and answered with the omitted
+fact. OpenCode resumed its original session. The previous caller was
+refused at each switch. Across the probe and all attempts, 26 synthetic
+prompts reached providers.
+
+The final authorized run (36.71 seconds, four additional prompts, 30
+total) repeated the journey on those versions after the admission and
+replay changes. The seed used no tools. Claude Code, Antigravity and the
+original OpenCode session each called `thread_read` twice and answered
+with the requested omitted fact. The public conversation ID stayed fixed.
+
+After each switch the harness used the same `thread_read` implementation
+to check the live conversation against an independent synthetic binding.
+Each side could read its own reference and neither could read the other's.
+The retired caller was also refused. The harness made these negative
+checks directly, not through model prompts. An offline router test
+additionally covers both directions between two active conversations,
+including page continuations.
+
 ## Spec dependency
 
 The current base has no `openspec/specs/uatu-agent-tools/spec.md`. The pending `add-html-view-and-agent-render` change supplies it. Once that change has been archived, update **Claude Code and OpenCode 2.x receive Uatu tools** there to distinguish full registry access from Antigravity's history-only access. Keep OpenCode 1.x excluded. Do not archive that other change as part of this implementation.

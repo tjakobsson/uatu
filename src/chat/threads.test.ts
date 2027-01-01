@@ -20,6 +20,7 @@ import { ConversationNotFoundError } from "./workspace";
 import {
   HistoryChangedError,
   TimelinePositions,
+  visitRange,
 } from "./history-position";
 import {
   guardHistory,
@@ -48,15 +49,34 @@ afterEach(async () => { for (const service of services.splice(0)) await service.
 function stack(agentId: string) {
   const descriptor = { id: agentId, name: agentId.toUpperCase(), login: { command: "login", hubManaged: false } };
   const state = {
-    created: agentId === "a" ? 1 : 0, missing: false, unavailable: false, title: agentId, rows: [] as ConversationItem[],
-    status: "idle" as ConversationStatus, deliveries: [] as string[], feed: new NotificationFeed(),
-    before: async () => {}, after: async () => {}, beforeAllocation: async () => {}, failAfterCreate: false, outputs: [] as string[], replay: new ConversationReplay("g", "same", 128_000),
-    window: 0, partialStream: false, lookup: true, onArchive: () => {},
-    reads: [] as string[], queued: [] as QueuedMessage[], reversible: undefined as ReversibleHistoryState | undefined,
+    after: async () => {},
+    before: async () => {},
+    beforeAllocation: async () => {},
+    created: agentId === "a" ? 1 : 0,
+    deliveries: [] as string[],
+    failAfterCreate: false,
+    feed: new NotificationFeed(),
+    lookup: true,
+    missing: false,
+    onAdmission: async () => {},
+    onArchive: () => {},
+    outputs: [] as string[],
+    partialStream: false,
+    pending: false,
+    queued: [] as QueuedMessage[],
+    reads: [] as string[],
+    replay: new ConversationReplay("g", "same", 128_000),
+    reversible: undefined as ReversibleHistoryState | undefined,
+    rows: [] as ConversationItem[],
+    status: "idle" as ConversationStatus,
+    title: agentId,
+    unavailable: false,
+    window: 0,
   };
   const summary = () => ({ id: state.created > 1 ? "fresh" : "same", createdAt: 1, updatedAt: 2, title: state.title, status: state.status });
   const page = (cursor?: string, limit = 50, after?: string | null): ConversationSnapshot => {
     const positions = TimelinePositions.of(state.rows.map(row => row.id));
+    const prompts = new Map(state.rows.flatMap((row, i) => row.type === "user_message" ? [[row.id, i] as const] : []));
     const forward = after === undefined ? undefined : positions.after(after, limit);
     const end = forward?.end ?? positions.resolve(cursor);
     const start = forward?.start ?? Math.max(0, end - limit);
@@ -64,12 +84,17 @@ function stack(agentId: string) {
       conversation: summary(), generation: "test", cursor: "live", configuration: {},
       queued: state.queued, reversibleHistory: state.reversible,
       items: state.rows.slice(start, end), olderCursor: positions.cursor(start),
+      isWithinVisit: visitRange(start, end, id => prompts.get(id), seal => positions.resolve(seal)),
       historyEndCursor: positions.cursor(end), firstPrompt: state.rows.find(row => row.type === "user_message"),
     };
   };
   const service: Partial<WorkspaceChatService> = {
     notificationFeed: state.feed,
-    status: async () => ({ state: "ready", version: "2", agent: { ...descriptor, capabilities: state.lookup ? ["agent-switch", "uatu-tools", "context-total"] : ["agent-switch"] } }),
+    status: async () => ({ state: "ready", version: "2", agent: { ...descriptor, capabilities: state.lookup ? [
+      "agent-switch",
+      "context-total",
+      "uatu-tools",
+    ] : ["agent-switch"] } }),
     commands: async () => [{ name: "model", kind: "command", description: "Models", argumentHint: "" }],
     models: async () => state.window ? [{ selection: { providerId: "test", modelId: "model" }, provider: "test", name: "test", default: true, inputLimit: state.window }] : [],
     taskOutput: async (_id, task) => { state.outputs.push(task); return null; },
@@ -88,17 +113,32 @@ function stack(agentId: string) {
     listConversations: async () => state.created && !state.unavailable ? [summary()] : [],
     history: async (native, options) => {
       state.reads.push(options?.threadRead ?? "normal");
+      if (options?.threadRead === "admission") await state.onAdmission();
       if (options?.threadRead === "archive") state.onArchive();
       if (state.unavailable) throw new Error("offline");
       if (native !== summary().id || state.missing && native === "same") throw new ConversationNotFoundError();
       return options?.threadRead === "metadata" ? { ...page(undefined, 1), items: [] } : page(options?.cursor, options?.limit, options?.after);
     },
     renameConversation: async (_id, _request, title) => { state.title = title; return { conversation: summary() }; },
+    removeQueued: async (_, id) => {
+      state.queued = state.queued.filter(row => row.id !== id);
+      return { removed: true };
+    },
+    changeDelivery: async (_, id, __, delivery) => {
+      const row = state.queued.find(row => row.id === id)!;
+      row.id = "changed";
+      row.delivery = delivery;
+      return { messageId: row.id, delivery };
+    },
     prompt: async (native, requestId, text) => {
       expect(native).toBe(summary().id);
       await state.before();
       const messageId = String(state.rows.length);
       state.deliveries.push(text);
+      if (state.pending) {
+        state.queued.push({ id: "inbox", delivery: "steer", queuedAt: 1, requestId, text });
+        return { messageId: "inbox", pending: true, delivery: "steer", configuration: {} };
+      }
       state.rows.push({ type: "user_message", id: `message:${messageId}`, text, createdAt: 1, requestId });
       await state.after();
       return { messageId, pending: false, delivery: "queue", configuration: {} };
@@ -151,6 +191,99 @@ test("A → B → A keeps one title, pages and notification identity, with only 
   b.unavailable = false;
   b.rows[0]!.id = "changed";
   await expect(router.history(id)).rejects.toThrow("history changed");
+});
+
+test("a removed return with older native pages cannot be displayed or handed to another CLI", async () => {
+  const { router, a, c, send } = setup();
+  for (let i = 0; i < 120; i++) a.rows.push({ type: "user_message", createdAt: i, id: `old:${i}`, text: `original ${i}` });
+  await send("b", 0, "review");
+  await send("a", 1, "apply");
+  a.rows.pop();
+  await expect(router.history(id)).rejects.toBeInstanceOf(HistoryChangedError);
+  await expect(send("c", 2, "continue")).rejects.toBeInstanceOf(HistoryChangedError);
+  expect(c.deliveries).toEqual([]);
+});
+
+test("two active conversations cannot exchange MCP references or continuations", async () => {
+  const stacks = [
+    "a",
+    "b",
+    "c",
+    "d",
+  ].map(stack);
+  const router = new MultiAgentChatService({
+    agents: stacks.map(entry => entry.agent),
+    threadStateRoot: ":memory:",
+    workspacePath: process.cwd(),
+  });
+  services.push(router);
+  const tool = createThreadToolGroup(router.readThread.bind(router)).tools[0];
+  const read = (conversationId: string, args: object) => invokeUatuTool(tool, args, { conversationId });
+  for (const [source, target] of [
+    ["a", "b"],
+    ["c", "d"],
+  ] as const) {
+    const root = `${source}:same`;
+    for (let i = 0; i < 13; i++) await router.prompt(root, String(i), `${source} fact ${i}`);
+    await router.prompt(root, "handoff", "continue", undefined, undefined, undefined, undefined, "queue", undefined, undefined, {
+      switchRevision: 0,
+      targetAgentId: target,
+    });
+  }
+  for (const [caller, outsider] of [
+    ["b:same", "d:same"],
+    ["d:same", "b:same"],
+  ]) {
+    const part = (await read(caller, {})).content[0]!;
+    if (part.type !== "text") throw new Error("expected thread page");
+    const { items, olderCursor } = JSON.parse(part.text);
+    expect(olderCursor).toBeString();
+    expect(items[0].ref).toBeString();
+    for (const args of [
+      { cursor: olderCursor },
+      { ref: items[0].ref },
+    ]) {
+      expect((await read(caller, args)).isError).toBeUndefined();
+      const refused = await read(outsider, args);
+      expect(refused.isError).toBe(true);
+      expect(JSON.stringify(refused)).not.toContain(" fact ");
+    }
+  }
+});
+
+test("thread_read confines a return's pages to the visit even with valid cursors from the same native session", async () => {
+  const { router, a, send } = setup();
+  await router.prompt(id, "seed", "original");
+  await send("b", 0, "review");
+  await send("a", 1, "apply");
+  for (let i = 0; i < 80; i++) a.rows.push({ type: "user_message", createdAt: i, id: `new:${i}`, text: `follow-up ${i}` });
+  await send("c", 2, "continue");
+  const page = await router.readThread("c:same");
+  expect(page.items).toHaveLength(50);
+  expect(page.olderCursor).toBeDefined();
+  const previous = await router.readThread("c:same", page.olderCursor);
+  expect(previous.items.filter(row => row.type === "user_message" && row.segment === 2)).toHaveLength(31);
+  const positions = TimelinePositions.of(a.rows.map(row => row.id));
+  const seek = (segment: number, position: number) =>
+    "visit." + Buffer.from(JSON.stringify([segment, positions.cursor(position)])).toString("base64url");
+  await expect(router.readThread("c:same", seek(2, 1))).rejects.toBeInstanceOf(HistoryChangedError);
+  await expect(router.readThread("c:same", seek(0, 3))).rejects.toBeInstanceOf(HistoryChangedError);
+});
+
+test("a rename completed by a peer during preflight cannot be overwritten by the same revision", async () => {
+  const root = mkdtempSync(join(tmpdir(), "uatu-rename-"));
+  try {
+    const { router, start, send, b, c } = setup(root);
+    await router.prompt(id, "seed", "start");
+    await send("b", 0, "review");
+    const peer = start();
+    b.onAdmission = async () => {
+      await peer.withMutation(id, 1, () => peer.renameConversation(id, "rename", "new title"), true);
+    };
+    await expect(send("c", 1, "another")).rejects.toThrow("changed during switch");
+    expect((await router.history(id)).conversation.title).toBe("new title");
+    expect(c.deliveries).toEqual([]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("a switch reserves admission, joins retries and authorizes only the live native recipient", async () => {
@@ -274,6 +407,8 @@ test("an offline destination leaves the original conversation readable but canno
   b.unavailable = true;
   expect((await router.history(id)).items).toMatchObject([{ text: "keep this" }]);
   await expect(router.prompt(id, "retry", "new")).rejects.toThrow("pending");
+  await expect(send("c", 0, "a different draft")).rejects.toThrow("pending");
+  await expect(send("b", 0, "lost")).rejects.toThrow("unknown");
   b.unavailable = false;
   expect((await router.history(id)).conversation.agent.id).toBe("b");
   expect(b.deliveries).toHaveLength(1);
@@ -287,6 +422,10 @@ test("MCP can reach a prior available visit when the immediately preceding CLI l
   b.missing = true;
   const page = await router.readThread("c:same");
   expect(page.items).toMatchObject([{ text: "keep this" }, { code: "history-unavailable" }]);
+  const tool = createThreadToolGroup(router.readThread.bind(router)).tools[0];
+  const gap = await invokeUatuTool(tool, {}, { conversationId: "c:same" });
+  expect(gap.content[0]).toMatchObject({ type: "text", text: expect.stringContaining('"historyUnavailable":true') });
+  expect(JSON.stringify(gap.content)).not.toContain("b:same");
 });
 
 test("an invalidated read of a returning caller's earlier prefix retries without widening its history", async () => {
@@ -384,6 +523,18 @@ test("a partially loaded live projection is not a native segment boundary", asyn
   } finally { stream.events.cancel(); }
 });
 
+test("switch preflight, sealing, handoff and resumed admission never request presentation history", async () => {
+  const { a, b, send } = setup();
+  for (let i = 0; i < 80; i++) a.rows.push({ type: "user_message", createdAt: i, id: `old:${i}`, text: `original ${i}` });
+  await send("b", 0, "review");
+  await send("a", 1, "apply");
+  for (const { reads } of [a, b]) {
+    expect(reads).toContain("admission");
+    expect(reads).toContain("archive");
+    expect(reads.every(kind => kind === "admission" || kind === "archive")).toBe(true);
+  }
+});
+
 test("loading earlier visits does not fold the active native history again", async () => {
   const { router, a, b, send } = setup();
   await router.prompt(id, "seed", "start");
@@ -447,6 +598,43 @@ test.each([true, false])("replacement keeps earlier delivered steers and recover
   if (uncertain) await expect(result).rejects.toThrow("unknown"); else await result;
   expect((await router.history(id)).items.slice(-2)).toMatchObject([{ text: "preceding steer" }, { text: "edited", requestId: "replacement" }]);
   expect(b.deliveries).toHaveLength(2);
+});
+
+test.each([false, true])("a converted replacement uses delivery evidence, not the withdrawn inbox ID (removed: %s)", async removed => {
+  const { router, a, send } = setup();
+  await router.prompt(id, "seed", "start");
+  await send("b", 0, "review");
+  await send("a", 1, "apply");
+  a.reversible = { staged: true, canUndo: true, canRedo: true, revertedMessages: [{ id: "message:1", text: a.deliveries[1]! }] };
+  a.rows.pop();
+  a.pending = true;
+  const submit = (text: string) => router.prompt(id, text, text, undefined, undefined, undefined, undefined, "queue", undefined, undefined, { switchRevision: 2 });
+  expect((await submit("edited")).pending).toBe(true);
+  a.reversible = undefined;
+  await expect(submit("unrelated")).rejects.toThrow("pending");
+  await router.changeDelivery(id, "inbox", "convert", "queue");
+  expect((await router.history(id)).queued).toMatchObject([{ id: "changed", text: "edited" }]);
+  if (removed) {
+    await router.removeQueued(id, "changed", "cancel");
+    expect((await router.history(id)).items.filter(row => row.type === "user_message" && row.segment === 2)).toEqual([]);
+    a.pending = false;
+    await submit("retry");
+    expect(a.deliveries.at(-1)).toContain("review");
+  } else {
+    const queued = a.queued.pop()!;
+    a.rows.push({ type: "user_message", id: "message:changed", text: queued.text, createdAt: 1 });
+  }
+  const rows = (await router.history(id)).items.filter(row => row.type === "user_message");
+  expect(rows.map(row => row.text)).toEqual(["start", "review", removed ? "retry" : "edited"]);
+});
+
+test("the first request after an empty opening visit is shared once without its delivery envelope", async () => {
+  const { b, c, send } = setup();
+  await send("b", 0, "first actual request");
+  for (let i = 0; i < 60; i++) b.rows.push({ type: "assistant_message", createdAt: i + 2, id: `reply:${i}`, markdown: "reply" });
+  await send("c", 1, "other");
+  expect(c.deliveries[0]!.match(/first actual request/g)).toHaveLength(1);
+  expect(c.deliveries[0]).not.toContain("[Uatu delivery");
 });
 
 test("a rewritten original outside the recent page cannot be shared with a third agent", async () => {
@@ -518,6 +706,25 @@ test("a second workspace process cannot switch under an outstanding ordinary pro
     await prompt;
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("a native upsert arriving before the replacement acceptance never exposes its context", async () => {
+  const { router, b, send } = setup();
+  await router.prompt(id, "seed", "private context");
+  await send("b", 0, "review");
+  const stream = await router.subscribe(id);
+  const next = stream.events[Symbol.asyncIterator]().next();
+  b.reversible = { staged: true, canUndo: false, canRedo: true, revertedMessages: [{ id: "message:0", text: b.deliveries[0]! }] };
+  b.rows = [];
+  b.after = async () => {
+    const row = b.rows[0]!;
+    if (row.type !== "user_message") throw new Error("expected a replacement");
+    b.replay.publish({ type: "item.upsert", item: { ...row, requestId: "native-id", id: "message:native-id" } });
+    expect((await next).value).toMatchObject({ type: "item.upsert", item: { text: "edited", requestId: "client-id" } });
+  };
+  try {
+    await router.prompt(id, "client-id", "edited", undefined, undefined, undefined, undefined, "queue", undefined, undefined, { switchRevision: 1 });
+  } finally { stream.events.cancel(); }
 });
 
 test("pending replacement, delivered row and restored message show only the user's draft", () => {

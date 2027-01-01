@@ -1,12 +1,13 @@
 import type { OpenCode } from "@opencode/client";
 import path from "node:path";
-import { HistoryReuse, historyVersion } from "../../history-reuse";
 import { HistoryChangedError } from "../../history-position";
+import { HistoryReuse, historyVersion } from "../../history-reuse";
 import { measureChatWork } from "../../performance";
 import { number as numberField } from "../normalization";
 import { prepareStoredMessage } from "./normalization";
 import type { LauncherEvidence } from "./background";
 import type { InboxFacts, InboxReportFact, RecordSnapshot } from "./session-changes";
+import { indexedWorkerMessages } from "./switch-history";
 
 type StoredMessage = Record<string, unknown>;
 type NativeReadOrder = Readonly<{ started: number; completed: number }>;
@@ -16,7 +17,7 @@ export type PendingOutcomeRead = NativeReadOrder & {
 };
 export const parentCounterproofMaxFacts = 256;
 export const parentCounterproofMaxBytes = 65_536;
-type CompleteHistory = { messages: StoredMessage[]; nativeReadOrder: NativeReadOrder };
+export type CompleteHistory = { messages: StoredMessage[]; nativeReadOrder: NativeReadOrder };
 type Qualification = {
   recordsAfter: number; pendingAfter: number;
   recordSnapshot?: RecordSnapshot;
@@ -77,6 +78,13 @@ export class V2NativeHistory {
     const messages = await reading;
     signal.throwIfAborted();
     return { messages, nativeReadOrder: this.readOrders.get(messages)! };
+  }
+
+  /** Check an archive's child dependency without pinning its messages or
+   * refreshing its LRU position. Every native read has a unique start. */
+  retains(session: string, started: number): boolean {
+    const messages = this.reuse.peek(session, this.options.version());
+    return !!messages && this.readOrders.get(messages)?.started === started;
   }
 
   async inbox(session: string, signal: AbortSignal) {
@@ -239,7 +247,7 @@ export class V2NativeHistory {
 function inboxContradicts(complete: readonly StoredMessage[], observation: Pick<InboxFacts, "reports" | "overflow">): boolean {
   if (observation.overflow) return true;
   const launches = new Map<string, LauncherEvidence[]>(), reports: Array<PendingOutcomeRead["reports"][number] & { id: string }> = [];
-  for (const message of complete) {
+  for (const message of indexedWorkerMessages(complete)) {
     const prepared = prepareStoredMessage(message);
     for (const tool of prepared.tools.values()) if (tool.name === "subagent" && tool.fact.reportedChild) {
       const child = tool.fact.reportedChild, facts = launches.get(child) ?? [];

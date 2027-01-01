@@ -20,6 +20,9 @@ import { CHAT_TEXT_BLOCKS, nativeVisualMessageIdentity, visualCaptureIdentity } 
 import type { NormalizedProviderUpdate, TranscriptReadIntent } from "./provider";
 import { createWatchedVisualReader, VisualReadError, VisualStore } from "./visual-store";
 import type { WorkspaceChatService } from "./service";
+import {
+  ThreadStore,
+} from "./thread-store";
 import { ConversationNotFoundError } from "./workspace";
 import type { AssistantMessageItem, ChatActivity, ChatAvailability, ChatEvent, ConversationItem, ConversationSnapshot, ConversationSummary, MessageDelivery, UsageReadMode } from "./types";
 import { OPENCODE_AGENT } from "./opencode/descriptor";
@@ -3212,5 +3215,82 @@ test("the newest snapshot page carries the conversation's render page, and rende
     expect(published).toEqual([["c", "site/index.html"], ["c", null]]);
   } finally {
     await service.dispose();
+  }
+});
+
+test.each([
+  "first switch",
+  "inventory only",
+  "quiet stream",
+  "return visit",
+] as const)("external SQLite commits invalidate the workspace: %s", async scenario => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "thread-stream-"));
+  const a = new StubAgentService();
+  const b = new StubAgentService();
+  b.history = async id => ({
+    ...snapshot(id),
+    items: [{ id: "message:test", type: "user_message", createdAt: 2, text: "Test" }],
+  });
+  const service = new MultiAgentChatService({
+    agents: [
+      { descriptor: OPENCODE_AGENT, service: a },
+      { descriptor: CLAUDE_CODE_AGENT, service: b },
+    ],
+    threadStateRoot: root,
+    workspacePath: root,
+  });
+  const writer = new ThreadStore(root, root);
+  const id = "opencode:c";
+  const switchTo = (nativeId: string) => {
+    const previous = writer.thread(id)?.segments ?? [{ nativeId: id, at: 1 }];
+    const revision = previous.length;
+    const next = { id, title: "Test", createdAt: 1, segments: [...previous, { nativeId, at: revision + 1, first: "message:test" }] };
+    const intent = { key: String(revision), fingerprint: "test", next, target: nativeId.split(":")[0]!, dispatched: true };
+    writer.begin(id, revision - 1, intent);
+    writer.prepare(intent);
+    writer.commit(intent, { configuration: {}, fingerprint: "test", messageId: "test", revision });
+  };
+  try {
+    if (scenario === "inventory only") {
+      const inventory = await service.subscribeInventory();
+      await inventory.next();
+      switchTo("claude:d");
+      expect((await inventory.next()).done).toBe(false);
+      inventory.cancel();
+      return;
+    }
+    if (scenario === "return visit") switchTo("claude:d");
+    const { events } = await service.subscribe(id);
+    const iterator = events[Symbol.asyncIterator]();
+    const replay = (scenario === "return visit" ? b : a).replay!;
+    const push = (sequence: number) => replay.push({
+      conversationId: scenario === "return visit" ? "d" : "c",
+      generation: "g1",
+      sequence,
+      status: "running",
+      type: "conversation.status",
+    });
+    // Other writers' reservations are not agent changes.
+    writer.reserve("opencode:other", 0)();
+    push(1);
+    expect((await iterator.next()).value).toMatchObject({ type: "conversation.status" });
+    const pending = iterator.next();
+    if (scenario === "return visit") switchTo(id);
+    switchTo("claude:d");
+    if (scenario === "first switch") push(2);
+    if (scenario === "return visit") replay.push({
+      conversationId: "d",
+      delta: "stale",
+      generation: "g1",
+      itemId: "answer",
+      sequence: 2,
+      type: "item.text_delta",
+    });
+    expect((await pending).value).toMatchObject({ conversationId: id, reason: "conversation-rewritten", type: "resync" });
+    expect((await iterator.next()).done).toBe(true);
+  } finally {
+    await service.dispose();
+    writer.close();
+    await fs.rm(root, { recursive: true, force: true });
   }
 });

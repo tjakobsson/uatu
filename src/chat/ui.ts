@@ -358,8 +358,7 @@ export function initChat(api = new ChatApiClient()): void {
   const isListedCommand = (text: string): boolean => parsePromptSlashCommand(text, commands) !== undefined;
   let projection: ChatProjection | null = null;
   // Persist the draft's last confirmed destination, never the staged target.
-  const draftRevisions = presentation.draftRevisions ??= {};
-  const destination = new AgentSwitchState(draftRevisions);
+  const destination = new AgentSwitchState(presentation.draftRevisions ??= {});
   const stagedConfiguration = (id: string) => destination.configuration(id);
   const effectiveConfiguration = () => destination.effective(projection);
   const revision = () => projection?.conversation?.switchRevision ?? 0;
@@ -598,8 +597,9 @@ export function initChat(api = new ChatApiClient()): void {
     if (workspaceLabel && switchButton) {
       workspaceLabel.textContent = [appState.roots[0]?.label, canSwitch ? undefined : label].filter(Boolean).join(" · ") || (canSwitch ? "" : "Chat");
       switchButton.hidden = !canSwitch;
-      switchButton.textContent = canSwitch ? label! : "";
-      switchButton.setAttribute("aria-label", `Switch agent. Active: ${label}`);
+      const next = destination.target && name;
+      switchButton.textContent = canSwitch ? `${label}${next ? ` → ${next}` : ""}` : "";
+      switchButton.setAttribute("aria-label", `Switch agent. Active: ${label}${next ? `. Next message: ${next}` : ""}`);
     } else if (chatContext) chatContext.textContent = [appState.roots[0]?.label, label].filter(Boolean).join(" · ") || "Chat";
     if (inputLabel) inputLabel.textContent = name ? `Message ${name}` : "Send a message";
     if (input) input.placeholder = name ? `Ask ${name}…` : "Send a message…";
@@ -1011,7 +1011,7 @@ export function initChat(api = new ChatApiClient()): void {
     // boot must not wipe every stored draft.
     if (conversations.length > 0) {
       for (const key of Object.keys(presentation.drafts)) if (!known.has(key)) delete presentation.drafts[key];
-      for (const key of Object.keys(draftRevisions)) if (!known.has(key)) delete draftRevisions[key];
+      destination.retainDrafts(known);
       for (const key of Object.keys(presentation.quotes)) if (!known.has(key)) delete presentation.quotes[key];
       for (const key of Object.keys(presentation.anchors)) if (!known.has(key)) delete presentation.anchors[key];
       for (const key of Object.keys(presentation.workingSince)) if (!known.has(key)) delete presentation.workingSince[key];
@@ -1692,7 +1692,7 @@ export function initChat(api = new ChatApiClient()): void {
     commands: () => commands, commandsAvailable: () => commandInventoryAvailable,
     agentId: () => contextAgentId,
     switchTarget: () => destination.target,
-    restoredRevision: (id, before) => { draftRevisions[id] = before; save(); },
+    restoredRevision: (id, before) => { destination.restoreDraft(id, before); save(); },
     submissionBlocker: () => {
       if (!projection) return;
       if (destination.target && !supportsSwitch(agentStatusFor(projection.conversation?.agent?.id))) return "The active agent cannot switch right now.";
@@ -1776,7 +1776,7 @@ export function initChat(api = new ChatApiClient()): void {
     if (!declares("attachments")) return { supported: false, modelName: displayAgentName() ?? "This agent" };
     if (!declares("models")) return { supported: true };
     const selection = displayedConfiguration().model;
-    const record = selection ? models.find(model => sameModel(model.selection, selection)) : destination.target ? models.find(model => model.default) : undefined;
+    const record = selection ? models.find(model => sameModel(model.selection, selection)) : undefined;
     if (!record) return { supported: true };
     return record.imageInput === true
       ? { supported: true }
@@ -2190,17 +2190,26 @@ export function initChat(api = new ChatApiClient()): void {
     return model.name;
   };
 
+  // A switch can resume a native session last used on another device.
+  // Keep every catalog choice, but don't mark a recommendation as selected.
+  const nativeSettingsUnknown = () => !!destination.target && !effectiveConfiguration();
+  const withoutDefaults = <T extends { default?: boolean }>(options: T[]): T[] =>
+    options.map(option => option.default ? { ...option, default: false } : option);
+
   const renderConfiguration = () => {
     const configuration = displayedConfiguration();
-    // An agent may declare its own recommended defaults; while nothing is
-    // chosen they ARE the active choice, exactly as the agent presents it.
-    const defaultModel = models.find(model => model.default);
-    const defaultMode = modes.find(mode => mode.default);
+    const unknown = nativeSettingsUnknown();
+    const modelOptions = unknown ? withoutDefaults(models) : models;
+    const modeOptions = unknown ? withoutDefaults(modes) : modes;
+    const defaultModel = modelOptions.find(model => model.default);
+    const defaultMode = modeOptions.find(mode => mode.default);
+    const fallback = unknown ? "Agent settings" : agentControlledModelLabel(displayAgentName());
+    const unselected = unknown ? "agent settings" : `chosen by ${agent?.name ?? "the agent"}`;
     const displayedModel = configuration.model
       ? models.find(model => sameModel(model.selection, configuration.model!))
       : defaultModel;
     configurationLabels.summary = declares("models")
-      ? (displayedModel ? modelChipName(displayedModel) : configuration.model ? `${configuration.model.providerId}/${configuration.model.modelId}` : agentControlledModelLabel(displayAgentName()))
+      ? (displayedModel ? modelChipName(displayedModel) : configuration.model ? `${configuration.model.providerId}/${configuration.model.modelId}` : fallback)
       : "Chat settings";
     const offersMode = declares("modes") && modes.length > 0;
     const offersReasoning = declares("variants") && Boolean(displayedModel?.variants?.length);
@@ -2221,17 +2230,17 @@ export function initChat(api = new ChatApiClient()): void {
     configurationLabels.accessible = [
       // An unlisted selection is the user's own typed id under an agent that
       // runs them; only elsewhere is it a model that went away.
-      declares("models") ? `Model: ${displayedModel ? modelChipName(displayedModel) : configuration.model ? (declares("custom-model-id") ? `${configuration.model.modelId}, typed` : `${configuration.model.providerId}/${configuration.model.modelId}, unavailable`) : `chosen by ${agent?.name ?? "the agent"}`}` : "",
-      offersMode ? `Mode: ${displayedMode ? configurationOptionLabel(displayedMode) : `chosen by ${agent?.name ?? "the agent"}`}` : "",
+      declares("models") ? `Model: ${displayedModel ? modelChipName(displayedModel) : configuration.model ? (declares("custom-model-id") ? `${configuration.model.modelId}, typed` : `${configuration.model.providerId}/${configuration.model.modelId}, unavailable`) : unselected}` : "",
+      offersMode ? `Mode: ${displayedMode ? configurationOptionLabel(displayedMode) : unselected}` : "",
       offersReasoning ? `Reasoning: ${configuration.variant ? configurationOptionLabel(configuration.variant) : `chosen by ${agent?.name ?? "the agent"}`}` : "",
     ].filter(Boolean);
     configurationPicker?.update({
       agent,
-      models,
-      modes,
       configuration,
       // An empty list with no usable login says why, and how to fix it.
       ...(models.length === 0 && contextLoginState() === "missing" ? { emptyNotice: { message: "No provider is logged in.", action: contextLoginAction() } } : {}),
+      models: modelOptions,
+      modes: modeOptions,
     });
     syncAttachControl();
     syncControls();
@@ -2486,8 +2495,7 @@ export function initChat(api = new ChatApiClient()): void {
     hasSelectedConversation = true;
     if (failedOpeningConversationId !== id) failedOpeningConversationId = null;
     if (projection?.conversationId === id && stream && !composer.needsHistoryRefresh(id) && !selectedConversationDeleted) return true;
-    destination.target = undefined;
-    destination.offline = false;
+    destination.leaveConversation();
     if (openAgentMenu?.element.hasAttribute("data-switch")) openAgentMenu.end(null);
     // Navigation ends the outgoing hold before a fast snapshot can arrive
     // ahead of its clearing paint. Only an in-place refresh may renew it;
@@ -2684,7 +2692,7 @@ export function initChat(api = new ChatApiClient()): void {
     if (selectedConversationDeleted) return;
     stopConversationRefreshRecovery();
     selectedConversationDeleted = true;
-    destination.target = undefined;
+    destination.cancel();
     nameAgent();
     const selectedId = presentation.selectedId;
     if (selectedId) {
@@ -2753,7 +2761,7 @@ export function initChat(api = new ChatApiClient()): void {
     if (!projection) return;
     const staged = { ...stagedConfiguration(projection.conversationId) };
     const base = effectiveConfiguration();
-    const effective = (model: ModelSelection | undefined) => model ?? models.find(candidate => candidate.default)?.selection;
+    const effective = (model: ModelSelection | undefined) => model ?? (nativeSettingsUnknown() ? undefined : models.find(candidate => candidate.default)?.selection);
     const before = effective(staged.model ?? base?.model);
     if (!selection || (base?.model && sameModel(selection, base.model))) delete staged.model;
     else staged.model = selection;
@@ -2773,6 +2781,7 @@ export function initChat(api = new ChatApiClient()): void {
     // declared default IS the model in force: stage its selection
     // alongside, exactly what clicking the Default row commits.
     if (name && staged.model === undefined && base?.model === undefined) {
+      if (nativeSettingsUnknown()) return;
       const defaultModel = models.find(model => model.default);
       if (defaultModel) staged.model = defaultModel.selection;
     }
@@ -2994,7 +3003,10 @@ export function initChat(api = new ChatApiClient()): void {
           // (spec: an unavailable agent is explained at creation, and
           // every failed agent is repairable from the page). The menu
           // stays open — the healthy agent remains one click away.
-          if (status.availability.state === "unavailable") showUnavailable(status.agent.id, status.availability, { takeover: false, menu });
+          if (status.availability.state === "unavailable") showUnavailable(status.agent.id, status.availability, {
+            menu,
+            takeover: false,
+          });
           return;
         }
         menu.end(status.agent.id);
@@ -3056,7 +3068,7 @@ export function initChat(api = new ChatApiClient()): void {
   });
   confirmSwitch?.addEventListener("click", () => {
     if (!projection) return;
-    draftRevisions[projection.conversationId] = revision();
+    destination.confirmDraft(projection);
     setComposerError(null);
     syncControls();
     save();
@@ -5184,7 +5196,10 @@ export function initChat(api = new ChatApiClient()): void {
   // not start: it has to carry enough evidence to diagnose the failure from a
   // pasted bug report, and offer the retry that makes a fixed environment
   // recoverable without restarting the workspace.
-  const showUnavailable = (agentId: string, availability: Extract<ChatAvailability, { state: "unavailable" }>, options: { takeover: boolean; menu?: AgentMenu }) => {
+  const showUnavailable = (agentId: string, availability: Extract<ChatAvailability, { state: "unavailable" }>, options: {
+    menu?: AgentMenu;
+    takeover: boolean;
+  }) => {
     const { menu } = options;
     if (menu && menu !== openAgentMenu) return;
     if (!menu) form.hidden = true;

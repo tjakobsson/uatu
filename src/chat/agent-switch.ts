@@ -3,6 +3,7 @@
 // changes the active binding; staging never rewrites the projection.
 import type { ChatProjection } from "./projection";
 import { switchRowBlocker } from "./switch-blockers";
+import { ACTIVE_UNAVAILABLE } from "./thread-id";
 import {
   type AgentChatStatus,
   type ConversationConfiguration,
@@ -21,19 +22,43 @@ export function sameBinding(view: ChatProjection, summary: ConversationSummary):
 }
 
 export class AgentSwitchState {
-  target?: StagedSwitch;
-  offline = false;
+  private pending?: StagedSwitch;
+  private unavailable = false;
   private readonly known = new Map<string, ConversationConfiguration>();
   private readonly staged = new Map<string, ConversationConfiguration>();
 
   constructor(private readonly drafts: Record<string, number>) {}
+
+  get target(): Readonly<StagedSwitch> | undefined { return this.pending; }
+  get offline(): boolean { return this.unavailable; }
+
+  leaveConversation(): void {
+    this.pending = undefined;
+    this.unavailable = false;
+  }
+
+  cancel(): void {
+    this.pending = undefined;
+  }
+
+  confirmDraft(view: ChatProjection): void {
+    this.drafts[view.conversationId] = view.conversation?.switchRevision ?? 0;
+  }
+
+  restoreDraft(id: string, revision: number): void {
+    this.drafts[id] = revision;
+  }
+
+  retainDrafts(known: ReadonlySet<string>): void {
+    for (const id of Object.keys(this.drafts)) if (!known.has(id)) delete this.drafts[id];
+  }
 
   needsConfirmation(view: ChatProjection | null): boolean {
     return !!view && (this.drafts[view.conversationId] ?? 0) !== (view.conversation?.switchRevision ?? 0);
   }
 
   stage(view: ChatProjection, targetAgentId: string): void {
-    this.target = targetAgentId === view.conversation?.agent?.id ? undefined
+    this.pending = targetAgentId === view.conversation?.agent?.id ? undefined
       : { conversationId: view.conversationId, switchRevision: view.conversation?.switchRevision ?? 0, targetAgentId };
   }
 
@@ -49,15 +74,15 @@ export class AgentSwitchState {
 
   install(previous: ChatProjection | null, snapshot: ConversationSnapshot, hasDraft: () => boolean) {
     const { id, switchRevision = 0, agent } = snapshot.conversation;
-    this.offline = snapshot.items.some(item => item.type === "notice" && item.code === "active-agent-unavailable"
+    this.unavailable = snapshot.items.some(item => item.type === "notice" && item.code === ACTIVE_UNAVAILABLE
       && (item.segment ?? switchRevision) === switchRevision);
-    if (this.offline) this.target = undefined;
+    if (this.offline) this.cancel();
     const changed = previous?.conversationId === id && !sameBinding(previous, snapshot.conversation);
     const reset = changed || (this.drafts[id] ?? 0) !== switchRevision;
     if (reset) {
       if (previous?.conversation?.agent && previous.configuration) this.known.set(configurationKey(id, previous.conversation.agent.id), previous.configuration);
       this.staged.delete(id);
-      this.target = undefined;
+      this.cancel();
       if (!hasDraft()) this.drafts[id] = switchRevision;
     }
     if (agent && snapshot.configuration) this.known.set(configurationKey(id, agent.id), snapshot.configuration);
@@ -73,7 +98,7 @@ export class AgentSwitchState {
   }
 
   configure(id: string, configuration: ConversationConfiguration) {
-    if (this.target) this.target.configuration = configuration;
+    if (this.pending) this.pending.configuration = configuration;
     else if (configuration.model || configuration.mode || configuration.variant) this.staged.set(id, configuration);
     else this.staged.delete(id);
   }

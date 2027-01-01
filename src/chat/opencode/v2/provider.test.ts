@@ -15,6 +15,10 @@ import { SteerAlreadyDeliveredError, SteerWithdrawalUnconfirmedError } from "../
 import { LruProjectionStore, type ConversationProjection } from "../../adapter/conversation-projection";
 import { ProviderUpdateCoalescer } from "../../coalescer";
 import {
+  buildHandoff,
+  stripHandoff,
+} from "../../handoff-context";
+import {
   HistoryChangedError,
   TimelinePositions,
 } from "../../history-position";
@@ -35,10 +39,6 @@ import {
   executionLive,
   INTERRUPTED_REPLY,
 } from "../../turn-liveness";
-import {
-  buildHandoff,
-  stripHandoff,
-} from "../../handoff-context";
 import { eventPump } from "../../../../tests/e2e/opencode-v2-provider-harness";
 import { OPENCODE_AGENT } from "../descriptor";
 import type { ClientMcpOptions } from "@opencode/client/mcp";
@@ -8607,7 +8607,26 @@ describe("OpenCode 2.x provider: identity and catalogs", () => {
   test("declares the capabilities the 2.x stack backs", () => {
     const { provider } = fakeOpenCode({});
     expect(provider().describe()).toMatchObject({ id: "opencode", name: "OpenCode" });
-    expect(provider().describe().capabilities).toEqual(["modes", "models", "commands", "questions", "permissions", "subagents", "variants", "context", "context-total", "conversation-rename", "attachments", "reversible-history", "steering", "send-now", "background-tasks", "background-blocking-work", "side-generation", "agent-switch"]);
+    expect(provider().describe().capabilities).toEqual([
+      "agent-switch",
+      "attachments",
+      "background-blocking-work",
+      "background-tasks",
+      "commands",
+      "context",
+      "context-total",
+      "conversation-rename",
+      "models",
+      "modes",
+      "permissions",
+      "questions",
+      "reversible-history",
+      "send-now",
+      "side-generation",
+      "steering",
+      "subagents",
+      "variants",
+    ]);
     expect(provider().describe().permissionScopeNote).toContain("until OpenCode restarts");
   });
 
@@ -10140,7 +10159,12 @@ describe("OpenCode 2.x provider: sessions", () => {
     }
   });
   test("queued handoffs retain uncertain responses but release a definite refusal", async () => {
-    for (const failure of ["timeout", "disconnect", 403, 503] as const) {
+    for (const failure of [
+      403,
+      503,
+      "disconnect",
+      "timeout",
+    ] as const) {
       const server = fakeOpenCode({
         "POST /api/session/ses_parent/prompt": () => {
           if (failure === "timeout") throw new DOMException("Timed out after dispatch", "TimeoutError");
@@ -10149,6 +10173,7 @@ describe("OpenCode 2.x provider: sessions", () => {
         },
       });
       const provider = server.provider();
+      provider.threadLookupReady = () => true;
       try {
         const result = provider.prompt("ses_parent", { id: "handoff", text: "review", delivery: "queue", handoff: true });
         if (failure === 403) await expect(result).rejects.toBeInstanceOf(ClientError);
@@ -13440,7 +13465,11 @@ test("history positions fingerprint the worker rows the history fold yields: rem
     "GET /api/session/active": () => ({}),
   });
   const taskId = "task:v2:ses_parent:call_shell";
-  const read = async (options: { cursor?: string; after?: string | null; limit: number }) => {
+  const read = async (options: {
+    after?: string | null;
+    cursor?: string;
+    limit: number;
+  }) => {
     // A fresh provider each time: the cursor alone must carry the prefix.
     const provider = server.provider();
     try { return await provider.listMessages("ses_parent", { timeline: true, ...options }); }
@@ -13453,6 +13482,8 @@ test("history positions fingerprint the worker rows the history fold yields: rem
   history = [fixture.shell, user, later];
   const tail = await read({ limit: 1 });
   expect(tail.firstPrompt?.text).toBe("next");
+  expect(tail.isWithinVisit?.("message:msg_user")).toBe(true);
+  expect(tail.isWithinVisit?.("message:msg_user", latest.historyEndCursor)).toBe(false);
   const seek = await read({ cursor: latest.historyEndCursor, limit: 1 });
   // Unlike a latest page, the recovery seek must not backfill the earlier
   // live shell launcher into the admission range.
@@ -13514,11 +13545,15 @@ test("archived reads index a covered native source once; record edits, reverts a
   try {
     const tail = await provider.readThreadPage("s", { limit: 1 });
     expect(tail.firstPrompt?.text).toBe("row 0");
+    expect(tail.isWithinVisit?.("message:m203")).toBe(true);
+    expect(tail.isWithinVisit?.("message:missing")).toBe(false);
     expect(tail.items).toMatchObject([{ text: "row 204" }]);
     let cursor = tail.nextCursor;
     for (let i = 203; i >= 190; i--) {
       const page = await provider.readThreadPage("s", { cursor, limit: 1 });
       expect(page.items).toMatchObject([{ text: `row ${i}` }]);
+      expect(page.isWithinVisit?.(`message:m${i}`, tail.historyEndCursor)).toBe(false);
+      expect(page.isWithinVisit?.(`message:m${i - 1}`, tail.historyEndCursor)).toBe(true);
       expect(page.firstPrompt).toBeUndefined();
       expect(page.historyEndCursor).toBeUndefined();
       cursor = page.nextCursor;
@@ -13564,8 +13599,20 @@ test("archived reads accept worker positions without backfill and flag interrupt
 });
 
 test("Undo keeps exact handoff prefix and request bytes, while ordinary summaries still trim", async () => {
-  for (const text of ["", "  request \n "]) for (const hasOlder of [true, false]) {
-    const proof = buildHandoff({ text, hasOlder, items: [], deliveryId: "id", requireCorrelation: true, attachments: 1 });
+  for (const text of [
+    "",
+    "  request \n ",
+  ]) for (const hasOlder of [
+    false,
+    true,
+  ]) {
+    const proof = buildHandoff({
+      attachments: 1,
+      deliveryId: "id",
+      hasOlder,
+      items: [],
+      text,
+    });
     const provider = fakeOpenCode({
       "GET /api/session/s": () => session("s", { revert: { messageID: "u" } }),
       "GET /api/session/s/message": () => ({ data: [

@@ -31,12 +31,18 @@ export type Segment = {
   envelopeRow?: string;
   requestId?: string;
   envelope?: { prefixBytes: number; digest: string };
+  // Withdrawing an admitted replacement does not undo a native commit
+  // of the reverted branch. The next send still needs its context.
+  withdrawn?: { replaceFirst: boolean };
   replacement?: {
     requestId: string;
     prefixBytes: number;
     digest: string;
     pending?: {
       after: string | null;
+      key?: string;
+      fingerprint?: string;
+      inboxId?: string;
       promptDigest: string;
       replaceFirst: boolean;
       steers: string[];
@@ -73,6 +79,21 @@ export type SwitchReceipt = {
 
 export function active(thread: Thread): Segment { return thread.segments[thread.segments.length - 1]!; }
 export function revision(thread?: Thread): number { return thread ? thread.segments.length - 1 : 0; }
+export function processExists(pid: number): boolean {
+  // Only a missing process proves abandonment. Never expire slow actions
+  // or assume a process we cannot signal has exited.
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+}
+
+type StoreTable =
+  | "intents"
+  | "receipts"
+  | "threads";
+type ReservationCheck =
+  | "all"
+  | "history"
+  | "ownDispatch";
 export function requireRevision(thread: Thread | undefined, expected: number | undefined) {
   if ((expected ?? 0) !== revision(thread)) throw new InteractionConflictError("The conversation changed agents. Refresh and check the destination before sending.");
 }
@@ -107,6 +128,11 @@ export class ThreadStore {
     `);
   }
 
+  // Connection-local counter: only commits from other connections move it.
+  dataVersion() {
+    return this.db.query<{ data_version: number }, []>("PRAGMA data_version").get()!.data_version;
+  }
+
   close() {
     if (this.closed) return;
     // The router retires its providers before closing this connection.
@@ -119,7 +145,7 @@ export class ThreadStore {
     if (busy) this.db.run("INSERT INTO reservations VALUES(?,?,?) ON CONFLICT(id,token) DO NOTHING", [nativeId, this.executionToken, process.pid]);
     else this.db.run("DELETE FROM reservations WHERE id=? AND token=?", [nativeId, this.executionToken]);
   }
-  private read<T>(table: "threads" | "intents" | "receipts", id: string): T | undefined {
+  private read<T>(table: StoreTable, id: string): T | undefined {
     const row = this.db.query<{ body: string }, [string]>(`SELECT body FROM ${table} WHERE ${table === "receipts" ? "key" : "id"}=?`).get(id);
     return row ? JSON.parse(row.body) as T : undefined;
   }
@@ -128,6 +154,10 @@ export class ThreadStore {
   receipt(key: string) { return this.read<SwitchReceipt>("receipts", key); }
   owner(native: string) {
     return this.db.query<{ root: string }, [string]>("SELECT root FROM members WHERE native=?").get(native)?.root;
+  }
+  linked(native: string): boolean {
+    // A refused first switch can leave a member without a committed thread.
+    return !!this.db.query("SELECT 1 FROM members JOIN threads ON threads.id=members.root WHERE native=?").get(native);
   }
   candidate(root: string, agent: string) {
     return this.db.query<{ native: string }, [string, string]>("SELECT native FROM members WHERE root=? AND agent=? ORDER BY rowid DESC LIMIT 1").get(root, agent)?.native;
@@ -154,20 +184,15 @@ export class ThreadStore {
     }).immediate();
     return () => { this.db.run("DELETE FROM reservations WHERE id=? AND token=?", [id, token]); };
   }
-  private requireIdle(id: string, mode: "all" | "history" | "ownDispatch" = "all") {
+  private requireIdle(id: string, mode: ReservationCheck = "all") {
     const writers = this.db.query<{ pid: number }, [string, number, string]>(`
       SELECT DISTINCT pid FROM reservations
       WHERE id=? AND (?=0 OR token LIKE 'history:%') AND token<>?
     `).all(id, Number(mode === "history"), mode === "ownDispatch" ? this.executionToken : "");
     for (const { pid } of writers) {
-      // Only a missing process proves abandonment. Never expire slow actions
-      // or assume a process we cannot signal has exited.
-      try { process.kill(pid, 0); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ESRCH") {
-          this.db.run("DELETE FROM reservations WHERE id=? AND pid=?", [id, pid]);
-          continue;
-        }
+      if (!processExists(pid)) {
+        this.db.run("DELETE FROM reservations WHERE id=? AND pid=?", [id, pid]);
+        continue;
       }
       throw new InteractionConflictError(mode === "history" ? "Conversation history is changing. Try again after this action finishes." : "Wait for the current chat action to finish before switching.");
     }
@@ -182,10 +207,13 @@ export class ThreadStore {
     this.requireIdle(native, ownDispatch ? "ownDispatch" : "all");
     if (!owner) this.db.run("INSERT INTO members VALUES(?,?,?)", [native, root, agentOf(native)]);
   }
-  begin(id: string, expected: number, intent: SwitchIntent) {
+  begin(id: string, expected: number, intent: SwitchIntent, source?: Thread) {
     this.db.transaction(() => {
       const thread = this.thread(id);
       requireRevision(thread, expected);
+      if (source && JSON.stringify(thread) !== JSON.stringify(source)) {
+        throw new InteractionConflictError("Conversation changed during switch preparation. Refresh and retry.");
+      }
       if (this.intent(id)) throw new InteractionConflictError("An agent switch is already pending.");
       this.bind(id, id);
       if (thread && active(thread).nativeId !== id) this.requireIdle(active(thread).nativeId);

@@ -9,6 +9,7 @@ import {
   encodeReplayCursor,
 } from "./replay";
 import type { HistoryReadOptions } from "./adapter/history-reader";
+import type { ReversibleOperation } from "./adapter/reversible-history";
 import {
   ConversationThreads,
   type SwitchSelection,
@@ -17,6 +18,7 @@ import {
 import {
   active,
   revision,
+  type Thread,
   ThreadStore,
 } from "./thread-store";
 import {
@@ -34,6 +36,7 @@ import { stripHandoff } from "./handoff-context";
 import { HistoryChangedError } from "./history-position";
 import { threadWorkerEvidence } from "./thread-workers";
 import {
+  ACTIVE_UNAVAILABLE,
   agentOf,
   parseQualifiedConversationId,
   taskReference,
@@ -210,7 +213,9 @@ const RENDER_PAGES_MAX = 1024;
 
 export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
   private readonly threads?: ConversationThreads;
-  private readonly switchListeners = new Map<string, Set<() => void>>();
+  private readonly switchListeners = new Map<string, Set<(current: Thread | undefined | null) => void>>();
+  private threadVersion?: number;
+  private threadPoll?: ReturnType<typeof setInterval>;
   readonly notificationFeed = new NotificationFeed();
   private readonly notificationUnsubscribes: Array<() => void> = [];
   private readonly agentsById = new Map<string, RegisteredChatAgent>();
@@ -271,15 +276,18 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
         create: (id, allocated) => this.createConversation(id, allocated),
         archive: (id, cursor, limit) => this.readNativePage(id, cursor, limit, "archive"),
         read: (id, cursor, limit) => this.readNativePage(id, cursor, limit, "page"),
+        admission: (id, limit) => this.readNativePage(id, undefined, limit, "admission"),
         send: input => this.nativePrompt(input),
         invalidate: () => this.inventoryHub.tick(),
         changed: id => {
           this.inventoryHub.tick();
-          for (const notify of this.switchListeners.get(id) ?? []) notify();
+          for (const notify of this.switchListeners.get(id) ?? []) notify(null);
         },
       });
     }
     for (const agent of this.order) {
+      if (this.threads) agent.service.setThreadLookup?.(id =>
+        this.threads!.store.linked(qualifyConversationId(agent.descriptor.id, id)));
       if (this.threads) agent.service.observeExecution?.((id, busy) => {
         this.threads!.store.execution(qualifyConversationId(agent.descriptor.id, id), busy);
       });
@@ -427,7 +435,45 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
    * established is skipped — the hub still serves the agents that could.
    */
   async subscribeInventory(options: { signal?: AbortSignal } = {}): Promise<ConversationInventorySubscription> {
+    this.watchThreads();
     return this.inventoryHub.subscribe(options.signal);
+  }
+
+  // One poll per workspace, including when only the conversation list is open.
+  // Also check synchronously before forwarding a frame: a poll alone leaves a
+  // window for old native events to escape after another process switches.
+  private watchThreads() {
+    if (!this.threads || this.disposed || this.threadPoll) return;
+    this.threadVersion = this.threads.store.dataVersion();
+    this.threadPoll = setInterval(() => {
+      if (!this.switchListeners.size && !this.inventoryHub.hasSubscribers()) {
+        clearInterval(this.threadPoll);
+        this.threadPoll = undefined;
+      } else this.checkThreads();
+    }, 500);
+    this.threadPoll.unref();
+  }
+
+  private checkThreads() {
+    if (!this.threads || this.disposed) return;
+    let version: number;
+    try { version = this.threads.store.dataVersion(); }
+    catch {
+      // Never forward events when ownership cannot be verified.
+      for (const listeners of this.switchListeners.values()) for (const notify of listeners) notify(null);
+      return;
+    }
+    if (version === this.threadVersion) return;
+    this.threadVersion = version;
+    this.inventoryHub.tick();
+    for (const [id, listeners] of this.switchListeners) {
+      // Undefined is a valid, still-unlinked conversation. Null forces
+      // resync, including when a previously public session is now private.
+      let current: Thread | undefined | null;
+      try { current = this.threads.resolve(id); }
+      catch { current = null; }
+      for (const notify of listeners) notify(current);
+    }
   }
 
   /**
@@ -521,7 +567,7 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
       head = {
         conversation: { id: visit.nativeId, agent, title: thread.title, createdAt: thread.createdAt, updatedAt: visit.at, status: "failed" },
         generation, cursor: encodeReplayCursor({ generation, sequence: 0 }), configuration: {},
-        items: [{ type: "notice", id: "active-offline", code: "active-agent-unavailable", level: "warning", createdAt: visit.at,
+        items: [{ type: "notice", id: "active-offline", code: ACTIVE_UNAVAILABLE, level: "warning", createdAt: visit.at,
           message: `${agent.name} is unavailable. Earlier messages are read-only. Retry to reconnect.` }],
       };
     }
@@ -533,7 +579,7 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
 
   // Internal context reads never resolve workspace image paths or publish
   // historical items to the currently subscribed presentation.
-  private async readNativePage(id: string, cursor: string | undefined, limit: number | undefined, threadRead: "page" | "archive") {
+  private async readNativePage(id: string, cursor: string | undefined, limit: number | undefined, threadRead: NonNullable<HistoryReadOptions["threadRead"]>) {
     const { agent, conversationId } = this.resolveNative(id);
     const page = await agent.service.history(conversationId, { cursor, limit, intent: "background", threadRead });
     if (page.conversation.id !== conversationId) throw new ConversationNotFoundError();
@@ -590,19 +636,29 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
     const listeners = this.switchListeners.get(id) ?? new Set();
     this.switchListeners.set(id, listeners);
     let switched = false;
-    const notify = () => { switched = true; source.events.cancel(); };
-    listeners.add(notify);
     const cancel = () => {
+      options?.signal?.removeEventListener("abort", cancel);
       listeners.delete(notify);
-      if (!listeners.size) this.switchListeners.delete(id);
+      if (!listeners.size && this.switchListeners.get(id) === listeners) this.switchListeners.delete(id);
       source.events.cancel();
     };
+    const notify = (current: Thread | undefined | null) => {
+      if (current === undefined && thread === undefined) return;
+      if (current && thread && revision(current) === revision(thread) && current.title === thread.title &&
+        JSON.stringify(active(current)) === JSON.stringify(active(thread))) return;
+      switched = !this.disposed;
+      cancel();
+    };
+    listeners.add(notify);
+    options?.signal?.addEventListener("abort", cancel, { once: true });
     const threads = this.threads;
+    const checkThreads = () => this.checkThreads();
     const events = {
       cancel,
       async *[Symbol.asyncIterator](): AsyncIterator<ChatEvent> {
         try {
           for await (const event of source.events) {
+            checkThreads();
             if (switched) break;
             // Do not parse the entire binding journal on each text delta.
             // Only a replacement can update a visit's envelope in place.
@@ -618,7 +674,13 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
         } finally { cancel(); }
       },
     };
-    if (revision(this.threads.resolve(id)) !== revision(thread)) notify();
+    if (this.disposed || options?.signal?.aborted) cancel();
+    else {
+      try {
+        this.watchThreads();
+        notify(threads.resolve(id));
+      } catch (error) { cancel(); throw error; }
+    }
     return { snapshot, events, ...(source.replayVisualResyncCursor ? {
       replayVisualResyncCursor: thread ? toPublicCursor(thread, source.replayVisualResyncCursor) : source.replayVisualResyncCursor,
     } : {}) };
@@ -959,7 +1021,9 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
 
   async removeQueued(id: string, messageId: string, requestId: string) {
     const { agent, conversationId } = this.resolve(id);
-    return agent.service.removeQueued(conversationId, messageId, requestId);
+    const result = await agent.service.removeQueued(conversationId, messageId, requestId);
+    this.threads?.pendingDeliveryChanged(id, messageId);
+    return result;
   }
 
   async discardUnconfirmedSteer(id: string, messageId: string, requestId: string, uncertaintyId: string) {
@@ -969,12 +1033,16 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
 
   async changeDelivery(id: string, messageId: string, requestId: string, delivery: MessageDelivery, context?: ChatActionContext, operationReceipt?: string) {
     const { agent, conversationId } = this.resolve(id);
-    return agent.service.changeDelivery(conversationId, messageId, requestId, delivery, context, operationReceipt);
+    const result = await agent.service.changeDelivery(conversationId, messageId, requestId, delivery, context, operationReceipt);
+    this.threads?.pendingDeliveryChanged(id, messageId, result.messageId);
+    return result;
   }
 
   async sendNow(id: string, messageId: string, requestId: string, context?: ChatActionContext, operationReceipt?: string) {
     const { agent, conversationId } = this.resolve(id);
-    return agent.service.sendNow(conversationId, messageId, requestId, context, operationReceipt);
+    const result = await agent.service.sendNow(conversationId, messageId, requestId, context, operationReceipt);
+    this.threads?.pendingDeliveryChanged(id, messageId, result.messageId);
+    return result;
   }
 
   async saveAttachment(bytes: Uint8Array): Promise<{ id: string; mimeType: string; sizeBytes: number }> {
@@ -1080,7 +1148,7 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
     thread.title = summary.title;
     this.threads!.store.update(thread);
     this.inventoryHub.tick();
-    for (const notify of this.switchListeners.get(id) ?? []) notify();
+    for (const notify of this.switchListeners.get(id) ?? []) notify(null);
     return { conversation: threadSummary(thread, summary) };
   }
 
@@ -1105,7 +1173,7 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
     return this.changeHistory(id, "restore", requestId, messageId);
   }
 
-  private async changeHistory(id: string, action: "undo" | "redo" | "revert" | "restore", requestId: string, messageId?: string) {
+  private async changeHistory(id: string, action: ReversibleOperation, requestId: string, messageId?: string) {
     const { agent, conversationId } = this.resolve(id);
     const thread = this.threads?.resolve(id);
     const nativeId = thread && messageId ? nativeRow(thread, messageId) : messageId;
@@ -1172,6 +1240,8 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    clearInterval(this.threadPoll);
+    for (const listeners of this.switchListeners.values()) for (const notify of listeners) notify(null);
     for (const unsubscribe of this.notificationUnsubscribes) unsubscribe();
     this.notificationFeed.dispose();
     this.inventoryHub.dispose();
@@ -1512,17 +1582,21 @@ class MergedInventoryHub {
     (this.reconnectTimer as unknown as { unref?: () => void }).unref?.();
   }
 
+  hasSubscribers(): boolean {
+    return this.broadcaster.subscriberCount() > 0;
+  }
+
+  /** One tick toward every subscriber: reconcile now. */
+  tick(): void {
+    this.broadcaster.invalidate();
+  }
+
   /**
    * A repaired agent re-enters the merge. The initial connect drops an agent
    * whose subscription fails, and no pump exists to notice it healed — so a
    * successful retry reconnects every source and ticks once, the same
    * recovery a pump death gets.
    */
-  /** One tick toward every subscriber: reconcile now. */
-  tick(): void {
-    this.broadcaster.invalidate();
-  }
-
   refresh(): void {
     if (this.disposed || this.broadcaster.subscriberCount() === 0) return;
     if (this.reconnectTimer !== null) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }

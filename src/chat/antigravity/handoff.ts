@@ -1,5 +1,23 @@
 // Decide when a destination ACP session has taken a switched prompt.
 import { OperationOutcomeUnknownError } from "../provider";
+import {
+  AUTH_REQUIRED_CODE,
+  rpcErrorCode,
+} from "./connection";
+
+/** Once sent, an internal error or cancellation can follow a recorded prompt.
+ * Even -32600 can be the SDK rejecting a malformed *response*. */
+export function handoffFailure(error: unknown, sessionId: string): unknown {
+  switch (rpcErrorCode(error)) {
+    case AUTH_REQUIRED_CODE:
+    case -32601: // Method not found
+    case -32602: // Invalid parameters
+      return error;
+    case -32002: // Only the session itself, not a missing file or other resource.
+      if ((error as { data?: { sessionId?: unknown } }).data?.sessionId === sessionId) return error;
+  }
+  return new OperationOutcomeUnknownError();
+}
 
 /** ACP has no prompt acknowledgement. An execution frame can arrive before
  * the result (and permission requests can block that result indefinitely). */

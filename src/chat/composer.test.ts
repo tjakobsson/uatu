@@ -76,7 +76,11 @@ test("switch Send refuses commands and incompatible images, submits once without
   f.setProjection({ status: "idle" });
   const refreshes: string[] = [];
   f.refresh(async id => { refreshes.push(id); return true; });
-  for (const command of ["/undo", "/btw why?", "/reload"]) {
+  for (const command of [
+    "/btw why?",
+    "/reload",
+    "/undo",
+  ]) {
     f.composer.edit(command);
     await f.composer.submit();
     expect(f.texts.get("one")).toBe(command);
@@ -133,7 +137,11 @@ test("refusing a switch preserves the private draft; cancelling cannot retry the
 });
 
 test("a definite pre-dispatch failure restores the switch draft but an ambiguous server failure does not", async () => {
-  for (const [status, code, restored] of [[409, "chat_error", true], [409, "operation_outcome_unknown", false], [502, "chat_error", false]] as const) {
+  for (const [status, code, restored] of [
+    [409, "chat_error", true],
+    [409, "operation_outcome_unknown", false],
+    [502, "chat_error", false],
+  ] as const) {
     const f = fixture({ prompt: async () => { throw new ChatTransportError("Dispatch failed", status, code); } });
     const target = { targetAgentId: "other", switchRevision: 0 };
     f.context.switchTarget = () => target;

@@ -9,14 +9,12 @@ import { OPENCODE_PERMISSION_SCOPE_NOTE } from "../permission-scope";
 import type { ListPrices } from "./list-prices";
 import { stableProviderId } from "../message-id";
 import { measureChatWork } from "../../performance";
-import { HistoryReuse, historyVersion } from "../../history-reuse";
+import { hasHandoffHeader } from "../../handoff-context";
 import {
   HistoryChangedError,
-  messageRowsIdentity,
-  TimelinePositions,
+  visitRange,
 } from "../../history-position";
-import { hasHandoffHeader } from "../../handoff-context";
-import { ThreadPages } from "./thread-page";
+import { HistoryReuse, historyVersion } from "../../history-reuse";
 import { historyFacts, BackgroundTaskUnavailableError, InterruptNotAppliedError, OperationOutcomeUnknownError, InvalidQuestionAnswerError, ReversibleHistoryTargetError, type PendingInboxEntry } from "../../provider";
 import type {
   ChatProvider,
@@ -27,12 +25,12 @@ import type {
   ProviderHistoryPage,
   ProviderPermissionReply,
   ProviderSession,
-  TranscriptReadIntent,
   StoredMessageAccounting,
-  WorkerSourceGuard,
+  TranscriptReadIntent,
+  WorkerAssociationWatch,
   WorkerRecoverySource,
   WorkerResultFallback,
-  WorkerAssociationWatch,
+  WorkerSourceGuard,
 } from "../../provider";
 import { pendingPermissionFields, number as numberField, remember } from "../normalization";
 import { BackgroundControls, BackgroundWorkers, launcherChanged, nativeLauncherTaskId, nativeNotificationTaskId, retainLauncherEvidence, sameLauncherIdentity, shellBirthIdentity, shellCommandFingerprint, workerExecutionIds, type ControlRead, type LauncherEvidence, type WorkerOccurrenceEvidence, type WorkerHistoryOutcome } from "./background";
@@ -57,15 +55,26 @@ import { catalogContextWindow } from "../context-window";
 import { SessionChanges } from "./session-changes";
 import type { UatuToolRegistry } from "../../uatu-tools/registry";
 import { OPENCODE_AGENT } from "../descriptor";
-import { connectOpenCodeUatuTools, type ConnectClientMcp, type OpenCodeUatuTools, type UatuToolsDiagnostic } from "./uatu-tools";
 import {
-  type PendingOutcomeRead,
-  ThreadReadInvalidatedError,
-  V2NativeHistory,
+  type CompleteHistory,
   parentCounterproofMaxBytes,
   parentCounterproofMaxFacts,
+  type PendingOutcomeRead,
   pendingOutcomeSignature,
+  ThreadReadInvalidatedError,
+  V2NativeHistory,
 } from "./native-history";
+import {
+  assertSwitchWorkersIdle,
+  idleSignature,
+  switchChildHistory,
+  switchInputs,
+} from "./switch-history";
+import {
+  historyPositions,
+  ThreadPages,
+} from "./thread-page";
+import { connectOpenCodeUatuTools, type ConnectClientMcp, type OpenCodeUatuTools, type UatuToolsDiagnostic } from "./uatu-tools";
 
 /**
  * The OpenCode 2.x provider: the same `ChatProvider` seam as the 1.x stack,
@@ -97,6 +106,10 @@ type BackgroundRead = Promise<BackgroundSnapshot> & { invalidated: boolean; sour
 type SessionLookup = { info: SessionRecord | null; foreignWorkspace: boolean };
 type WorkerAssociationState = "pending" | "retained" | "confirmed" | "contradicted" | "foreign-parent" | "unknown";
 type HistoryWorkerSource = { parent: string; phase: "collecting" | "captured"; revision: number; states: Map<string, WorkerAssociationState>; historyParentLaunches?: Map<string, readonly LauncherEvidence[]>; historyParentChanges: Set<string>; historyChildChanges: Set<string>; historyActivityChildren?: Map<string, WorkerOccurrenceEvidence | undefined>; historyActivityContradicted: Set<string>; historyPublishedActivity: Set<string>; historyObservations?: Map<string, { started: number; completed: number; signature: string; pending?: true }>; associationObservations?: Map<string, { revision: number; generation: number }>; pendingFingerprint?: string; pendingIds?: readonly string[]; pendingContent?: ReadonlyMap<string, string>;
+  archive?: {
+    reads: Map<string, number>;
+    verified: Set<string>;
+  };
   counters: Map<string, ReturnType<SessionChanges["capture"]>>;
   inferred: Set<string>;
   activityParentReports?: Map<string, string>;
@@ -109,6 +122,7 @@ type HistoryWorkerSource = { parent: string; phase: "collecting" | "captured"; r
   historyActiveReads?: Map<string, { started: number; active?: boolean }>;
   historyCapturedActivity?: Set<string>;
   historyActivityIntervals?: Map<string, number>;
+  switchAdmission?: boolean;
 };
 
 export function createOpenCodeV2Provider(options: {
@@ -139,16 +153,16 @@ export function createOpenCodeV2Provider(options: {
   const provider = new OpenCodeV2Provider(client, options.directory, options.commandAdmissionMs, options.reloadSettleMs, options.observeHistoryConsumption, options.listPrices);
   if (options.uatuTools?.groups().length) {
     provider.attachUatuTools(connectOpenCodeUatuTools({
-      registry: options.uatuTools,
-      url: options.endpoint,
       authorization,
+      ...(options.connectClientMcp ? { connect: options.connectClientMcp } : {}),
       directory: options.directory,
-      resolveConversation: sessionID => provider.resolveUatuConversation(sessionID),
       onConnectionChange: server => {
         if (server === "uatu-thread") provider.threadConnectionChanged();
       },
       ...(options.onUatuToolsDiagnostic ? { onDiagnostic: options.onUatuToolsDiagnostic } : {}),
-      ...(options.connectClientMcp ? { connect: options.connectClientMcp } : {}),
+      registry: options.uatuTools,
+      resolveConversation: sessionID => provider.resolveUatuConversation(sessionID),
+      url: options.endpoint,
       ...(options.uatuToolsWebSocket ? { WebSocket: options.uatuToolsWebSocket } : {}),
     }));
   }
@@ -367,9 +381,27 @@ export class OpenCodeV2Provider implements ChatProvider {
       // `steering` and `send-now` ride the 2.x session inbox: a steer is an
       // inbox entry OpenCode delivers at the next step boundary and can
       // cancel before then (opencode-v2-steering D2).
-      capabilities: ["modes", "models", "commands", "questions", "permissions", "subagents", "variants", "context", "context-total", "conversation-rename", "attachments", "reversible-history", "steering", "send-now", "background-tasks", "background-blocking-work", "side-generation",
+      capabilities: [
         "agent-switch",
-        ...(this.uatuTools && (!this.uatuTools.servers.includes("uatu-thread") || this.threadLookupReady()) ? ["uatu-tools" as const] : [])],
+        "attachments",
+        "background-blocking-work",
+        "background-tasks",
+        "commands",
+        "context",
+        "context-total",
+        "conversation-rename",
+        "models",
+        "modes",
+        "permissions",
+        "questions",
+        "reversible-history",
+        "send-now",
+        "side-generation",
+        "steering",
+        "subagents",
+        ...(this.uatuTools && (!this.uatuTools.servers.includes("uatu-thread") || this.threadLookupReady()) ? ["uatu-tools" as const] : []),
+        "variants",
+      ],
       permissionScopeNote: OPENCODE_PERMISSION_SCOPE_NOTE,
     };
   }
@@ -554,7 +586,11 @@ export class OpenCodeV2Provider implements ChatProvider {
   // An older visit and the current one can share the same session. A
   // streamed append retires in-flight reads of both. Recheck under the same
   // deadline, without relaxing the original cursor's prefix validation.
-  async readThreadPage(sessionId: string, options: { cursor?: string; limit: number; intent?: TranscriptReadIntent }): Promise<ProviderHistoryPage> {
+  async readThreadPage(sessionId: string, options: {
+    cursor?: string;
+    intent?: TranscriptReadIntent;
+    limit: number;
+  }): Promise<ProviderHistoryPage> {
     const signal = this.readSignal(AbortSignal.timeout(25_000));
     for (let attempt = 0; ; attempt++) {
       try { return await this.readArchivedPosition(sessionId, options, signal); }
@@ -564,17 +600,19 @@ export class OpenCodeV2Provider implements ChatProvider {
     }
   }
 
-  private async readArchivedPosition(sessionId: string, options: { cursor?: string; limit: number }, signal: AbortSignal) {
+  private async readArchivedPosition(sessionId: string, options: {
+    cursor?: string;
+    limit: number;
+  }, signal: AbortSignal) {
     const { info } = await this.coveredRead(signal, () => this.classifiedSessionLookup(sessionId, signal));
     if (!info || info.id !== sessionId) throw new HistoryChangedError();
     const record = this.sessionChanges.snapshotRecord(sessionId);
     return this.nativeHistory.threadRead(sessionId, async watch => {
-      const { messages } = await this.nativeHistory.complete(sessionId, signal);
+      const history = await this.nativeHistory.complete(sessionId, signal);
+      const prices = this.listPrices?.snapshot();
       const boundary = stringValue(asRecord(info.revert).messageID);
       const associations: { unchanged(): boolean }[] = [];
-      const page = await this.threadPages.read(sessionId, messages, boundary, options, async children => {
-        // Verify associations only. Do not recover child transcripts, infer
-        // outcomes, adopt workers, or register active controls on this path.
+      const page = await this.threadPages.read(history.messages, boundary, options, async children => {
         watch(children);
         const verified = new Set<string>();
         const deadline = AbortSignal.any([signal, AbortSignal.timeout(1_000)]);
@@ -584,11 +622,46 @@ export class OpenCodeV2Provider implements ChatProvider {
           verified.add(child);
         }, true);
         return verified;
-      }, this.listPrices?.snapshot());
+      }, async (visible, verified) => {
+        const read = this.beginWorkerSourceRead(sessionId, signal);
+        const reads = new Map<string, number>();
+        read.source.archive = { reads, verified };
+        try {
+          // Use exactly the live fold's first identities and final rows, but
+          // never register controls, backfill launchers or expose child text.
+          await this.allMessages(sessionId, signal, read.source, history);
+          const rows = await this.backgroundHistory(sessionId, visible, signal, undefined, false, true, history.messages, read.source, undefined, prices);
+          if (!read.guard.isCurrent() || associations.some(child => !child.unchanged())) throw new ThreadReadInvalidatedError();
+          for (const entry of rows.values()) if (entry.item.type === "background_task") {
+            entry.item = this.projectInferredOutcome(read.source, entry.item);
+          }
+          const complete = !rows.unavailableChildren.size && !read.parentChanges.size && !read.childChanges.size
+            && [...read.source.counters.values()].every(counter => counter.unchanged());
+          return {
+            current: complete ? this.archiveEvidence(sessionId, reads, verified) : () => false,
+            origins: rows.origins,
+            rows,
+          };
+        } finally { read.release(); }
+      }, prices);
       signal.throwIfAborted();
       if (!record?.unchanged() || associations.some(child => !child.unchanged())) throw new ThreadReadInvalidatedError();
       return page;
     });
+  }
+
+  // Keep only non-owning evidence, never the transient fold or child arrays.
+  private archiveEvidence(parent: string, reads: Map<string, number>, verified: Set<string>) {
+    if (!verified.size) return () => true;
+    const snapshots = [parent, ...verified].map(id => this.sessionChanges.snapshot(id));
+    const reports = () => {
+      const inbox = this.sessionChanges.inboxFacts(parent);
+      return inbox?.reports.length || inbox?.overflow ? inbox : undefined;
+    };
+    const inbox = reports();
+    return () => snapshots.every(snapshot => snapshot.unchanged())
+      && reports() === inbox
+      && [...reads].every(([child, started]) => this.nativeHistory.retains(child, started));
   }
 
   /**
@@ -597,7 +670,13 @@ export class OpenCodeV2Provider implements ChatProvider {
    * newest user record before it (2.x names no prompt on an assistant
    * record either).
    */
-  async listMessages(sessionId: string, options: { cursor?: string; after?: string | null; limit: number; signal?: AbortSignal; timeline?: boolean }): Promise<ProviderHistoryPage> {
+  async listMessages(sessionId: string, options: {
+    after?: string | null;
+    cursor?: string;
+    limit: number;
+    signal?: AbortSignal;
+    timeline?: boolean;
+  }): Promise<ProviderHistoryPage> {
     const sourceRead = this.beginWorkerSourceRead(sessionId, options.signal);
     const workerSource = sourceRead.guard;
     const controlRead = this.beginControlRead(sessionId);
@@ -640,6 +719,10 @@ export class OpenCodeV2Provider implements ChatProvider {
       ...(typeof info?.cost === "number" && Number.isFinite(info.cost) && info.cost >= 0 ? { sessionCostUsd: info.cost } : {}),
       ...historyFacts(projected.map(({ item }) => item), options.timeline),
       ...(!forward && options.cursor === undefined ? positions.anchors(end, firstPrompt) : {}),
+      isWithinVisit: visitRange(start, end, id => {
+        const entry = normalized.get(id);
+        return entry?.item.type === "user_message" ? entry.index : undefined;
+      }, seal => positions.resolve(seal)),
       isWorkerSourceCurrent: workerSource.isCurrent,
       workerSource,
       hiddenWorkerResultIds: complete.slice(visible.length).flatMap(message => message.type === "synthetic" && prepareStoredMessage(message).notification?.status ? [messageIdentity(message)] : []),
@@ -682,12 +765,7 @@ export class OpenCodeV2Provider implements ChatProvider {
     // each message, which a message read alone cannot see: a rewrite that
     // drops a launch's background state removes its task row.
     const normalized = await this.backgroundHistory(sessionId, visible, signal, controlRead, true, optionalEnrichment, complete, source, executionLiveness, prices);
-    const foldRows = visible.map(() => [] as { id: string }[]);
-    for (const [id, index] of normalized.origins) foldRows[index]!.push({ id });
-    const positions = TimelinePositions.of(visible.map((message, index) => {
-      const rows = normalizeStoredMessage(message, true), own = new Set(rows.map(row => row.id));
-      return messageRowsIdentity(messageIdentity(message), [...rows, ...foldRows[index]!.filter(row => !own.has(row.id))]);
-    }));
+    const positions = historyPositions(visible, normalized.origins);
     const end = positions.resolve(cursor);
     const allNormalized = boundaryIndex >= 0 ? await this.backgroundHistory(sessionId, complete, signal, controlRead, true, optionalEnrichment, complete, source, executionLiveness, prices) : normalized;
     // An optional prefix omission is not native visibility evidence. A full
@@ -728,6 +806,55 @@ export class OpenCodeV2Provider implements ChatProvider {
     const boundary = stringValue(asRecord(info.revert).messageID) ?? null;
     if (options.expectedBoundary !== undefined && options.expectedBoundary !== boundary) this.nativeHistory.invalidate(sessionId);
     return boundary;
+  }
+
+  async verifySwitchIdle(sessionId: string): Promise<void> {
+    const signal = this.readSignal(AbortSignal.timeout(5_000));
+    const boundary = async () => {
+      const info = await this.lookupWorkerParent(sessionId, signal);
+      if (info?.id !== sessionId || info.parentID != null) throw new Error("OpenCode session is unavailable for switching.");
+      if (info.revert != null) throw new Error("Finish the staged history change before switching agents.");
+    };
+    await this.coveredRead(signal, boundary);
+    await this.coveredRead(signal, () => this.nativeHistory.threadRead(sessionId, async watch => {
+      const read = this.beginWorkerSourceRead(sessionId, signal);
+      read.source.switchAdmission = true;
+      try {
+        const [history, pending] = await Promise.all([
+          this.allMessages(sessionId, signal, read.source),
+          this.readPendingOutcomes(sessionId, signal),
+        ]);
+        this.observePendingOutcomes(sessionId, pending.observation, read.source);
+        // The Dock only projects steers. Native queue entries also represent
+        // undelivered user input, including prompts sent by another client.
+        if (pending.entries.some(entry => entry.type === "user")) throw new Error("Resolve pending input before switching agents.");
+        const inputs = switchInputs(history);
+        const stored = new Set(inputs.workers.map(message => message.id));
+        const notifications = (pending.entries as unknown as StoredMessage[])
+          .filter(entry => entry.type === "synthetic" && !stored.has(entry.id))
+          .map(entry => ({ ...asRecord(entry.payload), id: entry.id, type: "synthetic", time: entry.time }));
+        const children = new Set(inputs.children);
+        for (const message of notifications) {
+          const child = prepareStoredMessage(message).notificationChild;
+          if (child) children.add(child);
+        }
+        watch(children);
+        // Recovery enriches running rows with activity and Stop controls.
+        // Neither can turn an unresolved outcome into permission to switch.
+        const folded = await this.backgroundHistory(sessionId, [...inputs.workers, ...notifications], signal, undefined, false, false, undefined, read.source);
+        read.capture();
+        const active = await this.readActiveInventory(signal, read.source);
+        await boundary();
+        signal.throwIfAborted();
+        if (!read.guard.isCurrent() || read.parentChanges.size || read.childChanges.size
+          || folded.unverifiedChildren.size || active[sessionId] !== undefined || [...children].some(child => active[child] !== undefined)
+          || [...read.source.counters.values()].some(counter => !counter.unchanged())) {
+          throw new Error("OpenCode activity changed or could not be verified.");
+        }
+        assertSwitchWorkersIdle(inputs, [...folded.values()].flatMap(({ item }) => item.type === "background_task"
+          ? [this.projectInferredOutcome(read.source, item)] : []), folded.occurrences);
+      } finally { read.release(); }
+    }));
   }
 
   private async backgroundHistory(sessionId: string, visible: StoredMessage[], signal = this.readSignal(), controlRead?: ControlRead, overlay = true, optionalEnrichment = false, competitionHistory = visible, owner?: HistoryWorkerSource, executionLiveness = storedExecutionLiveness(competitionHistory), prices = this.listPrices?.snapshot()) {
@@ -803,19 +930,19 @@ export class OpenCodeV2Provider implements ChatProvider {
         const call = tool.fact.call;
         // Bind identity before the execution-history await, not ownership:
         // scoped session verification below still authorizes all reads.
-        if (child && call) for (const validation of this.stopValidations) {
+        if (!owner?.archive && child && call) for (const validation of this.stopValidations) {
           if (validation.parent === sessionId && validation.taskId === `v2:${sessionId}:${call}`) this.bindStopChild(validation, child);
         }
         return child ? [child] : [];
       })));
-    const verified = new Set<string>();
+    const verified = owner?.archive?.verified ?? new Set<string>();
     // Register the entire source inventory before bounded verification starts:
     // capacity, timeout or cancellation can leave candidates unattempted.
     this.trackHistoryWorkerCandidates(sessionId, children);
     // Capture each child's counter before ownership lookup or history IO.
     if (owner) for (const child of children) this.captureWorkerSourceCounter(owner, child);
     const contradictedChildren = new Set<string>();
-    const unavailableOwnership = await this.verifyChildren(children, sessionId, signal, child => verified.add(child), optionalEnrichment, (child, actualParent) => {
+    const unavailableOwnership = owner?.archive ? new Set<string>() : await this.verifyChildren(children, sessionId, signal, child => verified.add(child), optionalEnrichment, (child, actualParent) => {
       contradictedChildren.add(child);
       for (const message of prepared) for (const { fact } of message.tools.values()) {
         if (fact.reportedChild !== child) continue;
@@ -833,7 +960,7 @@ export class OpenCodeV2Provider implements ChatProvider {
       && tool.fact.reportedChild && !verified.has(tool.fact.reportedChild)))) this.controls.incompleteRead(controlRead);
     for (const child of verified) {
       workers.verifyChild(child, sessionId);
-      this.executionWorkers?.adoptVerifiedChild(child);
+      if (!owner?.archive) this.executionWorkers?.adoptVerifiedChild(child);
       const launches = prepared.flatMap(message => [...message.tools.values()]).filter(tool => tool.fact.reportedChild === child);
       if (launches.length > 1 || launches.some(tool => tool.fact.background === true)) {
         // An idle record is an execution boundary, not a worker report. It
@@ -843,7 +970,11 @@ export class OpenCodeV2Provider implements ChatProvider {
         try {
           const activity = owner && (owner.historyActivityChildren ??= new Map());
           if (activity && !activity.has(child)) activity.set(child, undefined);
-          const complete = await this.allMessages(child, signal, owner);
+          const fresh = owner?.switchAdmission ? await this.lookupChild(child, signal) : undefined;
+          if (fresh && this.agentOwnership(child, sessionId, fresh) !== "confirmed") throw new Error("Child history ownership unavailable");
+          const messages = await this.allMessages(child, signal, owner);
+          const complete = fresh ? switchChildHistory(messages, stringValue(asRecord(fresh.info?.revert).messageID),
+            new Set(prepared.flatMap(({ notification }) => notification ? [notification.summary] : []))) : messages;
           let outcomeHistory: StoredMessage[] = [];
           // A fresh visibility read authorizes positive outcomes, not negative
           // execution boundaries. Avoid introducing another ownership await for
@@ -884,6 +1015,7 @@ export class OpenCodeV2Provider implements ChatProvider {
           }
           else unavailableChildren.add(child);
         } catch { unavailableChildren.add(child); }
+        if (owner?.switchAdmission && unavailableChildren.has(child)) throw new Error("Child history unavailable for switching.");
       }
     }
     (optionalEnrichment ? transcriptSignal : signal).throwIfAborted();
@@ -965,7 +1097,7 @@ export class OpenCodeV2Provider implements ChatProvider {
     if (overlay) for (const [id, entry] of normalized) if (entry.item.type === "background_task") normalized.set(id, { ...entry,
       item: this.controls.project(entry.item, workers.occurrence(entry.item.taskId), controlRead, workers.controlWitnesses(entry.item.taskId)) });
     this.eventMemory?.workers.enforceBudget();
-    return Object.assign(normalized, { occurrences: workers.evidenceSnapshot(), workers, origins, coldCompetitors,
+    return Object.assign(normalized, { occurrences: workers.evidenceSnapshot(), workers, origins, coldCompetitors, unavailableChildren,
       descendantsIncomplete: unavailableOwnership.size > 0,
       unverifiedChildren: new Set([...children].filter(child => !verified.has(child))), contradictedChildren });
   }
@@ -2044,14 +2176,15 @@ export class OpenCodeV2Provider implements ChatProvider {
     }
   }
 
-  private async allMessages(sessionId: string, signal = this.readSignal(), owner?: HistoryWorkerSource): Promise<StoredMessage[]> {
+  private async allMessages(sessionId: string, signal = this.readSignal(), owner?: HistoryWorkerSource, loaded?: CompleteHistory): Promise<StoredMessage[]> {
     // Reuse only inside a connected stream generation. Every normalized
     // session event invalidates its entry (including an in-flight read),
     // and reconnect starts cold because V2 offers no provider event replay.
     signal.throwIfAborted();
     const owners = owner?.parent === sessionId && owner.phase === "collecting" ? [owner] : [];
     const childOwners = owner?.phase === "collecting" && owner.historyActivityChildren?.has(sessionId) ? [owner] : [];
-    const { messages, nativeReadOrder: order } = await this.nativeHistory.complete(sessionId, signal);
+    const { messages, nativeReadOrder: order } = loaded ?? await this.nativeHistory.complete(sessionId, signal);
+    if (owner?.archive && owner.parent !== sessionId) owner.archive.reads.set(sessionId, order.started);
     signal.throwIfAborted();
     this.observeHistoryConsumption?.(sessionId, messages);
     // Every native transcript consumer can discover outcome counterproof,
@@ -2061,9 +2194,7 @@ export class OpenCodeV2Provider implements ChatProvider {
     const observationOwners = [...owners, ...childOwners];
     if (childSources.length || observationOwners.length) {
       let conflictingOverlap = false;
-      const observation = { started: order.started, completed: order.completed, signature: historyVersion(messages.filter(message => message.type === "idle")
-        .map(message => [messageIdentity(message), asRecord(message.time).created, message.outcome])
-        .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))) };
+      const observation = { started: order.started, completed: order.completed, signature: owner?.switchAdmission ? switchInputs(messages).signature : idleSignature(messages) };
       for (const source of childSources) {
         const previous = source.historyObservations?.get(sessionId);
         if (!childOwners.includes(source) && (!previous || previous.pending)) {
@@ -2098,14 +2229,14 @@ export class OpenCodeV2Provider implements ChatProvider {
     }
     const sources = [...this.historyWorkerSources].filter(source => source.parent === sessionId);
     if (!owners.length && !sources.some(source => source.historyParentLaunches || source.phase === "collecting")) return messages;
-    const prepared = messages.map(prepareStoredMessage);
+    const prepared = (owner?.switchAdmission ? switchInputs(messages).workers : messages).map(prepareStoredMessage);
     const launches = prepared.flatMap(message => [...message.tools.values()].map(tool => tool.fact));
     const reportParts = new Map<string, string[]>();
-    prepared.forEach((entry, index) => {
+    prepared.forEach(entry => {
       const report = entry.notification;
       if (report?.source !== "subagent" || !report.valid || !report.status || !report.worker) return;
       const parts = reportParts.get(report.worker) ?? [];
-      parts.push(historyVersion([messageIdentity(messages[index]!), report])); reportParts.set(report.worker, parts);
+      parts.push(historyVersion([messageIdentity(entry.message), report])); reportParts.set(report.worker, parts);
     });
     const reports = new Map([...reportParts].map(([child, parts]) => [child, historyVersion([...new Set(parts)].sort())]));
     const signature = (facts: readonly LauncherEvidence[], child: string) => historyVersion([...new Set(facts
@@ -2727,6 +2858,9 @@ export class OpenCodeV2Provider implements ChatProvider {
       name: attachment.name,
     }));
     const messageId = stableProviderId("msg", input.id);
+    // Model and mode preparation can outlive the MCP connection. Refuse
+    // before backgroundMutation: no prompt was dispatched, so retry is safe.
+    if (input.handoff && !this.threadLookupReady()) throw new Error("Conversation history lookup is unavailable for this agent.");
     // Known before the request goes out: the server can announce the row
     // before it answers, and the row must already read as a prompt's.
     this.rememberPromptId(messageId);

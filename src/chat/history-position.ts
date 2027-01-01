@@ -15,12 +15,25 @@ import type {
 } from "./types";
 
 export type HistoryAnchors = {
+  /** First visible human prompt, even when it predates the latest page. */
+  firstPrompt?: UserMessageItem;
   /** Latest page only. Same format as nextCursor, but immediately after
    * the visible prefix (absent for an empty history). */
   historyEndCursor?: string;
-  /** First visible human prompt, even when it predates the latest page. */
-  firstPrompt?: UserMessageItem;
+  /** Internal only. Check both edges against the index that produced this page. */
+  isWithinVisit?: (earlierPrompt?: string, seal?: string) => boolean;
 };
+
+/** A continuation is evidence of older rows, not of which visit owns them.
+ * Check the prompt strictly before this page and the seal at or after its end.
+ * Providers measure both bounds in their own units (messages or rows). */
+export function visitRange(start: number, end: number, promptPosition: (id: string) => number | undefined,
+  resolve: (seal: string) => number): NonNullable<HistoryAnchors["isWithinVisit"]> {
+  return (earlierPrompt, seal) => {
+    if (earlierPrompt !== undefined && (promptPosition(earlierPrompt) ?? Infinity) >= start) return false;
+    return seal === undefined || end <= resolve(seal);
+  };
+}
 
 export class HistoryChangedError extends Error {
   constructor() { super("Conversation history changed. Reload the conversation before loading older messages."); }

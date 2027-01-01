@@ -39,6 +39,7 @@ const target = { ...source.agent, id: "other", name: "Other" };
 const statuses: AgentChatStatus[] = [source.agent, target].map(agent => ({
   agent, availability: { state: "ready", version: "2", login: "ok", agent: { ...agent, capabilities: [
     "agent-switch",
+    "attachments",
     "models",
     "reversible-history",
     "uatu-tools",
@@ -68,12 +69,14 @@ isolatedChatSuite(import.meta.path, () => {
       if (!String(url).includes("/conversations/")) return Response.json({});
       if (String(url).includes("cursor=")) { paging = true; return page.promise; }
       heads++;
-      if (heads === 1) return Response.json(snapshot(id));
+      if (heads === 1) return Response.json({ ...snapshot(id), conversation: { ...source, switchRevision: 0 } });
       if (heads === 3) return superseded.promise;
       if (heads > 3) return reconnect.promise;
       return Response.json({ ...snapshot(id), generation: "next", conversation: { ...source, agent: target, switchRevision: 1 }, olderCursor: "older" });
     });
-    const fake = questionApi(document, { stream: handlers => { streams++; resync = handlers.resync; } });
+    const fake = questionApi(document, {
+      stream: handlers => { streams++; resync = handlers.resync; },
+    });
     api.stream = fake.stream;
     api.inventoryStream = fake.inventoryStream;
     api.status = async () => statuses;
@@ -104,6 +107,17 @@ isolatedChatSuite(import.meta.path, () => {
       await expect(api.cancel(id, "current")).rejects.toMatchObject({ status: 409 });
       expect(writes.at(-1)).toBe(2);
     } finally { window.dispatchEvent(new Event("pagehide")); }
+  });
+
+  test("discard on an unlinked conversation omits the implicit zero revision", async () => {
+    let body: unknown;
+    const api = new ChatApiClient(async (_, init) => {
+      body = JSON.parse(String(init?.body));
+      return Response.json({ discarded: true, outcomeUnconfirmed: true });
+    });
+    api.bindProjections(() => source);
+    await api.discardUnconfirmedSteer(source.id, "message", "discard", "token");
+    expect(body).toEqual({ requestId: "discard", uncertaintyId: "token" });
   });
 
   test("legacy agents and missing logins cannot receive a handoff", () => {
@@ -137,7 +151,9 @@ isolatedChatSuite(import.meta.path, () => {
     document.documentElement.setAttribute("data-ui-mode", "desktop");
     document.documentElement.setAttribute("data-chat-panel", "open");
     stubConversationSelect(document);
-    const fake = questionApi(document, { capabilities: ["subagents"] });
+    const fake = questionApi(document, {
+      capabilities: ["subagents"],
+    });
     const writes: number[] = [];
     let childRevision = 1, opened = false;
     const api = new ChatApiClient(async (url, init) => {
@@ -188,7 +204,9 @@ isolatedChatSuite(import.meta.path, () => {
     const originalModel = { providerId: "test", modelId: "first" };
     const view: ConversationSnapshot = { ...snapshot(source.id), conversation: source, items: [earlier], configuration: { model: originalModel } };
     let resync: (() => void) | undefined;
-    const api = questionApi(document, { stream: handlers => { resync = handlers.resync; } });
+    const api = questionApi(document, {
+      stream: handlers => { resync = handlers.resync; },
+    });
     api.status = async () => statuses;
     api.conversations = async () => [view.conversation];
     api.snapshot = async () => ({ ...view });
@@ -212,24 +230,30 @@ isolatedChatSuite(import.meta.path, () => {
       await waitUntil(() => button("#chat-agent-switch").getAttribute("aria-expanded") === "false");
       expect(button("#chat-agent-menu")).toBeNull();
       await stage();
-      expect(button("#chat-agent-switch").textContent).toBe("Test");
+      expect(button("#chat-agent-switch").textContent).toBe("Test → Other");
       expect(input.placeholder).toContain("Other");
       button("#chat-switch-cancel").click();
       late.resolve([
-        { name: "Other default", provider: "Other", selection: { providerId: "other", modelId: "late" }, default: true },
-        { name: "Other model", provider: "Other", selection: { providerId: "other", modelId: "custom" } },
+        { name: "Other default", provider: "Other", selection: { providerId: "other", modelId: "late" }, default: true, imageInput: false },
+        { name: "Other model", provider: "Other", selection: { providerId: "other", modelId: "custom" }, imageInput: true },
       ]);
       await waitUntil(() => input.placeholder.includes("Test"));
       expect(button("#chat-configuration-trigger").textContent).toContain("Original");
       await stage();
       await waitUntil(() => !button("#chat-configuration-trigger").disabled);
+      expect(button("#chat-configuration-trigger").textContent).toContain("Agent settings");
+      expect(button('[data-model-value="other/late"]').getAttribute("aria-pressed")).toBe("false");
+      expect(button("#chat-attach").disabled).toBe(false);
+      button('[data-model-value="other/late"]').click();
       expect(button("#chat-configuration-trigger").textContent).toContain("Other default");
+      expect(button("#chat-attach").disabled).toBe(true);
       button('[data-model-value="other/custom"]').click();
       expect(button("#chat-configuration-trigger").textContent).toContain("Other model");
+      expect(button("#chat-attach").disabled).toBe(false);
       button("#chat-switch-cancel").click();
       expect(button("#chat-configuration-trigger").textContent).toContain("Original");
       await stage();
-      expect(button("#chat-configuration-trigger").textContent).toContain("Other default");
+      expect(button("#chat-configuration-trigger").textContent).toContain("Agent settings");
       view.conversation = { ...source, agent: target, switchRevision: 1 };
       view.configuration = {};
       view.generation = "switch";
@@ -247,6 +271,7 @@ isolatedChatSuite(import.meta.path, () => {
       button('[data-agent-id="test"]').click();
       await waitUntil(() => !button("#chat-switch-cancel").hidden);
       expect(button("#chat-configuration-trigger").textContent).toContain("Original");
+      expect(button("#chat-attach").disabled).toBe(true);
       const prompts: Parameters<typeof api.prompt>[] = [];
       api.prompt = async (...args) => {
         prompts.push(args);

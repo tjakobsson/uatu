@@ -5,6 +5,7 @@ Compatibility: breaking (workspace)
 ### Changes
 
 - `ConversationSummary.agent` identifies the active agent. The public ID stays unchanged. Optional `switchRevision` counts accepted switches, including returns to a previous agent.
+- `context_report.session` describes the reporting agent's cumulative session usage, including per-model totals. Optional `since` marks the start of coverage in Unix epoch milliseconds.
 - Timeline items can carry `segment` and `sourceAgent`. A switch triggers a `conversation-rewritten` resync. The `agent-switch` notice marks the segment boundary in history, not in a live `item.upsert`.
 - In workspace chat status, `agent-switch` identifies eligible sources. Live targets also need `uatu-tools`, known agent metadata and a usable login.
 - Treat a fallback snapshot with `active-agent-unavailable` in the current segment as read-only for that actor. Preserve drafts and refresh before sending or switching.

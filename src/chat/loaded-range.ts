@@ -12,9 +12,9 @@
 import { ChatTransportError, type ChatApiClient } from "./client";
 import {
   applyChatEvent,
-  conversationOrder,
   type ChatEventLog,
   type ChatProjection,
+  conversationOrder,
   type LoadedRange,
   prependSnapshot,
   projectionFromSnapshot,

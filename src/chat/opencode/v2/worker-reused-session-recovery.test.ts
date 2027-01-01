@@ -1,8 +1,16 @@
-import { expect, test } from "bun:test";
-import { createOpenCodeV2Provider } from "./provider";
+import {
+  expect,
+  spyOn,
+  test,
+} from "bun:test";
 import { startOpenCodeV2Fake } from "../../../../tests/e2e/opencode-v2-fake";
-import { workerState } from "../../worker-state";
+import {
+  HistoryChangedError,
+  TimelinePositions,
+} from "../../history-position";
 import type { BackgroundTaskItem } from "../../types";
+import { workerState } from "../../worker-state";
+import { createOpenCodeV2Provider } from "./provider";
 
 // Sanitized native-history reduction: one child is reused three times. Its
 // first succeeded execution has no parent report; the next two do. Clocks are
@@ -12,6 +20,7 @@ type HistoryVariant = "separate" | "overlap" | "missing-bounds" | "tied-boundary
 async function reusedSessionFixture(variant: HistoryVariant = "separate") {
   const directory = process.cwd(), fake = startOpenCodeV2Fake({ directory });
   let parent: string | undefined, child: string | undefined;
+  let removedFirstEnd = false;
   const launch = (index: number, ran: number, completed?: number) => ({
     id: `message-launch-${index}`, type: "assistant", time: { created: ran - 1 },
     content: [{ type: "tool", id: `call-reused-${index}`, name: "subagent",
@@ -36,6 +45,11 @@ async function reusedSessionFixture(variant: HistoryVariant = "separate") {
   });
   const transport = (async (input: Request | string | URL, init?: RequestInit) => {
     const request = new Request(input, init), route = new URL(request.url).pathname;
+    if (removedFirstEnd && route === `/api/session/${child}`) {
+      const body = await (await fetch(request)).json();
+      body.data.title = "Rewritten child";
+      return Response.json(body);
+    }
     if (route === `/api/session/${parent}/message`) return Response.json({ data: [
       ...(variant === "report-first" ? [report(2, 8_138_466)] : []),
       // The control straddles the first idle and overlaps the next admission;
@@ -53,7 +67,7 @@ async function reusedSessionFixture(variant: HistoryVariant = "separate") {
     if (route === `/api/session/${child}/message`) return Response.json({ data: [
       { id: "message-child-input-1", type: "user", text: "Check the bounded fixture", time: { created: 1_000 } },
       response(1, 5_260_000, 5_265_260),
-      { id: "message-idle-1", type: "idle", time: { created: 5_265_267 }, ...(variant === "bare-first-idle" ? {} : { outcome: delayed ? "failed" : "succeeded" }) },
+      ...(removedFirstEnd ? [] : [{ id: "message-idle-1", type: "idle", time: { created: 5_265_267 }, ...(variant === "bare-first-idle" ? {} : { outcome: delayed ? "failed" : "succeeded" }) }]),
       ...(variant === "tied-boundary" ? [{ id: "message-idle-conflict", type: "idle", time: { created: 5_265_267 }, outcome: "failed" }] : []),
       { id: "message-child-input-2", type: "user", text: "Continue the bounded fixture", time: { created: 7_678_891 } },
       ...(variant === "missing-response" ? [] : [response(2, 8_130_000, 8_138_450)]),
@@ -80,7 +94,15 @@ async function reusedSessionFixture(variant: HistoryVariant = "separate") {
     parent = (await provider.createSession("Reused child recovery fixture")).id;
     child = fake.launchRequestWorker(parent).childId;
     fake.settleWorkerWithoutReport(child, "succeeded", "Fixture child is quiet");
-    return { provider, open, fake, parent, child, taskId: (index: number) => `v2:${parent}:call-reused-${index}` };
+    return {
+      child,
+      fake,
+      open,
+      parent,
+      provider,
+      removeFirstEnd: () => { removedFirstEnd = true; },
+      taskId: (index: number) => `v2:${parent}:call-reused-${index}`,
+    };
   } catch (error) {
     await provider.dispose!(); await fake.stop(); throw error;
   }
@@ -103,6 +125,61 @@ function expectRecovered(rows: BackgroundTaskItem[], fixture: Awaited<ReturnType
     }
   }
 }
+
+for (const variant of [
+  "delayed-delivery",
+  "hidden-tied-competitor",
+  "separate",
+] as const) test(`live and archived positions preserve reused child occurrences (${variant})`, async () => {
+  const { child, fake, parent, provider, removeFirstEnd, taskId } = await reusedSessionFixture(variant);
+  const lifetime = new AbortController();
+  const pump = (async () => { for await (const _event of provider.events(lifetime.signal)) { /* maintain coverage */ } })();
+  const push = spyOn(TimelinePositions.prototype, "push");
+  try {
+    await provider.waitForEventStream!(AbortSignal.timeout(3000));
+    const live = await provider.listMessages(parent, { limit: 1 });
+    const archived = await provider.readThreadPage!(parent, { limit: 1 });
+    expect(archived.historyEndCursor).toBe(live.historyEndCursor);
+    expect(archived.nextCursor).toBe(live.nextCursor);
+    const earlier = await provider.listMessages(parent, { cursor: archived.nextCursor, limit: 100 });
+    const count = push.mock.calls.length;
+    const replay = await provider.readThreadPage!(parent, { cursor: live.nextCursor, limit: 100 });
+    const full = await provider.readThreadPage!(parent, { cursor: live.historyEndCursor, limit: 100 });
+    expect(push.mock.calls.length).toBe(count);
+    expect(replay.items.map(row => row.id)).toEqual(earlier.items.map(row => row.id));
+    const tasks = full.items.filter(row => row.type === "background_task");
+    for (const index of [1, 2, 3]) {
+      const task = tasks.find(item => item.taskId === taskId(index))!;
+      expect(task.childConversationId).toBe(child);
+      expect(task.control?.available).not.toBe(true);
+      if (variant !== "hidden-tied-competitor") {
+        expect(task.status).toBe(variant === "delayed-delivery" && index === 1 ? "failed" : "completed");
+        expect(task.resultId).toBe(variant === "separate" && index === 1 ? undefined : `message-report-${index}`);
+      }
+    }
+    if (variant === "hidden-tied-competitor") expect(tasks.find(item => item.taskId === taskId(2))?.resultId).toBeUndefined();
+    else expect(tasks).toHaveLength(3);
+    expect(JSON.stringify(full.items)).not.toContain("Continue the bounded fixture");
+    expect(JSON.stringify(full.items)).not.toContain("message-response-");
+    if (variant === "separate") {
+      expect(JSON.stringify(full.items)).not.toContain("Fixture result 1");
+      // Only the child changed. The parent array remains cached, but the
+      // first two launches now alias and the old prefix is no longer valid.
+      removeFirstEnd();
+      await provider.getSession(child);
+      await expect(provider.readThreadPage!(parent, { cursor: live.historyEndCursor, limit: 100 })).rejects.toBeInstanceOf(HistoryChangedError);
+      const rewritten = await provider.listMessages(parent, { limit: 100 });
+      expect(rewritten.historyEndCursor).not.toBe(live.historyEndCursor);
+      expect((await provider.readThreadPage!(parent, { limit: 100 })).historyEndCursor).toBe(rewritten.historyEndCursor);
+    }
+  } finally {
+    push.mockRestore();
+    lifetime.abort();
+    await pump;
+    await provider.dispose!();
+    await fake.stop();
+  }
+});
 
 for (const entry of ["listMessages", "reconcileBackgroundTasks"] as const)
 test(`${entry} recovers a missing first report before attributing later reused-child reports`, async () => {

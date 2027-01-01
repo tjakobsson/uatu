@@ -241,6 +241,24 @@ describe("the receipt, from a real conversation", () => {
 });
 
 describe("resolveSessionTotals", () => {
+  test("returns replace a cumulative tally; a replacement session contributes its own spend even at the same clock time", () => {
+    const report = (segment: number, ledger: string, costUsd: number): ConversationItem => ({
+      type: "context_report", id: `visit:${segment}:context:report:10:ledger:${ledger}`,
+      sourceAgent: "claude", segment, createdAt: 10, total: 40,
+      session: { costUsd, apiDurationMs: 1, durationMs: 2, linesAdded: 0, linesRemoved: 0, models: [], since: 5 },
+    });
+    const items = [
+      report(1, "abc", 2),
+      { ...carrier("other", { costUsd: 0.5 }), sourceAgent: "other", segment: 2 },
+      report(3, "abc", 3),
+      { ...carrier("already-counted", { costUsd: 3 }), sourceAgent: "claude", segment: 3 },
+      report(5, "def", 1),
+    ];
+    const totals = resolveSessionTotals(items);
+    expect(totals?.costUsd).toBe(4.5);
+    expect(totals?.receipt?.lines.map(line => line.costUsd)).toEqual([3, 1, 0.5]);
+  });
+
   test("the agent's own totals win over the fold; a report without them does not", () => {
     const session: SessionTotals = { costUsd: 9, apiDurationMs: 1, durationMs: 2, linesAdded: 0, linesRemoved: 0, models: [], since: 5 };
     const priced = carrier("a", { input: 5, costUsd: 0.5 }, "gpt-5.6-sol");

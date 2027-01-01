@@ -147,16 +147,22 @@ export function conversationTotals(items: readonly ConversationItem[]): Conversa
     tasks.push(line);
   };
 
-  // Session reports are cumulative across visits. Take only the latest per
-  // CLI, in place of (not in addition to) that CLI's individual carriers.
-  const sessions = new Map<string, SessionTotals>();
+  // A return can resume the same cumulative ledger or start a replacement.
+  // Visit prefixes change, but a report's opaque ledger suffix does not.
+  // Older reports without a ledger retain the one-tally-per-CLI rule.
+  const sessions = new Map<string, { source: string; session: SessionTotals }>();
   for (const item of items) {
     if (item.type !== "context_report" || !item.sourceAgent) continue;
-    if (item.session) sessions.set(item.sourceAgent, item.session);
-    else if (item.plan) sessions.delete(item.sourceAgent);
+    const source = item.sourceAgent;
+    const ledger = /:ledger:([a-f0-9-]+)$/.exec(item.id)?.[1];
+    const key = ledger ? `${source}:${ledger}` : source;
+    if (item.session) sessions.set(key, { source, session: item.session });
+    else if (item.plan) sessions.delete(key);
   }
-  for (const [source, session] of sessions) {
-    const id = `session:${source}`;
+  const tallied = new Set<string>();
+  for (const [key, { source, session }] of sessions) {
+    tallied.add(source);
+    const id = `session:${key}`;
     const line: ReceiptLine = { ...amount(), id, kind: "main", depth: 0, agent: source, label: source, description: source, models: [] };
     mains.set(id, line);
     for (const model of session.models) count(line, model.id, model);
@@ -164,7 +170,7 @@ export function conversationTotals(items: readonly ConversationItem[]): Conversa
     line.costUsd = session.costUsd;
   }
   for (const item of items) {
-    if (item.sourceAgent && sessions.has(item.sourceAgent)) continue;
+    if (item.sourceAgent && tallied.has(item.sourceAgent)) continue;
     if (item.type === "assistant_message") {
       // Unpriced carriers (an agent that prices nothing) are not the main
       // agent's spend to list; the context meter reads them separately.

@@ -1,12 +1,18 @@
 # OpenCode 2.x history
 
-`native-history.ts` owns native transcript reads and their stream coverage.
-`thread-page.ts` indexes an archived visit for display, handoff and `thread_read`.
-Its index can be reused only with the same native message array and visibility
-boundary. It stores positions, turn and prompt information, duplicate-row
-locations and bounded worker projections, not a second copy of the conversation.
-Child ownership is checked separately. Archive reads do not recover live
-workers, backfill their launchers or infer outcomes from child transcripts.
+- `native-history.ts` owns native transcript reads and their stream coverage.
+- `switch-history.ts` indexes worker evidence for switch admission. Warm checks revisit worker launches, reports and child execution boundaries, not unrelated conversation turns. They never cache an idle verdict.
+- `thread-page.ts` indexes an archived visit for display, handoff and `thread_read`.
+
+Live and archived pages use the same worker fold and prefix identities.
+Verified child execution ends separate reused launches, and private response
+evidence can disambiguate a parent's reports. Archive pages never include
+child transcripts, backfill launchers or grant worker controls.
+
+The index stores positions, turn and prompt information, duplicate-row locations
+and bounded worker projections, not a second copy of the conversation. Reuse
+requires the same parent array, visibility boundary, verified associations and
+covered child reads. A changed or evicted child retires its dependent index.
 
 OpenCode's `message.list` cursor continues a native page. It does not identify
 the normalized rows before a Uatu position, the first prompt, or the execution

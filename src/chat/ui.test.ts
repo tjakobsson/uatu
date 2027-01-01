@@ -8207,5 +8207,8 @@ describe("a question's owed-answer line", () => {
   });
 });
 
-restoreDomGlobalsAfterAll();
+// Each withdrawal case already owns a separate process. Chat survives
+// pagehide, so its last frame can still render after the test returns.
+// Leave that process's document in place until exit; it has no next case.
+if (process.env.UATU_WITHDRAWAL_UI_CASE !== "1") restoreDomGlobalsAfterAll();
 }

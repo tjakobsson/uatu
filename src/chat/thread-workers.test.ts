@@ -19,11 +19,26 @@ import { parseConversationItem } from "./validation";
 
 const thread: Thread = {
   id: "a:same", title: "Test", createdAt: 1,
-  segments: ["a:same", "b:same", "a:same", "b:same"].map((nativeId, at) => ({ nativeId, at })),
+  segments: [
+    "a:same",
+    "b:same",
+    "a:same",
+    "b:same",
+  ].map((nativeId, at) => ({ nativeId, at })),
 };
 const task: BackgroundTaskItem = {
-  type: "background_task", id: "task:run", taskId: "run", toolUseId: "call", toolUseIds: ["call", "other"],
-  resultId: "done", status: "completed", description: "Test", createdAt: 1,
+  createdAt: 1,
+  description: "Test",
+  id: "task:run",
+  resultId: "done",
+  status: "completed",
+  taskId: "run",
+  toolUseId: "call",
+  toolUseIds: [
+    "call",
+    "other",
+  ],
+  type: "background_task",
 };
 const tool: ToolItem = { type: "tool", id: "tool:call", status: "completed", name: "task", input: '{"description":"Test"}', createdAt: 1 };
 function snapshot(conversationId: string, entries = compactWorkerEvidence([task])): WorkerEvidenceSnapshot {
@@ -75,7 +90,14 @@ test("a replacement session on the same CLI cannot inherit the original session'
 });
 
 test("strong aliases remain native and duplicate ownership fails even for identical observations", async () => {
-  const strong = { ...task, activity: { kind: "ended" as const, executionId: "one", executionAliases: ["one", "two"] } };
+  const strong = { ...task, activity: {
+    executionAliases: [
+      "one",
+      "two",
+    ],
+    executionId: "one",
+    kind: "ended" as const,
+  } };
   const entries = compactWorkerEvidence([strong]);
   const result = await threadWorkerEvidence(thread, async id => snapshot(id, id === thread.id ? [] : entries));
   expect(result.entries).toEqual(entries);

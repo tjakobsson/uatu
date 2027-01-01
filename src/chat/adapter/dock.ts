@@ -128,15 +128,15 @@ const STEER_REFUSALS_LIMIT = 20;
 
 /** What a dispatch hands the agent: an idle conversation's next turn. */
 export type DockDispatchInput = {
-  messageId: string;
-  text: string;
-  originalText?: string;
-  switching?: boolean;
-  beforeSwitchDispatch?: ChatActionContext["beforeSwitchDispatch"];
-  requestId: string;
   attachments?: MessageAttachment[];
-  model?: ModelSelection;
+  beforeSwitchDispatch?: ChatActionContext["beforeSwitchDispatch"];
+  messageId: string;
   mode?: string;
+  model?: ModelSelection;
+  originalText?: string;
+  requestId: string;
+  switching?: boolean;
+  text: string;
   variant?: string;
 };
 export type DockDispatchResult = { messageId: string; configuration: ConversationConfiguration; conversation?: ConversationSummary; operation?: "reload" };
@@ -201,38 +201,53 @@ export type DockHistoryStage = {
 
 /** What the coordinator lends the Dock (design D4, D11). */
 export type DockContext = {
-  provider: Pick<ChatProvider, "prompt" | "interrupt" | "listCommands" | "listMessages" | "cancelInbox" | "listPendingInbox" | "promptIdentity" | "waitForEventStream" | "reconcileBackgroundTasks">;
-  /** The capabilities the coordinator advertises for the agent. */
-  capabilities(): readonly string[];
-  /** Total deadline for cancellation, settlement and read-side recovery (D7). */
-  steerWithdrawTimeoutMs?: number;
-  steerAdmissionTimeoutMs?: number;
-  id(): string;
-  /** Joins retries of one request. */
-  receipt<T>(key: string, operation: () => Promise<T>): Promise<T>;
   /** The conversation's admission lane (D6, D7). */
   admit<T>(conversationId: string, operation: () => Promise<T>): Promise<T>;
-  /** An admission or a Stop is in flight: its ordering fence pins the settlement marker. */
-  ownsOrdering(conversationId: string): boolean;
-  requireSession(conversationId: string): Promise<ProviderSession>;
-  projection(conversationId: string): ConversationProjection;
-  /** The conversation's projection when one exists; never opens one. */
-  existingProjection(conversationId: string): ConversationProjection | undefined;
-  turnActive(conversationId: string, projection: ConversationProjection): boolean;
-  configuration(conversationId: string): Promise<ConversationConfiguration>;
-  /** The cached configuration, when one is warm. */
-  knownConfiguration(conversationId: string): ConversationConfiguration | undefined;
+  /** Automatic background follow-up after an accepted steer. */
+  background: Pick<BackgroundRecovery,
+    | "automaticTimeoutMs"
+    | "requestBlockingWork"
+  >;
+  /** The capabilities the coordinator advertises for the agent. */
+  capabilities(): readonly string[];
   commitConfiguration(conversationId: string, fallback: ConversationConfiguration, model?: ModelSelection, mode?: string, variant?: string): ConversationConfiguration;
+  configuration(conversationId: string): Promise<ConversationConfiguration>;
   /** The one place a prompt reaches the provider, on an idle conversation. */
   dispatch(conversationId: string, projection: ConversationProjection, session: ProviderSession, input: DockDispatchInput): Promise<DockDispatchResult>;
+  ensureStream(): void;
+  /** The conversation's projection when one exists; never opens one. */
+  existingProjection(conversationId: string): ConversationProjection | undefined;
+  id(): string;
+  /** Refresh the shared switch reservation even without a status transition. */
+  inputChanged?(conversationId: string): void;
+  /** The cached configuration, when one is warm. */
+  knownConfiguration(conversationId: string): ConversationConfiguration | undefined;
   locateAttachments(attachments?: MessageAttachment[]): Promise<ProviderAttachment[]>;
+  /** An admission or a Stop is in flight: its ordering fence pins the settlement marker. */
+  ownsOrdering(conversationId: string): boolean;
+  projection(conversationId: string): ConversationProjection;
+  provider: Pick<ChatProvider,
+    | "cancelInbox"
+    | "interrupt"
+    | "listCommands"
+    | "listMessages"
+    | "listPendingInbox"
+    | "prompt"
+    | "promptIdentity"
+    | "reconcileBackgroundTasks"
+    | "waitForEventStream"
+  >;
+  /** Joins retries of one request. */
+  receipt<T>(key: string, operation: () => Promise<T>): Promise<T>;
+  requireSession(conversationId: string): Promise<ProviderSession>;
   /** Reversible history's part of paused delivery, and the replacement's reconciliation. */
   reversibleHistory: Pick<ReversibleHistory, "pausesDelivery" | "reconcile">;
-  /** Automatic background follow-up after an accepted steer. */
-  background: Pick<BackgroundRecovery, "automaticTimeoutMs" | "requestBlockingWork">;
+  steerAdmissionTimeoutMs?: number;
+  /** Total deadline for cancellation, settlement and read-side recovery (D7). */
+  steerWithdrawTimeoutMs?: number;
   /** The event pump's current stream controller; `ensureStream` starts the pump when none runs. */
   streamController(): AbortController | null;
-  ensureStream(): void;
+  turnActive(conversationId: string, projection: ConversationProjection): boolean;
 };
 
 export class Dock {
@@ -324,11 +339,18 @@ export class Dock {
   }
 
   /** Immediate steers have no queue row, even while confirmation is outstanding. */
+  hasUnsettledInput(id: string): boolean {
+    if (this.heldQueues.get(id)?.length || this.pendingSteers.get(id)?.length
+      || this.unsettledImmediateSteers.has(id) || this.unconfirmedTurns.has(id)) return true;
+    for (const entry of this.admittingSteers.values()) {
+      if (entry.conversationId === id && !entry.retired && !entry.terminal) return true;
+    }
+    return false;
+  }
+
   assertSwitchIdle(id: string, projection: ConversationProjection, replacement = false): void {
     if (replacement || this.ctx.reversibleHistory.pausesDelivery(id)) throw new InteractionConflictError("Finish the staged history change before switching agents.");
-    if (this.heldQueues.get(id)?.length || this.pendingSteers.get(id)?.length
-      || this.unsettledImmediateSteers.has(id) || this.unconfirmedTurns.has(id)
-      || [...this.admittingSteers.values()].some(entry => entry.conversationId === id && !entry.retired && !entry.terminal)) {
+    if (this.hasUnsettledInput(id)) {
       throw new InteractionConflictError("Resolve queued or unconfirmed input before switching agents.");
     }
     if (this.ctx.turnActive(id, projection)) throw new InteractionConflictError("Wait for the current turn to finish before switching agents.");
@@ -336,6 +358,7 @@ export class Dock {
 
   unconfirmedTurn(id: string): void {
     this.unconfirmedTurns.add(id);
+    this.ctx.inputChanged?.(id);
   }
 
   // The admission decision table (opencode-v2-steering D6, add-antigravity-chat D9).
@@ -373,13 +396,13 @@ export class Dock {
       // This submission is the replacement branch, not another held
       // message, so it goes ahead of the queue that Undo paused.
       const dispatched = await this.ctx.dispatch(conversationId, projection, session, {
+        ...(attachmentRefs.length ? { attachments: attachmentRefs } : {}),
         messageId: this.ctx.id(),
-        text,
+        ...(mode ? { mode } : {}),
+        ...(variantModel ? { model: variantModel } : {}),
         originalText: context?.originalText,
         requestId,
-        ...(attachmentRefs.length ? { attachments: attachmentRefs } : {}),
-        ...(variantModel ? { model: variantModel } : {}),
-        ...(mode ? { mode } : {}),
+        text,
         ...(variant ? { variant } : {}),
       });
       await this.ctx.reversibleHistory.reconcile(conversationId, undefined, "front").catch(() => undefined);
@@ -457,15 +480,15 @@ export class Dock {
       return { messageId: held.id, pending: true, delivery: "queue", configuration };
     }
     const dispatched = await this.ctx.dispatch(conversationId, projection, session, {
-      messageId: this.ctx.id(),
-      text,
-      originalText: context?.originalText,
-      switching: context?.switching,
-      beforeSwitchDispatch: context?.beforeSwitchDispatch,
-      requestId,
       ...(attachmentRefs.length ? { attachments: attachmentRefs } : {}),
-      ...(variantModel ? { model: variantModel } : {}),
+      beforeSwitchDispatch: context?.beforeSwitchDispatch,
+      messageId: this.ctx.id(),
       ...(mode ? { mode } : {}),
+      ...(variantModel ? { model: variantModel } : {}),
+      originalText: context?.originalText,
+      requestId,
+      switching: context?.switching,
+      text,
       ...(variant ? { variant } : {}),
     });
     if (!this.settledTurns.has(conversationId)) this.dormantQueues.delete(conversationId);
@@ -633,10 +656,14 @@ export class Dock {
       const [key, oldest] = this.admittingSteers.entries().next().value!;
       oldest.retired = true;
       this.admittingSteers.delete(key);
+      this.ctx.inputChanged?.(oldest.conversationId);
     }
     this.admittingSteers.set(fenceKey, fence);
+    this.ctx.inputChanged?.(conversationId);
     const releaseFence = () => {
-      if (this.admittingSteers.get(fenceKey) === fence) this.admittingSteers.delete(fenceKey);
+      if (this.admittingSteers.get(fenceKey) !== fence) return;
+      this.admittingSteers.delete(fenceKey);
+      this.ctx.inputChanged?.(conversationId);
     };
     let awaitingLateAcceptance = false;
     let transportSettled = false;
@@ -654,6 +681,11 @@ export class Dock {
     try {
       accepted = await this.boundedSteerAdmission(admission, nativeId);
       if (waking && projection.status === "sending") projection.statusUpdate("running");
+      // Transfer the reservation to the pending entry before releasing the
+      // admission fence. A terminal event may already have ended the turn.
+      if (fence.terminal || fence.retired || this.disposed) return { id: accepted.messageId, submissionId, submissionOrder, text, queuedAt, requestId, tick: this.inboxClock, ...(fence.terminal ? { terminal: fence.terminal } : {}) };
+      if (this.settledTurns.get(conversationId) === settledBeforeAdmission) this.settledTurns.delete(conversationId);
+      return this.recordPendingSteer(conversationId, accepted.messageId, submissionId, submissionOrder, requestId, text, attachmentRefs, queuedAt);
     } catch (error) {
       // Restoring optimistic admission state is not a new provider idle event:
       // in particular it cannot release input deliberately kept after discard.
@@ -689,12 +721,6 @@ export class Dock {
     } finally {
       if (!awaitingLateAcceptance) releaseFence();
     }
-    // Acceptance is still receipt-keyed, but it cannot recreate terminal
-    // state. The terminal queue event also fences the client's local echo.
-    if (fence.terminal || fence.retired || this.disposed) return { id: accepted.messageId, submissionId, submissionOrder, text, queuedAt, requestId, tick: this.inboxClock, ...(fence.terminal ? { terminal: fence.terminal } : {}) };
-    // Receipt evidence cannot undo an interruption observed during admission.
-    if (this.settledTurns.get(conversationId) === settledBeforeAdmission) this.settledTurns.delete(conversationId);
-    return this.recordPendingSteer(conversationId, accepted.messageId, submissionId, submissionOrder, requestId, text, attachmentRefs, queuedAt);
   }
 
   private recordPendingSteer(conversationId: string, messageId: string, submissionId: string, submissionOrder: number, requestId: string, text: string, attachmentRefs: MessageAttachment[], queuedAt: number, unconfirmed?: true): PendingSteer {
@@ -1240,6 +1266,8 @@ export class Dock {
     }
     if (merged.length === 0) this.pendingSteers.delete(conversationId);
     else this.pendingSteers.set(conversationId, merged);
+    // History can settle an admission before it ever had a queue row.
+    this.ctx.inputChanged?.(conversationId);
     // Steers learned of only now, on a session with no turn live, have
     // nothing coming to deliver them: stranded until something wakes the
     // agent. Register their owner before trimming historical settlements.
@@ -1343,6 +1371,7 @@ export class Dock {
     const steer = { retired: false };
     const unsettled = this.unsettledImmediateSteers.get(conversationId) ?? new Set();
     this.unsettledImmediateSteers.set(conversationId, unsettled.add(steer));
+    this.ctx.inputChanged?.(conversationId);
     let providerAttachments: ProviderAttachment[];
     try {
       providerAttachments = await this.ctx.locateAttachments(input.attachments);
@@ -1400,6 +1429,7 @@ export class Dock {
     const unsettled = this.unsettledImmediateSteers.get(conversationId);
     unsettled?.delete(steer);
     if (unsettled?.size === 0) this.unsettledImmediateSteers.delete(conversationId);
+    this.ctx.inputChanged?.(conversationId);
     return true;
   }
 
@@ -1421,8 +1451,8 @@ export class Dock {
       );
       return;
     }
-    this.endImmediateSteer(conversationId, steer);
     if ("outcome" in outcome && outcome.outcome === "unknown") this.unconfirmedTurn(conversationId);
+    this.endImmediateSteer(conversationId, steer);
     if ("outcome" in outcome && outcome.outcome === "refused") {
       const notice = steerRefusedNotice(input.requestId, outcome.reason, Date.now());
       this.steerRefusals.set(conversationId, [...(this.steerRefusals.get(conversationId) ?? []).filter(known => known.id !== notice.id), notice].slice(-STEER_REFUSALS_LIMIT));
@@ -1483,6 +1513,7 @@ export class Dock {
   // subscriber who arrived on a replacement projection would otherwise show
   // the departed head as still held until the next queue change.
   private publishQueue(conversationId: string, change: { kind: QueueChangeKind; messageId: string }): void {
+    this.ctx.inputChanged?.(conversationId);
     this.ctx.projection(conversationId).replay.publish({ type: "conversation.queue", queued: this.queuedMessages(conversationId), change });
     this.trimSettlements();
   }

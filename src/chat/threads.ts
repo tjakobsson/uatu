@@ -22,15 +22,18 @@ import {
   sideQuestionOperation,
 } from "./slash-commands";
 import {
+  threadItem,
   threadSummary,
   visitRows,
 } from "./thread-history";
 import {
   agentOf,
+  hasHistoryGap,
   parseQualifiedConversationId,
 } from "./thread-id";
 import {
   active,
+  processExists,
   requireRevision,
   revision,
   type SwitchIntent,
@@ -48,26 +51,44 @@ import type {
 import { ConversationNotFoundError } from "./workspace";
 
 type Accepted = Awaited<ReturnType<MultiAgentWorkspaceChatService["prompt"]>>;
-export type SwitchSelection = { targetAgentId?: string; switchRevision?: number };
+export type SwitchSelection = {
+  switchRevision?: number;
+  targetAgentId?: string;
+};
 export type ThreadSend = {
-  id: string; requestId: string; text: string; model?: ModelSelection; mode?: string; variant?: string;
-  attachments?: MessageAttachment[]; delivery?: MessageDelivery; context?: ChatActionContext; operationReceipt?: string;
+  attachments?: MessageAttachment[];
+  context?: ChatActionContext;
+  delivery?: MessageDelivery;
+  id: string;
+  mode?: string;
+  model?: ModelSelection;
+  operationReceipt?: string;
+  requestId: string;
+  text: string;
+  variant?: string;
 };
 type Native = {
+  admission(nativeId: string, limit: number): Promise<AgentConversationSnapshot>;
   agent(id: string): RegisteredChatAgent;
-  read(nativeId: string, cursor?: string, limit?: number): Promise<AgentConversationSnapshot>;
-  create(agentId: string, allocated: (id: string) => void): Promise<AgentConversationSnapshot>;
-  send(request: ThreadSend): Promise<Accepted>;
   archive(nativeId: string, cursor: string | undefined, limit: number): Promise<AgentConversationSnapshot>;
-  invalidate(): void;
   changed(id: string): void;
+  create(agentId: string, allocated: (id: string) => void): Promise<AgentConversationSnapshot>;
+  invalidate(): void;
+  read(nativeId: string, cursor?: string, limit?: number): Promise<AgentConversationSnapshot>;
+  send(request: ThreadSend): Promise<Accepted>;
 };
 
-type Send = ThreadSend;
 const bare = (nativeId: string) => parseQualifiedConversationId(nativeId)?.conversationId ?? "";
 const binding = (thread: Thread) => digest(JSON.stringify([thread.id, revision(thread), active(thread).nativeId, active(thread).at]));
 const firstUser = (page: AgentConversationSnapshot) =>
   page.firstPrompt ?? (!page.olderCursor ? page.items.find((row): row is UserMessageItem => row.type === "user_message" && !row.origin) : undefined);
+const FIRST_REQUEST_CURSOR = "first";
+const settledStatuses = new Set([
+  "completed",
+  "failed",
+  "idle",
+  "interrupted",
+]);
 
 function sealVisit(visit: Thread["segments"][number], page: AgentConversationSnapshot) {
   visit.interrupted = page.conversation.status === "interrupted" || page.conversation.status === "failed" ? true : undefined;
@@ -78,7 +99,7 @@ function sealVisit(visit: Thread["segments"][number], page: AgentConversationSna
 }
 
 function assertIdle(page: AgentConversationSnapshot) {
-  if (!["idle", "completed", "interrupted", "failed"].includes(page.conversation.status)) {
+  if (!settledStatuses.has(page.conversation.status)) {
     throw new InteractionConflictError(`Wait for ${page.conversation.agent.name} to finish its work before switching.`);
   }
   if (page.queued?.length) throw new InteractionConflictError("Resolve pending messages before switching agents.");
@@ -86,7 +107,7 @@ function assertIdle(page: AgentConversationSnapshot) {
   assertIdleRows(page.items);
 }
 
-function scopeContext(request: Send, nativeId: string, switching = false): ChatActionContext | undefined {
+function scopeContext(request: ThreadSend, nativeId: string, switching = false): ChatActionContext | undefined {
   if (!request.context && !switching) return;
   const admit = request.context?.admit;
   return {
@@ -102,6 +123,15 @@ async function requireOrdinaryPrompt(text: string, agent: RegisteredChatAgent) {
     || parsePromptSlashCommand(text, await agent.service.commands())) {
     throw new InteractionConflictError("Send an ordinary message to switch agents, or cancel the switch.");
   }
+}
+
+async function availableAgent(agent: RegisteredChatAgent, receiving: boolean) {
+  const status = await agent.service.status();
+  if (status.state !== "ready" || !status.agent?.capabilities.includes("agent-switch") ||
+    receiving && (!status.agent.capabilities.includes("uatu-tools") || status.login === "missing")) {
+    throw new InteractionConflictError(`${agent.descriptor.name} is unavailable for conversation switches. Check login and MCP history lookup.`);
+  }
+  return status.agent;
 }
 
 /** Public conversation identity above the native, agent-qualified router. */
@@ -127,7 +157,9 @@ export class ConversationThreads {
   }
 
   private requireSettledReplacement(thread?: Thread) {
-    if (thread && active(thread).replacement?.pending) throw new OperationOutcomeUnknownError();
+    if (thread && active(thread).replacement?.pending) {
+      throw new InteractionConflictError("A previous replacement is pending. Refresh before trying again.");
+    }
   }
 
   resolve(id: string) {
@@ -161,6 +193,7 @@ export class ConversationThreads {
   }
 
   async mutation<T>(id: string, expected: number | undefined, run: () => Promise<T>, changesHistory = false): Promise<T> {
+    if (changesHistory && this.store.thread(id)?.segments.at(-1)?.replacement?.pending) await this.recoverReplacement(id);
     const thread = this.resolve(id);
     requireRevision(thread, expected);
     this.requireReadable(thread);
@@ -177,12 +210,29 @@ export class ConversationThreads {
     }
   }
 
-  async send(request: Send, selection: SwitchSelection = {}): Promise<Accepted> {
+  async send(request: ThreadSend, selection: SwitchSelection = {}): Promise<Accepted> {
     const { id, requestId, context, operationReceipt } = request;
-    const thread = this.resolve(id);
+    let thread = this.resolve(id);
+    if (thread && active(thread).replacement?.pending) {
+      await this.recoverReplacement(id);
+      thread = this.resolve(id);
+    }
     const currentId = thread ? active(thread).nativeId : id;
     const target = selection.targetAgentId;
+    const key = digest(JSON.stringify([id, context ? ["principal", context.receiptScope] : ["operation", operationReceipt], requestId]));
+    const fingerprint = digest(JSON.stringify([
+      target,
+      selection.switchRevision,
+      request.text,
+      request.model,
+      request.mode,
+      request.variant,
+      request.attachments,
+      request.delivery,
+    ]));
     if (!target) {
+      const prior = thread && active(thread).replacement?.pending;
+      if (prior?.key === key && prior.fingerprint === fingerprint && !prior.inboxId) throw new OperationOutcomeUnknownError();
       return this.mutation(id, selection.switchRevision, async () => {
         const thread = this.resolve(id);
         const scoped = { ...request, id: currentId, context: scopeContext(request, currentId) };
@@ -192,10 +242,12 @@ export class ConversationThreads {
         // context too. Rebuild the same missed range, not the hidden turns.
         const page = await this.native.read(currentId, undefined, 32);
         const envelopeRow = visit.envelopeRow ?? visit.first;
-        const replacement = !!envelopeRow && !!page.reversibleHistory?.revertedMessages.some(row => row.id === envelopeRow);
+        const reverted = !!envelopeRow && !!page.reversibleHistory?.revertedMessages.some(row => row.id === envelopeRow);
+        const replacement = reverted || !!visit.withdrawn;
         if (envelopeRow) scoped.context = {
           ...(scoped.context ?? { receiptScope: `standalone:${operationReceipt ?? ""}`, automaticBackground: "off" }),
-          handoffBoundary: { first: envelopeRow, replacing: replacement },
+          handoffBoundary: { first: envelopeRow, replacing: reverted },
+          ...(replacement ? { originalText: request.text } : {}),
         };
         const priorProof = visit.replacement;
         if (replacement) {
@@ -208,8 +260,10 @@ export class ConversationThreads {
             requestId, digest: handoff.digest, prefixBytes: handoff.prefixBytes,
             pending: {
               after: page.historyEndCursor ?? null,
+              key,
+              fingerprint,
               promptDigest: digest(handoff.text),
-              replaceFirst: !!page.reversibleHistory?.revertedMessages.some(row => row.id === visit.first),
+              replaceFirst: visit.withdrawn?.replaceFirst || !!page.reversibleHistory?.revertedMessages.some(row => row.id === visit.first),
               steers: page.queued?.filter(row => row.delivery === "steer").map(row => `message:${row.id}`) ?? [],
             },
           };
@@ -225,14 +279,17 @@ export class ConversationThreads {
           throw error;
         });
         if (replacement) {
-          try { this.finishReplacement(thread, `message:${result.messageId}`); }
+          try {
+            if (result.pending) {
+              visit.replacement!.pending!.inboxId = result.messageId;
+              this.store.update(thread);
+            } else this.finishReplacement(thread, `message:${result.messageId}`);
+          }
           catch { throw new OperationOutcomeUnknownError(); }
         }
         return { ...result, ...(result.conversation ? { conversation: threadSummary(thread, result.conversation) } : {}) };
       }, true);
     }
-    const key = digest(JSON.stringify([id, context ? ["principal", context.receiptScope] : ["operation", operationReceipt], requestId]));
-    const fingerprint = digest(JSON.stringify([target, selection.switchRevision, request.text, request.model, request.mode, request.variant, request.attachments, request.delivery]));
     const prior = this.store.receipt(key);
     if (prior) {
       if (prior.fingerprint !== fingerprint) throw new InteractionConflictError("Request ID already used for a different switch.");
@@ -245,7 +302,11 @@ export class ConversationThreads {
     requireRevision(thread, selection.switchRevision);
     this.requireReadable(thread);
     this.requireSettledReplacement(thread);
-    if (this.store.intent(id)) throw new OperationOutcomeUnknownError();
+    const previous = this.store.intent(id);
+    if (previous) {
+      if (previous.dispatched && previous.key === key && previous.fingerprint === fingerprint) throw new OperationOutcomeUnknownError();
+      throw new InteractionConflictError("A previous switch is pending. Refresh before trying again.");
+    }
     if (agentOf(currentId) === target) throw new InteractionConflictError("That agent is already active.");
     if (request.delivery === "steer") throw new InteractionConflictError("Send an ordinary message to switch agents, or cancel the switch.");
     const result = this.switch(request, thread, currentId, target, key, fingerprint);
@@ -257,43 +318,35 @@ export class ConversationThreads {
   private async check(nativeId: string, page: AgentConversationSnapshot, receiving = false) {
     if (page.conversation.id !== nativeId) throw new ConversationNotFoundError();
     assertIdle(page);
-    const { service, descriptor } = this.native.agent(agentOf(nativeId));
-    const availability = await service.status();
-    if (availability.state !== "ready" || !availability.agent?.capabilities.includes("agent-switch") ||
-      receiving && (!availability.agent.capabilities.includes("uatu-tools") || availability.login === "missing")) {
-      throw new InteractionConflictError(`${descriptor.name} needs a working login and MCP history lookup to switch agents.`);
-    }
-    await service.assertSwitchIdle?.(bare(nativeId), receiving);
-    return availability.agent;
+    const agent = this.native.agent(agentOf(nativeId));
+    await availableAgent(agent, receiving);
+    await agent.service.assertSwitchIdle?.(bare(nativeId), receiving);
   }
 
-  private async switch(request: Send, thread: Thread | undefined, currentId: string, target: string, key: string, fingerprint: string) {
+  private async switch(request: ThreadSend, thread: Thread | undefined, currentId: string, target: string, key: string, fingerprint: string) {
     const { id } = request;
-    const source = await this.native.read(currentId, undefined, 50);
+    const source = await this.native.admission(currentId, 50);
     await this.check(currentId, source);
     const targetAgent = this.native.agent(target);
     await requireOrdinaryPrompt(request.text, targetAgent);
     const models = await targetAgent.service.models();
-    const status = await targetAgent.service.status();
-    if (status.state !== "ready" || status.login === "missing" || !status.agent?.capabilities.includes("agent-switch") || !status.agent.capabilities.includes("uatu-tools")) {
-      throw new InteractionConflictError(`${targetAgent.descriptor.name} is unavailable for conversation switches.`);
-    }
-    if (request.attachments?.length && !status.agent.capabilities.includes("attachments")) throw new InteractionConflictError("The destination does not support attachments.");
-    const next = thread ?? {
+    const destinationAgent = await availableAgent(targetAgent, true);
+    if (request.attachments?.length && !destinationAgent.capabilities.includes("attachments")) throw new InteractionConflictError("The destination does not support attachments.");
+    const next = thread ? structuredClone(thread) : {
       id, title: source.conversation.title, createdAt: source.conversation.createdAt,
       segments: [{ nativeId: id, at: source.conversation.createdAt }],
     };
     const previous = active(next);
     sealVisit(previous, source);
     const intent: SwitchIntent = { key, fingerprint, next, target, dispatched: false, processId: process.pid };
-    this.store.begin(id, revision(thread), intent);
+    this.store.begin(id, revision(thread), intent, thread);
     let accepted = false;
     let destination: string | undefined;
     try {
       const candidate = this.store.candidate(id, target);
       let existing: AgentConversationSnapshot | undefined;
       if (candidate) {
-        try { existing = await this.native.read(candidate, undefined, 32); }
+        try { existing = await this.native.admission(candidate, 32); }
         catch (error) {
           if (!(error instanceof ConversationNotFoundError)) throw error;
           if (targetAgent.service.confirmSessionMissing && !await targetAgent.service.confirmSessionMissing(bare(candidate))) {
@@ -321,29 +374,34 @@ export class ConversationThreads {
       }
       if (!destination) throw new ConversationNotFoundError();
       await this.check(destination, page, true);
-      const missedAfter = next.segments.slice(0, -1).findLastIndex(segment => segment.nativeId === destination);
+      const missedAfter = next.segments.slice(0, -1).findLastIndex(segment => segment.nativeId === destination && !segment.withdrawn);
       if (missedAfter >= 0) {
         const saved = next.segments[missedAfter]!;
         // A provider can still list a session after a rollback. Prove the
         // exact saved prefix before assuming it remembers any earlier visit.
-        if (saved.end) await this.native.read(destination, saved.end, 1);
+        if (saved.end) await this.native.archive(destination, saved.end, 1);
         else if (saved.lastItem && !page.items.some(row => row.id === saved.lastItem)) throw new HistoryChangedError();
       }
-      const latest = await this.native.read(currentId, undefined, 50);
+      const latest = await this.native.admission(currentId, 50);
+      if (!thread) next.title = latest.conversation.title;
       if (latest.historyEndCursor !== previous.end) {
         // The last result can reach durable history while the destination
         // starts. Accept append-only completion of the same exchange, not a
         // rewrite or a different user's new turn.
-        if (previous.end) await this.native.read(currentId, previous.end, 1);
+        if (previous.end) await this.native.archive(currentId, previous.end, 1);
         const lastUser = (snapshot: AgentConversationSnapshot) => snapshot.items.findLast(item => item.type === "user_message")?.id;
         if (lastUser(source) !== lastUser(latest)) throw new HistoryChangedError();
         sealVisit(previous, latest);
       } else if (!previous.end && latest.items.at(-1)?.id !== previous.lastItem) throw new HistoryChangedError();
       await this.check(currentId, latest);
+      if (previous.withdrawn?.replaceFirst) {
+        delete previous.end;
+        delete previous.lastItem;
+      }
       const handoff = await this.handoff(next, request, missedAfter, page, models);
       const verifySource = async () => {
-        const fresh = await this.native.read(currentId, undefined, 50);
-        if (fresh.historyEndCursor !== previous.end || !previous.end && fresh.items.at(-1)?.id !== previous.lastItem) throw new HistoryChangedError();
+        const fresh = await this.native.admission(currentId, 50);
+        if (fresh.historyEndCursor !== latest.historyEndCursor || !latest.historyEndCursor && fresh.items.at(-1)?.id !== latest.items.at(-1)?.id) throw new HistoryChangedError();
         await this.check(currentId, fresh);
       };
       await verifySource();
@@ -379,9 +437,38 @@ export class ConversationThreads {
     visit.envelopeRow = envelopeRow;
     visit.envelope = { digest: proof.digest, prefixBytes: proof.prefixBytes };
     visit.requestId = proof.requestId;
+    delete visit.withdrawn;
     delete proof.pending;
     this.store.update(thread);
     this.native.changed(thread.id);
+  }
+
+  /** Only a confirmed cancellation retires the pending proof. A change
+   * of delivery can assign a new ID without changing the envelope. */
+  pendingDeliveryChanged(id: string, prior: string, next?: string) {
+    const thread = this.store.thread(id);
+    if (!thread) return;
+    const visit = active(thread);
+    const pending = visit.replacement?.pending;
+    if (!pending || pending.inboxId !== prior || prior === next) return;
+    if (next) pending.inboxId = next;
+    else {
+      visit.withdrawn = { replaceFirst: pending.replaceFirst };
+      delete visit.replacement;
+    }
+    this.store.update(thread);
+    this.native.changed(id);
+  }
+
+  private async deliveryEvidence(nativeId: string, after?: string | null, promptDigest?: string) {
+    if (!promptDigest) return;
+    const service = this.native.agent(agentOf(nativeId)).service;
+    const page = await service.history(bare(nativeId), { after, limit: 32, intent: "background" }).catch(() => undefined);
+    if (!page || page.conversation.id !== bare(nativeId)) return;
+    const users = page.items.filter(row => row.type === "user_message");
+    const matches = users.filter(row => digest(row.text) === promptDigest);
+    if (matches.length !== 1) return;
+    return { row: matches[0]!, users, configuration: page.configuration };
   }
 
   private async recoverReplacement(id: string) {
@@ -390,17 +477,13 @@ export class ConversationThreads {
     const visit = active(thread);
     const pending = visit.replacement?.pending;
     if (!pending) return;
-    const service = this.native.agent(agentOf(visit.nativeId)).service;
-    const page = await service.history(bare(visit.nativeId), { after: pending.after, limit: 32, intent: "background" }).catch(() => undefined);
-    if (!page || page.conversation.id !== bare(visit.nativeId)) return;
-    const users = page.items.filter(row => row.type === "user_message");
-    const matches = users.filter(row => digest(row.text) === pending.promptDigest);
-    if (matches.length !== 1) return;
+    const evidence = await this.deliveryEvidence(visit.nativeId, pending.after, pending.promptDigest);
+    if (!evidence) return;
     const release = this.store.reserve(id, revision(thread), true);
     try {
       const current = this.store.thread(id);
       if (current && active(current).replacement?.pending?.promptDigest === pending.promptDigest) {
-        this.finishReplacement(current, matches[0]!.id, new Set(users.map(row => row.id)));
+        this.finishReplacement(current, evidence.row.id, new Set(evidence.users.map(row => row.id)));
       }
     } finally { release(); }
   }
@@ -411,24 +494,17 @@ export class ConversationThreads {
     const intent = this.store.intent(id);
     if (!intent) return this.recoverReplacement(id);
     if (this.switching.has(id)) return;
-    if (intent.processId && intent.processId !== process.pid) {
-      try { process.kill(intent.processId, 0); return; }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") return; }
-    }
+    if (intent.processId && intent.processId !== process.pid && processExists(intent.processId)) return;
     if (!intent.dispatched) { this.store.refuse(id, intent.key); return; }
     const visit = active(intent.next);
     if (!visit.envelope?.prefixBytes) return;
     // Missing or offline does not prove refusal. Leave the intent in place
     // for a later read, without preventing access to the original thread.
-    const page = await this.native.agent(agentOf(visit.nativeId)).service.history(bare(visit.nativeId), {
-      limit: 32, intent: "background", after: intent.admissionAfter,
-    }).catch(() => undefined);
-    if (!page || page.conversation.id !== bare(visit.nativeId)) return;
-    const matches = page.items.filter(row => row.type === "user_message" && digest(row.text) === intent.promptDigest);
-    if (matches.length !== 1) return;
+    const evidence = await this.deliveryEvidence(visit.nativeId, intent.admissionAfter, intent.promptDigest);
+    if (!evidence) return;
     if (this.store.intent(id)?.key !== intent.key) return;
-    visit.first = matches[0]!.id;
-    this.store.commit(intent, { fingerprint: intent.fingerprint, revision: revision(intent.next), messageId: visit.first.replace(/^message:/, ""), configuration: page.configuration });
+    visit.first = evidence.row.id;
+    this.store.commit(intent, { fingerprint: intent.fingerprint, revision: revision(intent.next), messageId: visit.first.replace(/^message:/, ""), configuration: evidence.configuration });
     this.native.changed(id);
   }
 
@@ -437,8 +513,11 @@ export class ConversationThreads {
   }
 
   private async original(thread: Thread) {
-    const original = thread.segments[0]!;
-    if (!original.end && !original.lastItem) return;
+    // The opening conversation may have been empty. A later CLI can
+    // own the first actual request, including a recorded delivery prefix.
+    const index = thread.segments.findIndex(visit => visit.end || visit.lastItem);
+    if (index < 0 || index >= revision(thread)) return;
+    const original = thread.segments[index]!;
     const page = await this.native.archive(original.nativeId, undefined, 1).catch(error => {
       if (!(error instanceof ConversationNotFoundError)) throw error;
     });
@@ -446,10 +525,12 @@ export class ConversationThreads {
     if (original.end) await this.native.archive(original.nativeId, original.end, 1);
     else if (!page.items.some(item => item.id === original.lastItem)) throw new HistoryChangedError();
     const first = firstUser(page);
-    return first && { ...first, sourceAgent: agentOf(original.nativeId), segment: 0 };
+    if (index && first?.id !== original.first) throw new HistoryChangedError();
+    const mapped = first && threadItem(thread, index, first);
+    return mapped?.type === "user_message" ? mapped : undefined;
   }
 
-  private async handoff(thread: Thread, request: Send, after: number, destination: AgentConversationSnapshot, models: ChatModel[]) {
+  private async handoff(thread: Thread, request: ThreadSend, after: number, destination: AgentConversationSnapshot, models: ChatModel[]) {
     const selected = request.model ?? destination.configuration.model;
     const model = models.find(row => selected ? row.selection.providerId === selected.providerId && row.selection.modelId === selected.modelId : row.default);
     if (request.attachments?.length && model && !model.imageInput) throw new InteractionConflictError("The selected model cannot receive images.");
@@ -461,8 +542,16 @@ export class ConversationThreads {
     const firstPrompt = after < 0 && page.olderCursor ? await this.original(thread) : undefined;
     try {
       return buildHandoff({
-        text: request.text, items: page.items, hasOlder: !!page.olderCursor || page.items.some(item => item.type === "notice" && item.code === "history-unavailable"), firstPrompt, window, used: meter?.used,
-        attachments: request.attachments?.length, deliveryId: randomUUID(), requireCorrelation: true, binding: binding(thread), firstCursor: "first",
+        attachments: request.attachments?.length,
+        binding: binding(thread),
+        deliveryId: randomUUID(),
+        firstCursor: FIRST_REQUEST_CURSOR,
+        firstPrompt,
+        hasOlder: !!page.olderCursor || hasHistoryGap(page.items),
+        items: page.items,
+        text: request.text,
+        used: meter?.used,
+        window,
       });
     } catch (error) { throw new InteractionConflictError(error instanceof Error ? error.message : "Not enough context for the handoff."); }
   }
@@ -482,8 +571,8 @@ export class ConversationThreads {
     // once; a real rewrite still fails validation. Never change recipients.
     for (let attempt = 0; ; attempt++) {
       try {
-        const first = cursor === "first" ? await this.original(thread) : undefined;
-        if (cursor === "first" && !first) throw new HistoryChangedError();
+        const first = cursor === FIRST_REQUEST_CURSOR ? await this.original(thread) : undefined;
+        if (cursor === FIRST_REQUEST_CURSOR && !first) throw new HistoryChangedError();
         const page = first ? { items: [first], olderCursor: undefined } : await this.priorPage(thread, cursor);
         if (binding(this.authorized(nativeId)) !== expected) throw new HistoryChangedError();
         return { items: page.items, olderCursor: page.olderCursor, binding: expected };

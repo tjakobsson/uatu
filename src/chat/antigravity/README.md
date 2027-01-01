@@ -18,6 +18,14 @@ The Antigravity stack.
 - `thread-pages.ts` — indexes the native replay for bounded reads of an unchanged visit.
 - `transcript.ts` — `agy`'s own transcript, read-only, for what replay omits.
 
+## Handoff admission
+
+The provider rechecks the destination's live MCP discovery after preparing
+configuration and attachments. A disconnect blocks the switch, not ordinary
+chat. After dispatch, an internal RPC error is not proof of refusal: the
+prompt may already be recorded. Reconcile against a fresh replay before
+allowing another submission.
+
 ## History lookup
 
 When `thread_read` is registered and ACP advertises HTTP MCP, `session/new`
@@ -39,3 +47,13 @@ Explicit disconnect revokes discovery until a new handshake. Cancellation,
 setup failure, timeout, idle release, exit and shutdown stop the listener
 and abort outstanding reads. The next load uses new credentials, never a
 replayed prompt.
+
+For handoff and lookup, the provider remembers interrupted input positions
+per native session, not reply text. This survives ACP process replacement
+and `session/load` while the workspace provider is alive. ACP replay alone
+cannot recover earlier stop reasons after a workspace restart.
+
+While logged out, transcript tools have synthetic IDs. A saved ACP prefix
+that cannot be verified across those IDs appears as an unavailable visit
+in thread history. A changed cursor within the same representation still
+requires a refresh.

@@ -3,6 +3,7 @@ import {
   HistoryChangedError,
   messageRowsIdentity,
   TimelinePositions,
+  visitRange,
 } from "../../history-position";
 import type {
   ProviderHistoryPage,
@@ -12,7 +13,6 @@ import type {
   BackgroundTaskItem,
   ConversationItem,
 } from "../../types";
-import { BackgroundWorkers } from "./background";
 import type { Pricer } from "./list-prices";
 import {
   normalizeStoredMessage,
@@ -21,10 +21,19 @@ import {
   storedExecutionLiveness,
   storedPromptId,
 } from "./normalization";
+import { switchInputs } from "./switch-history";
 
 type Message = Record<string, unknown>;
-type Options = { cursor?: string; limit: number };
+type Options = {
+  cursor?: string;
+  limit: number;
+};
 type Index = ReturnType<typeof build>;
+type Fold = {
+  current(): boolean;
+  origins: ReadonlyMap<string, number>;
+  rows: ReadonlyMap<string, { index: number; item: ConversationItem }>;
+};
 const MAX_INDEX_MESSAGES = 50_000;
 const MAX_TASK_BYTES = 512 * 1024;
 const MAX_REPEATED_IDS = 4096;
@@ -32,53 +41,48 @@ const MAX_REPEATED_IDS = 4096;
 // The native cursor is a message.list continuation, not a Uatu position.
 // Compute prefix identities once. Keep offsets, not a second transcript.
 // Only cross-message worker projections cannot be regenerated from one row.
-function build(parent: string, messages: Message[], end: number, children: Set<string>, verified: Set<string>) {
-  const positions = new TimelinePositions(), prompts: number[] = [];
-  const workers = new BackgroundWorkers({ entries: Infinity, bytes: Infinity });
-  for (const child of verified) workers.verifyChild(child, parent);
-  const origins = new Map<string, number>(), repeated = new Map<string, { first: number; last: number }>();
-  const tasks = new Map<string, { index: number; item: BackgroundTaskItem }>();
+export function historyPositions(visible: Message[], origins: ReadonlyMap<string, number>) {
+  const foldRows = visible.map(() => [] as { id: string }[]);
+  for (const [id, index] of origins) foldRows[index]!.push({ id });
+  return TimelinePositions.of(visible.map((message, index) => {
+    const rows = normalizeStoredMessage(message, true), own = new Set(rows.map(row => row.id));
+    return messageRowsIdentity(String(message.id), [...rows, ...foldRows[index]!.filter(row => !own.has(row.id))]);
+  }));
+}
+
+function build(messages: Message[], visible: Message[], children: Set<string>, verified: Set<string>, fold: Fold) {
+  const positions = historyPositions(visible, fold.origins), prompts: number[] = [];
+  const promptPositions = new Map<string, number>();
+  const repeated = new Map<string, { first: number; last: number }>();
   const replaced = new Set<number>();
   let prompt = -1, first: number | undefined;
-  for (let index = 0; index < end; index++) {
-    const message = messages[index]!, prepared = prepareStoredMessage(message);
+  for (let index = 0; index < visible.length; index++) {
+    const message = visible[index]!;
     if (storedPromptId(message)) {
       first ??= index;
       prompt = index;
     }
     prompts.push(prompt);
-    const rows = normalizeStoredMessage(message, true, undefined, prepared);
-    const folded = prepared.notification || prepared.tools.size
-      ? normalizeStoredMessage(message, true, { workers, parent }, prepared) : rows;
-    const identity = [...rows];
-    if (message.type === "synthetic" && folded !== rows && !folded.some(row => row.type === "notice")) replaced.add(index);
-    for (const item of folded) {
-      const origin = origins.get(item.id);
-      if (origin !== undefined) repeated.set(item.id, { first: origin, last: index });
-      else {
-        origins.set(item.id, index);
-        if (item.type === "background_task") identity.push(item);
-      }
-      if (item.type !== "background_task") continue;
-      if (item.resultId && item.toolUseId) {
-        for (const [id, previous] of tasks) if (previous.item.resultId === item.resultId && id !== item.id) tasks.delete(id);
-      }
-      tasks.set(item.id, { index, item });
-    }
-    positions.push(messageRowsIdentity(String(message.id), identity));
+    if (message.type === "synthetic" && !fold.rows.has(`notice:${message.id}`)) replaced.add(index);
   }
   const projected = new Map<number, BackgroundTaskItem[]>();
   let bytes = 0;
-  for (const { index, item } of tasks.values()) {
+  for (const { index, item } of fold.rows.values()) {
+    if (item.type === "user_message") promptPositions.set(item.id, index);
+    const origin = fold.origins.get(item.id);
+    if (origin !== undefined && origin !== index) repeated.set(item.id, { first: origin, last: index });
+    if (item.type !== "background_task") continue;
     const rows = projected.get(index) ?? [];
     rows.push(item);
     projected.set(index, rows);
     bytes += JSON.stringify(item).length * 2;
   }
-  return { positions, first, prompts, children, verified, projected, replaced, repeated, bytes, execution: storedExecutionLiveness(messages) };
+  return { positions, first, prompts, promptPositions, children, verified, projected, replaced, repeated, bytes,
+    current: fold.current, execution: storedExecutionLiveness(messages) };
 }
 
 function candidates(messages: Message[], end: number) {
+  if (end === messages.length) return switchInputs(messages).children;
   const children = new Set<string>();
   for (let i = 0; i < end; i++) {
     const prepared = prepareStoredMessage(messages[i]);
@@ -93,8 +97,9 @@ function candidates(messages: Message[], end: number) {
 export class ThreadPages {
   private readonly indexes = new WeakMap<Message[], Index>();
 
-  async read(parent: string, messages: Message[], boundary: string | undefined, options: Options,
-    verify: (children: Set<string>) => Promise<Set<string>>, prices?: Pricer): Promise<ProviderHistoryPage> {
+  async read(messages: Message[], boundary: string | undefined, options: Options,
+    verify: (children: Set<string>) => Promise<Set<string>>,
+    fold: (visible: Message[], verified: Set<string>) => Promise<Fold>, prices?: Pricer): Promise<ProviderHistoryPage> {
     let index = this.indexes.get(messages);
     if (index && messages[index.positions.length]?.id !== boundary) index = undefined;
     const length = index?.positions.length ?? (boundary ? messages.findIndex(message => message.id === boundary) : messages.length);
@@ -104,9 +109,10 @@ export class ThreadPages {
     const verified = children.size ? await verify(children) : new Set<string>();
     // A concurrent reader may have finished the same fold during verification.
     index = this.indexes.get(messages);
-    if (!index || index.positions.length !== length || verified.size !== index.verified.size || [...verified].some(id => !index!.verified.has(id))) {
-      index = build(parent, messages, length, children, verified);
-      if (messages.length <= MAX_INDEX_MESSAGES && index.bytes <= MAX_TASK_BYTES && index.repeated.size <= MAX_REPEATED_IDS) this.indexes.set(messages, index);
+    if (!index || index.positions.length !== length || verified.size !== index.verified.size || [...verified].some(id => !index!.verified.has(id)) || !index.current()) {
+      const visible = length === messages.length ? messages : messages.slice(0, length);
+      index = build(messages, visible, children, verified, await fold(visible, verified));
+      if (messages.length <= MAX_INDEX_MESSAGES && index.bytes <= MAX_TASK_BYTES && index.repeated.size <= MAX_REPEATED_IDS && index.current()) this.indexes.set(messages, index);
     }
     const { positions, prompts, execution, projected, replaced, repeated } = index;
     const end = positions.resolve(options.cursor), start = Math.max(0, end - Math.max(1, options.limit));
@@ -135,6 +141,7 @@ export class ThreadPages {
     const items = ordered.map(row => row.item);
     const firstPrompt = options.cursor === undefined && index.first !== undefined ? normalizeStoredMessage(messages[index.first])[0] : undefined;
     return { items, accounting, ...(start ? { nextCursor: positions.cursor(start) } : {}),
+      isWithinVisit: visitRange(start, end, id => index.promptPositions.get(id), seal => positions.resolve(seal)),
       ...(options.cursor === undefined ? positions.anchors(end, firstPrompt) : {}) };
   }
 }

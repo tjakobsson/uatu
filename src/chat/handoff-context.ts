@@ -25,8 +25,6 @@ type HandoffInput = {
   used?: number;
   attachments?: number;
   deliveryId: string;
-  // A committed switch must be recognizable even without any prior text.
-  requireCorrelation?: boolean;
   // Match thread_read's authorized binding and native page positions.
   binding?: string;
   firstCursor?: string;
@@ -35,7 +33,12 @@ type HandoffInput = {
 type Entry = {
   ref: string;
   agent: string;
-  role: "user" | "assistant" | "note" | "quote" | "outcome";
+  role:
+    | "assistant"
+    | "note"
+    | "outcome"
+    | "quote"
+    | "user";
   partial?: true;
   text: string;
 };
@@ -147,7 +150,7 @@ export function hasHandoffHeader(text: string): boolean {
 export function buildHandoff(input: HandoffInput) {
   const limit = budget(input);
   const minimal = (historyOmitted: boolean) => {
-    if (!historyOmitted && !input.requireCorrelation) return { text: input.text, prefixBytes: 0, digest: "" };
+    // Even an empty handoff must be recognizable after uncertain admission.
     const prefix = `[Uatu delivery ${input.deliveryId}]\n` + (historyOmitted ? "History omitted. Use thread_read({}).\n" : "");
     const prefixBytes = Buffer.byteLength(prefix);
     if (prefixBytes > limit) throw new Error("Not enough context for a recoverable switch. Shorten the request or choose a larger context window.");

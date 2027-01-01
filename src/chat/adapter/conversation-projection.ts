@@ -453,7 +453,17 @@ export class ConversationProjection {
     // Presentation relationships must reach active enclosing reads before the
     // row is visible to their live merge, including direct seeds/replacements.
     private readonly beforePublish?: (item: ConversationItem, current?: ConversationItem, incoming?: ConversationItem) => void,
+    private readonly isThreadMember?: () => boolean,
   ) {}
+
+  // A projection may predate the switch, or be recreated by background
+  // recovery before the first page after restart. Only cache positive evidence.
+  private linked = false;
+  linkThread(): void { this.linked = true; }
+
+  private linkedRecovery(): boolean {
+    return this.linked ||= this.isThreadMember?.() ?? false;
+  }
 
   has(itemId: string): boolean {
     return this.timeline.has(itemId);
@@ -523,8 +533,9 @@ export class ConversationProjection {
    * effective change set. Interaction notifications observe the complete new
    * view and an already committed replay boundary, never a row-by-row prefix. */
   recover(updates: readonly Extract<NormalizedProviderUpdate, { kind: "upsert" | "remove" }>[], admit: () => boolean = () => true, invalidate = false,
-    coveredLaunchFor?: (itemId: string) => BackgroundTaskItem | undefined, vetoOnlyRows?: ReadonlySet<string>,
-    publicationMode: "rows" | "resync" = "rows"): boolean {
+    coveredLaunchFor?: (itemId: string) => BackgroundTaskItem | undefined,
+    vetoOnlyRows?: ReadonlySet<string>,
+  ): boolean {
     if (!admit()) return false;
     const revision = this.mutationRevision, cursor = this.replay.latestCursor();
     const prior = this.timeline, staged = new Map(prior);
@@ -569,7 +580,7 @@ export class ConversationProjection {
     // A native page can straddle two visits. Only the thread reader can
     // assign the recovered rows to visits; a live upsert would assign every
     // one to the latest. Invalidate once, and only for a public change.
-    const publication = this.replay.prepareBatch(publicationMode === "rows" ? changes
+    const publication = this.replay.prepareBatch(!updates.length || !this.linkedRecovery() ? changes
       : changes.next().done ? [] : [{ type: "resync", reason: "conversation-rewritten" }]);
     if (!admit() || this.mutationRevision !== revision || this.replay.latestCursor() !== cursor) return false;
     // No callback or await between the last admission check and publication.
@@ -617,8 +628,9 @@ export class ConversationProjection {
       if (item.type === "assistant_message") text.seed(item.id.replace(/^part:/, ""), item.markdown);
       else if (item.type === "reasoning") text.seed(item.id.replace(/^part:|^reasoning:/, ""), item.text);
     }
+    const retired = this.linkedRecovery() ? [] : removals;
     const publication = this.replay.prepareBatch((function* () {
-      for (const itemId of new Set(removals)) if (prior.has(itemId)) yield { type: "item.remove" as const, itemId };
+      for (const itemId of new Set(retired)) if (prior.has(itemId)) yield { type: "item.remove" as const, itemId };
       yield { type: "resync" as const, reason: "conversation-rewritten" as const };
     })());
     if (!admit() || this.mutationRevision !== revision || this.replay.latestCursor() !== cursor) throw new HistoryReadChangedError();

@@ -43,9 +43,14 @@ type Shown = { timeline: ConversationItem[]; launchers: ConversationItem[]; pric
 async function shown(index: TranscriptIndex, from: TranscriptSource): Promise<Shown> {
   const view = await index.read(from);
   const pages: unknown[] = [];
+  const prompts = view.timeline().filter(item => item.type === "user_message");
   for (let cursor: string | undefined, first = true; first || cursor; first = false) {
-    const page = view.page(cursor, 3);
-    pages.push(page);
+    const { isWithinVisit, ...page } = view.page(cursor, 3);
+    if (!isWithinVisit) throw new Error("Missing indexed page boundary");
+    // Two indexes return different closures. Compare their answers for
+    // every visible prompt and a missing anchor, as well as all page data.
+    expect(isWithinVisit("message:missing")).toBe(false);
+    pages.push({ ...page, earlierPrompts: prompts.filter(prompt => isWithinVisit(prompt.id)).map(prompt => prompt.id) });
     cursor = page.nextCursor;
   }
   expect(view.length).toBe(view.timeline().length);

@@ -8,6 +8,7 @@
 import { appState } from "../shell/state";
 import { boundedSet } from "../shared/bounded-map";
 import type { ChatContext } from "./chat-context";
+import { hasHistoryGap } from "./thread-id";
 import { latestPlanReport, latestRateLimit, planChip, planHasRows, planName, planReadoutRows, rateLimitBadgeLabel, sessionTotalsTitle, standingClearedSentence, standingSentence, usageAsOf, usagePill, usagePillLabel, usageStale, type RateLimitStanding } from "./composer-status";
 import { resolveSessionTotals, type ConversationTotals } from "./conversation-totals";
 import { buildReceiptRows, buildReceiptTotal, parseReceiptView, receiptHeading, type ReceiptView } from "./receipt-view";
@@ -220,7 +221,7 @@ export function createPlanUsageReadout(context: PlanUsageContext): { sync(): voi
     // (OpenCode). Either way the chip and the block below read one figure.
     const totals = projection && declares("context") ? resolveSessionTotals(projection.items) : undefined;
     const partial = !!projection?.conversation?.switchRevision && (!!projection.olderCursor ||
-      projection.items.some(item => item.type === "notice" && item.code === "history-unavailable"));
+      hasHistoryGap(projection.items));
     // One chip for the plan and the standing together. It can be shown for
     // a standing alone, so a login with no plan is not left with nowhere to
     // say it is rate limited.

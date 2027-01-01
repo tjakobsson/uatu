@@ -330,7 +330,14 @@ describe("render request routes", () => {
     const render = new RenderRequests();
     const agents = [OPENCODE_AGENT, CLAUDE_CODE_AGENT].map(descriptor => {
       const service = new FakeChatService();
-      service.status = async () => ({ state: "ready", version: "2", agent: { ...descriptor, capabilities: ["agent-switch", "uatu-tools"] } });
+      service.status = async () => ({
+        agent: { ...descriptor, capabilities: [
+          "agent-switch",
+          "uatu-tools",
+        ] },
+        state: "ready",
+        version: "2",
+      });
       return { descriptor, service };
     });
     const router = new MultiAgentChatService({ workspacePath: process.cwd(), agents, threadStateRoot: ":memory:" });

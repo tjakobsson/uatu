@@ -1,6 +1,10 @@
 import { describe, expect, spyOn, test } from "bun:test";
 
-import { EventQueue, FakeProvider, fixtureSession } from "../../../tests/chat/fake-provider";
+import {
+  EventQueue,
+  FakeProvider,
+  fixtureSession,
+} from "../../../tests/chat/fake-provider";
 import { settlingScheduler } from "../../../tests/chat/settling-scheduler";
 import { ChatAdapter } from "../adapter";
 import { normalizeTranscriptEntries } from "../claude/normalization";
@@ -30,12 +34,28 @@ import {
 import { visibleWorkers, workerDismissible } from "../worker-dismissal-client";
 import { compactWorkerEvidence } from "../worker-dismissal-evidence";
 import { ConversationNotFoundError } from "../workspace";
-import { BackgroundRecovery, type BackgroundHistoryStage } from "./background-recovery";
-import { ConversationProjection, LruProjectionStore, mergeInteraction } from "./conversation-projection";
-import { decodeHistoryCursor, encodeHistoryCursor, HistoryReader, type HistoryReaderContext } from "./history-reader";
+import {
+  type BackgroundHistoryStage,
+  BackgroundRecovery,
+} from "./background-recovery";
+import {
+  ConversationProjection,
+  LruProjectionStore,
+  mergeInteraction,
+} from "./conversation-projection";
+import {
+  decodeHistoryCursor,
+  encodeHistoryCursor,
+  HistoryReader,
+  type HistoryReaderContext,
+} from "./history-reader";
 import { Interactions } from "./interactions";
 import { ReversibleHistory } from "./reversible-history";
-import { WorkerAccounting, WorkerSourceRead, type AccountingHistoryStage } from "./worker-accounting";
+import {
+  type AccountingHistoryStage,
+  WorkerAccounting,
+  WorkerSourceRead,
+} from "./worker-accounting";
 
 const TEXT_ENDED_FACT = { [CHAT_TEXT_SEAL]: "ended" as const };
 
@@ -97,15 +117,40 @@ function coordinator(provider: FakeProvider & { waitForEventStream?: (signal: Ab
   });
   const refusals: ConversationItem[] = [];
   const reader: HistoryReader = new HistoryReader({
-    provider, projections: store, taskScheduler: undefined, historyReadTimeoutMs: 25_000, generation: "g",
-    streamController: () => controller, disposed: () => disposed, requireSession,
-    configuration: id => provider.getConversationConfiguration(id), knownConfiguration: id => provider.configurations.get(id),
-    summary: (session, status) => ({ id: session.id, title: session.title, createdAt: session.createdAt, updatedAt: session.updatedAt, status }),
-    turnLive: id => liveTurns.has(id), reversibleHistoryOffered: () => reversibleHistory.available(),
+    accounting,
+    background,
+    configuration: id => provider.getConversationConfiguration(id),
     discardBufferedUpdates: id => coalescer?.discard(id),
-    interactions, background, accounting, reversibleHistory,
+    disposed: () => disposed,
     // No steering here: the Dock's stage correlates nothing and holds nothing.
-    dock: { steerCorrelations: () => new Map(), stageHistory: () => ({ correlate: item => item, reconcileInbox: async () => {}, addRefusalNotices: items => { items.push(...refusals); }, queued: () => [] }) },
+    dock: {
+      stageHistory: () => ({
+        addRefusalNotices: items => { items.push(...refusals); },
+        correlate: item => item,
+        queued: () => [],
+        reconcileInbox: async () => {},
+      }),
+      steerCorrelations: () => new Map(),
+    },
+    generation: "g",
+    historyReadTimeoutMs: 25_000,
+    interactions,
+    knownConfiguration: id => provider.configurations.get(id),
+    projections: store,
+    provider,
+    requireSession,
+    reversibleHistory,
+    reversibleHistoryOffered: () => reversibleHistory.available(),
+    streamController: () => controller,
+    summary: (session, status) => ({
+      createdAt: session.createdAt,
+      id: session.id,
+      status,
+      title: session.title,
+      updatedAt: session.updatedAt,
+    }),
+    taskScheduler: undefined,
+    turnLive: id => liveTurns.has(id),
   });
   store.attach({
     create: id => {
@@ -173,20 +218,7 @@ function coordinator(provider: FakeProvider & { waitForEventStream?: (signal: Ab
   }
 
   return {
-    reader,
-    refusals,
-    reversibleHistory,
-    interactions,
     accounting,
-    store,
-    projection,
-    startEventPump,
-    /** The coordinator's public history read: a native read starts the stream first. */
-    history(id: string, options: { cursor?: string; limit?: number } = {}) {
-      if (provider.waitForEventStream && !running) void startEventPump().catch(() => undefined);
-      return reader.history(id, options);
-    },
-    stopEventPump,
     async dispose(): Promise<void> {
       disposed = true;
       accounting.dispose();
@@ -195,6 +227,15 @@ function coordinator(provider: FakeProvider & { waitForEventStream?: (signal: Ab
       reversibleHistory.dispose();
       await stopEventPump();
     },
+    /** The coordinator's public history read: a native read starts the stream first. */
+    history(id: string, options: {
+      cursor?: string;
+      limit?: number;
+    } = {}) {
+      if (provider.waitForEventStream && !running) void startEventPump().catch(() => undefined);
+      return reader.history(id, options);
+    },
+    interactions,
     /** Every event pushed so far has been handled and its updates applied. */
     async liveEventsApplied(): Promise<void> {
       await waitUntil(() => provider.eventQueue.waiting);
@@ -202,20 +243,51 @@ function coordinator(provider: FakeProvider & { waitForEventStream?: (signal: Ab
       await waitUntil(coalescerTasks.windowsClosed);
       await coalescer.settled();
     },
+    projection,
+    reader,
+    refusals,
+    reversibleHistory,
+    startEventPump,
+    stopEventPump,
+    store,
   };
 }
 
 describe("linked visit reads", () => {
-  const prompt = { type: "user_message" as const, id: "message:first", createdAt: 1, text: "original" };
-  const carrier: ConversationItem = { type: "assistant_message", id: "usage:first", createdAt: 2, markdown: "", usage: { costUsd: 1 } };
-  const last = { ...prompt, id: "message:latest", createdAt: 10, text: "back on A" };
-  const permission = { requestId: "ask", conversationId: "session", action: "read", resources: ["file"] };
+  const prompt = {
+    createdAt: 1,
+    id: "message:first",
+    text: "original",
+    type: "user_message" as const,
+  };
+  const carrier: ConversationItem = {
+    createdAt: 2,
+    id: "usage:first",
+    markdown: "",
+    type: "assistant_message",
+    usage: { costUsd: 1 },
+  };
+  const last = {
+    ...prompt,
+    createdAt: 10,
+    id: "message:latest",
+    text: "back on A",
+  };
+  const permission = {
+    action: "read",
+    conversationId: "session",
+    requestId: "ask",
+    resources: ["file"],
+  };
 
   test("metadata checks ownership and snapshots current controls without any transcript, recovery or configuration reads", async () => {
     const unexpected = async (): Promise<never> => { throw new Error("unexpected provider read"); };
     const provider = Object.assign(new FakeProvider(), {
-      waitForEventStream: unexpected, listMessages: unexpected, readThreadPage: unexpected,
-      getConversationConfiguration: unexpected, getReversibleHistoryState: unexpected,
+      getConversationConfiguration: unexpected,
+      getReversibleHistoryState: unexpected,
+      listMessages: unexpected,
+      readThreadPage: unexpected,
+      waitForEventStream: unexpected,
     });
     provider.sessions = [fixtureSession("session")];
     const adapter = coordinator(provider);
@@ -227,18 +299,55 @@ describe("linked visit reads", () => {
       expect(cold.configuration).toEqual({});
       expect(cold.reversibleHistory).toBeUndefined();
       provider.configurations.set("session", { mode: "plan" });
-      const state = { staged: false, canUndo: true, canRedo: false, revertedMessages: [] };
+      const state = {
+        canRedo: false,
+        canUndo: true,
+        revertedMessages: [],
+        staged: false,
+      };
       adapter.reversibleHistory.remember("session", state);
       const projection = adapter.projection("session");
       projection.upsert(prompt);
       projection.statusUpdate("running");
       const page = await adapter.reader.history("session", options);
       expect(page).toMatchObject({
-        conversation: { id: "session", status: "running" }, generation: "g", cursor: projection.replay.latestCursor(),
-        configuration: { mode: "plan" }, reversibleHistory: state, items: [], queued: [],
+        configuration: { mode: "plan" },
+        conversation: {
+          id: "session",
+          status: "running",
+        },
+        cursor: projection.replay.latestCursor(),
+        generation: "g",
+        items: [],
+        queued: [],
+        reversibleHistory: state,
       });
       expect(page.cursor).not.toEqual(cold.cursor);
       expect(page.historyStart).toBeUndefined();
+    } finally { await adapter.dispose(); }
+  });
+
+  test("only linked reads retain the page's visit check and unwrap its sealed position", async () => {
+    const provider = new FakeProvider();
+    provider.sessions = [fixtureSession("session")];
+    provider.listMessages = async () => ({
+      accounting: [],
+      isWithinVisit: (id?: string, seal?: string) => id === prompt.id && seal === "native",
+      items: [last],
+    });
+    const adapter = coordinator(provider);
+    try {
+      const end = encodeHistoryCursor({ provider: "native" });
+      for (const threadRead of [
+        "admission",
+        "archive",
+        "page",
+      ] as const) {
+        const page = await adapter.reader.history("session", { threadRead });
+        expect(page.isWithinVisit?.(prompt.id, end)).toBe(true);
+        expect(page.isWithinVisit?.(last.id, end)).toBe(false);
+      }
+      expect((await adapter.reader.history("session")).isWithinVisit).toBeUndefined();
     } finally { await adapter.dispose(); }
   });
 
@@ -246,14 +355,29 @@ describe("linked visit reads", () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("session")];
     let rows = [prompt];
-    provider.listMessages = async () => ({ items: rows, accounting: [], ...historyFacts(rows, false) });
+    provider.listMessages = async () => ({
+      accounting: [],
+      items: rows,
+      ...historyFacts(rows, false),
+    });
     const adapter = coordinator(provider);
-    const accepted = { ...last, createdAt: 0, requestId: "accepted" };
+    const accepted = {
+      ...last,
+      createdAt: 0,
+      requestId: "accepted",
+    };
     const notice = steerRefusedNotice("current", "not delivered", 1);
-    const options = { threadRead: "page", threadFirst: accepted.id } as const;
+    const options = {
+      threadFirst: accepted.id,
+      threadRead: "page",
+    } as const;
     try {
       const projection = adapter.projection("session");
-      projection.upsert({ ...prompt, id: "message:stale", requestId: "old" });
+      projection.upsert({
+        ...prompt,
+        id: "message:stale",
+        requestId: "old",
+      });
       adapter.refusals.push(steerRefusedNotice("old", "previous visit", 99));
       adapter.reader.beginVisit("session");
       projection.upsert(accepted);
@@ -263,9 +387,17 @@ describe("linked visit reads", () => {
       expect(page.items).toEqual([prompt, accepted, notice]);
       rows = [prompt, last];
       expect((await adapter.reader.history("session", options)).items).toEqual([prompt, last, notice]);
-      provider.listMessages = async () => ({ items: [carrier], accounting: [], nextCursor: "before", ...historyFacts([...rows, carrier], false) });
+      provider.listMessages = async () => ({
+        accounting: [],
+        items: [carrier],
+        nextCursor: "before",
+        ...historyFacts([...rows, carrier], false),
+      });
       expect((await adapter.reader.history("session", options)).items).toEqual([carrier, notice]);
-      expect((await adapter.reader.history("session", { ...options, cursor: encodeHistoryCursor({ provider: "before" }) })).items).toEqual([carrier]);
+      expect((await adapter.reader.history("session", {
+        ...options,
+        cursor: encodeHistoryCursor({ provider: "before" }),
+      })).items).toEqual([carrier]);
     } finally { await adapter.dispose(); }
   });
 
@@ -274,18 +406,34 @@ describe("linked visit reads", () => {
     provider.sessions = [fixtureSession("session")];
     const prior = { ...prompt, createdAt: 100 };
     const native = [prior, last];
-    const state = { staged: false, canUndo: true, canRedo: false, revertedMessages: [] };
+    const state = {
+      canRedo: false,
+      canUndo: true,
+      revertedMessages: [],
+      staged: false,
+    };
     provider.agent.capabilities.push("reversible-history");
     provider.getReversibleHistoryState = async () => state;
     provider.undo = provider.redo = provider.restore = provider.revert = async () => ({ outcome: "changed", state });
-    provider.listMessages = async () => ({ items: native, accounting: [], ...historyFacts(native, covered) });
+    provider.listMessages = async () => ({
+      accounting: [],
+      items: native,
+      ...historyFacts(native, covered),
+    });
     const adapter = coordinator(provider);
     try {
       expect((await adapter.reader.history("session", { threadRead: "page" })).items).toEqual(native);
       expect((await adapter.reader.history("session")).items).toEqual([last, prior]);
       provider.listMessages = async (_, { cursor }) => cursor
-        ? { items: [prior], accounting: [] }
-        : { items: [last], accounting: [], nextCursor: "before" };
+        ? {
+          accounting: [],
+          items: [prior],
+        }
+        : {
+          accounting: [],
+          items: [last],
+          nextCursor: "before",
+        };
       let checked: readonly ConversationItem[] | undefined;
       await adapter.reversibleHistory.reconcile("session", undefined, "front", rows => { checked = rows; });
       expect(checked).toEqual(native);
@@ -295,22 +443,36 @@ describe("linked visit reads", () => {
   test("archives validate ownership before reading one native page without touching the live projection", async () => {
     const calls: unknown[] = [];
     const provider = Object.assign(new FakeProvider(), {
-      waitForEventStream: async () => { throw new Error("unexpected recovery"); },
       readThreadPage: async (id: string, options: unknown): Promise<ProviderHistoryPage> => {
         calls.push([id, options]);
-        return { items: [prompt], accounting: [], nextCursor: "before", ...historyFacts([prompt, carrier, last], true) };
+        return {
+          accounting: [],
+          items: [prompt],
+          nextCursor: "before",
+          ...historyFacts([prompt, carrier, last], true),
+        };
       },
+      waitForEventStream: async () => { throw new Error("unexpected recovery"); },
     });
     provider.sessions = [fixtureSession("session")];
     const adapter = coordinator(provider);
-    const options = { threadRead: "archive", cursor: encodeHistoryCursor({ provider: "end" }), limit: 1, intent: "front" } as const;
+    const options = {
+      cursor: encodeHistoryCursor({ provider: "end" }),
+      intent: "front",
+      limit: 1,
+      threadRead: "archive",
+    } as const;
     try {
       await expect(adapter.reader.history("outside", options)).rejects.toBeInstanceOf(ConversationNotFoundError);
       const projection = adapter.projection("session");
       projection.apply({ kind: "upsert", item: last });
       const cursor = projection.replay.latestCursor();
       const page = await adapter.reader.history("session", options);
-      expect(calls).toEqual([["session", { cursor: "end", limit: 1, intent: "front" }]]);
+      expect(calls).toEqual([["session", {
+        cursor: "end",
+        intent: "front",
+        limit: 1,
+      }]]);
       expect(page.items).toEqual([prompt]);
       expect(page.olderCursor).toBe(encodeHistoryCursor({ provider: "before" }));
       expect(page.configuration).toEqual({});
@@ -326,10 +488,29 @@ describe("linked visit reads", () => {
     let lease: AbortSignal | undefined;
     provider.listMessages = async (_, options: Parameters<ChatProvider["listMessages"]>[1]) => {
       lease = options.signal;
-      return { items: [last,
-        { type: "permission", ...permission, id: "permission:ask", createdAt: 11, status: "pending" },
-        { type: "background_task", id: "task:live", createdAt: 12, status: "running", taskId: "live", description: "working" },
-      ], firstPrompt: prompt, historyEndCursor: "end", accounting: [] };
+      return {
+        accounting: [],
+        firstPrompt: prompt,
+        historyEndCursor: "end",
+        items: [
+          last,
+          {
+            ...permission,
+            createdAt: 11,
+            id: "permission:ask",
+            status: "pending",
+            type: "permission",
+          },
+          {
+            createdAt: 12,
+            description: "working",
+            id: "task:live",
+            status: "running",
+            taskId: "live",
+            type: "background_task",
+          },
+        ],
+      };
     };
     provider.getConversationConfiguration = async () => { throw new Error("unexpected configuration read"); };
     const adapter = coordinator(provider);
@@ -348,7 +529,9 @@ describe("linked visit reads", () => {
     provider.sessions = [fixtureSession("session")];
     provider.listPermissions = async () => [permission];
     provider.listMessages = async (_, { cursor }) => ({
-      items: cursor ? [carrier] : [last], accounting: [], nextCursor: cursor ? undefined : "before",
+      accounting: [],
+      items: cursor ? [carrier] : [last],
+      nextCursor: cursor ? undefined : "before",
       ...historyFacts([prompt, carrier, last], true),
     });
     const adapter = coordinator(provider);
@@ -356,7 +539,10 @@ describe("linked visit reads", () => {
       const page = await adapter.reader.history("session", { threadRead: "page" });
       expect(page.items.map(row => row.id)).toEqual([last.id, "permission:ask"]);
       expect(adapter.projection("session").has(carrier.id)).toBe(false);
-      const older = await adapter.reader.history("session", { threadRead: "page", cursor: page.olderCursor });
+      const older = await adapter.reader.history("session", {
+        cursor: page.olderCursor,
+        threadRead: "page",
+      });
       expect(older.items).toEqual([carrier]);
       const [ordinary, linked] = await Promise.all([adapter.reader.history("session"), adapter.reader.history("session", { threadRead: "page" })]);
       expect(ordinary.items).toContainEqual(carrier);
@@ -367,7 +553,10 @@ describe("linked visit reads", () => {
   test("a native page spanning two visits invalidates once instead of replaying old rows as current", async () => {
     const provider = Object.assign(new FakeProvider(), { waitForEventStream: async () => {} });
     provider.sessions = [fixtureSession("session")];
-    provider.listMessages = async () => ({ items: [prompt, carrier, last], accounting: [] });
+    provider.listMessages = async () => ({
+      accounting: [],
+      items: [prompt, carrier, last],
+    });
     const adapter = coordinator(provider);
     const replay = adapter.projection("session").replay;
     const { subscription } = replay.handoff(() => undefined);
@@ -381,14 +570,75 @@ describe("linked visit reads", () => {
     } finally { subscription.cancel(); await adapter.dispose(); }
   });
 
+  test("ordinary price and inbox recovery after a linked page invalidates once without replaying earlier visits", async () => {
+    const provider = Object.assign(new FakeProvider(), { waitForEventStream: async () => {} });
+    provider.sessions = [fixtureSession("session")];
+    let rows: ConversationItem[] = [last];
+    provider.listMessages = async () => ({ accounting: [], items: rows });
+    const adapter = coordinator(provider);
+    try {
+      const page = await adapter.reader.history("session", { threadRead: "page" });
+      const replay = adapter.projection("session").replay;
+      const { subscription } = replay.handoff(() => undefined);
+      try {
+        rows = [prompt, carrier, last];
+        const recovered = await adapter.reader.history("session");
+        expect(recovered.items).toEqual(rows);
+        expect(decodeReplayCursor(recovered.cursor)?.sequence).toBe(decodeReplayCursor(page.cursor)!.sequence + 1);
+        expect((await subscription[Symbol.asyncIterator]().next()).value).toMatchObject({ type: "resync" });
+        rows = [last];
+        expect((await adapter.reader.history("session", { threadRead: "page" })).cursor).toBe(recovered.cursor);
+        rows = [prompt, carrier, last];
+        expect((await adapter.reader.history("session")).cursor).toBe(recovered.cursor);
+      } finally { subscription.cancel(); }
+    } finally { await adapter.dispose(); }
+  });
+
+  test("before the first page after restart, only linked native sessions collapse recovery events", async () => {
+    const provider = Object.assign(new FakeProvider(), { waitForEventStream: async () => {} });
+    provider.sessions = [fixtureSession("session"), fixtureSession("standalone")];
+    provider.listMessages = async () => ({ accounting: [], items: [prompt, carrier, last] });
+    const projectionStore = new LruProjectionStore();
+    const adapter = new ChatAdapter({
+      isThreadMember: id => id === "session",
+      projectionStore,
+      provider,
+      workspacePath: process.cwd(),
+    });
+    try {
+      for (const id of [
+        "session",
+        "standalone",
+      ]) {
+        const replay = projectionStore.open(id).replay;
+        const { subscription } = replay.handoff(() => undefined);
+        try {
+          const recovered = await adapter.history(id);
+          const event = (await subscription[Symbol.asyncIterator]().next()).value;
+          if (id === "session") expect(event).toMatchObject({ type: "resync" });
+          else expect(event).toMatchObject({ item: prompt, type: "item.upsert" });
+          expect((await adapter.history(id)).cursor).toBe(recovered.cursor);
+        } finally { subscription.cancel(); }
+      }
+    } finally { await adapter.dispose(); }
+  });
+
   test("the covered cursor includes a concurrent append but not a concurrent update to an older visit", async () => {
     const provider = Object.assign(new FakeProvider(), { waitForEventStream: async () => {} });
     provider.sessions = [fixtureSession("session")];
     const adapter = coordinator(provider);
-    const append = { ...last, id: "message:later", createdAt: 11 };
+    const append = {
+      ...last,
+      createdAt: 11,
+      id: "message:later",
+    };
     provider.listMessages = async () => {
       for (const item of [carrier, append]) adapter.projection("session").apply({ kind: "upsert", item });
-      return { items: [last], accounting: [], ...historyFacts([prompt, carrier, last], true) };
+      return {
+        accounting: [],
+        items: [last],
+        ...historyFacts([prompt, carrier, last], true),
+      };
     };
     try {
       const page = await adapter.reader.history("session", { threadRead: "page" });
@@ -402,22 +652,46 @@ describe("history cursor", () => {
   test("the latest page wraps its native end like an older cursor without adding the first prompt to the page", async () => {
     const provider = Object.assign(new FakeProvider(), { waitForEventStream: async (_signal: AbortSignal) => {} });
     provider.sessions = [fixtureSession("session")];
-    const firstPrompt = { type: "user_message" as const, id: "message:first", createdAt: 1, text: "original" };
-    const last = { ...firstPrompt, id: "message:last", createdAt: 2, text: "latest" };
-    const appended = { ...last, id: "message:later", createdAt: 3, text: "concurrent" };
+    const firstPrompt = {
+      createdAt: 1,
+      id: "message:first",
+      text: "original",
+      type: "user_message" as const,
+    };
+    const last = {
+      ...firstPrompt,
+      createdAt: 2,
+      id: "message:last",
+      text: "latest",
+    };
+    const appended = {
+      ...last,
+      createdAt: 3,
+      id: "message:later",
+      text: "concurrent",
+    };
     const adapter = coordinator(provider);
     const reads: Array<string | undefined> = [];
     provider.listMessages = async (_, { cursor }) => {
       reads.push(cursor);
       if (cursor) adapter.projection("session").apply({ kind: "upsert", item: appended });
-      return { items: [last], accounting: [], nextCursor: "before", historyEndCursor: "after", firstPrompt };
+      return {
+        accounting: [],
+        firstPrompt,
+        historyEndCursor: "after",
+        items: [last],
+        nextCursor: "before",
+      };
     };
     try {
       const page = await adapter.history("session", { limit: 1 });
       expect(page.items).toEqual([last]);
       expect(page.firstPrompt).toEqual(firstPrompt);
       expect(page.historyEndCursor).toBe(encodeHistoryCursor({ provider: "after" }));
-      const seek = await adapter.history("session", { cursor: page.historyEndCursor, limit: 1 });
+      const seek = await adapter.history("session", {
+        cursor: page.historyEndCursor,
+        limit: 1,
+      });
       expect(seek.items).toEqual([last]);
       expect(adapter.projection("session").get(appended.id)).toEqual(appended);
       expect(seek.olderCursor).toBe(page.olderCursor);

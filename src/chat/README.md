@@ -55,7 +55,7 @@ The agent chat surface — shared seam + machinery at the root; agent-specific s
 - `tab-label.ts` — Composes the accessible name of the touch Chat tab.
 - `task-inspection.ts` — drives the running-task drill-down: an agent task's live child transcript, a shell task's output tail, and the re-read from disk that follows a run which streams nothing.
 - `thread-history.ts` — composes native visits into a single timeline and enforces the latest Undo boundary.
-- `thread-id.ts` — scopes native row and call identifiers to the visit that produced them.
+- `thread-id.ts` — scopes native row and call identifiers to the visit that produced them; identifies switch markers and missing history.
 - `thread-store.ts` — retains workspace-local session links, reservations and delivery evidence.
 - `thread-workers.ts` — preserves worker dismissal identities on return visits.
 - `threads.ts` — coordinates handoff admission, recovery and inventory.

@@ -195,7 +195,11 @@ test("pending and accepted switches survive reopen; workspace membership and rev
     expect(second.thread("a:1")).toBeUndefined();
     expect(other.owner("b:2")).toBeUndefined();
     second.commit(request, receipt);
-    expect(Object.keys(first.thread("a:1")!.segments[0]!).sort()).toEqual(["at", "end", "nativeId"]);
+    expect(Object.keys(first.thread("a:1")!.segments[0]!).sort()).toEqual([
+      "at",
+      "end",
+      "nativeId",
+    ]);
     expect(first.receipt(request.key)).toEqual(receipt);
     expect(first.thread("a:1")).toEqual(request.next);
     expect(() => first.begin("a:1", 0, intent())).toThrow();

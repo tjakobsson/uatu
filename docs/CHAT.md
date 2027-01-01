@@ -3,10 +3,24 @@
 Chat is a workspace-scoped web client for coding agents you have already
 installed and authenticated yourself. It bundles no agent, configures no
 model provider, and holds no provider credentials. Three agents are offered
-today — **OpenCode**, **Claude Code** and **Antigravity**, in that order —
-and every conversation belongs to exactly one of them, chosen when the
-conversation is created and fixed for its life. One agent being missing or
-broken never blocks the others.
+today: **OpenCode**, **Claude Code** and **Antigravity**. One agent being
+missing or broken never blocks the others.
+
+## Switch agents in a conversation
+
+When the conversation is idle, select the agent name in the header and
+choose where to send your next message. You can change your mind without
+losing the draft. The switch takes effect only when the new agent accepts
+your message. The title, conversation link and timeline stay the same.
+Undo and Revert stop at the most recent switch.
+
+Each CLI has its own native session. The new agent receives selected
+conversation text, including attached notes and excerpts, and activity
+outcomes. It can use `thread_read` to retrieve more of that conversation.
+The handoff excludes reasoning, raw tool output, private attachment files
+and unsent drafts. Returning to a verified session shares what it missed.
+Switching requires OpenCode 2.x, Claude Code or an Antigravity version
+with HTTP MCP support. An incompatible Antigravity can still chat normally.
 
 ## Personal Hub chat preferences
 
@@ -1652,9 +1666,8 @@ Three words, three meanings. They are used this way in the UI, in the
 specs, and in the route table.
 
 - **agent** — a program Chat talks to: OpenCode, Claude Code or
-  Antigravity. Every
-  conversation names its owning agent, and conversation ids are
-  agent-qualified on the wire.
+  Antigravity. The conversation summary names the active agent. The
+  public ID retains its original agent prefix even after a switch.
 - **mode** — how an agent is asked to work: OpenCode's Build and Plan,
   Claude Code's permission modes (`auto`, `default`, `acceptEdits`,
   `plan`; `auto` is the declared default a fresh conversation starts in),

@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { installFakeAgy } from "../../../tests/fixtures/antigravity/fake-agy-path";
+import { HistoryChangedError } from "../history-position";
 import { AgentLoginRequiredError, type NormalizedProviderEvent, type SteerConfirmation } from "../provider";
 import {
   CHAT_TURN,
@@ -63,6 +64,14 @@ async function setup(options: { idleReleaseMs?: number; idleTimer?: AntigravityP
 
 describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
   describe("Antigravity handoff", () => {
+    // This fake drives ACP admission only. thread-mcp.test.ts exercises the
+    // actual HTTP discovery gate, including loss during preparation.
+    async function admission(options?: Parameters<typeof setup>[0]) {
+      const fixture = await setup(options);
+      fixture.provider.threadLookupReady = () => true;
+      return fixture;
+    }
+
     test("thread pages reuse positions, preserve native cursors and refresh on append", async () => {
       const { provider, run } = await setup();
       const { id } = await provider.createSession("ignored");
@@ -73,32 +82,51 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       expect(page.nextCursor).toBeDefined();
       expect(page.nextCursor).toBe(native.nextCursor);
       expect(page.firstPrompt?.text).toBe("first");
+      expect(native.isWithinVisit?.(page.firstPrompt!.id)).toBe(true);
       expect(page.facts).toBeUndefined();
       const items = (provider as unknown as { conversations: Map<string, { items: ConversationItem[] }> }).conversations.get(id)!.items;
       const iterator = items[Symbol.iterator];
       items[Symbol.iterator] = () => { throw new Error("revisited whole history"); };
       try {
+        expect(page.isWithinVisit?.(page.firstPrompt!.id)).toBe(true);
+        expect(page.isWithinVisit?.("missing")).toBe(false);
         expect((await provider.readThreadPage(id, { limit: 2, cursor: page.nextCursor })).items.length).toBeGreaterThan(0);
       } finally { items[Symbol.iterator] = iterator; }
       await run(id, "next");
       const latest = await provider.readThreadPage(id, { limit: 2 });
       expect(latest.historyEndCursor).not.toBe(page.historyEndCursor);
+      expect(latest.isWithinVisit?.(page.firstPrompt!.id, page.historyEndCursor)).toBe(false);
       expect(latest.items).toEqual((await provider.listMessages(id, { limit: 2 })).items);
     });
 
-    test("assistant output confirms before the result; cancellation marks that reply only", async () => {
-      const { provider, run, ended } = await setup();
+    test("cancellation marks only the interrupted reply across reloads and later completed turns", async () => {
+      let release!: () => void;
+      const { provider, run, ended, fake } = await admission({ idleTimer(callback) {
+        release = callback;
+        return () => {};
+      } });
       const { id } = await provider.createSession("ignored");
       await run(id, "first");
       await provider.prompt(id, { id: "p", text: "pause: wait", delivery: "queue", handoff: true });
       await provider.interrupt(id);
       await ended(id, 2);
-      const page = await provider.readThreadPage(id, { limit: 50 });
-      expect(page.items.filter(item => INTERRUPTED_REPLY in item)).toEqual([expect.objectContaining({ markdown: "Hello, " })]);
+      const check = async () => {
+        const page = await provider.readThreadPage(id, { limit: 50 });
+        expect(page.items.filter(item => INTERRUPTED_REPLY in item)).toEqual([expect.objectContaining({ markdown: "Hello, " })]);
+        const native = await provider.listMessages(id, { limit: 50 });
+        expect(native.items.some(item => INTERRUPTED_REPLY in item)).toBe(false);
+      };
+      await check();
+      release();
+      await run(id, "next");
+      await check();
+      release();
+      await check();
+      expect((await fake.log()).filter(entry => entry.method === "session/load")).toHaveLength(2);
     });
 
     test("login refusal publishes no turn and does not reserve a user position", async () => {
-      const { provider, fake, events, run } = await setup();
+      const { provider, fake, events, run } = await admission();
       const { id } = await provider.createSession("ignored");
       await fake.setFlag("auth-missing", true);
       await expect(provider.prompt(id, { id: "p", text: "not sent", delivery: "queue", handoff: true })).rejects.toThrow("Authentication required");
@@ -109,7 +137,7 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
     });
 
     test("a tool confirms delivery before permission is answered", async () => {
-      const { provider, pendingPermission, ended } = await setup();
+      const { provider, pendingPermission, ended } = await admission();
       const { id } = await provider.createSession("ignored");
       await provider.prompt(id, { id: "p", text: "command: run", delivery: "queue", handoff: true });
       await provider.replyPermission(id, (await pendingPermission(id)).requestId, "once", "allow");
@@ -117,23 +145,38 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
     });
 
     test("a refusal result without execution does not mint a user row", async () => {
-      const { provider, events } = await setup();
+      const { provider, events } = await admission();
       const { id } = await provider.createSession("ignored");
       await expect(provider.prompt(id, { id: "p", text: "refuse: no", delivery: "queue", handoff: true })).rejects.toThrow("refused");
       expect(events.some(event => event.notificationTurns?.length)).toBe(false);
       expect((await provider.readThreadPage(id, { limit: 50 })).firstPrompt).toBeUndefined();
     });
 
+    test("an internal RPC error before execution evidence can follow a recorded prompt", async () => {
+      const { provider, fake, events, prompts } = await admission();
+      const { id } = await provider.createSession("ignored");
+      await fake.setFlag("fail-run-end", true);
+      // The script emits no execution frames; the injected -32603 replaces its result.
+      const text = "refuse: recorded";
+      await expect(provider.prompt(id, { id: "p", text, delivery: "queue", handoff: true })).rejects.toMatchObject({ name: "OperationOutcomeUnknownError" });
+      expect(events.some(event => event.notificationTurns?.length)).toBe(false);
+      expect((await provider.readThreadPage(id, { limit: 50 })).firstPrompt?.text).toBe(text);
+      expect(await prompts()).toHaveLength(1);
+    });
+
     test("process exit before evidence leaves no invented history", async () => {
-      const { provider, fake } = await setup();
+      const { provider, fake } = await admission();
       const { id } = await provider.createSession("ignored");
       await fake.setFlag("crash-on-prompt", true);
       await expect(provider.prompt(id, { id: "p", text: "unknown", delivery: "queue", handoff: true })).rejects.toMatchObject({ name: "OperationOutcomeUnknownError" });
       expect((await provider.listMessages(id, { limit: 50 })).items.some(item => item.type === "user_message")).toBe(false);
     });
 
-    for (const cancel of [true, false]) test(`${cancel ? "cancellation" : "timeout"} without execution stays uncertain despite title updates`, async () => {
-      const { provider, events, waitFor } = await setup({ setupDeadlineMs: cancel ? 5000 : 1000 });
+    for (const cancel of [
+      false,
+      true,
+    ]) test(`${cancel ? "cancellation" : "timeout"} without execution stays uncertain despite title updates`, async () => {
+      const { provider, events, waitFor } = await admission({ setupDeadlineMs: cancel ? 5000 : 1000 });
       const { id } = await provider.createSession("ignored");
       const pending = provider.prompt(id, { id: "p", text: "hold: wait", delivery: "queue", handoff: true }).catch(error => error);
       await waitFor(() => events.some(event => event.sessionLifecycle?.kind === "updated"));
@@ -882,6 +925,34 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
   });
 
   describe("login (D3)", () => {
+    test("only thread reads treat a native tool prefix unavailable in the transcript as a gap", async () => {
+      const { fake, provider, run } = await setup();
+      const { id } = await provider.createSession("a");
+      await run(id, "read: README");
+      const native = await provider.readThreadPage(id, { limit: 50 });
+      expect(native.items.some(item => item.id === "tool:call_read_1")).toBe(true);
+      const saved = { cursor: native.historyEndCursor, limit: 50 };
+      const file = path.join(fake.stateDirectory, "home", ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript.jsonl");
+      const steps = [
+        { step_index: 0, type: "USER_INPUT", content: "read: README" },
+        { step_index: 1, type: "PLANNER_RESPONSE", thinking: "thinking", tool_calls: [{ name: "read_file" }] },
+        { step_index: 2, type: "PLANNER_RESPONSE", content: "The README describes a small fixture workspace." },
+      ];
+      await Bun.write(file, steps.map(step => JSON.stringify(step)).join("\n"));
+      await fake.setFlag("auth-missing", true);
+      await provider.listSessions();
+      await expect(provider.readThreadPage(id, saved)).rejects.toBeInstanceOf(ConversationNotFoundError);
+      await expect(provider.listMessages(id, saved)).rejects.toBeInstanceOf(HistoryChangedError);
+      const fallback = await provider.readThreadPage(id, { limit: 50 });
+      const fallbackPage = { cursor: fallback.historyEndCursor, limit: 50 };
+      expect((await provider.readThreadPage(id, fallbackPage)).items.map(item => item.id)).toEqual(fallback.items.map(item => item.id));
+      await Bun.write(file, steps.slice(0, 2).map(step => JSON.stringify(step)).join("\n"));
+      await expect(provider.readThreadPage(id, fallbackPage)).rejects.toBeInstanceOf(HistoryChangedError);
+      await fake.setFlag("auth-missing", false);
+      await provider.listSessions();
+      expect((await provider.readThreadPage(id, saved)).items.some(item => item.id === "tool:call_read_1")).toBe(true);
+    });
+
     test("an authentication error is the login-missing state; a later listing clears it", async () => {
       const { fake, provider } = await setup();
       expect(provider.loginState()).toBe("unknown");
@@ -1042,10 +1113,13 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
 
     test("without ACP usage, a steered turn's tokens cover every input it carried", async () => {
       let release!: () => void;
-      const { fake, provider, upserts, waitFor, ended, run } = await setup({ prices, idleTimer(callback) {
-        release = callback;
-        return () => {};
-      } });
+      const { fake, provider, upserts, waitFor, ended, run } = await setup({
+        idleTimer(callback) {
+          release = callback;
+          return () => {};
+        },
+        prices,
+      });
       const session = await provider.createSession("a");
       await fake.setFlag("no-usage", true);
       await Bun.write(path.join(fake.stateDirectory, "home", ".gemini", "antigravity-cli", "brain", session.id, ".system_generated", "logs", "transcript.jsonl"), [

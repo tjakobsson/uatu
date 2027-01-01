@@ -1,9 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
 import { OpenCode } from "@opencode/client";
 import { readFileSync } from "node:fs";
+import { HistoryChangedError } from "../../history-position";
 import { V2NativeHistory } from "./native-history";
 import { SessionChanges } from "./session-changes";
-import { HistoryChangedError } from "../../history-position";
 
 const gate = () => {
   let release!: () => void;
@@ -68,7 +68,12 @@ function nativeHarness(handler: (request: Request) => Response | Promise<Respons
 }
 const raw = (data: unknown[], next?: string) => Response.json({ data, cursor: { next } });
 
-for (const scope of ["parent", "child", "disjoint", "disconnect"] as const)
+for (const scope of [
+  "child",
+  "disconnect",
+  "disjoint",
+  "parent",
+] as const)
 test(`archive page publication fences invalidation during a native read (${scope})`, async () => {
   const entered = gate(), release = gate();
   const h = nativeHarness(async () => { entered.release(); await release.promise; return raw([]); });

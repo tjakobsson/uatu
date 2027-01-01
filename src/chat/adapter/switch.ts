@@ -60,15 +60,19 @@ export class SwitchAdmission {
     if (text?.startsWith("/") && parsePromptSlashCommand(text, await provider.listCommands())) {
       throw new InteractionConflictError("Send an ordinary prompt to switch agents.");
     }
+    const options = { limit: 32, intent: "background" } as const;
     const [requests, inbox, history, tasks, workers, scheduled, paused, tail] = await Promise.all([
       this.ctx.interactions.readPending(id),
       provider.listPendingInbox?.(id),
-      provider.getReversibleHistoryState?.(id),
+      provider.verifySwitchIdle ? undefined : provider.getReversibleHistoryState?.(id),
       provider.listBackgroundTasks?.(),
-      provider.reconcileBackgroundTasks?.(id, { fresh: true }),
+      provider.verifySwitchIdle ? undefined : provider.reconcileBackgroundTasks?.(id, { fresh: true }),
       provider.listScheduledWakeups?.(),
       provider.listPausedWakeups?.(id),
-      provider.listMessages(id, { limit: 32, intent: "background" }),
+      provider.readThreadPage?.(id, options) ?? provider.listMessages(id, options),
+      provider.verifySwitchIdle?.(id).catch(() => {
+        throw new InteractionConflictError("Could not verify idle history, pending input or workers. Refresh before switching agents.");
+      }),
     ]);
     for (const result of requests) {
       if (result.status === "rejected") throw new InteractionConflictError("Could not verify outstanding requests before switching agents.");
@@ -79,7 +83,9 @@ export class SwitchAdmission {
     if (tasks?.some(task => task.conversationId === id)) throw new InteractionConflictError("Wait for background work to finish before switching agents.");
     if (scheduled?.some(wakeup => wakeup.conversationId === id) || paused?.length) throw new InteractionConflictError("Resolve scheduled wakeups before switching agents.");
     assertIdleRows(workers ?? tail.facts?.backgroundTasks ?? []);
-    assertIdleRows(tail.items);
+    // Archive rows do not infer terminal outcomes from child sessions.
+    // The provider hook checked those workers against current evidence.
+    assertIdleRows(provider.verifySwitchIdle ? tail.items.filter(row => row.type !== "background_task") : tail.items);
   }
 
   verifyLocal(session: ProviderSession, receiving = true): ConversationProjection {

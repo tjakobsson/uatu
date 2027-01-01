@@ -46,8 +46,15 @@ type Streaming = { channels: Record<string, unknown>; schemas: Record<string, ob
 
 describe("API contract structure", () => {
   test("switches keep the public ID and require new workspace and bundled-web validators", async () => {
-    const { parseChatEvent, parseConversationSummary, parseConversationItem } = await import("../src/chat/validation");
-    const { BUNDLED_WEB_REVISION, WORKSPACE_API_REVISION } = await import("../src/shared/version");
+    const {
+      parseChatEvent,
+      parseConversationItem,
+      parseConversationSummary,
+    } = await import("../src/chat/validation");
+    const {
+      BUNDLED_WEB_REVISION,
+      WORKSPACE_API_REVISION,
+    } = await import("../src/shared/version");
     expect(WORKSPACE_API_REVISION).toBeGreaterThanOrEqual(42);
     expect(BUNDLED_WEB_REVISION).toBeGreaterThanOrEqual(9);
     const { components: { schemas } } = await readYaml<{ components: { schemas: Record<string, object> } }>("api/openapi.yaml");
@@ -62,7 +69,10 @@ describe("API contract structure", () => {
     const { publicRow } = await import("../src/chat/thread-id");
     const thread = {
       id: "opencode:conversation-1", title: "API contract follow-up", createdAt: 1724100000000,
-      segments: [{ nativeId: "opencode:conversation-1", at: 1724100000000 }, { nativeId: "claude:session-2", at: 1724100100000 }],
+      segments: [
+        { nativeId: "opencode:conversation-1", at: 1724100000000 },
+        { nativeId: "claude:session-2", at: 1724100100000 },
+      ],
     };
     const example = async (name: string, sequence: number) => {
       const { data } = await readJson<{ data: { key: string; cursor: string; event: { data: unknown } } }>(`api/examples/sse/live-conversation-${name}.json`);
@@ -76,6 +86,34 @@ describe("API contract structure", () => {
     };
     const reply = await example("switch", 2);
     const updated = await example("updated", 3);
+    const report = await example("context-report", 4);
+    if (report.type !== "item.upsert" || report.item.type !== "context_report" || !report.item.session) {
+      throw new Error("Expected switched Claude session totals");
+    }
+    const { session } = report.item;
+    expect(report.item).toMatchObject({
+      id: publicRow(1, `context:report:${report.item.createdAt}:ledger:00000000-0000-4000-8000-000000000001`),
+      segment: 1,
+      sourceAgent: "claude",
+    });
+    expect(validateItem(report.item), JSON.stringify(validateItem.errors)).toBe(true);
+    const { since, ...totals } = session;
+    expect(since).toBe(thread.segments[1]!.at);
+    expect(validateItem({ ...report.item, session: totals })).toBe(true);
+    const { cacheWrite: _cacheWrite, ...incomplete } = session.models[0]!;
+    for (const invalid of [
+      { ...session, apiDurationMs: -1 },
+      { ...session, extra: true },
+      { ...session, models: [incomplete] },
+      { ...session, models: [{ ...session.models[0], costUsd: -1 }] },
+      { ...session, models: [{ ...session.models[0], extra: true }] },
+      { ...session, models: [{ ...session.models[0], id: "" }] },
+      { ...session, since: -1 },
+    ]) {
+      const bad = { ...report.item, session: invalid };
+      expect(validateItem(bad)).toBe(false);
+      expect(() => parseConversationItem(bad)).toThrow();
+    }
     if (updated.type !== "conversation.updated" || reply.type !== "item.upsert") throw new Error("Unexpected switch fixtures");
     const { conversation } = updated;
     const { item } = reply;
@@ -107,14 +145,25 @@ describe("API contract structure", () => {
     expect(validateConflict({ error: "Unknown outcome", code: "operation_outcome_unknown" })).toBe(true);
     expect(validateConflict({ error: "Pending interaction", code: "chat_error" })).toBe(false);
     expect(validateConflict({ error: "Pending interaction", blocker: "interaction" })).toBe(false);
-    for (const invalid of [-1, 0.1, null, "1", Number.MAX_SAFE_INTEGER + 1]) {
+    for (const invalid of [
+      -1,
+      0.1,
+      Number.MAX_SAFE_INTEGER + 1,
+      "1",
+      null,
+    ]) {
       expect(validateSummary({ ...conversation, switchRevision: invalid })).toBe(false);
       expect(validatePrompt({ ...prompt, switchRevision: invalid })).toBe(false);
       expect(() => parseConversationSummary({ ...conversation, switchRevision: invalid })).toThrow();
       expect(validateItem({ ...item, segment: invalid })).toBe(false);
       expect(() => parseConversationItem({ ...item, segment: invalid })).toThrow();
     }
-    for (const sourceAgent of ["", null, 1, "bad\nid"]) {
+    for (const sourceAgent of [
+      "",
+      "bad\nid",
+      1,
+      null,
+    ]) {
       expect(validateItem({ ...item, sourceAgent })).toBe(false);
       expect(() => parseConversationItem({ ...item, sourceAgent })).toThrow();
     }

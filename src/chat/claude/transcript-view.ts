@@ -2,6 +2,7 @@ import {
   type HistoryAnchors,
   HistoryChangedError,
   type TimelinePositions,
+  visitRange,
 } from "../history-position";
 import {
   CHAT_TURN,
@@ -197,6 +198,14 @@ export function viewTranscript(reading: ViewedReading, { boundary, resolveModel 
       const first = history.firstPromptPosition;
       return {
         items: page, accounting, ...(nextCursor ? { nextCursor } : {}),
+        isWithinVisit: visitRange(start, end, id => {
+          const position = reading.normalizer.position(id);
+          return position !== undefined && position < start && at(position).type === "user_message" ? position : undefined;
+        }, seal => {
+          const stop = positions.resolve(seal);
+          if (stop > cut.length) throw new HistoryChangedError();
+          return stop;
+        }),
         ...(cursor === undefined && !forward ? positions.anchors(end, first !== undefined && first < end ? at(first) : undefined) : {}),
       };
     },

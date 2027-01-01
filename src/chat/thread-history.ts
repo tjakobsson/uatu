@@ -1,21 +1,34 @@
 // Join bounded pages from native visits and map their rows, controls and
 // stream cursors into one stable public conversation.
+import { InteractionConflictError } from "./adapter/errors";
+import type { ReversibleOperation } from "./adapter/reversible-history";
 import type {
   AgentConversationSnapshot,
   AgentConversationSummary,
 } from "./agents";
+import {
+  digest,
+  stripHandoff,
+} from "./handoff-context";
 import { HistoryChangedError } from "./history-position";
 import {
   decodeReplayCursor,
   encodeReplayCursor,
 } from "./replay";
-import { stripHandoff } from "./handoff-context";
+import {
+  agentOf,
+  HISTORY_UNAVAILABLE,
+  publicRow,
+  SWITCH_BOUNDARY,
+  visitKey,
+} from "./thread-id";
 import {
   active,
   revision,
   type Segment,
   type Thread,
 } from "./thread-store";
+import { INTERRUPTED_REPLY } from "./turn-liveness";
 import type {
   ChatEvent,
   ConversationItem,
@@ -23,19 +36,12 @@ import type {
   ReversibleHistoryState,
   UserMessageItem,
 } from "./types";
-import { InteractionConflictError } from "./adapter/errors";
-import {
-  agentOf,
-  publicRow,
-  visitKey,
-} from "./thread-id";
 import { ConversationNotFoundError } from "./workspace";
-import { INTERRUPTED_REPLY } from "./turn-liveness";
 
 type ReadPage = (nativeId: string, cursor: string | undefined, limit: number) => Promise<AgentConversationSnapshot>;
 
 export function publicSnapshot(snapshot: AgentConversationSnapshot) {
-  const { historyEndCursor: _, firstPrompt: __, ...rest } = snapshot;
+  const { firstPrompt: _, historyEndCursor: __, isWithinVisit: ___, ...rest } = snapshot;
   return rest;
 }
 
@@ -49,15 +55,23 @@ export function nativeRow(thread: Thread, id: string) {
   return id.slice(prefix.length);
 }
 
+function matchesReplacement(visit: Segment, item: { requestId?: string; text: string }) {
+  const replacement = visit.replacement;
+  // A native acceptance can precede the adapter's client-ID correlation.
+  // During that gap compare the exact, uniquely tagged delivery, not prose.
+  return replacement && (replacement.requestId === item.requestId ||
+    replacement.pending && digest(item.text) === replacement.pending.promptDigest);
+}
+
 export function cleanPrompt(visit: Segment, item: UserMessageItem) {
-  if (visit.replacement && visit.replacement.requestId === item.requestId) return stripHandoff(item.text, visit.replacement);
+  if (matchesReplacement(visit, item)) return stripHandoff(item.text, visit.replacement!);
   return visit.envelope && item.id === (visit.envelopeRow ?? visit.first) ? stripHandoff(item.text, visit.envelope) : item.text;
 }
 
 function visibleQueue(visit: Segment, queued: QueuedMessage[]) {
   const proof = visit.replacement;
   if (!proof) return queued;
-  return queued.map(row => row.requestId === proof.requestId || `message:${row.id}` === (visit.envelopeRow ?? visit.first)
+  return queued.map(row => matchesReplacement(visit, row) || `message:${row.id}` === (visit.envelopeRow ?? visit.first)
     ? { ...row, text: stripHandoff(row.text, proof) } : row);
 }
 
@@ -75,7 +89,8 @@ export function threadItem(thread: Thread, segment: number, item: ConversationIt
   };
   if (item.type === "user_message") return {
     ...item, ...fields, text: cleanPrompt(visit, item),
-    ...(visit.requestId && item.id === (visit.envelopeRow ?? visit.first) ? { requestId: visit.requestId } : {}),
+    ...(matchesReplacement(visit, item) ? { requestId: visit.replacement!.requestId }
+      : visit.requestId && item.id === (visit.envelopeRow ?? visit.first) ? { requestId: visit.requestId } : {}),
   };
   if (item.type === "scheduled_wakeup" && item.firedTurnId) {
     return { ...item, ...fields, firedTurnId: publicRow(segment, item.firedTurnId) };
@@ -107,11 +122,12 @@ export function threadState(thread: Thread, state: ReversibleHistoryState): Reve
   };
 }
 
-export function guardHistory(thread: Thread, action: "undo" | "redo" | "revert" | "restore", target?: string) {
+export function guardHistory(thread: Thread, action: ReversibleOperation, target?: string) {
   return (items: readonly ConversationItem[], state: ReversibleHistoryState) => {
     const visit = active(thread);
     const first = items.findIndex(row => row.id === visit.first && row.type === "user_message");
     const hidden = state.revertedMessages.findIndex(row => row.id === visit.first);
+    if (action === "undo" && first < 0 && hidden === 0) return "nothing-to-undo" as const;
     const allowed = action === "undo" ? first >= 0
       : action === "revert" ? first >= 0 && items.findIndex(row => row.id === target) >= first
       : (first >= 0 || hidden === 0) && (action !== "restore" || state.revertedMessages.some(row => row.id === target));
@@ -150,17 +166,18 @@ export function threadEvent(thread: Thread, event: ChatEvent): ChatEvent {
 
 // The page cursor addresses a native prefix within a particular visit.
 // Switching changes the live generation, not previously issued page positions.
-export function older(segment: number, cursor?: string) {
+function encodeVisitPageCursor(segment: number, cursor?: string) {
   return segment < 0 ? undefined : "visit." + Buffer.from(JSON.stringify([segment, cursor ?? null])).toString("base64url");
 }
-function position(thread: Thread, value?: string): [number, string | undefined] {
+function decodeVisitPageCursor(thread: Thread, value?: string): [number, string | undefined] {
   if (!value) return [revision(thread), undefined];
   if (!value.startsWith("visit.")) return [0, value]; // issued before the first switch
   let tuple: unknown;
   try { tuple = JSON.parse(Buffer.from(value.slice(6), "base64url").toString()); }
   catch { throw new HistoryChangedError(); }
   if (!Array.isArray(tuple) || tuple.length !== 2 || !Number.isSafeInteger(tuple[0]) || !thread.segments[tuple[0]]
-    || tuple[1] !== null && typeof tuple[1] !== "string") throw new HistoryChangedError();
+    || tuple[1] === null && tuple[0] === revision(thread)
+    || tuple[1] !== null && (typeof tuple[1] !== "string" || !tuple[1])) throw new HistoryChangedError();
   return [tuple[0], tuple[1] ?? undefined];
 }
 
@@ -169,7 +186,7 @@ function position(thread: Thread, value?: string): [number, string | undefined] 
 export async function visitRows(thread: Thread, current: AgentConversationSnapshot | undefined, read: ReadPage,
   options: { cursor?: string; limit?: number; after?: number } = {}) {
   const limit = options.limit ?? 50;
-  let [index, cursor] = position(thread, options.cursor ?? (current ? undefined : older(revision(thread) - 1)));
+  let [index, cursor] = decodeVisitPageCursor(thread, options.cursor ?? (current ? undefined : encodeVisitPageCursor(revision(thread) - 1)));
   if (!current && index >= revision(thread)) throw new HistoryChangedError();
   const items: ConversationItem[] = [];
   const visited = new Set<string>();
@@ -178,6 +195,8 @@ export async function visitRows(thread: Thread, current: AgentConversationSnapsh
   for (let pages = 0; index > stop && items.length < limit && pages < 8; pages++) {
     const visit = thread.segments[index]!;
     const latest = index === revision(thread);
+    if (index && !visit.first) throw new HistoryChangedError();
+    if (!latest && !visit.end && (cursor || visit.first && !visit.lastItem)) throw new HistoryChangedError();
     if (!latest && !visit.end && !visit.lastItem) {
       // This native session was empty on departure. It can contain a
       // later visit now; no cursor into that visit belongs here.
@@ -186,7 +205,7 @@ export async function visitRows(thread: Thread, current: AgentConversationSnapsh
       continue;
     }
     const remaining = limit - items.length;
-    const token = older(index, cursor)!;
+    const token = encodeVisitPageCursor(index, cursor)!;
     if (visited.has(token)) throw new HistoryChangedError();
     visited.add(token);
     let page: AgentConversationSnapshot;
@@ -196,7 +215,7 @@ export async function visitRows(thread: Thread, current: AgentConversationSnapsh
       if (error instanceof HistoryChangedError || latest && current?.generation !== "offline" ||
         !current && !(error instanceof ConversationNotFoundError)) throw error;
       items.unshift({ id: `gap:${index}`, segment: index, type: "notice", level: "warning", createdAt: visit.at,
-        code: "history-unavailable", message: `History from ${agentOf(visit.nativeId)} is unavailable. Reopen to retry.` });
+        code: HISTORY_UNAVAILABLE, message: `History from ${agentOf(visit.nativeId)} is unavailable. Reopen to retry.` });
       index--; cursor = undefined;
       continue;
     }
@@ -209,11 +228,18 @@ export async function visitRows(thread: Thread, current: AgentConversationSnapsh
     }
     const first = rows.findIndex(row => row.type === "user_message" && row.id === visit.first);
     const staged = latest && current && (current.reversibleHistory?.revertedMessages.some(row => row.id === visit.first)
-      || (first < 0 && visit.replacement && current.queued?.some(row => row.requestId === visit.replacement!.requestId)));
+      || (first < 0 && (visit.withdrawn?.replaceFirst || visit.replacement?.pending?.replaceFirst)));
     if (staged) rows = [];
     else if (first >= 0 && index) rows = rows.slice(first);
     const next = staged || first >= 0 && index ? undefined : page.olderCursor;
-    if (index && first < 0 && !next && !staged && rows.some(row => row.type === "user_message") && visit.first) throw new HistoryChangedError();
+    // A native continuation alone cannot prove this visit survived a rollback.
+    // Conversely, a valid native cursor can point past an earlier visit's seal.
+    // Check both edges on the same indexed read before mapping or transferring rows.
+    const offline = latest && page === current && current.generation === "offline";
+    const earlier = index && !staged && !offline && first < 0 ? visit.first : undefined;
+    const seal = !latest && cursor ? visit.end : undefined;
+    if (earlier && !next) throw new HistoryChangedError();
+    if ((earlier || seal) && !page.isWithinVisit?.(earlier, seal)) throw new HistoryChangedError();
     const mapped = rows.map(row => threadItem(thread, index, row));
     if (visit.interrupted && !cursor) {
       for (let i = mapped.length - 1; i >= 0; --i) {
@@ -224,14 +250,14 @@ export async function visitRows(thread: Thread, current: AgentConversationSnapsh
     }
     if (!next && index) mapped.unshift({
       type: "notice", id: `switch:${index}`, createdAt: Math.min(visit.at, (mapped[0]?.createdAt ?? visit.at) - 1),
-      segment: index, sourceAgent: page.conversation.agent.id, level: "info", code: "agent-switch",
+      segment: index, sourceAgent: page.conversation.agent.id, level: "info", code: SWITCH_BOUNDARY,
       message: `Switched to ${page.conversation.agent.name}`,
     });
     items.unshift(...mapped);
     if (!next) index--;
     cursor = next;
   }
-  return { items, olderCursor: index > stop ? older(index, cursor) : undefined };
+  return { items, olderCursor: index > stop ? encodeVisitPageCursor(index, cursor) : undefined };
 }
 
 export async function threadHistory(thread: Thread, current: AgentConversationSnapshot, read: ReadPage,

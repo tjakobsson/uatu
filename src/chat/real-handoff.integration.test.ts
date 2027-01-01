@@ -19,7 +19,13 @@ import { createThreadToolGroup } from "./uatu-tools/thread-tools";
 // Separately authorized live run only, with an isolated CLI environment in
 // which this fixture is the only MCP server. Native agents retain their own
 // sessions. Never print provider errors, prompts, tool data, paths or IDs.
-const route = ["opencode", "claude", "antigravity", "opencode"] as const;
+// This is an ordered journey; the final step must resume the initial CLI.
+const route = [
+  "opencode",
+  "claude",
+  "antigravity",
+  "opencode",
+] as const;
 const offset = 16_500; // Beyond even an unrationed 16,000-byte handoff.
 const restriction = "Synthetic read-only test. No files, shell, web, delegates or changes.";
 
@@ -161,7 +167,11 @@ test.skipIf(process.env.UATU_REAL_HANDOFF !== "1")("real thread_read handoff and
         check(conversation.id === id && conversation.agent.id === agent && (conversation.switchRevision ?? 0) === revision,
           "wrong public thread, receiver or revision");
         check(!invalidCall, `${invalidCall} after ${calls} calls`);
-        check(!["failed", "interrupted", "retrying"].includes(conversation.status),
+        check(![
+          "failed",
+          "interrupted",
+          "retrying",
+        ].includes(conversation.status),
           `turn ${conversation.status} after ${calls} calls (fact served: ${served})`);
         for (const item of items) {
           check(!(item.type === "notice" && (item.level === "error" || item.code === "login-failed")), "agent error or login required");

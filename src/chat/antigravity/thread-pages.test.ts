@@ -2,6 +2,7 @@ import {
   expect,
   test,
 } from "bun:test";
+import { HistoryChangedError } from "../history-position";
 import type { ConversationItem } from "../types";
 import { indexHistory } from "./thread-pages";
 
@@ -32,4 +33,17 @@ test("a sealed prefix ignores usage layout, not a visible rewrite", () => {
 test("delayed adjacent carriers are individually pageable", () => {
   const index = indexHistory([user("a"), user("b"), carrier("a"), carrier("b")]);
   for (const offset of [1, 2, 3, 4]) expect(index.resolve(index.cursor(offset))).toBe(offset);
+});
+
+test("a synthetic tool later in the transcript cannot hide an earlier rewrite or invalid position", () => {
+  const tool: ConversationItem = { type: "tool", id: "tool:s.transcript.1", createdAt: 2, name: "read", status: "completed" };
+  const transcript = indexHistory([user("a"), tool, carrier("a")], true);
+  expect(transcript.resolve(transcript.cursor(2), true)).toBe(2);
+  const changed = indexHistory([user("b"), tool], true);
+  for (const cursor of [
+    "invalid",
+    changed.cursor(1),
+    changed.cursor(2),
+    indexHistory([user("a"), tool, user("b")]).cursor(3),
+  ]) expect(() => transcript.resolve(cursor, true)).toThrow(HistoryChangedError);
 });

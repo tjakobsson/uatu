@@ -30,13 +30,17 @@ function prompts(request: APIRequestContext, agent: string): Promise<{ conversat
 
 const picker = (page: Page) => page.getByRole("button", { name: /^Switch agent\. Active:/ });
 
-async function expectConversation(page: Page, id: string, name: string) {
+async function expectConversation(page: Page, id: string, name: string, next?: string) {
   const select = page.locator("#chat-conversation-select");
   await expect(select).toHaveValue(id);
   const row = select.locator("option:not([data-chat-inventory-placeholder])");
   await expect(row).toHaveCount(1);
   await expect(row).toContainText(`${title} · ${name}`);
-  await expect(picker(page)).toHaveText(name);
+  const trigger = picker(page);
+  await expect(trigger).toHaveText(next ? `${name} → ${next}` : name);
+  await expect(trigger).toHaveAccessibleName(`Switch agent. Active: ${name}${next ? `. Next message: ${next}` : ""}`);
+  await expect(trigger).toBeInViewport();
+  expect(await trigger.evaluate(button => button.scrollWidth <= button.clientWidth)).toBe(true);
 }
 
 async function expectTimeline(page: Page, count: number) {
@@ -48,7 +52,11 @@ async function expectTimeline(page: Page, count: number) {
 }
 
 for (const touch of [false, true]) test.describe(`switch agent on ${touch ? "touch" : "desktop"}`, () => {
-  test.use({ hasTouch: touch, isMobile: touch, viewport: touch ? { width: 390, height: 844 } : { width: 1440, height: 960 } });
+  test.use({
+    hasTouch: touch,
+    isMobile: touch,
+    viewport: touch ? { height: 844, width: 390 } : { height: 960, width: 1440 },
+  });
   const activate = (control: Locator) => touch ? control.tap() : control.click();
 
   async function open(page: Page, url?: string) {
@@ -117,6 +125,50 @@ for (const touch of [false, true]) test.describe(`switch agent on ${touch ? "tou
     await activate(page.locator("#chat-send"));
     await expect.poll(() => prompts(request, "opencode")).toHaveLength(1);
     expect(await prompts(request, "claude")).toEqual([]);
+  });
+
+  test("a destination's catalog defaults are choices, not evidence of its saved settings", async ({ page, request }) => {
+    await page.setViewportSize(touch ? { height: 844, width: 340 } : { height: 960, width: 1100 });
+    const { id } = await boot(page, request);
+    const turn = turns[1]!;
+    const selection = { modelId: "review", providerId: "fixture" };
+    await control(request, {
+      action: "models",
+      agent: turn.agent,
+      models: [
+        { default: true, name: "Review model", provider: "Fixture", selection, variants: ["high"] },
+      ],
+    });
+    await control(request, {
+      action: "modes",
+      agent: turn.agent,
+      modes: [
+        { default: true, description: "Review changes", name: "review" },
+      ],
+    });
+    await page.locator("#chat-input").fill(turn.prompt);
+    await stage(page, turn);
+    await expectConversation(page, id, "OpenCode", turn.name);
+    const header = page.locator(".chat-header");
+    expect(await header.evaluate(row => row.scrollWidth <= row.clientWidth)).toBe(true);
+    const settings = page.locator("#chat-configuration-trigger");
+    await expect(settings).toHaveAccessibleName(/Model: agent settings.*Mode: agent settings/);
+    await activate(settings);
+    const model = page.locator('[data-model-value="fixture/review"]');
+    await expect(model).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator("#chat-configuration-mode")).toHaveValue("");
+    await expect(page.locator("#chat-configuration-variant")).toBeHidden();
+    await activate(model);
+    await expect(model).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("#chat-configuration-variant")).toBeVisible();
+    await activate(page.locator("#chat-configuration-done"));
+    await expect(settings).toContainText("Review model");
+    const submitted = page.waitForRequest(r => r.method() === "POST" && new URL(r.url()).pathname.endsWith("/prompts"));
+    await activate(page.locator("#chat-send"));
+    const body = (await submitted).postDataJSON();
+    expect(body.model).toEqual(selection);
+    expect(body).not.toHaveProperty("mode");
+    expect(body).not.toHaveProperty("variant");
   });
 
   test("a destination command is refused but an absolute path can start a handoff", async ({ page, request }) => {
@@ -213,13 +265,15 @@ for (const touch of [false, true]) test.describe(`switch agent on ${touch ? "tou
     const { id, url } = await boot(page, request);
     // Independent storage: a second client cannot reconstruct links from
     // the sender's saved selection or other browser state.
-    const other = await browser.newPage({ baseURL });
+    const other = await browser.newPage({
+      baseURL,
+    });
     try {
       for (const [index, turn] of turns.entries()) {
         await page.locator("#chat-input").fill(turn.prompt);
         if (index) {
           await stage(page, turn);
-          await expectConversation(page, id, turns[index - 1]!.name);
+          await expectConversation(page, id, turns[index - 1]!.name, turn.name);
         }
         const response = page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname.endsWith("/prompts"));
         await activate(page.locator("#chat-send"));
@@ -320,7 +374,8 @@ for (const touch of [false, true]) test.describe(`switch agent on ${touch ? "tou
     if (touch) await send.tap();
     else await input.press("Enter");
     await expect.poll(() => prompts(request, turn.agent)).toEqual([
-      delivery, { conversationId: delivery.conversationId, text: draft },
+      delivery,
+      { conversationId: delivery.conversationId, text: draft },
     ]);
     expect(await prompts(request, "opencode")).toEqual([]);
   });

@@ -1,5 +1,8 @@
 import { mergeAssistantMessage } from "./usage";
-import { publicRow } from "./thread-id";
+import {
+  isSwitchBoundary,
+  publicRow,
+} from "./thread-id";
 import type { ChatEvent, ConversationConfiguration, ConversationItem, ConversationSnapshot, ConversationStatus, ConversationSummary, MessageAttachment, QueuedMessage, ReversibleHistoryState } from "./types";
 
 // `awaiting`: an immediate steer sent to the agent and not confirmed yet; it
@@ -303,7 +306,7 @@ export function applyChatEvent(current: ChatProjection, event: ChatEvent, cursor
 // timestamp was assigned after the destination accepted the first message.
 export function conversationOrder(left: ConversationItem, right: ConversationItem): number {
   return (left.segment ?? 0) - (right.segment ?? 0)
-    || Number(right.type === "notice" && right.code === "agent-switch") - Number(left.type === "notice" && left.code === "agent-switch")
+    || Number(isSwitchBoundary(right)) - Number(isSwitchBoundary(left))
     || left.createdAt - right.createdAt;
 }
 

@@ -1,3 +1,18 @@
+// Map public rows, worker references and native conversation IDs across CLI visits.
+import type { ConversationItem } from "./types";
+
+export const ACTIVE_UNAVAILABLE = "active-agent-unavailable";
+export const HISTORY_UNAVAILABLE = "history-unavailable";
+export const SWITCH_BOUNDARY = "agent-switch";
+
+export function isSwitchBoundary(item?: ConversationItem): boolean {
+  return item?.type === "notice" && item.code === SWITCH_BOUNDARY;
+}
+
+export function hasHistoryGap(items: readonly ConversationItem[]): boolean {
+  return items.some(item => item.type === "notice" && item.code === HISTORY_UNAVAILABLE);
+}
+
 /** Keep the initial visit's links stable; tool/task rows still name their
  * underlying call as `tool:<call>` and `task:<task>` in every visit. */
 export function publicRow(segment: number, id: string): string {

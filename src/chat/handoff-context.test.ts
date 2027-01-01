@@ -24,7 +24,7 @@ const input = { items: [review], hasOlder: false, text: "  🚀\nnext request  "
 
 test("a switch without room for history keeps a unique delivery marker or refuses before dispatch", () => {
   for (const items of [[], [review]]) {
-    const tight = { ...input, items, requireCorrelation: true, window: 180 };
+    const tight = { ...input, items, window: 180 };
     const first = buildHandoff(tight);
     expect(hasHandoffHeader(first.text)).toBe(true);
     expect(Buffer.byteLength(first.text)).toBeLessThanOrEqual(135);
@@ -54,7 +54,9 @@ test("first or replacement session gets the original once; a resumed range stays
   expect(first.text).toContain('"agent":"claude"');
   expect(buildHandoff({ ...input, firstPrompt })).toEqual(first);
   expect(buildHandoff(input).text).not.toContain("initial question");
-  expect(buildHandoff({ ...input, items: [] })).toEqual({ text: input.text, prefixBytes: 0, digest: "" });
+  const empty = buildHandoff({ ...input, items: [] });
+  expect(hasHandoffHeader(empty.text)).toBe(true);
+  expect(stripHandoff(empty.text, empty)).toBe(input.text);
 });
 
 test("only exact verified prefixes strip, retaining pasted lookalikes and the complete Unicode draft", () => {

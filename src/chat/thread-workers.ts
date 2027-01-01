@@ -3,7 +3,10 @@
 import type { Thread } from "./thread-store";
 import { ownedWorkerIdentity } from "./worker-dismissal-identity";
 import {
-  dismissalIdentifier, WORKER_EVIDENCE_LIMIT, WorkerEvidenceError, type WorkerEvidenceSnapshot,
+  dismissalIdentifier,
+  WORKER_EVIDENCE_LIMIT,
+  WorkerEvidenceError,
+  type WorkerEvidenceSnapshot,
 } from "./worker-dismissal-evidence";
 
 function unavailable(): never {
