@@ -16,6 +16,7 @@ import { measureChatWork } from "./performance";
 import { resolveWorkspaceFileReference } from "./file-references";
 import { commandSubject, describeToolDetail, deriveTodoActivities, patchDiffLines, todoActivitySummary, toolSubject, type DiffLine, type TodoEntry, type TodoSummary, type ToolDetail } from "./tool-detail";
 import type { AcceptedDraft, ChatProjection } from "./projection";
+import { startsTurn } from "./turn-prompt";
 import { ESTIMATE_LABEL, formatCost, hasPrice } from "./usage";
 import { wakeupRowLabel } from "./scheduled-wakeups";
 import { dateTime, dayLabel, fullDate, knownTime, localDayKey, localDaysBetween, nextLocalMidnight, weekdayClock } from "./dates";
@@ -999,7 +1000,7 @@ function turnDurations(items: readonly ConversationItem[]): Map<string, number> 
   const durations = new Map<string, number>();
   let promptAt: number | null = null;
   for (const item of items) {
-    if (item.type === "user_message") {
+    if (startsTurn(item)) {
       if (item.createdAt) promptAt = item.createdAt;
       continue;
     }
@@ -1577,7 +1578,7 @@ export function renderItem(item: ConversationItem, open: boolean, activeRequest:
     return `<div class="chat-item chat-wakeup-turn" data-chat-item-id="${id}"${stamp} role="note" aria-label="Wakeup turn"><div class="chat-wakeup-turn-head">${WAKEUP_ICON}<span class="chat-wakeup-turn-label">Wakeup</span>${back}</div>${item.text ? `<div class="chat-wakeup-turn-prompt">${escapeHtml(item.text)}</div>` : ""}</div>`;
   }
   if (item.type === "user_message") {
-    const action = allowRevert
+    const action = allowRevert && !item.withinTurn
       ? `<footer class="chat-message-actions"><button type="button" class="chat-message-revert" data-history-revert="${id}" aria-label="Revert message" title="Revert message"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M6 4 2.5 7.5 6 11M3 7.5h6a4 4 0 0 1 4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button></footer>`
       : "";
     return `<article class="chat-item chat-user-message" data-chat-item-id="${id}"${stamp}>${renderMessageAttachments(item.attachments)}${quotedMessageMarkup(item.text, "div")}${action}</article>`;

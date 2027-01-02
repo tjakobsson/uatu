@@ -7,7 +7,15 @@ import { CHAT_TEXT_BLOCKS, nativeVisualMessageIdentity, type ChatTextBlock } fro
 import type { NormalizedProviderEvent, NormalizedProviderUpdate } from "../provider";
 import { toolImageFields } from "../tool-images";
 import { LOGIN_FAILED_NOTICE_CODE as LOGIN_FAILED_CODE, PLAN_WARNING_UTILIZATION, RATE_LIMIT_ITEM_ID, REAUTHENTICATING_NOTICE_CODE as REAUTHENTICATING_CODE, type BackgroundTaskUsage, type ContextReportItem, type ConversationItem, type MessageAttachment, type ModelSelection, type StructuredQuestion, type TokenUsage } from "../types";
-import { foldCommandMarkup, parseTaskNotification, readsAsTaskNotification, readsAsWakeupPrompt, scheduledWakeupPrompt, type TranscriptEntry } from "./transcript";
+import {
+  foldCommandMarkup,
+  parseTaskNotification,
+  readsAsTaskNotification,
+  readsAsWakeupPrompt,
+  scheduledWakeupPrompt,
+  TASK_NOTIFICATION_ORIGIN,
+  type TranscriptEntry,
+} from "./transcript";
 import { IdNumbers } from "./transcript-ids";
 
 type RecordValue = Record<string, unknown>;
@@ -833,6 +841,7 @@ function normalizeMessage(
         createdAt: envelope.createdAt,
         text,
         ...(attachments.length ? { attachments } : {}),
+        ...(record.fromQueuedCommand === true ? { withinTurn: true as const } : {}),
       } }],
     };
   }
@@ -888,6 +897,9 @@ export type TranscriptAccounting = { messageId: string; createdAt: number; usage
 export class TranscriptNormalizer {
   private readonly positions = new IdNumbers();
   private readonly memory = createClaudeEventMemory();
+  private latestTimestamp = 0;
+  /** Set from a queued prompt until a later-dated entry: rows between belong after it. */
+  private afterPrompt = false;
 
   constructor(
     private readonly parentSessionId?: string,
@@ -903,12 +915,32 @@ export class TranscriptNormalizer {
     if (resolveModel) this.memory.resolveModel = resolveModel;
   }
 
+  /**
+   * When an entry's rows are dated. A queued prompt is dated when it was sent,
+   * but stored where the turn took it in, and pages sort by time: the earlier
+   * date would lift it above work it followed, even into the previous turn. So
+   * a prompt, and whatever is stored after it, is dated after the row before
+   * it. Not at the same time, which would leave their order to the ids.
+   */
+  private placeInTime(entry: TranscriptEntry): number {
+    const prompt = entry.fromQueuedCommand === true && entry.origin !== TASK_NOTIFICATION_ORIGIN;
+    let timestamp = entry.timestamp;
+    if (timestamp > this.latestTimestamp) this.afterPrompt = prompt;
+    else if (prompt || this.afterPrompt) {
+      this.afterPrompt = true;
+      timestamp = this.latestTimestamp + 1;
+    }
+    this.latestTimestamp = Math.max(this.latestTimestamp, timestamp);
+    return timestamp;
+  }
+
   add(entry: TranscriptEntry): void {
+    const timestamp = this.placeInTime(entry);
     const normalized = normalizeClaudeMessage(
       {
         type: entry.kind,
         uuid: entry.uuid,
-        timestamp: entry.timestamp,
+        timestamp,
         message: entry.message,
         ...(entry.subtype ? { subtype: entry.subtype } : {}),
         ...(entry.compactMetadata ? { compactMetadata: entry.compactMetadata } : {}),
@@ -916,6 +948,7 @@ export class TranscriptNormalizer {
         ...(entry.toolUseResult ? { toolUseResult: entry.toolUseResult } : {}),
         ...(entry.origin ? { origin: entry.origin } : {}),
         ...(entry.isMeta ? { isMeta: true } : {}),
+        ...(entry.fromQueuedCommand ? { fromQueuedCommand: true } : {}),
         ...(entry.turnOrigin ? { turnOrigin: entry.turnOrigin } : {}),
         ...(entry.error ? { error: entry.error } : {}),
       },

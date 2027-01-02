@@ -557,6 +557,12 @@ describe("chat domain validation", () => {
     expect(() => parseConversationItem({ id: "task:1", type: "background_task", createdAt: 1, taskId: "1", description: "d", status: "paused" })).toThrow(/background task status/);
   });
 
+  test("a prompt sent within a turn parses; any other value of its mark fails", () => {
+    const prompt = { id: "message:mid", type: "user_message" as const, createdAt: 1, text: "also this" };
+    expect(parseConversationItem({ ...prompt, withinTurn: true })).toEqual({ ...prompt, withinTurn: true });
+    expect(() => parseConversationItem({ ...prompt, withinTurn: false })).toThrow(/user message within-turn mark/);
+  });
+
   test("the scheduled status, wakeup rows, and a wakeup turn's origin parse; malformed ones fail", () => {
     expect(parseConversationItem({ id: "s", type: "turn_status", createdAt: 1, status: "scheduled" })).toBeTruthy();
     const row = { id: "wakeup:a1", type: "scheduled_wakeup", createdAt: 1, wakeupId: "a1", prompt: "check the build", recurring: false, schedule: "3 20 * * *", nextFireAt: 5, status: "pending" };

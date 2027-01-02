@@ -3047,6 +3047,24 @@ describe("reversible-history controls", () => {
     expect(button.getAttribute("aria-label")).toBe("Revert message");
   });
 
+  test("times a finished turn from the prompt that started it, not one sent within it", () => {
+    const host = target();
+    new TimelineRenderer().render(host, projectionWith([
+      { id: "message:opening", type: "user_message", createdAt: 1_000, text: "go" },
+      { id: "message:mid", type: "user_message", createdAt: 60_000, text: "also this", withinTurn: true },
+      { id: "status:done", type: "turn_status", createdAt: 66_000, status: "completed" },
+    ]), new Set());
+    expect(host.textContent).toContain("worked 1m 5s");
+  });
+
+  test("offers no Revert on a prompt sent within a turn", () => {
+    const host = target();
+    const item: ConversationItem = { id: "message:mid", type: "user_message", createdAt: 1, text: "also this", withinTurn: true };
+    new TimelineRenderer().render(host, projectionWith([item]), new Set(), true, true);
+    expect(host.querySelector('[data-chat-item-id="message:mid"]')?.textContent).toContain("also this");
+    expect(host.querySelector("[data-history-revert]")).toBeNull();
+  });
+
   test("reconciles escaped hidden turns and hides the dock when restored", () => {
     const shell = document.createElement("details");
     const label = document.createElement("span");

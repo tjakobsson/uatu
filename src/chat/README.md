@@ -53,6 +53,7 @@ The agent chat surface — shared seam + machinery at the root; agent-specific s
 - `task-inspection.ts` — drives the running-task drill-down: an agent task's live child transcript, a shell task's output tail, and the re-read from disk that follows a run which streams nothing.
 - `timeline-renderer.ts` — the timeline renderer.
 - `tool-images.ts` — Keeps tool result images as thumbnails or reports that a screenshot was not retained.
+- `turn-prompt.ts` — tells the prompt that starts a turn from one sent into a running turn, for the clocks that time a turn.
 - `turn-liveness.ts` — holds the agent-neutral facts each normalizer writes so image capture knows when a reply's text is final and its turn has ended.
 - `types.ts` — the seam types (with `provider.ts`).
 - `uatu-tools/display-name.ts` — Maps registered tool names from both agents to readable labels.

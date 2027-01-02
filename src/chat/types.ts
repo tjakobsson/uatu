@@ -337,6 +337,9 @@ export type UserMessageItem = TimelineItemBase & {
   // `wakeupId` names the `scheduled_wakeup` that fired, when known.
   origin?: "wakeup";
   wakeupId?: string;
+  // Sent while a turn ran, and taken into it: history reverts whole turns, so
+  // this message is no revert target of its own.
+  withinTurn?: true;
 };
 
 /**
