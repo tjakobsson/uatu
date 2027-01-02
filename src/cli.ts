@@ -516,7 +516,7 @@ async function runWatch(options: WatchOptions, childPolicy: ReturnType<typeof re
     // Starts the transcript scan worker now rather than at the first Claude
     // history read and runs one tiny scan through it (a temporary file below
     // the cache root): 1 when that scan ran in the worker and returned the
-    // expected entries, 0 otherwise, so the compiled binary's debug smoke run
+    // expected rows, 0 otherwise, so the compiled binary's debug smoke run
     // proves a scan works in the bundled worker, not just that it started.
     void scanRunsInWorker(transcriptScanner, cacheRoot).then(ran => metrics.set(TRANSCRIPT_SCAN_WORKER_CHECK_GAUGE, ran ? 1 : 0));
     ndjsonAppender = new NdjsonAppender(ndjsonPath);

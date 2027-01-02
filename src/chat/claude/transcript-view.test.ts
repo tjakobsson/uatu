@@ -130,3 +130,16 @@ test("each stored message is attributed by the model it reports, whatever the on
   expect(await models()).toEqual(["claude-opus-5[1m]", "claude-opus-5", "claude-opus-5"]);
   expect(await models(id => id === "claude-opus-5" ? "opus" : id)).toEqual(["claude-opus-5[1m]", "opus", "opus"]);
 });
+
+test("the launchers of some runs are those among all launchers, at any boundary", async () => {
+  const file = transcriptFile(crossing().join("") + launch("a3", "t3") + result("r3", "t3", { toolUseResult: { agentId: "run0" } }));
+  const index = new TranscriptIndex();
+  for (const boundary of [undefined, 0, 1, 2]) {
+    const view = await index.read(source(file, { boundary }));
+    for (const runs of [[], ["sub:session:run0"], ["sub:session:run0", "sub:session:run1"], ["sub:session:absent"]].map(ids => new Set(ids))) {
+      expect(view.launchers(runs)).toEqual(view.launchers().filter(item => item.type === "tool" && runs.has(item.childConversationId!)));
+    }
+  }
+  const whole = await index.read(source(file));
+  expect(whole.launchers(new Set(["sub:session:run0"])).map(item => item.id)).toEqual(["tool:t0", "tool:t3"]);
+});

@@ -630,8 +630,15 @@ export class HistoryReader {
     // Attribution orders a child's launchers across the whole conversation.
     // Without the timeline, the rows that matter here are the launchers and
     // the subagent tool rows a native origin or the projection associates.
+    // An older page attributes only its own rows, so their children's rows
+    // suffice, unless the provider can revoke associations: then every
+    // child's cohort is checked.
+    const ownChildren = cursor && !this.ctx.provider.watchWorkerAssociations
+      ? new Set(items.flatMap(item => (item.type === "tool" || item.type === "background_task") && item.childConversationId ? [item.childConversationId] : []))
+      : undefined;
     const accountingSource = page.timeline ?? (page.facts ? accountingCandidates(page.facts, [...nativeToolChildren.keys(),
-      ...sourceProjection.filter(known => known.type === "tool" && known.childConversationId !== undefined).map(known => known.id)]) : undefined);
+      ...sourceProjection.filter(known => known.type === "tool" && known.childConversationId !== undefined
+        && (!ownChildren || ownChildren.has(known.childConversationId))).map(known => known.id)]) : undefined);
     const accountingItems = accountingSource?.map(item => {
       const retained = item.type === "tool" ? retainToolAssociation(item, sourceProjection) : item;
       // Optional enrichment stripped this exact launcher's child before the

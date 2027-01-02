@@ -5044,6 +5044,8 @@ describe("ClaudeProvider sessions", () => {
         workspacePath: workspace, stateFile: path.join(workspace, ".uatu-test-state.json"), executable: "/bin/claude", catalogProbe: false, configDir,
         queryFactory: input => new FakeQuery(input),
       });
+      // One of these transcripts is large enough to move rows to disk.
+      (provider as unknown as { transcripts: TranscriptIndexes }).transcripts = new TranscriptIndexes(undefined, undefined, { directory: path.join(workspace, "rows") });
       return { provider, forkFile };
     }
 
