@@ -2,7 +2,7 @@
   "$schema": "./contract.schema.json",
   "schemaVersion": 1,
   "stability": "experimental",
-  "hubApiRevision": 16,
+  "hubApiRevision": 17,
   "workspaceApiRevision": 41,
   "productVersion": null,
   "sourceCommit": null,

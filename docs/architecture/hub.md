@@ -116,6 +116,35 @@ topic without touching the page's own document or conversation selection. Design
 model, provenance, parent credential inheritance) is in
 `openspec/changes/archive/2026-09-20-add-git-worktree-workspaces/design.md`.
 
+Creation has four modes: `new-branch`, `existing-local`, `remote-tracking`
+and `pull-request` (design D12 of `openspec/changes/add-github-pr-review/`).
+A pull request is named by number and by one of the repository's configured
+remotes; the Hub never calls GitHub. Inside the repository's fence,
+`fetchPullRequestHead` (`worktree-fetch.ts`) fetches `refs/pull/<n>/head`
+alone, with the parent's credential policy and the same prompt-free
+environment as Fetch remote branches. The fetch writes into an
+operation-scoped scratch ref under `refs/uatu/`, which is read back and
+deleted. `--refmap=` prevents a configured fetch mapping from also updating
+a local branch. The fetch writes no `FETCH_HEAD`. A ref the remote does not
+publish is `ref-unavailable` (a wrong number, or a remote that is not the pull
+request's GitHub repository), and nothing is journaled. The checkout is on
+local branch `pr/<n>` (`pullRequestWorktreeBranch` in
+`shared/worktree-branches.ts`; the folder follows the usual
+`<main>.worktrees/pr-<n>` rule). A new `pr/<n>` is made after the journal
+reaches `creating`: first `branch.pr/<n>.remote` and `.merge` (so `git pull`
+follows the pull request and the child's detection finds it), then
+`git branch --no-track` at the fetched commit, then the ordinary `git worktree
+add`. A crash after the upstream is written leaves only configuration. A
+crash after the branch leaves a `pr/<n>` with exactly that upstream, which the
+retry reuses. An existing `pr/<n>` with exactly that upstream is checked out
+as it is, never reset or fast-forwarded, and the result's `pullRequestHead`
+lets the client say when it differs. Any other `pr/<n>` is `branch-exists`.
+Such a checkout is read-only in practice: its upstream is a pull ref, so
+pushes do not reach the fork. A same-repository pull request needs no new
+mode. The client runs `fetch`, then checks out the head branch with
+`existing-local` when it exists locally, else `remote-tracking` on
+`<remote>/<head>`, which keeps it pushable.
+
 Deletion's safety inspection (`inspectRemovalSafety` in `worktree-delete.ts`)
 returns the first blocker in a fixed order — identity, Git lock, nested linked
 worktree, Git operation markers, then submodules and nested repositories: the
@@ -153,7 +182,7 @@ deleting a large ignored `node_modules/` can take far longer than a probe.
 
 ## The workspace switcher
 
-The capability is specified in `openspec/specs/workspace-switcher/`. The switcher names the checkout the page is *working in* (its files, terminal and agent) in the same words everywhere, and is the way to another checkout. It is offered only in a Hub.
+The capability is specified in `openspec/specs/workspace-switcher/`. The switcher names the checkout the page is *working in* (its files, terminal and agent) in the same words everywhere, and is the way to another checkout. It is offered in a Hub, or with GitHub data; its pull request parts are under [The switcher's pull requests](./pull-request-review.md#the-switchers-pull-requests).
 
 | Piece | Where |
 |---|---|

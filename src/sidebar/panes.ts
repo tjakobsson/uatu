@@ -4,10 +4,12 @@
 
 import {
   MIN_PANE_CONTENT_PX,
+  PANE_FLOOR_PX,
   allocatePaneHeights,
   paneParticipatesInStack,
   requestsForFittedHeights,
   tradePaneHeight,
+  wholeRowTrim,
   type PaneHeightRequest,
 } from "./pane-stack";
 import { renderSidebar } from "./shell";
@@ -71,13 +73,41 @@ function touchAccordion(): boolean {
 // is hidden (its × in touch mode, or a desktop layout that hid it), the first
 // pane still shown, so hiding a pane never leaves only folded headers.
 function touchExpandedShown(): PaneId | null {
-  if (touchExpandedPane === null || appState.panes[touchExpandedPane].visible) return touchExpandedPane;
-  return ALL_PANE_DEFS.find(pane => appState.panes[pane.id].visible)?.id ?? null;
+  if (touchExpandedPane === null || paneShown(touchExpandedPane)) return touchExpandedPane;
+  return ALL_PANE_DEFS.find(pane => paneShown(pane.id))?.id ?? null;
+}
+
+// Desktop, while the workspace views another pull request (the Files pane
+// lists its files): Change Overview describes the checkout, not that pull
+// request, so it folds and its room goes to the pull request's files. A fold
+// or unfold made while viewing is the reader's choice from then on (per
+// device); the pane's own flag, for when nothing is viewed, stays as it was.
+const VIEWING_OVERVIEW_KEY = "uatu:change-overview-while-viewing";
+let viewingPullRequest = false;
+
+function readViewingOverviewCollapsed(): boolean {
+  try {
+    return presentationLocalStorage()?.getItem(VIEWING_OVERVIEW_KEY) !== "expanded";
+  } catch {
+    return true;
+  }
+}
+
+let viewingOverviewCollapsed = readViewingOverviewCollapsed();
+
+// The Files pane's pull request scope says whether another pull request is
+// viewed. Returns whether that changed (the stack then needs a render).
+export function setViewingPullRequest(viewing: boolean): boolean {
+  if (viewing === viewingPullRequest) return false;
+  viewingPullRequest = viewing;
+  return true;
 }
 
 // Whether a pane is folded to its header in the current mode.
 export function paneCollapsed(id: PaneId): boolean {
-  return touchAccordion() ? touchExpandedShown() !== id : appState.panes[id].collapsed;
+  if (touchAccordion()) return touchExpandedShown() !== id;
+  if (id === "change-overview" && viewingPullRequest) return viewingOverviewCollapsed;
+  return appState.panes[id].collapsed;
 }
 
 // Expands or folds a pane in the current mode and persists that mode's
@@ -88,6 +118,15 @@ function setPaneExpanded(id: PaneId, expanded: boolean): void {
     touchExpandedPane = expanded ? id : shown === id ? null : shown;
     try {
       presentationLocalStorage()?.setItem(TOUCH_EXPANDED_PANE_KEY, touchExpandedPane ?? "none");
+    } catch {
+      // Ignore storage failures (private mode, quota, etc.).
+    }
+    return;
+  }
+  if (id === "change-overview" && viewingPullRequest) {
+    viewingOverviewCollapsed = !expanded;
+    try {
+      presentationLocalStorage()?.setItem(VIEWING_OVERVIEW_KEY, expanded ? "expanded" : "collapsed");
     } catch {
       // Ignore storage failures (private mode, quota, etc.).
     }
@@ -186,6 +225,8 @@ export function initSidebarPanes() {
       const startY = event.clientY;
       const drag = startBoundaryDrag(pane, partner);
 
+      // A drag sets heights outright: no whole-row adjustment until the next fit.
+      rowTrims.clear();
       const onMove = (moveEvent: PointerEvent) => {
         drag.move(moveEvent.clientY - startY);
       };
@@ -258,6 +299,8 @@ export function initSidebarPanes() {
         const dragThreshold = 8;
         let dragging = false;
 
+        // A drag sets heights outright: no whole-row adjustment until the next fit.
+        rowTrims.clear();
         const onMove = (moveEvent: PointerEvent) => {
           if (!drag) {
             return;
@@ -372,6 +415,27 @@ export function persistPaneState(): void {
   }
 }
 
+// A pane whose feature this session does not serve (the Pull request pane
+// without GitHub data) carries `data-pane-unavailable`: it stays out of the
+// stack and the panels menu, whatever its stored visibility says. The
+// attribute is authored in index.html so the pane never flashes in first.
+function paneUnavailable(id: PaneId): boolean {
+  return document.querySelector(`[data-pane-id="${id}"]`)?.hasAttribute("data-pane-unavailable") ?? true;
+}
+
+export function setPaneAvailable(id: PaneId, available: boolean): void {
+  const element = document.querySelector<HTMLElement>(`[data-pane-id="${id}"]`);
+  if (!element || element.hasAttribute("data-pane-unavailable") === !available) return;
+  element.toggleAttribute("data-pane-unavailable", !available);
+  syncPaneDom();
+  renderPanelsMenu();
+  schedulePaneHeightNormalization();
+}
+
+function paneShown(id: PaneId): boolean {
+  return appState.panes[id].visible && !paneUnavailable(id);
+}
+
 export function syncPaneDom() {
   const growPaneId = paneIdToGrow();
   const touch = touchAccordion();
@@ -382,14 +446,17 @@ export function syncPaneDom() {
     }
     const state = appState.panes[pane.id];
     const collapsed = paneCollapsed(pane.id);
-    element.hidden = !state.visible;
+    element.hidden = !paneShown(pane.id);
     element.classList.toggle("is-collapsed", collapsed);
     if (touch && !collapsed) {
-      // The accordion's one expanded pane takes the rest of the stack.
-      element.style.flex = "1 1 0px";
+      // The accordion's one expanded pane takes the rest of the stack. The
+      // Pull request pane is a summary, not a list: it is as tall as what it
+      // shows (scrolling past the room left), and the folded headers follow
+      // right under it instead of under a blank stretch.
+      element.style.flex = pane.id === "pull-request" ? "0 1 auto" : "1 1 0px";
       delete element.dataset.paneFitted;
     } else if (!touch && state.height && !collapsed) {
-      element.style.flex = `${pane.id === growPaneId ? 1 : 0} 1 ${state.height}px`;
+      element.style.flex = `${pane.id === growPaneId ? 1 : 0} 1 ${state.height + (rowTrims.get(pane.id) ?? 0)}px`;
       element.dataset.paneFitted = "true";
     } else {
       element.style.removeProperty("flex");
@@ -404,6 +471,17 @@ export function syncPaneDom() {
   }
 }
 
+// A pane's title when it is not its label (the Files pane while a pull
+// request is picked: "PR #n files"). Set through here so touch mode's title
+// button keeps its text.
+const paneTitles = new Map<PaneId, string>();
+
+export function setPaneTitle(id: PaneId, title: string): void {
+  paneTitles.set(id, title);
+  const heading = document.querySelector<HTMLElement>(`[data-pane-id="${id}"] > .pane-header h2`);
+  if (heading) (heading.querySelector<HTMLElement>(":scope > [data-pane-toggle]") ?? heading).textContent = title;
+}
+
 // Touch mode: the title is a button that toggles the pane (its ::before
 // covers the header row, so the whole row except the actions answers a tap);
 // desktop keeps the plain heading and its − / + button.
@@ -411,7 +489,7 @@ function syncPaneTitle(element: HTMLElement, pane: (typeof ALL_PANE_DEFS)[number
   const heading = element.querySelector<HTMLHeadingElement>(":scope > .pane-header h2");
   if (!heading) return;
   let toggle = heading.querySelector<HTMLButtonElement>(":scope > [data-pane-toggle]");
-  const title = pane.label;
+  const title = paneTitles.get(pane.id) ?? pane.label;
   if (!touch) {
     if (toggle) heading.textContent = title;
     return;
@@ -435,7 +513,7 @@ function paneIdToGrow(): PaneId | null {
   if (filesState.visible && !paneCollapsed("files")) {
     return "files";
   }
-  const visible = ALL_PANE_DEFS.filter(pane => appState.panes[pane.id].visible && !paneCollapsed(pane.id));
+  const visible = ALL_PANE_DEFS.filter(pane => paneShown(pane.id) && !paneCollapsed(pane.id));
   return visible.at(-1)?.id ?? null;
 }
 
@@ -477,7 +555,7 @@ function measureStackFit(): StackFit | null {
       Boolean(
         pane.element
         && paneParticipatesInStack({
-          visible: pane.state.visible,
+          visible: paneShown(pane.id),
           collapsed: paneCollapsed(pane.id),
         }),
       ),
@@ -488,7 +566,7 @@ function measureStackFit(): StackFit | null {
   }
 
   const collapsedHeight = ALL_PANE_DEFS.reduce((sum, pane) => {
-    if (!appState.panes[pane.id].visible || !paneCollapsed(pane.id)) {
+    if (!paneShown(pane.id) || !paneCollapsed(pane.id)) {
       return sum;
     }
     const element = document.querySelector<HTMLElement>(`[data-pane-id="${pane.id}"]`);
@@ -507,6 +585,7 @@ function measureStackFit(): StackFit | null {
         id: pane.id,
         requested: pane.state.height ?? pane.element.getBoundingClientRect().height,
         minimum: paneMinimumHeight(pane.element),
+        required: paneEssentialContentHeight(pane.element) !== null,
       },
     })),
     available,
@@ -519,13 +598,61 @@ function normalizePaneHeightsToStack() {
   if (!fit) {
     return;
   }
-  const heights = allocatePaneHeights(fit.panes.map(pane => pane.request), fit.available, fit.growId);
+  const heights = allocatePaneHeights(fit.panes.map(pane => pane.request), fit.available, fit.growId, PANE_FLOOR_PX);
   // The fit is the DOM's alone: the stored heights stay what the user asked
   // for, so a window shrunk and then restored gets them back.
   for (const pane of fit.panes) {
     const height = Math.round(heights.get(pane.id) ?? 0);
     pane.element.style.flex = `0 0 ${height}px`;
   }
+  // A pane of rows ends on a whole row: the pixels of a row its bottom would
+  // cut go to the grow pane (or, when it is the grow pane, the one above).
+  // Only the laid-out size moves (rowTrims, which syncPaneDom applies too);
+  // the stored heights stay the allocation, so repeated fits never ratchet
+  // a pane smaller.
+  rowTrims.clear();
+  for (const [index, pane] of fit.panes.entries()) {
+    const trim = paneRowTrim(pane.element);
+    if (trim <= 0) continue;
+    const receiver = pane.id !== fit.growId ? fit.panes.find(other => other.id === fit.growId) : fit.panes[index - 1];
+    if (!receiver) continue;
+    rowTrims.set(pane.id, (rowTrims.get(pane.id) ?? 0) - trim);
+    rowTrims.set(receiver.id, (rowTrims.get(receiver.id) ?? 0) + trim);
+  }
+  for (const pane of fit.panes) {
+    const trim = rowTrims.get(pane.id);
+    if (trim) pane.element.style.flex = `0 0 ${Math.round(heights.get(pane.id) ?? 0) + trim}px`;
+  }
+}
+
+// Laid-out height adjustments from the last fit (whole rows), by pane.
+const rowTrims = new Map<PaneId, number>();
+
+// What a `[data-pane-rows]` pane body gives up to end on a whole row at
+// scroll 0 (wholeRowTrim).
+function paneRowTrim(pane: HTMLElement): number {
+  const body = pane.querySelector<HTMLElement>(":scope > .pane-body[data-pane-rows]");
+  if (!body || body.clientHeight === 0) return 0;
+  const { rows, origin } = paneRows(body);
+  const end = body.querySelector<HTMLElement>("[data-pane-essential-end]")?.getBoundingClientRect().bottom;
+  return wholeRowTrim(rows, body.clientHeight, end === undefined ? 0 : end - origin);
+}
+
+// A `[data-pane-rows]` body's rows in its content coordinates (0 at the
+// top of its scrolled content): the children of `[data-pane-rows]`
+// elements, nested ones expanded, hidden ones left out.
+export function paneRows(body: HTMLElement): { rows: { top: number; bottom: number }[]; origin: number } {
+  const origin = body.getBoundingClientRect().top + (parseFloat(getComputedStyle(body).borderTopWidth) || 0) - body.scrollTop;
+  const rows: { top: number; bottom: number }[] = [];
+  const collect = (container: Element) => {
+    for (const child of container.children) {
+      if (child.hasAttribute("data-pane-rows")) { collect(child); continue; }
+      const rect = child.getBoundingClientRect();
+      if (rect.height > 0) rows.push({ top: rect.top - origin, bottom: rect.bottom - origin });
+    }
+  };
+  collect(body);
+  return { rows, origin };
 }
 
 // One boundary drag, shared by the desktop resizer and the coarse-pointer
@@ -572,16 +699,38 @@ function startBoundaryDrag(grown: HTMLElement, partner: HTMLElement): { move: (d
 }
 
 // The smallest height an expanded pane may take: its fixed chrome (header
-// and any toolbar) plus a few rows of content. Every pane follows the same
-// rule, for the stack allocation and for both resize gestures.
+// and any toolbar) plus a few rows of content, or plus its essential content
+// when it marks one. Every pane follows the same rule, for the stack
+// allocation and for both resize gestures.
 function paneMinimumHeight(pane: HTMLElement): number {
+  const essential = paneEssentialContentHeight(pane);
+  const body = pane.querySelector<HTMLElement>(":scope > .pane-body");
+  if (essential !== null && body) {
+    // Everything around the body's content box stays as it is.
+    const around = pane.getBoundingClientRect().height - body.clientHeight;
+    return Math.ceil(around + Math.max(MIN_PANE_CONTENT_PX, essential));
+  }
   const chrome = Array.from(pane.querySelectorAll<HTMLElement>(":scope > .pane-header, .pane-toolbar"))
     .reduce((sum, element) => sum + element.getBoundingClientRect().height, 0);
   return Math.ceil(chrome) + MIN_PANE_CONTENT_PX;
 }
 
+// A pane whose body holds a `[data-pane-essential-end]` element (the Pull
+// request pane's actions) must show everything down to it: the height from
+// the body's top to that element's bottom, padding included. Null for other
+// panes, and while the pane is not laid out (a hidden touch tab).
+function paneEssentialContentHeight(pane: HTMLElement): number | null {
+  const body = pane.querySelector<HTMLElement>(":scope > .pane-body");
+  const end = body?.querySelector<HTMLElement>("[data-pane-essential-end]");
+  if (!body || !end || body.clientWidth === 0) return null;
+  const style = getComputedStyle(body);
+  const top = body.getBoundingClientRect().top + (parseFloat(style.borderTopWidth) || 0);
+  const bottom = end.getBoundingClientRect().bottom + (parseFloat(getComputedStyle(end).marginBottom) || 0);
+  return bottom - top + body.scrollTop + (parseFloat(style.paddingBottom) || 0);
+}
+
 export function renderPanelsMenu() {
-  panelsMenuElement.innerHTML = ALL_PANE_DEFS.map(pane => {
+  panelsMenuElement.innerHTML = ALL_PANE_DEFS.filter(pane => !paneUnavailable(pane.id)).map(pane => {
     const checked = appState.panes[pane.id].visible ? " checked" : "";
     return `
       <label class="panel-option">

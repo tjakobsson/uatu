@@ -7,6 +7,7 @@
 // when the page comes back into view, and as it is left. Nothing is written
 // outside a Hub, or when the Hub named no user.
 
+import { pullRequestStore } from "../github/pull-request-store";
 import { appBasePath } from "../shared/app-url";
 import {
   HUB_USER_SCOPE_META,
@@ -36,7 +37,9 @@ export function trackHubLocation(workspace: string, registration: () => { name: 
   rememberHubLocation = writeWhileShown(document, window, () => {
     const current = registration();
     if (!current) return;
-    const location = hubReturnLocation(workspace, current.path, current.name, new URL(window.location.href), appBasePath());
+    const location = hubReturnLocation(workspace, current.path, current.name, new URL(window.location.href), appBasePath(), number =>
+      pullRequestStore.detail(number)?.summary.title ?? null,
+    );
     try {
       window.localStorage.setItem(hubReturnStorageKey(scope), JSON.stringify(location));
     } catch {

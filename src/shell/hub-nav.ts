@@ -7,7 +7,9 @@
 // more than one repository; the current workspace is the status card, not
 // a row), each row's `More actions` menu (Delete worktree, Remove from Uatu,
 // Retry refresh, as the Hub's state allows), `+ New` for the current
-// repository, and the footer's Hub links.
+// repository, the footer's Hub links, and what each repository group's pull
+// requests need: its checkouts, worktree source, a Start that stays on this
+// page, and a way to open a pull request in another workspace.
 // Everywhere else — a source run, the e2e harness — the page carries no
 // Hub marker (`<meta name="uatu-hub">`, which the Hub's proxy adds) or the
 // base path is "/", and nothing registers.
@@ -40,10 +42,13 @@ import { AttentionNotices, renderAttentionNotices } from "./attention-notice";
 import {
   applyWorkspaceActivity,
   checkoutName,
+  checkoutBranchLabel,
+  checkoutRepositoryKey,
   checkoutStateWord,
   chipBranchLabel,
   currentSessionRunning,
   foldNewerActivity,
+  repositoryPullRequests,
   repositoryTitle,
   switcherBadge,
   workspaceName,
@@ -51,6 +56,7 @@ import {
   type WorkspaceActivityMap,
 } from "./checkout-model";
 import { trackHubLocation } from "./hub-return";
+import { noteViewIntent } from "./view-intent";
 import { awaitConfirmedLive, holdManualReload, liveChannel } from "./live";
 import { setCurrentSessionRunning } from "./session-running";
 import { refreshSwitcher, registerSwitcherHub, type SwitcherHub, type SwitcherHubFacts } from "./switcher";
@@ -268,7 +274,8 @@ export function initHubNav(): void {
   // node cannot carry it. Cleared once the workspace runs.
   const rowStart = new Map<string, StartState>();
 
-  // A start of `workspace` from the switcher: a row or the status card. Only
+  // A start of `workspace` from the switcher: a row, the status card, or Go
+  // to its worktree (a pull request's). Only
   // a successful start of ANOTHER workspace navigates:
   // the current one is already on screen, and its page recovers from the
   // stream once the session is back (the connection indicator offers the
@@ -342,6 +349,70 @@ export function initHubNav(): void {
     startCurrent: () => {
       const current = latest.find(entry => entry.id === currentId);
       if (current) startAndGo(current);
+    },
+    // A repository's checkout of `branch` (a pull request's), if any: the
+    // current repository's, or the one whose main checkout is `repositoryKey`.
+    findCheckout: (branch, repositoryKey) => {
+      const mainId = repositoryKey ?? checkoutsView.mainCheckout()?.id;
+      if (!mainId) return null;
+      const match = latest.find(entry => (entry.id === mainId || entry.parentId === mainId) && entry.branch === branch && !entry.detached);
+      if (!match) return null;
+      const state = checkoutStateWord(match, activity, latest);
+      return { id: match.id, label: checkoutBranchLabel(match), current: match.id === currentId, state: state?.text ?? null, tone: state?.tone ?? null };
+    },
+    goTo: id => {
+      const workspace = latest.find(entry => entry.id === id);
+      if (!workspace || workspace.availability) return;
+      if (workspace.running) hubNavigation(hubWorkspaceUrl(workspace.id));
+      else startAndGo(workspace);
+    },
+    repositoryName: repositoryKey => {
+      const main = repositoryKey ? latest.find(entry => entry.id === repositoryKey) : checkoutsView.mainCheckout();
+      return main ? workspaceName(main) : repositoryKey ?? "this repository";
+    },
+    // A pull request checkout is created from the main checkout (the current
+    // repository's, or `repositoryKey`'s), through the Hub's published
+    // worktree family (shell/pull-request-checkout.ts).
+    worktreeSource: repositoryKey => {
+      const main = repositoryKey ? latest.find(entry => entry.id === repositoryKey) : checkoutsView.mainCheckout();
+      return worktreeApi && main?.createWorktree ? { api: worktreeApi, sourceId: main.id } : null;
+    },
+    currentRepositoryKey: () => {
+      const current = latest.find(entry => entry.id === currentId);
+      return current ? checkoutRepositoryKey(latest, current) : null;
+    },
+    // A repository group's pull request facts as the Hub's list says them
+    // now (its source, its Start), or null when no such group is listed.
+    pullRequestRepository: key => latest.some(entry => entry.id === key || entry.parentId === key)
+      ? repositoryPullRequests(latest, activity, key, currentId, id => rowStart.get(id) ?? null)
+      : null,
+    // A repository group's Start, which lists its pull requests: the session
+    // starts and the page stays; the Hub's report that it runs re-renders
+    // the group, which then reads the list.
+    startForPullRequests: id => {
+      const workspace = latest.find(entry => entry.id === id);
+      if (!workspace || workspace.availability || rowStart.get(id) === "starting") return;
+      rowStart.set(id, "starting");
+      refreshSwitcher();
+      void startWorkspaceSession(id).then(outcome => {
+        if (!outcome.ok) {
+          rowStart.set(id, outcome.unlock ? "unlock" : "failed");
+          refreshSwitcher();
+          return;
+        }
+        // `Starting…` until the list read after the start says it runs.
+        void refreshHubState().finally(() => {
+          rowStart.delete(id);
+          refreshSwitcher();
+        });
+      });
+    },
+    // View a pull request in another workspace: that workspace's page on it,
+    // its Preview in front (view-intent.ts).
+    openPullRequestIn: (id, number) => {
+      const url = `${hubWorkspaceUrl(id)}?pr=${number}`;
+      noteViewIntent(url);
+      hubNavigation(url);
     },
     footerLinks: () => [
       { label: "Hub dashboard", href: hubUrl("/") },

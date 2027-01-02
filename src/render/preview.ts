@@ -415,10 +415,14 @@ export async function __drainMermaidQueueForTests(): Promise<void> {
   }
 }
 
+// Move the block's line range and optional PR thread marker to the diagram.
 export function replaceMermaidCodeBlocks(html: string): string {
   return html.replaceAll(
-    /<pre(?:\s[^>]*)?><code class="language-mermaid">([\s\S]*?)<\/code><\/pre>/g,
-    (_match, source) => `<div class="mermaid">${source}</div>`,
+    /<pre(\s[^>]*)?><code class="language-mermaid">([\s\S]*?)<\/code><\/pre>/g,
+    (_match, attrs: string | undefined, source: string) => {
+      const lines = attrs?.match(/ data-(?:uatu-lines="\d+-\d+"|source-line="\d+")/g);
+      return `<div class="mermaid"${lines?.join("") ?? ""}>${source}</div>`;
+    },
   );
 }
 

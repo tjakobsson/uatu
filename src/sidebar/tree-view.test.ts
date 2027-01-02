@@ -174,6 +174,34 @@ describe("TreeView selection lifecycle with the real library", () => {
     expect(tree().getSelectedPaths()).toEqual([leaf]);
   });
 
+  it("places review marks only on the owning roots, including a watched subdirectory with a duplicate label", async () => {
+    const root = (id: string, path: string, file: string) => makeRoot({
+      id, path, label: "project",
+      docs: [{ id: `${path}/${file}`, rootId: id, relativePath: file, name: "guide.md", kind: "markdown", mtimeMs: 0 }],
+    });
+    view.update([
+      root("other", "/other", "docs/guide.md"),
+      root("repo", "/repo", "docs/guide.md"),
+      root("docs", "/repo/docs", "guide.md"),
+    ], null);
+    for (const path of ["project/", "project/docs/", "project (2)/", "project (2)/docs/", "project (3)/"]) directory(path).expand();
+    const marks = new Map([
+      ["docs/guide.md", { threads: 2, pending: 1 }],
+      ["guide.md", { threads: 9, pending: 0 }],
+    ]);
+    view.setReviewMarks(marks, "#42", { rootPath: "/repo", watchedRootIds: ["repo", "docs"] });
+    await Promise.resolve();
+    const row = (path: string) => container.shadowRoot!.querySelector(`[data-item-path="${path}"]`)!.textContent!;
+    expect(row("project/docs/guide.md")).not.toContain("💬");
+    expect(row("project (2)/docs/guide.md")).toContain("💬2");
+    expect(row("project (3)/guide.md")).toContain("✎1");
+    view.setReviewMarks(marks, "#42", { rootPath: "/other", watchedRootIds: ["other"] });
+    await Promise.resolve();
+    expect(row("project/docs/guide.md")).toContain("💬2");
+    expect(row("project (2)/docs/guide.md")).not.toContain("💬");
+    expect(row("project (3)/guide.md")).not.toContain("✎");
+  });
+
   it("a tree of only unlisted ignored folders stays visible, and filters hide folder rows without failing", () => {
     const folderOnly: RootGroup[] = [{ id: "r1", label: "r1", path: "/r1", hiddenCount: 0, docs: [],
       folders: [{ id: "/r1/build", rootId: "r1", relativePath: "build/", listed: false, revision: 0 }] }];

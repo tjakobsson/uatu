@@ -62,6 +62,8 @@ import { consumeChildPolicyDescriptor } from "./session-contract/bootstrap";
 import type { readChildPolicyBootstrap } from "./session-contract/policy";
 import { formatReadyLine, resolveUatuArgv, takePolicyBootstrapFlag } from "./session-contract/spawn";
 import { mintSessionToken } from "./session-contract/token";
+import { githubServiceFromEnvironment, type GithubService } from "./github/service";
+import { onPullRequestBaseChange } from "./document/pull-request-base";
 
 async function main() {
   // Watchdog mode short-circuits the rest of CLI parsing — when uatu is
@@ -192,6 +194,8 @@ async function runWatch(options: WatchOptions, childPolicy: ReturnType<typeof re
   let server: ReturnType<typeof Bun.serve> | null = null;
   let terminalServer: ReturnType<typeof createTerminalServer> | null = null;
   let chatService: MultiAgentChatService | null = null;
+  let githubService: GithubService | null = null;
+  let stopPullRequestBaseWatch: (() => void) | null = null;
   // Render requests for the user's open tabs (add-html-view-and-agent-render
   // D7), shared by the routes and the render tools. The render page reaches
   // the conversation's stream through the chat service.
@@ -261,6 +265,16 @@ async function runWatch(options: WatchOptions, childPolicy: ReturnType<typeof re
 
     let boundary: MediaHttpBoundary<ReturnType<typeof Bun.serve>> | undefined;
     let workspaceRoutes!: ReturnType<typeof buildRoutes>;
+    // GitHub pull requests through the session's own `gh` (UATU_GITHUB =
+    // off | read | full, default read), or the in-memory fake with
+    // UATU_GITHUB_FAKE=1. Null with `off` (src/github/service.ts).
+    const github = githubServiceFromEnvironment(process.env, {
+      repositoryRoot: id => watchSession?.getRepositories()?.find(repository => repository.id === id)?.rootPath ?? null,
+    });
+    githubService = github;
+    // The checked-out branch's pull request base moved (a new association, a
+    // retargeted base): changed files depend on it, so collect Git data again.
+    stopPullRequestBaseWatch = onPullRequestBaseChange(() => watchSession?.requestRepositoryCollection());
     const mediaPath = `${options.basePath}api/media`;
     const inner = Bun.serve({
       hostname: "127.0.0.1",
@@ -308,6 +322,7 @@ async function runWatch(options: WatchOptions, childPolicy: ReturnType<typeof re
           chatService: chatService!,
           renderRequests,
           getWorkspaceCredential: () => sessionToken,
+          github,
           basePath: options.basePath,
           childPolicy: childPolicy?.basePath === options.basePath ? childPolicy : undefined,
           manifestScope: options.manifestScope,
@@ -406,6 +421,8 @@ async function runWatch(options: WatchOptions, childPolicy: ReturnType<typeof re
     }
     shuttingDown = true;
     childPolicy?.dispose();
+    githubService?.dispose?.();
+    stopPullRequestBaseWatch?.();
     renderRequests.dispose();
     console.error("uatu: shutting down");
 

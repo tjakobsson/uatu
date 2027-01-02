@@ -2,8 +2,9 @@ import { fromHtml } from "hast-util-from-html";
 import { defaultSchema, sanitize, type Schema } from "hast-util-sanitize";
 import { toHtml } from "hast-util-to-html";
 import hljs from "highlight.js/lib/common";
+import type { Element, Root, RootContent } from "hast";
 import { compile, parse, postprocess, preprocess } from "micromark";
-import type { CompileContext } from "micromark-util-types";
+import type { CompileContext, Token } from "micromark-util-types";
 import { frontmatter, frontmatterHtml } from "micromark-extension-frontmatter";
 import { gfm, gfmHtml } from "micromark-extension-gfm";
 
@@ -15,16 +16,21 @@ import {
 } from "../document/metadata";
 import { MARKDOWN_CODE_ATTRIBUTE } from "../shared/code-copy";
 import { srcsetCandidates } from "../shared/srcset";
-import { markExternalAnchors } from "./external-links";
+import { markExternalAnchors, resolveRelativeUrls } from "./external-links";
 import { firstHeadingText } from "./heading-text";
 
 declare module "micromark-util-types" {
-  interface TokenTypeMap { markdownCodeOrigin: "markdownCodeOrigin"; markdownBlockOrigin: "markdownBlockOrigin" }
+  interface TokenTypeMap {
+    markdownBlockOrigin: "markdownBlockOrigin";
+    markdownCodeOrigin: "markdownCodeOrigin";
+    uatuSourceLine: "uatuSourceLine";
+  }
 }
 declare module "hast" {
   interface ElementData { markdownCodeBlock?: boolean }
 }
 
+// Preserve the line range, optional PR source line and Markdown code marker.
 const CODE_BLOCK_PATTERN = new RegExp(
   `<pre((?:\\s+[\\w-]+(?:=(?:"[^"]*"|[^\\s"'>]+))?)*)><code(?:\\s+class="language-([^"]+)")?>([\\s\\S]*?)<\\/code><\\/pre>`,
   "g",
@@ -73,6 +79,18 @@ export const markdownSanitizeSchema: Schema = {
   },
 };
 
+// With `sourceLines`, each top-level rendered block also carries the
+// 1-based source line it starts on, `data-source-line="<n>"` (only digits
+// pass the sanitizer, and any the author wrote are removed first), so a
+// review thread on a source line can be marked beside its rendered block.
+const sourceLineSchema: Schema = {
+  ...markdownSanitizeSchema,
+  attributes: {
+    ...markdownSanitizeSchema.attributes,
+    "*": [...(markdownSanitizeSchema.attributes?.["*"] ?? []), ["dataSourceLine", /^\d+$/]],
+  },
+};
+
 // Match the leading `---\n…\n---` (YAML) or `+++\n…\n+++` (TOML) block at
 // document start. The closing fence must be followed by a newline or EOF so a
 // document that opens with a thematic-break-shaped paragraph (e.g.
@@ -85,7 +103,10 @@ export type RenderedMarkdown = {
   metadata: DocumentMetadata | undefined;
 };
 
-export function renderMarkdownToHtml(source: string): RenderedMarkdown {
+// `baseUrl` resolves relative link and image URLs against an absolute URL
+// (GitHub bodies resolve against their pull request's URL, design D13);
+// without it, relative URLs stay for the preview's own link handling.
+export function renderMarkdownToHtml(source: string, options: { baseUrl?: string; sourceLines?: boolean } = {}): RenderedMarkdown {
   const metadata = extractMarkdownMetadata(source);
 
   // micromark-extension-frontmatter consumes the leading frontmatter block from
@@ -94,13 +115,16 @@ export function renderMarkdownToHtml(source: string): RenderedMarkdown {
   // pass the original source through so micromark sees the leading delimiter
   // it knows how to consume; downstream we only surface metadata when our own
   // parser succeeded.
-  const { html: rawHtml, preOffsets } = compileMarkedMarkdown(source);
+  const marker = options.sourceLines ? `uatu-source-line:${crypto.randomUUID()}:` : null;
+  const { html: rawHtml, preOffsets } = compileMarkedMarkdown(source, marker);
 
   const tree = fromHtml(rawHtml, { fragment: true });
   markMarkdownCodeBlocks(tree, preOffsets);
-  const safe = sanitize(tree, markdownSanitizeSchema);
+  if (marker) applySourceLines(tree, marker);
+  const safe = sanitize(tree, marker ? sourceLineSchema : markdownSanitizeSchema);
   sanitizeSrcsets(safe);
   if (safe.type === "root") applyMarkdownCodeAttribute(safe);
+  if (options.baseUrl) resolveRelativeUrls(safe, options.baseUrl);
   markExternalAnchors(safe);
   return { html: highlightCodeBlocks(toHtml(safe)), heading: firstHeadingText(safe), metadata };
 }
@@ -135,6 +159,14 @@ function imageUrlAllowed(url: string): boolean {
 
 type HtmlNode = ReturnType<typeof fromHtml>["children"][number];
 type MarkdownEvent = ReturnType<typeof postprocess>[number];
+
+// Top-level constructs that render as a block. `content` is a paragraph or
+// only link definitions (which render nothing).
+const SOURCE_LINE_BLOCKS = new Set([
+  "atxHeading", "setextHeading", "content", "listOrdered", "listUnordered", "blockQuote",
+  "codeFenced", "codeIndented", "thematicBreak", "htmlFlow", "table",
+]);
+const SOURCE_LINE_TOKEN = "uatuSourceLine";
 
 type LineTrace = {
   lines: string;
@@ -193,7 +225,10 @@ function listItemLines(events: MarkdownEvent[], source: string): Map<MarkdownEve
   return result;
 }
 
-function compileMarkedMarkdown(source: string): { html: string; preOffsets: Set<number> } {
+// Unlike the general `data-uatu-lines` ranges, PR thread markers must not
+// accept author-provided values. A per-render nonce identifies our comments
+// before applySourceLines turns them into top-level `data-source-line`s.
+function compileMarkedMarkdown(source: string, marker: string | null): { html: string; preOffsets: Set<number> } {
   const events = postprocess(
     parse({ extensions: [gfm(), frontmatter(["yaml", "toml"])] })
       .document()
@@ -221,7 +256,17 @@ function compileMarkedMarkdown(source: string): { html: string; preOffsets: Set<
   // The nearest enclosing list or block quote of each paragraph: a paragraph
   // directly in a tight list item has no `<p>`, so it gets no attribute.
   const containers: Array<MarkdownEvent[1] | undefined> = [];
-  for (const [event, token, context] of events) {
+  let depth = 0;
+  for (let index = 0; index < events.length; index += 1) {
+    const [event, token, context] = events[index]!;
+    if (marker && event === "enter" && depth === 0 && SOURCE_LINE_BLOCKS.has(token.type)) {
+      const start = token.type === "content" ? paragraphStart(events, index) : token.start;
+      if (start) {
+        const lineToken: Token = { type: SOURCE_LINE_TOKEN, start, end: start };
+        wrapped.push(["enter", lineToken, context], ["exit", lineToken, context]);
+      }
+    }
+    depth += event === "enter" ? 1 : -1;
     if (event === "enter" && (token.type === "listOrdered" || token.type === "listUnordered")) containers.push(token);
     else if (event === "enter" && token.type === "blockQuote") containers.push(undefined);
     if (event === "enter") {
@@ -301,7 +346,11 @@ function compileMarkedMarkdown(source: string): { html: string; preOffsets: Set<
   const compiledHtml = compile({
     allowDangerousHtml: true,
     htmlExtensions: [gfmHtml(), frontmatterHtml(["yaml", "toml"]), {
-      enter: { markdownCodeOrigin: enterTraced, markdownBlockOrigin: enterTraced },
+      enter: {
+        ...(marker ? { [SOURCE_LINE_TOKEN](this: CompileContext, token: Token) { this.raw(`<!--${marker}${token.start.line}-->`); } } : {}),
+        markdownCodeOrigin: enterTraced,
+        markdownBlockOrigin: enterTraced,
+      },
       exit: { markdownCodeOrigin: exitTraced, markdownBlockOrigin: exitTraced, listItemPrefix: exitItem },
     }],
   })(wrapped);
@@ -326,6 +375,38 @@ function compileMarkedMarkdown(source: string): { html: string; preOffsets: Set<
   }
   parts.push(markedHtml.slice(cursor));
   return { html: parts.join(""), preOffsets };
+}
+
+// The paragraph a top-level `content` token holds (after any link
+// definitions), or none.
+function paragraphStart(events: MarkdownEvent[], contentIndex: number): Token["start"] | null {
+  let depth = 0;
+  for (let index = contentIndex; index < events.length; index += 1) {
+    const [kind, token] = events[index]!;
+    if (kind === "enter" && depth === 1 && token.type === "paragraph") return token.start;
+    depth += kind === "enter" ? 1 : -1;
+    if (depth === 0) return null;
+  }
+  return null;
+}
+
+// Each marker comment names the line of the next top-level element. Any
+// `data-source-line` the author wrote is removed first.
+function applySourceLines(tree: Root, marker: string): void {
+  const strip = (node: Root | RootContent) => {
+    if (node.type === "element") delete node.properties.dataSourceLine;
+    if ("children" in node) for (const child of node.children) strip(child);
+  };
+  strip(tree);
+  let line: number | null = null;
+  for (const node of tree.children) {
+    if (node.type === "comment" && node.value.startsWith(marker)) {
+      line = Number(node.value.slice(marker.length));
+    } else if (node.type === "element") {
+      if (line !== null) (node as Element).properties.dataSourceLine = String(line);
+      line = null;
+    }
+  }
 }
 
 function markMarkdownCodeBlocks(parent: { children: HtmlNode[] }, preOffsets: ReadonlySet<number>): void {

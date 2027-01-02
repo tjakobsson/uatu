@@ -26,6 +26,7 @@ before concluding that one does not exist. Architecture detail lives in `ARCHITE
 - `debug/` — observability: cache and metrics
 - `document/` — document and repository Git concerns
 - `find/` — ⌘F and the active surface
+- `github/` — GitHub pull request review: the session service and its browser half
 - `hub/` — `uatu hub`, the self-hostable session server
 - `ignore/` — ignore engine and its config
 - `media/` — audio and video playback

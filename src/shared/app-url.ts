@@ -55,6 +55,14 @@ export function hubWorkspaceUrl(workspaceId: string): string {
   return hubUrl(`/s/${encodeURIComponent(workspaceId)}/`);
 }
 
+// A root-relative app path in ANOTHER workspace's session, reached through
+// the Hub's proxy ("atlas", "/api/github/pull-requests" →
+// "/s/atlas/api/github/pull-requests"): what this page's appUrl() is to its
+// own session. Hub-level, so it throws off a Hub page.
+export function hubWorkspaceAppUrl(workspaceId: string, rootRelativePath: string): string {
+  return joinBasePath(hubWorkspaceUrl(workspaceId), rootRelativePath);
+}
+
 // Extracts the workspace id from a hub-shaped base path ("/s/uatu/" →
 // "uatu"). Null for the default "/" and for prefixes that are not
 // hub-session-shaped. Shared by the workspace switcher and the live channel

@@ -9,5 +9,6 @@
 - `highlight.ts` — highlight painting.
 - `matcher.ts` — matching.
 - `preview-engine.ts` — the preview's engine.
+- `stand-in.ts` — lets a surface that renders lazily (Files changed's diffs not drawn yet) be found before it renders.
 - `terminal-engine.ts` — the terminal's engine.
 - `text-index.ts` — text indexing.

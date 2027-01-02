@@ -43,6 +43,35 @@ searching. Because the preview is replaced wholesale on live reload, the
 preview engine holds no DOM references across a swap and re-indexes on a scoped
 `childList` observer.
 
+Content a surface has not rendered yet can still be found. Files changed draws
+a pull request's diffs only as they near the viewport, so it marks each file
+not drawn yet with a **stand-in** (`find/stand-in.ts`): the text the diff will
+show, from GitHub's patch (`diffFindText` in `preview/diff-review-model.ts`)
+or, for a file given as both sides (the fake's), from the rows Pierre will
+draw once it has loaded to diff them (`loadSidesFindText` in
+`preview/diff-view.ts`), and a way to render it. The text index reads a stand-in's text in place of the
+element's children (`buildTextIndex`'s `standIn` hook, recorded as
+`standIns` segments), so its matches count in document order with the rendered
+ones; they have no range, so they are counted but not painted. Moving to one
+asks the surface to render it and hold the match in view once it exists.
+Rendered, the surface drops the stand-in, an attribute change the observer
+watches, and the re-run finds the same text at the same offsets, so the anchor
+keeps the same match current and the count does not change. For that to hold,
+a review diff keeps its chrome out of find (`data-find-skip` on Pierre's
+gutter, its "N unmodified lines" separators and the no-newline marker, and on
+the note or card shown in place of a diff): in Files changed ⌘F reads the
+lines' content only, never a line number. A stand-in's lines become separate
+rows, so `standInHolding` refuses a match across a stand-in's line break as
+`locateSpan` refuses one across blocks. A selected match in a stand-in is kept
+across a re-run by its element and its offset there (`buildTextIndex`'s
+`anchor`), not by its offset in the page, which moves when text before it
+changes (a hint folding). Pierre draws into a shadow root the observer cannot
+see, and may draw again later (a diff highlighted once its grammar has
+loaded), so each redraw after the first sends an event from its light-DOM host
+(`markFindRedrawn`), which the engine listens for while its bar is open, and
+the bar re-runs. `find/` imports
+nothing from `preview/`; the surface registers its stand-ins on the element.
+
 ## Project search (⇧⌘F)
 
 ⌘F is scoped to a surface; **⇧⌘F is not**. That asymmetry is deliberate and

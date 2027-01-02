@@ -13,6 +13,7 @@ import { prewarmDiffView } from "./diff-view";
 import { mountLayoutToolbar } from "./layout";
 import { applyDocumentPayload, documentViewCache, loadDocument } from "./mount";
 import { refreshOutline } from "./outline";
+import { activePreviewViewHost } from "./view-host";
 
 const viewControlElementMaybe = document.querySelector<HTMLDivElement>("#view-control");
 const viewRenderedButtonMaybe = document.querySelector<HTMLButtonElement>("#view-rendered");
@@ -117,8 +118,9 @@ function viewIcon(mode: ViewMode): SVGSVGElement {
 type ViewChooserState = { modes: ViewMode[]; active: ViewMode };
 let chooser: ViewChooserState | null = null;
 
-function chooserState(payload: ViewChooserPayload): ViewChooserState | null {
+function chooserState(payload: ViewChooserPayload, diff = true): ViewChooserState | null {
   const available = availableViewModes(payload);
+  if (!diff) available.delete("diff");
   if (available.size === 0) return null;
   // If the persisted preference isn't valid for this kind, fall back to
   // the first available segment without writing back to localStorage —
@@ -251,8 +253,9 @@ function openViewMenu(): void {
 // the segmented control, so both always agree.
 function syncViewMenu(wrapShown: boolean): void {
   wrapApplies = wrapShown;
-  viewMenuButton.hidden = !chooser;
-  if (!chooser) {
+  // PR files move the controls out of the header into their own compact row.
+  viewMenuButton.hidden = !chooser || !!viewControlElement.closest(".pr-file-bar");
+  if (!chooser || viewMenuButton.hidden) {
     closeViewMenu();
     return;
   }
@@ -279,8 +282,10 @@ function refillViewMenu(menu: HTMLDivElement): void {
 // the active document does not have a separate rendered representation
 // (text / source / code files), whenever the preview is not in document mode,
 // and whenever the layout is split (both representations are already visible).
-export function syncViewToggle(payload: ViewChooserPayload): void {
-  const state = chooserState(payload);
+// `diff: false` leaves Diff out for a file that has no diff (a pull
+// request's unchanged file).
+export function syncViewToggle(payload: ViewChooserPayload, options: { diff?: boolean } = {}): void {
+  const state = chooserState(payload, options.diff);
   chooser = state;
   // The view chooser stays visible whenever the document has at least one
   // view to choose. In split layout Source and Rendered are both already
@@ -348,6 +353,12 @@ export function applyViewMode(next: ViewMode): void {
   }
   appState.viewMode = next;
   persistPersonalWorkspaceState({ previewMode: next });
+  // The pull request file view uses the same chooser and preference.
+  const host = activePreviewViewHost();
+  if (host) {
+    host.rerender();
+    return;
+  }
   // Re-render the active document in the new view. Prefer the cached
   // payload when both representations are already in memory — this is what
   // makes Source ↔ Rendered toggling feel instantaneous and avoids a flash
@@ -380,6 +391,11 @@ export function applyWrap(next: boolean): void {
   wrapToggleButton.setAttribute("aria-pressed", String(next));
   if (viewMenu) fillViewMenu(viewMenu);
 
+  const host = activePreviewViewHost();
+  if (host) {
+    host.wrapChanged();
+    return;
+  }
   if (appState.previewMode.kind !== "document" || !appState.selectedId) {
     return;
   }

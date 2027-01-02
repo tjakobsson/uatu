@@ -105,29 +105,55 @@ export async function renderDocument(
     stats,
     includeGit: false,
   });
-  const requestedView: ViewMode = options.view ?? "rendered";
-  // Text / source files have no separate rendered representation, so a
-  // request for "rendered" still produces source rendering. Markdown,
-  // AsciiDoc and HTML honor the requested view.
-  const rendersHtmlFrame = document.kind === "html" && options.frameUrl !== undefined;
+  const rendered = await renderDocumentSource({
+    id: document.id,
+    name: document.name,
+    relativePath: document.relativePath,
+    kind: document.kind,
+    source,
+  }, options.view, { frameUrl: options.frameUrl });
+  const fileFacts = await fileFactsPromise;
+  return { ...rendered, ...(fileFacts ? { fileFacts } : {}) };
+}
+
+// A document's text, from wherever it came: the workspace file above, or a
+// blob at a pull request's head or base (src/github/http.ts). One pipeline,
+// so both previews render, sanitize and title documents the same way.
+export type DocumentSource = {
+  id: string;
+  name: string;
+  relativePath: string;
+  kind: RenderedDocument["kind"];
+  source: string;
+};
+
+export async function renderDocumentSource(
+  input: DocumentSource,
+  requestedView: ViewMode = "rendered",
+  options: {
+    // Only the workspace can mint frames. HTML blobs in a pull request
+    // always use the source path, even if the request asks for Rendered.
+    frameUrl?: RenderDocumentOptions["frameUrl"];
+    // Add `data-source-line` to rendered blocks for review thread markers.
+    sourceLines?: boolean;
+  } = {},
+): Promise<RenderedDocument> {
+  const rendersHtmlFrame = input.kind === "html" && options.frameUrl !== undefined;
   const effectiveView: ViewMode =
-    document.kind === "markdown" || document.kind === "asciidoc" || rendersHtmlFrame
+    input.kind === "markdown" || input.kind === "asciidoc" || rendersHtmlFrame
       ? requestedView
       : "source";
 
-  if (document.kind === "html" && effectiveView === "rendered") {
-    const frameUrl = options.frameUrl!(document.id);
-    const fileFacts = await fileFactsPromise;
+  if (input.kind === "html" && effectiveView === "rendered" && options.frameUrl) {
     return {
-      id: document.id,
-      path: document.relativePath,
-      title: document.name,
+      id: input.id,
+      path: input.relativePath,
+      title: input.name,
       html: "",
       kind: "html",
       view: "rendered",
       language: null,
-      frameUrl,
-      ...(fileFacts ? { fileFacts } : {}),
+      frameUrl: options.frameUrl(input.id),
     };
   }
 
@@ -136,43 +162,33 @@ export async function renderDocument(
   let language: string | null;
   let title: string;
 
-  if (effectiveView === "source") {
+  if (effectiveView === "source" || input.kind === "text" || input.kind === "html") {
     // Whole-file source rendering: `<pre class="uatu-source-pre"><code>...`,
     // syntax-highlighted by file kind. Markdown / AsciiDoc files highlight
     // as their own markup languages (see file-languages.ts).
-    language = languageForName(document.name) ?? null;
-    html = renderCodeAsHtml(source, language ?? undefined);
+    language = languageForName(input.name) ?? null;
+    html = renderCodeAsHtml(input.source, language ?? undefined);
     metadata = undefined;
-    title = document.name;
-  } else if (document.kind === "markdown" || document.kind === "asciidoc") {
-    const rendered = document.kind === "markdown"
-      ? renderMarkdownToHtml(source)
-      : await renderAsciidocToHtml(source);
+    title = input.name;
+  } else {
+    const renderOptions = { sourceLines: options.sourceLines };
+    const rendered = input.kind === "markdown"
+      ? renderMarkdownToHtml(input.source, renderOptions)
+      : await renderAsciidocToHtml(input.source, renderOptions);
     html = rendered.html;
     metadata = sanitizeMetadata(rendered.metadata);
     language = null;
-    title = rendered.heading || document.name.replace(/\.(md|markdown|adoc|asciidoc)$/i, "");
-  } else {
-    // `effectiveView === "rendered"` was forced to "source" above for any
-    // non-markdown/non-asciidoc kind, so this branch is unreachable. Kept as
-    // an exhaustive guard for the type-checker.
-    language = languageForName(document.name) ?? null;
-    html = renderCodeAsHtml(source, language ?? undefined);
-    metadata = undefined;
-    title = document.name;
+    title = rendered.heading || input.name.replace(/\.(md|markdown|adoc|asciidoc)$/i, "");
   }
 
-  const fileFacts = await fileFactsPromise;
-
   return {
-    id: document.id,
-    path: document.relativePath,
+    id: input.id,
+    path: input.relativePath,
     title,
     html,
-    kind: document.kind,
+    kind: input.kind,
     view: effectiveView,
     language,
     ...(metadata ? { metadata } : {}),
-    ...(fileFacts ? { fileFacts } : {}),
   };
 }

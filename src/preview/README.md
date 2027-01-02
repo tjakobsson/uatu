@@ -8,6 +8,10 @@ The right pane — every renderer that mounts HTML into `#preview`: rendered / s
 - `anchors.ts` — anchors.
 - `binary.ts` — binary fallback.
 - `code-block.ts` — code-block decorations.
+- `diff-pr-review.ts` — a document Diff's pull request threads, inline only when the session proves it is the pull request's diff.
+- `diff-review-lines.ts` — Files changed's keyboard and line mapping.
+- `diff-review-model.ts` — Files changed's lazy rendering, pure rules: placeholder heights, plain text, Load diff, and the diff text ⌘F reads before a diff renders.
+- `diff-review.ts` — Files changed with inline review, its diffs rendered lazily.
 - `diff-view.ts` — diff view.
 - `element-picker.ts` — Coordinates marking elements in Preview and in the HTML frame.
 - `frame-bridge/actions.ts` — Click, fill, press and scroll within the token path.
@@ -32,13 +36,21 @@ The right pane — every renderer that mounts HTML into `#preview`: rendered / s
 - `mermaid.ts` — mermaid (theme, lazy-render re-observation).
 - `metadata-card.ts` — metadata card.
 - `mount.ts` — mounting rendered HTML.
+- `pr-composer.ts` — the comment composer.
+- `pr-drafts.ts` — the composers' tab-local drafts and write targets, scoped to the checkout and the displayed GitHub repository.
+- `pr-file-link.ts` — "Review this file in #n" on a document Diff.
+- `pull-request-file-model.ts` — the pull request file view's pure rules.
+- `pull-request-file.ts` — one file at the pull request's head in Rendered / Source / Diff, with thread marks.
+- `pull-request-view.ts` — the pull request preview: Conversation, Files changed and the file crumb.
 - `quote.ts` — Formats and parses quotes and assembles quoted prompts.
 - `render-badge.ts` — Shows when an agent is viewing the previewed file.
 - `render-performer.ts` — Claims render requests and runs them in a hidden frame.
 - `render-watch.ts` — Shows the performing frame in place, view-only.
 - `responsive-pick.ts` — a responsive image's source selection and the pick the viewer waits for.
+- `review-dialogs.ts` — the finish and discard dialogs.
 - `review-model.ts` — Orders review comments, builds messages and flags stale anchors.
 - `review-store.ts` — Reads and writes the Hub's revisioned comment list.
 - `review.ts` — Review mode toggle and panel.
 - `svg-images.ts` — visibility-bound image loading and suspension.
+- `view-host.ts` — lets the pull request file view take the view-mode chooser.
 - `view-mode.ts` — view-mode chooser.
