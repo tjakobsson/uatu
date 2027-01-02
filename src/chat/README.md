@@ -30,6 +30,7 @@ The agent chat surface — shared seam + machinery at the root; agent-specific s
 - `login-guidance.ts` — the "not logged in" notice and the status polling behind it.
 - `managed-process.ts` — stops a runtime's child process group (SIGTERM, grace, SIGKILL) and keeps a bounded copy of its output.
 - `media-viewer.ts` — opens attachments and visuals in `zoom/`'s shared viewer behind the blob:/same-origin source guard.
+- `number-column.ts` — a growing list of numbers in typed arrays, for the tables a long conversation keeps per row.
 - `opencode/` — the OpenCode stack; see [its README](./opencode/README.md).
 - `outstanding-requests-pill.ts` — counts the permissions and questions waiting for an answer and leads to the first.
 - `path-agent-runtime.ts` — the runtime for an agent found on PATH, discovery plus one version probe that answers at its 10 s deadline and reaps its process group in the background, which Claude Code and Antigravity configure.

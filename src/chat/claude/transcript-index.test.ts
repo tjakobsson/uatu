@@ -1,5 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
-import { appendFileSync, mkdtempSync, renameSync, rmSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import nodeFs, { appendFileSync, mkdtempSync, renameSync, rmSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { claudeHistoryWorkload } from "../../../tests/fixtures/chat-performance";
@@ -9,7 +9,14 @@ import {
   readSessionTranscript,
   transcriptCrons,
 } from "../../../tests/claude-transcript";
-import { TranscriptIndex, TranscriptIndexes, type TranscriptSource } from "./transcript-index";
+import {
+  TranscriptIndex,
+  TranscriptIndexes,
+  type TranscriptIndexOptions,
+  type TranscriptSource,
+} from "./transcript-index";
+import { RowLog } from "./transcript-rows";
+import { type ScanReading, TranscriptScanner } from "./transcript-scan";
 import type { TranscriptView } from "./transcript-view";
 
 const roots: string[] = [];
@@ -38,10 +45,8 @@ test("a reading built from appends equals one whole-file pass, however the bytes
   const index = new TranscriptIndex();
   // Split at arbitrary byte offsets, mid-line included.
   for (const cut of [1, 777, 4_000, 20_001, 90_000, content.length]) {
-    const done = Buffer.byteLength(content.slice(0, cut));
     writeFileSync(file, content.slice(0, cut));
     await index.read(source(file));
-    expect(index.retainedBytes).toBeLessThanOrEqual(done);
   }
   const reading = await index.read(source(file));
   const expected = await wholeFile(file);
@@ -110,7 +115,7 @@ test("truncation, replacement and an in-place rewrite rebuild the reading", asyn
 
   rmSync(file);
   await expect(index.read(source(file))).rejects.toMatchObject({ code: "ENOENT" });
-  expect(index.retainedBytes).toBe(0);
+  expect(index.heldBytes).toBe(0);
 });
 
 test("a staged boundary hides later turns but keeps every turn and cron", async () => {
@@ -118,11 +123,11 @@ test("a staged boundary hides later turns but keeps every turn and cron", async 
   const index = new TranscriptIndex();
   const staged = await index.read(source(file, { boundary: 1 }));
   expect(staged.timeline()).toMatchObject([{ text: "one" }]);
-  expect(staged.turns().map(turn => turn.uuid)).toEqual(["p1", "p2", "p3"]);
+  expect(staged.turns.from(0).map(turn => turn.uuid)).toEqual(["p1", "p2", "p3"]);
   appendFileSync(file, row("p4", "four"));
   const still = await index.read(source(file, { boundary: 1 }));
   expect(still.timeline()).toHaveLength(1);
-  expect(still.turns()).toHaveLength(4);
+  expect(still.turns.from(0)).toHaveLength(4);
   expect(index.work.rebuilds).toBe(1);
   const before = { ...index.work };
   const cleared = await index.read(source(file));
@@ -198,9 +203,148 @@ test("crons, launchers and accounting come from the same pass", async () => {
   expect(reading.pricedCarriers()).toEqual([]);
 });
 
+/** The view's every answer, for comparing two readings of one file. */
+async function shown(index: TranscriptIndex, from: TranscriptSource) {
+  const view = await index.read(from);
+  return {
+    timeline: view.timeline(),
+    launchers: view.launchers(),
+    priced: view.pricedCarriers(),
+    turns: view.turns.from(0),
+    entries: view.entries,
+    crons: view.crons(0),
+    pages: [view.page(undefined, 7), view.page(undefined, 1_000)],
+    items: view.timeline().map(item => view.item(item.id)),
+    none: view.item("message:absent"),
+  };
+}
+
+/** Rows in a file rather than in memory, whatever the transcript's size. */
+const onDisk = (): TranscriptIndexOptions => {
+  const directory = mkdtempSync(path.join(tmpdir(), "uatu-transcript-index-rows-"));
+  roots.push(directory);
+  return { directory, memoryBytes: 0, decodedBytes: 0 };
+};
+
+test("a reading is the same with its rows on disk, without the worker, and when the worker stops during or between scans", async () => {
+  const lines = claudeHistoryWorkload(2_000).split(/(?<=\n)/);
+  const [first, rest] = [lines.slice(0, 1_500).join(""), lines.slice(1_500).join("")];
+  const file = transcriptFile(first);
+  const plain = new TranscriptIndex();
+  const before = await shown(plain, source(file));
+  const during = new TranscriptScanner();
+  const between = new TranscriptScanner();
+  const main = new TranscriptScanner(null);
+  // Stops the worker once the first batch of the first scan was applied.
+  let stopped = false;
+  const stopping: TranscriptIndexOptions["scanner"] = { open: async from => {
+    const reading = await during.open(from);
+    return { ...reading, scan: (fd, range, onBatch) => reading.scan(fd, range, batch => { onBatch(batch); if (!stopped) { stopped = true; during.terminate(); } }) };
+  } };
+  const indexes = [onDisk(), { scanner: main }, { ...onDisk(), scanner: main }, { ...onDisk(), scanner: stopping }, { ...onDisk(), scanner: between }].map(options => new TranscriptIndex(undefined, options));
+  for (const index of indexes) expect(await shown(index, source(file))).toEqual(before);
+  expect(stopped).toBe(true);
+  expect(await between.mode()).toBe("worker");
+  between.terminate();
+
+  appendFileSync(file, rest);
+  const after = await shown(plain, source(file));
+  const middle = await shown(plain, source(file, { boundary: 100 }));
+  for (const index of indexes) {
+    expect(await shown(index, source(file))).toEqual(after);
+    expect(await shown(index, source(file, { boundary: 100 }))).toEqual(middle);
+  }
+  // Only a reading whose worker stopped started over, once.
+  expect(indexes.map(index => index.work.rebuilds)).toEqual([1, 1, 1, 2, 2]);
+});
+
+test("a page reads its own rows from the log, not the ones around it", async () => {
+  const file = transcriptFile(claudeHistoryWorkload(2_000));
+  const view = await new TranscriptIndex(undefined, onDisk()).read(source(file));
+  const read = spyOn(nodeFs, "readSync");
+  try {
+    const page = view.page(view.page(undefined, 50).nextCursor, 50);
+    const bytes = () => read.mock.results.reduce((total, result) => total + (result.value as number), 0);
+    read.mockClear();
+    expect(view.page(view.page(undefined, 50).nextCursor, 50)).toEqual(page);
+    const both = bytes();
+    expect(both).toBeGreaterThan(0);
+    // Both pages' rows and accounting, and the envelope the log adds to each.
+    const content = Buffer.byteLength(JSON.stringify([view.page(undefined, 50), page]));
+    expect(both).toBeLessThan(content * 1.2);
+    // A row outside the page costs that row.
+    const far = view.timeline()[10]!;
+    read.mockClear();
+    expect(view.item(far.id)).toEqual(far);
+    expect(bytes()).toBeLessThan(Buffer.byteLength(JSON.stringify(far)) * 2 + 1_000);
+  } finally {
+    read.mockRestore();
+  }
+});
+
+test("a failed scan leaves no reading behind, and the next read starts over", async () => {
+  const content = claudeHistoryWorkload(50);
+  const file = transcriptFile(content);
+  const scanner = new TranscriptScanner(null);
+  let fail = false;
+  let released = 0;
+  const index = new TranscriptIndex(undefined, { scanner: { open: async from => {
+    const reading = await scanner.open(from);
+    return {
+      scan: async (fd, range, onBatch) => {
+        const end = await reading.scan(fd, range, onBatch);
+        if (fail) throw new Error("cannot read");
+        return end;
+      },
+      release: () => { released++; },
+    };
+  } } });
+  const expected = await shown(index, source(file));
+  appendFileSync(file, row("later", "later"));
+  fail = true;
+  await expect(index.read(source(file))).rejects.toThrow("cannot read");
+  expect(index.heldBytes).toBe(0);
+  expect(released).toBe(1);
+  fail = false;
+  truncateSync(file, Buffer.byteLength(content));
+  expect(await shown(index, source(file))).toEqual(expected);
+});
+
+test("an index that is rebuilt, trimmed, forgotten or disposed releases its scan state, and rows already handed out stay readable", async () => {
+  const scanner = new TranscriptScanner(null);
+  const held = new Set<ScanReading>();
+  const counting: TranscriptIndexOptions["scanner"] = { open: async from => {
+    const reading: ScanReading = { ...await scanner.open(from), release: () => { held.delete(reading); } };
+    held.add(reading);
+    return reading;
+  } };
+  const files = ["a", "b", "c"].map(name => transcriptFile(row(name, name.repeat(100)) + row(`${name}2`, "last")));
+  const indexes = new TranscriptIndexes(1_000_000, 2, { ...onDisk(), scanner: counting });
+  const view = await indexes.read("0", source(files[0]!), undefined, "background");
+  await indexes.read("1", source(files[1]!), undefined, "background");
+  expect(held.size).toBe(2);
+  // Trimmed, and the file replaced.
+  await indexes.read("2", source(files[2]!), undefined, "background");
+  expect(held.size).toBe(2);
+  writeFileSync(files[2]!, row("new", "replaced"));
+  await indexes.read("2", source(files[2]!), undefined, "background");
+  expect(held.size).toBe(2);
+  // Forgotten while it is read: released once the read has its answer.
+  const reading = indexes.read("1", source(files[1]!), undefined, "background");
+  indexes.forget("1");
+  expect((await reading).length).toBe(2);
+  expect(held.size).toBe(1);
+  indexes.dispose();
+  expect(held.size).toBe(0);
+  expect(view.item("message:a")).toMatchObject({ text: "a".repeat(100) });
+});
+
 test("retention drops the least recently used indexes beyond its bounds, never the one just read", async () => {
   const files = ["a", "b", "c"].map(name => transcriptFile(row(name, name.repeat(1_000))));
-  const indexes = new TranscriptIndexes(2_500, 10);
+  const one = new TranscriptIndex();
+  await one.read(source(files[0]!));
+  // What two of them hold, with room to spare but not for a third.
+  const indexes = new TranscriptIndexes(one.heldBytes * 2.5, 10);
   for (const [i, file] of files.entries()) await indexes.read(String(i), source(file), undefined, "front");
   expect(indexes.size).toBe(2);
   const before = indexes.work.rebuilds;
@@ -372,6 +516,7 @@ test("a partial trailing line is read once and counted as read, even across many
   const file = transcriptFile(first);
   const index = new TranscriptIndex();
   await index.read(source(file));
+  const held = index.heldBytes;
   const chunk = 10_000;
   let appended = 0;
   for (let offset = 0; offset < long.length; offset += chunk) {
@@ -379,8 +524,9 @@ test("a partial trailing line is read once and counted as read, even across many
     appendFileSync(file, piece);
     appended += Buffer.byteLength(piece);
     await index.read(source(file));
-    // Pending partial bytes are accounted for in retainedBytes.
-    expect(index.retainedBytes).toBe(Buffer.byteLength(first) + appended);
+    // The pending partial line counts as held, until it is complete.
+    const pending = appended < Buffer.byteLength(long) ? appended : 0;
+    if (pending) expect(index.heldBytes).toBe(held + pending);
   }
   // An unchanged re-read does zero I/O.
   const settled = index.work.bytesRead;
@@ -394,19 +540,59 @@ test("a partial trailing line is read once and counted as read, even across many
   expect(index.work.rebuilds).toBe(1);
 });
 
+test("the tool inputs the scan keeps count as held", async () => {
+  const call = (input: string) => transcriptFile(JSON.stringify({ type: "assistant", uuid: "a", parentUuid: null, isSidechain: false,
+    timestamp: "2026-09-01T12:00:00Z", message: { role: "assistant", content: [{ type: "tool_use", id: "t", name: "Write", input: { content: input } }] } }) + "\n");
+  // On disk, so that the rows themselves weigh nothing.
+  const [small, large] = [new TranscriptIndex(undefined, onDisk()), new TranscriptIndex(undefined, onDisk())];
+  await small.read(source(call("")));
+  await large.read(source(call("x".repeat(100_000))));
+  expect(large.heldBytes - small.heldBytes).toBe(100_000);
+});
+
+test("a wakeup's prompt counts as held after its call is forgotten", async () => {
+  const line = (type: string, uuid: string, content: unknown, extra: object = {}) => JSON.stringify({ type, uuid, parentUuid: null, isSidechain: false,
+    timestamp: "2026-09-01T12:00:00Z", message: { role: type, content }, ...extra }) + "\n";
+  const later = Array.from({ length: 2_100 }, (_, n) => line("assistant", `a${n}`, [{ type: "tool_use", id: `t${n}`, name: "Bash", input: {} }])).join("");
+  const wakeup = (prompt: string) => transcriptFile(line("assistant", "call", [{ type: "tool_use", id: "cron", name: "CronCreate", input: { cron: "*/5 * * * *", prompt } }])
+    + line("user", "result", [{ type: "tool_result", tool_use_id: "cron", content: "created" }], { toolUseResult: { id: "c1" } }) + later);
+  const [small, large] = [new TranscriptIndex(undefined, onDisk()), new TranscriptIndex(undefined, onDisk())];
+  await small.read(source(wakeup("")));
+  await large.read(source(wakeup("x".repeat(100_000))));
+  // In the scan's state and in the facts the index holds.
+  expect(large.heldBytes - small.heldBytes).toBe(200_000);
+});
+
 test("the reversible turn count and hidden suffix come without copying every turn", async () => {
   const file = transcriptFile(row("p1", "one") + row("p2", "two") + row("p3", "three"));
   const reading = await new TranscriptIndex().read(source(file, { boundary: 1 }));
-  expect(reading.turnCount).toBe(3);
-  expect(reading.turnsFrom(1).map(turn => turn.uuid)).toEqual(["p2", "p3"]);
+  expect(reading.turns.count).toBe(3);
+  expect(reading.turns.from(1).map(turn => turn.uuid)).toEqual(["p2", "p3"]);
   expect(reading.entries).toEqual({ count: 3, firstAt: Date.parse("2026-09-01T12:00:00Z"), lastAt: Date.parse("2026-09-01T12:00:00Z") });
+});
+
+test("turns stand as they were read, and finding one reads no other prompt", async () => {
+  const file = transcriptFile(row("p1", "one") + row("p2", "two") + row("p3", "three"));
+  const index = new TranscriptIndex(undefined, onDisk());
+  const { turns } = await index.read(source(file));
+  appendFileSync(file, row("p4", "four"));
+  expect((await index.read(source(file))).turns.count).toBe(4);
+  expect(turns.count).toBe(3);
+  expect(turns.at(3)).toBeUndefined();
+  expect(turns.indexOf("p4")).toBe(-1);
+  const read = spyOn(RowLog.prototype, "readData");
+  try {
+    expect(turns.indexOf("p2")).toBe(1);
+    expect(turns.at(1)).toMatchObject({ uuid: "p2", text: "two" });
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally { read.mockRestore(); }
 });
 
 test("a mid-turn task notification never becomes the last reversible turn", async () => {
   const attachment = queuedCommandRecord({ parentUuid: "p1", timestamp: "2026-09-01T12:00:01Z", prompt: taskNotificationEnvelope(), commandMode: "task-notification", origin: { kind: "task-notification" } });
   const file = transcriptFile(row("p1", "go") + attachment);
   const reading = await new TranscriptIndex().read(source(file));
-  expect(reading.turns().map(turn => turn.uuid)).toEqual(["p1"]);
+  expect(reading.turns.from(0).map(turn => turn.uuid)).toEqual(["p1"]);
   // The notification itself reached the indexed history, not just got dropped.
   expect(reading.entries.count).toBe(2);
   // The Hub's worker evidence reads the settled row through this path.

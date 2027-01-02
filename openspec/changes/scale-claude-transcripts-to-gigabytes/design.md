@@ -126,17 +126,71 @@ earlier tool row), the index keeps a version chain so a view ending at the
 boundary returns the item as it was then. Undo, redo and restore then select
 a view; they read no bytes and normalize nothing.
 
-### D3. Phase 3: a normalized item log and compact tables
+### D3. Phase 3: a row log and compact tables, normalized in the worker
 
-A worker pass (building on the scan worker, #727) parses and
-normalizes lines and appends each normalized item version to a log file next
-to the cache (D4). The main thread keeps only compact tables: per position,
-the log offset and length of the current version; the prefix fingerprints;
-launcher, priced-carrier and turn positions; accounting keys; the cron fold.
-At 4 GB these stay under 50 MB. Pages read their items from the log through
-a byte-bounded LRU of decoded items. `TranscriptIndexes` then weighs indexes
-by heap held (tables plus LRU), replacing D7's source-byte weight, and the
-per-session ceiling is 512 MiB.
+The rows of a transcript are kept as an append-only log of encoded records
+(`transcript-rows.ts`): each item version, each prompt that begins a
+reversible turn and each message's accounting is one JSON record, in the
+order the transcript produced them. A row written again is a new record, so
+the version chains of D2 are record numbers.
+
+**The log is memory first.** Its newest 16 MiB stay in memory. Past that, the
+oldest blocks move to a file under `$XDG_STATE_HOME/uatu` (falling back to
+`~/.local/state/uatu`), so all but the largest conversations never write one. The file holds transcript content: its
+directory is 0700, it is created 0600 and unlinked as soon as it is open. No
+other process finds it by name and it ends with the process. It closes when
+nothing references its log any more, because a page's lookup of another row
+can outlive the index's use of the log. When it cannot be written, the rows
+stay in memory and one warning says so, without content. Up to 4 MiB of
+decoded rows are kept for reads that repeat them.
+
+**Normalization runs in the scan worker.** The first version normalized on
+the main thread and only moved the rows to the log. The rows no longer cost
+memory, but peak RSS was still 590–950 MiB on 1–3 GiB files: every parsed
+entry was cloned to the main thread, and that garbage outgrew what the index
+held. A full collection on the main thread stalls it for 170–350 ms, so
+collecting there was not an option. The worker now keeps, per reading, what
+parsing and normalizing carry from one append to the next
+(`transcript-reader.ts`), and posts each batch as one transferred buffer of
+encoded records plus the facts the tables need. It collects its own heap
+after every 64 MiB read, where a stall delays nobody.
+
+**The main thread holds the log and tables**: per position the current record,
+its turn count, the prefix fingerprint and a hash of the id; launcher and
+priced positions; turn marks; accounting records; the cron facts. A hash table
+of numbers (`transcript-ids.ts`) finds a row by id, because a map of 400,000
+id strings costs 56 MiB. Ids can share a hash, so each candidate row is read
+and its id compared. The worker numbers ids the same way, from 64 bits of hash,
+since it holds no rows to compare. Every number per row is in a typed array
+(`number-column.ts`). Plain arrays and a map of the ids cost up to 280 bytes a
+row in both threads: a 4 GiB file with 1.3 million rows peaked at 860 MiB, and
+collecting that heap made its cold read twice as long. They now cost 75 to 100.
+
+Views (`transcript-view.ts`) stay synchronous. The turn token that a turn's
+replies share by identity is a number in the log and one object per number on
+the main thread; the worker reports which numbers ended, also when a later
+append ends a turn.
+The prompts of the reversible turns are records in the log too. Undo, redo,
+revert and restore look up the turns they need and never read every prompt.
+
+Two things kept memory from being released, both found by measuring:
+
+- A transferred buffer is freed as soon as its bytes are in the file or copied.
+  Left to the collector, more than 100 MiB of them piled up.
+- JavaScriptCore links each table a `Map` outgrew to its successors. One stale
+  pointer to an old table then keeps every entry evicted since, and about one
+  run in ten on a 3 GiB file peaked at 580–640 MiB for it. The worker replaces
+  the normalizer's bounded maps with copies before each collection.
+
+**One implementation, two hosts.** Without a worker the same reader runs on
+the main thread. When the worker stops, the state it held is gone, so its
+readings start over from byte 0 on the main thread, using the same open
+descriptor when a scan was running. A scan that fails or is cancelled drops the
+reading, and the worker's state is released when its index is rebuilt,
+trimmed, forgotten or disposed.
+
+Alternative: keep normalizing on the main thread with smaller batches, or run
+the worker in `smol` mode. Neither lowered the peak enough.
 
 ### D4. Phase 4: persistent cache and newest-first open
 
@@ -155,6 +209,11 @@ finishes, the client is told to refresh, and Load older appears.
 
 ### D5. Phase 5: named adapter facts
 
+An older page reads only the launchers of the subagent runs its rows name. The
+newest page still carries every launcher to the client, so its size and cost
+grow with their number: a 3 GiB file with 10,918 launchers (44 MB) spends about
+155 ms on the main thread decoding them. Phase 5 replaces that too.
+
 The `timeline: true` adapter reads are replaced by named facts the
 index answers from its tables (worker evidence by id, replacement coverage,
 subagent accounting, the title source, background tasks). The timeline
@@ -163,9 +222,14 @@ option remains for providers that have no index.
 ### D6. Supersedes D7 of `fast-claude-history-loading`
 
 D7 there bounds retention by consumed source bytes and keeps the index being
-read regardless of size. Phase 3 replaces that with a heap-weighted bound
-and the 512 MiB ceiling. `fast-claude-history-loading` is archived, so the main
-spec holds its requirements.
+read regardless of size. Phase 3 weighs an index by the memory it holds: its
+log's blocks and decoded rows, an incomplete last line, the inputs of the up to
+2,048 tool calls the normalizer remembers, the wakeup prompts, and 100 bytes a row for the tables
+of both threads. The bounds stay 128 MiB and 256 indexes, and
+the same indexes stay exempt (the one being read, the one in front, and their
+parents), each now bounded by its log's 20 MiB, those inputs and its rows'
+tables instead of by nothing. `fast-claude-history-loading` is archived, so the main spec holds
+its requirements.
 
 ## Test Strategy
 
@@ -179,18 +243,22 @@ spec holds its requirements.
 - Phase 2: `rebuilds` and `entriesNormalized` stay 0 across undo, redo,
   restore and attribution changes; pages before and after equal the old
   rebuild's pages.
-- Phase 3: log bytes read per page are bounded by the page's items; log
-  pages equal `TranscriptNormalizer` output at every turn boundary of the
-  fixtures (equivalence); the LRU stays within its byte cap.
+- Phase 3: log bytes read per page are bounded by the page's items; views
+  equal a whole-file `TranscriptNormalizer` pass, also with the log on disk,
+  without the worker, and with the worker stopped during a scan or between
+  appends; hidden facts and turn-token identity survive the log; ids that share
+  a hash are told apart; the file is private and unlinked, and a write failure
+  keeps the rows in memory; decoded rows stay within their byte cap; dropped
+  indexes release the worker's state.
 - Phase 4: cache invalidation on replaced file (inode), truncation, rewrite
   of head or tail bytes, schema version bump, and corrupt entries; appends
   extend a valid entry; the cache directory is 0700 and the cap evicts least
   recently used entries; newest-first open shows the newest turn and no older
   cursor until the background pass finishes.
 - Opt-in: a heap-under-cap check on a generated 1 GB file
-  (`bun run bench:claude-transcript`, then asserting the session process's peak RSS under the
-  512 MiB ceiling once phase 3 lands; heap alone misses off-heap buffers and
-  pre-GC peaks). Never part of the default unit run.
+  (`bun run bench:claude-transcript -- --max-rss 512`, which fails when the
+  process's peak RSS exceeds the ceiling; heap alone misses off-heap buffers,
+  the worker and pre-GC peaks). Never part of the default unit run.
 - Tests never write into `openspec/`.
 
 ## Risks / Trade-offs
@@ -204,6 +272,29 @@ spec holds its requirements.
   this session) or whose model attribution changed builds the whole normalized
   index, so a multi-GiB conversation resumed cold can use several GiB of
   memory (peak RSS under Evidence in `tasks.md`). Phases 2-3 bound it.
+- Phase 3 reads a large transcript cold more slowly: one thread parses,
+  normalizes and encodes what two did in parallel (figures under Evidence in
+  `tasks.md`). The main thread is idle meanwhile, and an append costs only its
+  own lines.
+- Without the worker, a large cold read runs on the main thread, in steps of
+  one batch, and stalls it for up to about 50 ms at a time. It collects after
+  every 64 MiB there too, which is quick because the thread no longer holds
+  the rows.
+- The ceiling covers any file size but not any row count: every row costs its
+  table entries, about 100 bytes. It holds up to some 2.5 million rows, and the
+  requirement promises 2 million. Real
+  transcripts average 10.6 KB a row (the densest of 30 had 4.2 KB), so that is
+  about 25 GB of one. A made-up 3 GiB file of two-word messages, 11 million rows,
+  peaked at 1.3 GiB.
+- The normalizer remembers the whole inputs of the last 2,048 tool calls, and the
+  cron fold every scheduled wakeup, both in memory. The requirement assumes at
+  most 64 MiB of them. In 1,303 real transcripts the inputs reached 2.7 MB and no
+  wakeup was scheduled. A byte bound was tried and dropped: it lost the input
+  of a call whose result repeats, which real transcripts do contain.
+- The row log's file has no size cap: it took 0.8–4.1 GiB for the
+  benchmark transcripts, up to about the transcript's own size. It lasts as long as its index. When it cannot be written, the
+  rows stay in memory past the ceiling, an exception the requirement names: a
+  conversation that costs more memory is better than one that does not open.
 - The recovery scan stops at chunk granularity: it reads at least one
   8 MiB chunk (or the file).
 - The cache (phase 4) holds transcript content on disk outside Claude's

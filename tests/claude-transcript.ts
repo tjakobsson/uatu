@@ -1,6 +1,7 @@
 import {
   type TranscriptCron,
   TranscriptCronFold,
+  transcriptCronsAt,
   type TranscriptEntry,
 } from "../src/chat/claude/transcript";
 import { scanTranscript } from "../src/chat/claude/transcript-one-pass";
@@ -31,5 +32,5 @@ export async function readSessionTranscript(file: string): Promise<TranscriptRea
 export function transcriptCrons(entries: readonly TranscriptEntry[], now: number): { alive: TranscriptCron[]; created: Set<string> } {
   const fold = new TranscriptCronFold();
   for (const entry of entries) fold.add(entry);
-  return fold.result(now);
+  return transcriptCronsAt(fold.facts, now);
 }

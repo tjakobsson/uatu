@@ -16,6 +16,7 @@ import {
   TASK_NOTIFICATION_ORIGIN,
   type TranscriptEntry,
 } from "./transcript";
+import { IdNumbers } from "./transcript-ids";
 
 type RecordValue = Record<string, unknown>;
 
@@ -894,8 +895,7 @@ export type TranscriptAccounting = { messageId: string; createdAt: number; usage
  * append. Positions therefore never move once assigned.
  */
 export class TranscriptNormalizer {
-  readonly items: ConversationItem[] = [];
-  private readonly positions = new Map<string, number>();
+  private readonly positions = new IdNumbers();
   private readonly memory = createClaudeEventMemory();
   private latestTimestamp = 0;
   /** Set from a queued prompt until a later-dated entry: rows between belong after it. */
@@ -904,8 +904,9 @@ export class TranscriptNormalizer {
   constructor(
     private readonly parentSessionId?: string,
     resolveModel?: (id: string) => string,
-    // Told about every applied upsert: its position and the item it replaced.
-    private readonly onUpsert?: (item: ConversationItem, position: number, previous: ConversationItem | undefined) => void,
+    // Told about every applied upsert and its position. The normalizer keeps
+    // no items: whoever reads them stores them.
+    private readonly onUpsert?: (item: ConversationItem, position: number) => void,
     private readonly onAccounting?: (entry: TranscriptAccounting) => void,
   ) {
     // Stored history joins on the same catalog aliases as the live stream —
@@ -957,12 +958,7 @@ export class TranscriptNormalizer {
     );
     for (const update of normalized.updates) {
       if (update.kind !== "upsert") continue;
-      const existing = this.positions.get(update.item.id);
-      const position = existing ?? this.items.length;
-      if (existing === undefined) this.positions.set(update.item.id, position);
-      const previous = existing === undefined ? undefined : this.items[position];
-      this.items[position] = update.item;
-      this.onUpsert?.(update.item, position, previous);
+      this.onUpsert?.(update.item, this.positions.of(update.item.id));
     }
     // The window-fill carrier for a stored assistant message rides its
     // updates, exactly as it does live — one producer for both sources.
@@ -976,7 +972,29 @@ export class TranscriptNormalizer {
     }
   }
 
-  position(id: string): number | undefined { return this.positions.get(id); }
+  /**
+   * Replaces the bounded maps with copies. JavaScriptCore links each table a
+   * map outgrew to the ones after it, so one stale pointer to an old table
+   * keeps everything evicted since: hundreds of MiB, in about one scan of a
+   * multi-gigabyte transcript in ten. A copy's tables are linked to none.
+   */
+  renewMemory(): void {
+    const { memory } = this;
+    memory.tools = new Map(memory.tools);
+    memory.tasks = new Map(memory.tasks);
+    memory.ambientRuns = new Map(memory.ambientRuns);
+    memory.textCounts = new Map(memory.textCounts);
+    memory.textFrames = new Map(memory.textFrames);
+    memory.frameItems = new Map(memory.frameItems);
+  }
+
+  /** How much tool input the memory keeps: up to MEMORY_LIMIT calls' whole
+   * inputs, the one part of it whose size is not a few facts per entry. */
+  get toolInputBytes(): number {
+    let bytes = 0;
+    for (const { input } of this.memory.tools.values()) bytes += input?.length ?? 0;
+    return bytes;
+  }
 
   /** The token replies share while no end of their turn was read. */
   get openTurn(): ChatTurnToken | undefined { return this.memory.visualTurn; }
@@ -989,10 +1007,11 @@ export function normalizeTranscriptEntries(entries: TranscriptEntry[], parentSes
 } {
   const finish = measureChatWork("claude-normalize");
   const accounting: TranscriptAccounting[] = [];
-  const normalizer = new TranscriptNormalizer(parentSessionId, resolveModel, undefined, entry => accounting.push(entry));
+  const items: ConversationItem[] = [];
+  const normalizer = new TranscriptNormalizer(parentSessionId, resolveModel, (item, position) => { items[position] = item; }, entry => accounting.push(entry));
   for (const entry of entries) normalizer.add(entry);
   finish();
-  return { items: normalizer.items, accounting };
+  return { items, accounting };
 }
 
 type Envelope = { uuid: string; createdAt: number; reportedAt?: number };
