@@ -14,7 +14,6 @@ import {
   installDomGlobals,
   pendingQuestion,
   questionApi,
-  restoreDomGlobalsAfterAll,
   snapshot,
   stubConversationSelect,
   submit,
@@ -8204,5 +8203,4 @@ describe("a question's owed-answer line", () => {
   });
 });
 
-restoreDomGlobalsAfterAll();
 }

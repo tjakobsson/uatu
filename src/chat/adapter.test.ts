@@ -3635,6 +3635,7 @@ for (const lateRow of delivery === "covered-with-eviction" ? [false, true] : [fa
     };
   }
   let reading: ReturnType<ChatAdapter["history"]> | undefined;
+  let reopened: Awaited<ReturnType<ChatAdapter["subscribe"]>> | undefined;
   let lateSubscription: Awaited<ReturnType<ChatAdapter["subscribe"]>> | undefined;
   let newerCreatedAt: number | undefined;
   let unrelated: ConversationItem | undefined;
@@ -3685,6 +3686,10 @@ for (const lateRow of delivery === "covered-with-eviction" ? [false, true] : [fa
               await waitUntil(() => other.items.some(item => item.id === `message:${next.messageId}`));
             }
           } finally { observer.events.cancel(); await observerPump; }
+          // Reopened on a new projection before the read commits. Its
+          // subscriber keeps the sibling's background recovery from evicting
+          // the committed row out of the one-projection store.
+          reopened = await adapter.subscribe(session.id);
         }
         releaseInbox();
         if (lateRow) {
@@ -3739,7 +3744,7 @@ for (const lateRow of delivery === "covered-with-eviction" ? [false, true] : [fa
     expect(snapshot.queued).toEqual([]);
     expect(projectionFromSnapshot(snapshot, [draft]).acceptedDrafts).toEqual([]);
     expect(fake.state().calls.filter(call => call.includes("/prompt"))).toHaveLength(delivery === "covered-with-eviction" ? 68 : 2);
-  } finally { release(); releaseInbox(); releaseBoundary(); lateSubscription?.events.cancel(); await reading?.catch(() => undefined); await adapter.dispose(); await fake.stop(); }
+  } finally { release(); releaseInbox(); releaseBoundary(); reopened?.events.cancel(); lateSubscription?.events.cancel(); await reading?.catch(() => undefined); await adapter.dispose(); await fake.stop(); }
 });
 
 for (const projected of [false, true]) test(`real V2 bounded correlation expiry ${projected ? "preserves an already projected request" : "does not invent an expired request"}`, async () => {
@@ -5463,6 +5468,30 @@ describe("filtered provider event pump", () => {
     // "a" still has a live subscriber, so "b" is the eviction target.
     expect(projections.open("a")).toBe(before);
     events.cancel();
+  });
+
+  test("a subscription whose projection was evicted while it opened still receives events", async () => {
+    const provider = new FakeProvider();
+    provider.sessions = [fixtureSession("a"), fixtureSession("b")];
+    const read = provider.getConversationConfiguration.bind(provider);
+    const reached = Promise.withResolvers<void>(), gate = Promise.withResolvers<void>();
+    provider.getConversationConfiguration = async id => {
+      if (id === "a") { reached.resolve(); await gate.promise; }
+      return read(id);
+    };
+    const projections = new LruProjectionStore(1);
+    const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), generation: "g" });
+    const opening = adapter.subscribe("a");
+    await reached.promise;
+    projections.open("b"); // Another conversation takes the only slot.
+    gate.resolve();
+    const { events } = await opening;
+    const item: ConversationItem = { id: "message:m", type: "user_message", createdAt: 1, text: "Delivered" };
+    projections.open("a").upsert(item);
+    events.cancel(); // Ends the iteration once what it was sent is read.
+    const received: ChatEvent[] = [];
+    for await (const event of events) received.push(event);
+    expect(received).toEqual([expect.objectContaining({ type: "item.upsert", item })]);
   });
 });
 
